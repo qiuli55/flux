@@ -93,7 +93,9 @@
               "dsh",
               "codex",
               "opencode",
-              "claude-code"
+              "claude-code",
+              "cursor",
+              "antigravity"
             ],
             "title": "Runtime",
             "type": "string"
@@ -2860,6 +2862,203 @@
         ]
       }
     },
+    "/api/v1/antigravity-account": {
+      "get": {
+        "description": "当前官方 Antigravity CLI 的登录态（不含任何令牌）。",
+        "operationId": "account_status_api_v1_antigravity_account_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Status Api V1 Antigravity Account Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Status",
+        "tags": [
+          "antigravity-account"
+        ]
+      }
+    },
+    "/api/v1/antigravity-account/login": {
+      "post": {
+        "description": "在电脑上拉起官方 `agy` 登录；返回官方授权链接供客户端打开。",
+        "operationId": "start_login_api_v1_antigravity_account_login_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Login Api V1 Antigravity Account Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Login",
+        "tags": [
+          "antigravity-account"
+        ]
+      }
+    },
+    "/api/v1/antigravity-account/login/{login_id}": {
+      "get": {
+        "description": "轮询登录结果：starting / pending / success / failed。",
+        "operationId": "login_state_api_v1_antigravity_account_login__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Login State Api V1 Antigravity Account Login  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Login State",
+        "tags": [
+          "antigravity-account"
+        ]
+      }
+    },
+    "/api/v1/antigravity-account/login/{login_id}/code": {
+      "post": {
+        "description": "仅当官方 CLI 自己要求回填授权码时使用（不是 API key 入口）。",
+        "operationId": "submit_code_api_v1_antigravity_account_login__login_id__code_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeLoginCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Submit Code Api V1 Antigravity Account Login  Login Id  Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit Code",
+        "tags": [
+          "antigravity-account"
+        ]
+      }
+    },
+    "/api/v1/antigravity-account/logout": {
+      "post": {
+        "description": "调官方 CLI 退出，并清理 Flux 的非机密登录标记。",
+        "operationId": "logout_api_v1_antigravity_account_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Api V1 Antigravity Account Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout",
+        "tags": [
+          "antigravity-account"
+        ]
+      }
+    },
     "/api/v1/artifacts": {
       "get": {
         "operationId": "list_artifacts_api_v1_artifacts_get",
@@ -4548,6 +4747,203 @@
         "summary": "Execute Connector",
         "tags": [
           "connectors"
+        ]
+      }
+    },
+    "/api/v1/cursor-account": {
+      "get": {
+        "description": "当前 Cursor 官方 CLI 的登录态（不含任何令牌）。",
+        "operationId": "account_status_api_v1_cursor_account_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Status Api V1 Cursor Account Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Status",
+        "tags": [
+          "cursor-account"
+        ]
+      }
+    },
+    "/api/v1/cursor-account/login": {
+      "post": {
+        "description": "在电脑上拉起 `agent login`；返回官方授权链接供客户端打开。",
+        "operationId": "start_login_api_v1_cursor_account_login_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Login Api V1 Cursor Account Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Login",
+        "tags": [
+          "cursor-account"
+        ]
+      }
+    },
+    "/api/v1/cursor-account/login/{login_id}": {
+      "get": {
+        "description": "轮询登录结果：starting / pending / success / failed。",
+        "operationId": "login_state_api_v1_cursor_account_login__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Login State Api V1 Cursor Account Login  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Login State",
+        "tags": [
+          "cursor-account"
+        ]
+      }
+    },
+    "/api/v1/cursor-account/login/{login_id}/code": {
+      "post": {
+        "description": "仅当官方 CLI 自己要求回填授权码时使用（不是 API token 入口）。",
+        "operationId": "submit_code_api_v1_cursor_account_login__login_id__code_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeLoginCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Submit Code Api V1 Cursor Account Login  Login Id  Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit Code",
+        "tags": [
+          "cursor-account"
+        ]
+      }
+    },
+    "/api/v1/cursor-account/logout": {
+      "post": {
+        "description": "调官方 `agent logout` 并清理 Flux 的非机密登录标记。",
+        "operationId": "logout_api_v1_cursor_account_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Api V1 Cursor Account Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout",
+        "tags": [
+          "cursor-account"
         ]
       }
     },
@@ -7640,7 +8036,7 @@
     },
     "/api/v1/mcp-connectors": {
       "get": {
-        "description": "内置连接器目录 + 用户自定义 MCP 连接器（GitHub 状态实时映射）。",
+        "description": "内置连接器目录 + 用户自定义 MCP 连接器（GitHub / Cursor / Antigravity 状态实时映射）。",
         "operationId": "list_connectors_api_v1_mcp_connectors_get",
         "responses": {
           "200": {
