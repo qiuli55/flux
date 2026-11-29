@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import timedelta
 from types import SimpleNamespace
@@ -50,16 +51,39 @@ def _messages(client: TestClient, task_id: str) -> list[dict]:
     return response.json()["data"]
 
 
-def _add_message(client: TestClient, task_id: str, role: str, content: str) -> None:
+def _add_message(
+    client: TestClient, task_id: str, role: str, content: str, *, kind: str = "text"
+) -> None:
     container: Container = client.app.state.container
 
     async def _run() -> None:
         await container.task_repo.add_messages(
             uuid.UUID(task_id),
-            [MessageDraft(role=role, content=content)],
+            [MessageDraft(role=role, content=content, kind=kind)],
         )
 
     asyncio.run(_run())
+
+
+def _set_confirmation(client: TestClient, task_id: str, label: str, value: str) -> None:
+    container: Container = client.app.state.container
+
+    async def _run() -> None:
+        await container.task_repo.set_confirmation(
+            uuid.UUID(task_id),
+            {
+                "items": [{"label": label, "value": value}],
+                "actor": "assistant",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+            },
+        )
+
+    asyncio.run(_run())
+
+
+#: 明显虚构的密钥形态（内置规则会打码成 [REDACTED:key]）。
+SECRET = "sk-ant-oat01-abcdefghij"
+PLACEHOLDER = "[REDACTED:key]"
 
 
 def _set_status(client: TestClient, task_id: str, status: TaskStatus) -> None:
@@ -366,3 +390,93 @@ def test_fork_creates_independent_persistent_conversation(client: TestClient) ->
     # 但它是普通常驻对话，会出现在对话列表里
     listed = client.get(f"{PREFIX}/tasks", params={"limit": 200}).json()["data"]
     assert fork["id"] in [item["id"] for item in listed]
+
+
+# --- 打码：进度摘录 / 读历史 / 只读上下文 ---
+
+
+def test_progress_excerpt_redacts_secret_and_skips_secure_input(client: TestClient) -> None:
+    visible = _source(client, "有普通消息的对话")
+    _add_message(client, visible["id"], TaskMessageRole.USER.value, f"密钥是 {SECRET}")
+    secure_only = _source(client, "只有安全输入的对话")
+    _add_message(
+        client,
+        secure_only["id"],
+        TaskMessageRole.ASSISTANT.value,
+        f"请输入密钥 {SECRET}",
+        kind="secure_input",
+    )
+
+    created = _assistant(client, sources=[visible["id"], secure_only["id"]])
+    assistant_id = created.json()["data"]["id"]
+    data = client.get(f"{PREFIX}/assistants/{assistant_id}/progress").json()["data"]
+    by_id = {item["task_id"]: item for item in data["conversations"]}
+
+    # 普通消息里的密钥形态被打码；安全输入卡片的原文不进摘录。
+    assert SECRET not in json.dumps(by_id[visible["id"]])
+    assert PLACEHOLDER in by_id[visible["id"]]["last_message"]
+    assert SECRET not in json.dumps(by_id[secure_only["id"]])
+    assert by_id[secure_only["id"]]["last_message"] == "（涉及安全输入，已隐藏）"
+
+
+def test_read_history_redacts_secret_text_and_confirmation(client: TestClient) -> None:
+    source = _source(client)
+    _add_message(client, source["id"], TaskMessageRole.USER.value, f"密钥是 {SECRET}")
+    _set_confirmation(client, source["id"], "待配置的密钥", SECRET)
+
+    created = _assistant(client, sources=[source["id"]])
+    assistant_id = created.json()["data"]["id"]
+    detail = client.get(f"{PREFIX}/assistants/{assistant_id}/history/{source['id']}").json()
+
+    dumped = json.dumps(detail)
+    assert SECRET not in dumped
+    assert PLACEHOLDER in dumped
+
+
+def test_read_only_context_and_fork_summary_redact_secrets(client: TestClient) -> None:
+    from flux.core.task_engine.assistant import AssistantTurn
+
+    source = _source(client)
+    _add_message(client, source["id"], TaskMessageRole.USER.value, f"密钥是 {SECRET}")
+    _add_message(
+        client,
+        source["id"],
+        TaskMessageRole.ASSISTANT.value,
+        "SECURE_ONLY_MARKER 不要外带",
+        kind="secure_input",
+    )
+
+    container: Container = client.app.state.container
+    captured: dict = {}
+
+    async def _fake_respond(**kwargs):  # noqa: ANN003
+        captured.update(kwargs)
+        return AssistantTurn(reply="收到。", provider="fake", model="fake")
+
+    container.assistant.respond = _fake_respond  # type: ignore[method-assign]
+
+    created = _assistant(client, sources=[source["id"]])
+    conversation_id = created.json()["data"]["conversation_task_id"]
+    client.post(f"{PREFIX}/tasks/{conversation_id}/messages", json={"content": "进度怎么样？"})
+
+    context = captured["context"]
+    assert SECRET not in context
+    assert PLACEHOLDER in context
+    assert "SECURE_ONLY_MARKER" not in context  # secure_input 仍不进入只读上下文
+
+    fork = client.post(
+        f"{PREFIX}/assistants/{created.json()['data']['id']}/fork",
+        json={"source_task_id": source["id"], "name": "副本", "confirmed": True},
+    )
+    assert fork.status_code == 200, fork.text
+    fork_id = fork.json()["data"]["task"]["id"]
+
+    async def _summary_text() -> str:
+        messages, _ = await container.task_repo.list_messages(uuid.UUID(fork_id), limit=50)
+        summary = next(message for message in messages if message.kind == "summary")
+        return summary.content
+
+    summary_text = asyncio.run(_summary_text())
+    assert SECRET not in summary_text
+    assert PLACEHOLDER in summary_text
+    assert "SECURE_ONLY_MARKER" not in summary_text

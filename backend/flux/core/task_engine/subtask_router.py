@@ -26,6 +26,8 @@ class RouteAction(StrEnum):
     REPLACE = "replace"
     #: 再开一个：并行新开子任务，不替换正在跑的。
     ADD = "add"
+    #: 取消：停止最近一个进行中的子任务；不派新任务，也不是「更换后再派」。
+    CANCEL = "cancel"
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,37 @@ _REPLACE_PATTERNS = (
     "停止换",
     "停掉换",
     "这个不用了",
+)
+
+#: 「取消」：明确要求停掉正在做的活。必须有「子任务 / 任务 / 正在做的 / 停掉」这类
+#: 指向执行过程的词；「不用了」「算了」单独出现仍是快聊（见 _SMALL_TALK_PATTERNS），
+#: 避免用户只是拒绝一个提议时误停子任务。
+_CANCEL_PATTERNS = (
+    "取消子任务",
+    "取消这个子任务",
+    "取消那个子任务",
+    "取消所有子任务",
+    "把子任务停",
+    "停止子任务",
+    "停掉子任务",
+    "停止这个子任务",
+    "停掉这个子任务",
+    "取消任务",
+    "取消这个任务",
+    "取消那个任务",
+    "停止任务",
+    "停掉任务",
+    "停止正在做的",
+    "停掉正在做的",
+    "停止正在跑的",
+    "停掉正在跑的",
+    "正在做的停",
+    "正在跑的停",
+    "别做了",
+    "不要做了",
+    "不用做了",
+    "停下来",
+    "停下",
 )
 
 #: 问进度 / 汇报：明确走快聊，不要让助理误以为要再派活。
@@ -302,6 +335,15 @@ def route_message(
             model_hint=_match_hint(_MODEL_HINT_RE, raw),
         )
         return _respect_dispatch(decision, allow_dispatch)
+
+    # 取消放在更换之后：像「停掉换一个」这类句子仍是更换（先停后换），
+    # 纯「停掉 / 取消子任务」才是取消。
+    cancel = _first_match(lowered, _CANCEL_PATTERNS)
+    if cancel:
+        return _respect_dispatch(
+            RouteDecision(RouteAction.CANCEL, f"命中取消：{cancel}"),
+            allow_dispatch,
+        )
 
     progress = _first_match(lowered, _PROGRESS_PATTERNS)
     execution = _first_match(lowered, _EXECUTION_KEYWORDS)

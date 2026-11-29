@@ -106,6 +106,48 @@ def test_add_requests(text: str) -> None:
     assert route_message(text).action is RouteAction.ADD
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "取消子任务",
+        "把子任务停掉",
+        "停止子任务",
+        "停掉这个子任务",
+        "把正在做的停掉",
+        "别做了",
+        "停下来",
+        "取消这个任务",
+    ],
+)
+def test_explicit_cancel_requests(text: str) -> None:
+    """明确要求停掉正在做的活：走取消，不派新任务、也不当成更换。"""
+    assert route_message(text, has_active_subtask=True).action is RouteAction.CANCEL
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "不用了",
+        "算了",
+        "不用了，谢谢",
+        "等一下",
+        "好的",
+        # 带执行产物的「停掉」不是取消子任务，而是新的执行需求
+        "帮我停掉这个报错",
+        # 问进度不能被当成取消
+        "刚才正在做的那个怎么样了？",
+    ],
+)
+def test_cancel_lookalikes_are_not_cancel(text: str) -> None:
+    decision = route_message(text, has_active_subtask=True)
+    assert decision.action is not RouteAction.CANCEL
+
+
+def test_project_assistant_cancel_falls_back_to_chat() -> None:
+    decision = route_message("取消子任务", allow_dispatch=False)
+    assert decision.action is RouteAction.CHAT
+
+
 def test_replace_extracts_agent_hint() -> None:
     decision = route_message("换用 Codex 来做", has_active_subtask=True)
     assert decision.action is RouteAction.REPLACE

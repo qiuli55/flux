@@ -15,10 +15,13 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from flux.container import Container
+from flux.enums import DshRunStatus, TaskStatus
+from flux.errors import ConflictError
 
 PREFIX = "/api/v1"
 
@@ -78,6 +81,48 @@ def _patch_failing_start(client: TestClient) -> None:
         raise RuntimeError("runtime unavailable")
 
     container.task_run_service.start = _fail  # type: ignore[method-assign]
+
+
+def _patch_start_error(client: TestClient, exc: Exception) -> None:
+    container: Container = client.app.state.container
+
+    async def _fail(task, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        raise exc
+
+    container.task_run_service.start = _fail  # type: ignore[method-assign]
+
+
+def _set_subtask_running(client: TestClient, child_id: str, run_id: str) -> Container:
+    """把一个已派出的子任务直接置为 running + run_id，模拟 Agent 正在改工作区。"""
+    container: Container = client.app.state.container
+
+    async def _run() -> None:
+        task_id = uuid.UUID(child_id)
+        await container.task_repo.set_run_id(task_id, run_id)
+        await container.task_repo.set_status(task_id, TaskStatus.RUNNING)
+
+    asyncio.run(_run())
+    return container
+
+
+def _patch_dsh_cancel(
+    client: TestClient,
+    *,
+    status: DshRunStatus = DshRunStatus.CANCELLED,
+    error: Exception | None = None,
+) -> list[str]:
+    """替换 dsh.cancel 并记录调用；error 非空时模拟清理失败。"""
+    container: Container = client.app.state.container
+    calls: list[str] = []
+
+    async def _cancel(run_id: str) -> SimpleNamespace:
+        calls.append(run_id)
+        if error is not None:
+            raise error
+        return SimpleNamespace(status=status)
+
+    container.dsh.cancel = _cancel  # type: ignore[method-assign]
+    return calls
 
 
 # --- 快聊 ---
@@ -307,6 +352,138 @@ async def _assert_no_task(container: Container, task_id: uuid.UUID) -> None:
     raise AssertionError("子任务未被级联删除")
 
 
+# --- 取消 / 删除父对话：先停掉所有还在跑的子任务 ---
+
+
+def _wait_for_subtask_result(client: TestClient, task_id: str) -> dict:
+    deadline = time.time() + 5
+    parent_messages: list[dict] = []
+    while time.time() < deadline:
+        parent_messages = _messages(client, task_id)
+        result = next((m for m in parent_messages if m["kind"] == "subtask_result"), None)
+        if result is not None:
+            return result
+        time.sleep(0.05)
+    raise AssertionError(f"没等到子任务结果：{parent_messages}")
+
+
+def test_delete_parent_stops_running_child_before_delete(client: TestClient) -> None:
+    """父对话仍是 pending、子任务在跑时，删除必须先停子任务再删记录。"""
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, child_id, "run-delete-child")
+    calls = _patch_dsh_cancel(client)
+
+    response = client.delete(f"{PREFIX}/tasks/{task['id']}")
+    assert response.status_code == 200, response.text
+    assert calls == ["run-delete-child"]
+    assert client.get(f"{PREFIX}/tasks/{task['id']}").status_code == 404
+    assert client.get(f"{PREFIX}/tasks/{child_id}").status_code == 404
+    time.sleep(2.2)  # 让后台启动协程收尾（行已删，应安全退出）
+
+
+def test_delete_parent_conflicts_when_running_child_cannot_be_stopped(
+    client: TestClient,
+) -> None:
+    """子任务清理失败时不能裸删：记录仍在，子任务如实记 failed，父对话也还在。"""
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, child_id, "run-delete-fail")
+    calls = _patch_dsh_cancel(client, error=RuntimeError("进程树清理失败"))
+
+    response = client.delete(f"{PREFIX}/tasks/{task['id']}")
+    assert response.status_code == 409, response.text
+    assert child_id in response.json()["data"]["failed_subtask_ids"]
+    assert calls == ["run-delete-fail"]
+
+    # 父 / 子记录都还在；子任务状态是如实的 failed，不是假装的 cancelled。
+    assert client.get(f"{PREFIX}/tasks/{task['id']}").status_code == 200
+    child = client.get(f"{PREFIX}/tasks/{child_id}").json()["data"]
+    assert child["status"] == "failed"
+    time.sleep(2.2)
+
+
+def test_cancel_parent_stops_all_active_subtasks(client: TestClient) -> None:
+    """取消父对话要逐个停掉名下所有未终态子任务，而不是只看父任务状态。"""
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    first = _send(client, task["id"], "帮我做页面 A")["data"]["subtask"]["subtask_id"]
+    second = _send(client, task["id"], "再开一个，把页面 B 也做了")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, first, "run-a")
+    _set_subtask_running(client, second, "run-b")
+    calls = _patch_dsh_cancel(client)
+
+    response = client.post(f"{PREFIX}/tasks/{task['id']}/cancel")
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "cancelled"
+    assert set(calls) == {"run-a", "run-b"}
+    statuses = {item["subtask_id"]: item["status"] for item in _subtasks(client, task["id"])}
+    assert statuses == {first: "cancelled", second: "cancelled"}
+    time.sleep(2.2)
+
+
+def test_cancel_parent_conflicts_when_child_cannot_be_stopped(client: TestClient) -> None:
+    """有子任务停不下来时，父任务不能被标成 cancelled（不粉饰）。"""
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, child_id, "run-cancel-fail")
+    _patch_dsh_cancel(client, error=RuntimeError("进程树清理失败"))
+
+    response = client.post(f"{PREFIX}/tasks/{task['id']}/cancel")
+    assert response.status_code == 409, response.text
+    assert child_id in response.json()["data"]["failed_subtask_ids"]
+
+    parent = client.get(f"{PREFIX}/tasks/{task['id']}").json()["data"]
+    assert parent["status"] != "cancelled"
+    child = client.get(f"{PREFIX}/tasks/{child_id}").json()["data"]
+    assert child["status"] == "failed"
+    time.sleep(2.2)
+
+
+def test_chat_cancel_phrase_stops_recent_subtask(client: TestClient) -> None:
+    """口头「取消子任务」不能掉进快聊：停掉最近一个子任务并说明结果。"""
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, child_id, "run-phrase")
+    calls = _patch_dsh_cancel(client)
+
+    body = _send(client, task["id"], "取消子任务")
+    assert body["metadata"]["route"] == "cancel"
+    assert calls == ["run-phrase"]
+    assert _subtasks(client, task["id"])[0]["status"] == "cancelled"
+    assert "已停止" in body["data"]["messages"][1]["content"]
+    time.sleep(2.2)
+
+
+def test_chat_cancel_without_active_subtask_is_honest(client: TestClient) -> None:
+    task = _assistant_task(client)
+    body = _send(client, task["id"], "取消子任务")
+    assert body["metadata"]["route"] == "cancel"
+    assert "没有正在跑的子任务" in body["data"]["messages"][1]["content"]
+    assert _subtasks(client, task["id"]) == []
+
+
+def test_startup_failure_explains_specific_reason_without_leaking_internals(
+    client: TestClient,
+) -> None:
+    """非「电脑不可用」的启动失败要给简短原因，不把内部路径/堆栈甩给用户。"""
+    _patch_start_error(client, RuntimeError("模型通道返回 400：/srv/private/secret-path"))
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+
+    result = _wait_for_subtask_result(client, task["id"])
+    assert "这件事没能启动" in result["content"]
+    assert "/srv/private" not in result["content"]
+
+    child_messages = _messages(client, child_id)
+    assert any("这件事没能启动" in m["content"] for m in child_messages)
+    assert all("/srv/private" not in m["content"] for m in child_messages)
+
+
 # --- 项目助理 ---
 
 
@@ -399,3 +576,63 @@ def test_suggestions_do_not_create_anything(client: TestClient) -> None:
     ideas = response.json()["data"]
     assert ideas
     assert client.get(f"{PREFIX}/assistants").json()["data"]["projects"] == []
+
+
+def test_suggestions_keep_all_source_ids_beyond_title_preview(client: TestClient) -> None:
+    """建议携带全部来源 id（titles 才截预览），按建议创建后不会丢掉第 6 条以后的来源。"""
+    source_ids = [
+        client.post(
+            f"{PREFIX}/tasks", json={"description": f"历史对话 {index}", "start": False}
+        ).json()["data"]["id"]
+        for index in range(7)
+    ]
+
+    ideas = client.get(f"{PREFIX}/assistants/suggestions").json()["data"]
+    idea = next(item for item in ideas if set(item["conversation_ids"]) & set(source_ids))
+    assert idea["conversation_count"] == 7
+    assert set(idea["conversation_ids"]) == set(source_ids)
+    assert len(idea["titles"]) == 5  # 标题仍只预览前 5 条，避免响应过大
+
+    created = _create_project_assistant(
+        client, name="全量来源项目", sources=idea["conversation_ids"]
+    )
+    assert created.status_code == 200, created.text
+    assert set(created.json()["data"]["source_task_ids"]) == set(source_ids)
+
+
+def test_create_confirmed_cleans_orphan_conversation_if_record_fails(
+    client: TestClient,
+) -> None:
+    """第二步（项目助理记录）失败时，清掉刚建的常驻对话，不留孤儿任务。"""
+    container: Container = client.app.state.container
+
+    async def _boom(**kwargs):  # noqa: ANN003
+        raise ConflictError("模拟项目助理记录创建失败")
+
+    container.project_assistants.create = _boom  # type: ignore[method-assign]
+
+    response = _create_project_assistant(client, name="孤儿项目")
+    assert response.status_code == 409, response.text
+    orphans = client.get(
+        f"{PREFIX}/tasks", params={"origin": "project_assistant", "limit": 200}
+    ).json()["data"]
+    assert orphans == []
+    assert client.get(f"{PREFIX}/assistants").json()["data"]["projects"] == []
+
+
+def test_delete_project_assistant_conversation_removes_its_record(client: TestClient) -> None:
+    """从任务列表直接删项目助理常驻对话时，project_assistants 行一并清理，且不误删别的。"""
+    kept = _create_project_assistant(client, name="保留项目")
+    target = _create_project_assistant(client, name="待删项目")
+    assert kept.status_code == 200 and target.status_code == 200
+    target_id = target.json()["data"]["id"]
+    conversation_id = target.json()["data"]["conversation_task_id"]
+
+    assert client.delete(f"{PREFIX}/tasks/{conversation_id}").status_code == 200
+
+    project_ids = [
+        item["id"] for item in client.get(f"{PREFIX}/assistants").json()["data"]["projects"]
+    ]
+    assert target_id not in project_ids
+    assert kept.json()["data"]["id"] in project_ids
+    assert client.get(f"{PREFIX}/assistants/{target_id}").status_code == 404

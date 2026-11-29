@@ -15,23 +15,57 @@ import uuid
 from typing import Any
 
 from flux.core.context.projection import redacted_message, task_projection
+from flux.core.task_engine.cancellation import (
+    TERMINAL_STATUSES,
+    StopOutcome,
+    active_children,
+    stop_task,
+)
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import TaskMessageRole, TaskOrigin, TaskStatus
-from flux.errors import NotFoundError
+from flux.errors import (
+    AIOSError,
+    ConfigurationError,
+    ConflictError,
+    NotFoundError,
+)
 from flux.logging import get_logger
 from flux.models.task import Task
 
 logger = get_logger(__name__)
 
-#: 子任务仍在进行中的状态：更换时停掉的就是这些。
-_ACTIVE_STATUSES = {
-    TaskStatus.PENDING.value,
-    TaskStatus.RUNNING.value,
-    TaskStatus.WAITING_FOR_USER_DECISION.value,
-}
-
 #: 电脑 / runtime 不可用时给用户的中文说明（子任务与父对话都要说清）。
 UNAVAILABLE_MESSAGE = "电脑现在不可用，这件事暂时办不了；等电脑回来我再继续，你先跟我聊别的。"
+
+#: 这些异常 / 文案说明问题出在电脑或 runtime 本身，而不是这一次需求。
+_UNAVAILABLE_ERRORS = (ConflictError, ConfigurationError, ConnectionError, TimeoutError)
+_UNAVAILABLE_HINTS = (
+    "runtime unavailable",
+    "runtime 不可用",
+    "电脑",
+    "未接入",
+    "not ready",
+    "connection refused",
+    "无法连接",
+    "连接失败",
+)
+
+
+def _start_failure_text(exc: Exception) -> str:
+    """把启动失败翻成一句用户能看懂的话，且不泄露内部堆栈。
+
+    电脑 / runtime 不可用仍用 ``UNAVAILABLE_MESSAGE``；其它失败（例如模型通道拒绝、
+    参数不合法）给出简短原因——我们自己抛的 ``AIOSError`` 文案本来就是写给用户看的，
+    可以截短后展示；未知异常只给通用说明，完整 ``str(exc)`` 留在 payload / 日志里。
+    """
+    message = str(exc).strip()
+    if isinstance(exc, _UNAVAILABLE_ERRORS) or any(
+        hint in message.lower() for hint in _UNAVAILABLE_HINTS
+    ):
+        return UNAVAILABLE_MESSAGE
+    if isinstance(exc, AIOSError) and message:
+        return f"这件事没能启动：{message[:160]}"
+    return "这件事没能启动，执行环境出了点问题；稍后可以再试一次。"
 
 
 def status_label(status: str) -> str:
@@ -172,30 +206,36 @@ class SubtaskDispatcher:
 
         用户可能同时开了多个并行子任务；没说指定哪一个时，按产品决定只更换最近一个，
         其余并行任务继续跑。
+
+        取消走与 ``cancel_task`` 相同的语义（见 ``cancellation.stop_task``）：取消失败
+        时绝不假装已取消。清理失败会抛 ``ConflictError``，调用方（``dispatch``）因此
+        不会派出新子任务——避免旧 Agent 仍在改工作区时又起一个。
         """
         container = self._container
-        active = [
-            child
-            for child in await container.task_repo.list_children(parent.id)
-            if child.status in _ACTIVE_STATUSES
-        ]
+        active = await active_children(container, parent.id)
         if not active:
             return []
         child = active[-1]
-        with contextlib.suppress(NotFoundError):
-            container.scheduler.cancel(str(child.id))
-        if child.run_id:
-            with contextlib.suppress(Exception):
-                await container.dsh.cancel(child.run_id)
-        updated = await container.task_repo.set_status(child.id, TaskStatus.CANCELLED)
+        outcome = await stop_task(container, child)
+        if not outcome.is_safe:
+            raise ConflictError(
+                "原来的子任务没能停下来，仍可能有 Agent 在改工作区；先不要派新的子任务",
+                details={"parent_task_id": str(parent.id), "subtask_id": str(child.id)},
+            )
+        updated = await container.task_repo.get(child.id)
+        content = (
+            "子任务在更换前已经完成。"
+            if outcome is StopOutcome.COMPLETED
+            else "子任务已被更换，本轮停止。"
+        )
         await container.task_repo.add_messages(
             child.id,
             [
                 MessageDraft(
                     role=TaskMessageRole.ASSISTANT.value,
                     kind="run_finished",
-                    content="子任务已被更换，本轮停止。",
-                    payload={"status": str(TaskStatus.CANCELLED), "reason": "replaced"},
+                    content=content,
+                    payload={"status": str(updated.status), "reason": "replaced"},
                 )
             ],
         )
@@ -222,13 +262,23 @@ class SubtaskDispatcher:
         try:
             child = await container.task_repo.get(child_id)
             # 派出后、后台真正启动前可能已被「更换」取消：终态子任务不能再起 Run
-            if child.status in {
-                TaskStatus.CANCELLED.value,
-                TaskStatus.COMPLETED.value,
-                TaskStatus.FAILED.value,
-            }:
+            if child.status in TERMINAL_STATUSES:
                 return
             await container.task_run_service.start(child)
+            # 竞态窗口：start() 期间 / 返回前，子任务可能已被取消或已经结束。
+            # 再取一次，若已是终态就按统一取消语义停掉刚刚拉起的 Run——不能让它
+            # 继续改工作区，也不能把已完成 / 已取消的结果覆盖成别的状态。
+            try:
+                latest = await container.task_repo.get(child_id)
+            except NotFoundError:
+                return
+            # 没有 run_id 的终态说明根本没有 Run 可停：保留原终态，别把 failed /
+            # completed 覆盖成 cancelled。
+            if latest.status in TERMINAL_STATUSES and latest.run_id:
+                try:
+                    await stop_task(container, latest)
+                except Exception:  # noqa: BLE001 - 收尾失败要留痕，不能静默
+                    logger.exception("子任务启动竞态收尾失败 child=%s", child_id)
         except Exception as exc:  # noqa: BLE001 - 起不来要如实失败，不能让父对话一直等
             await self._fail_to_start(child_id, exc)
 
@@ -242,6 +292,7 @@ class SubtaskDispatcher:
             # 用户已经更换/停掉它：不要用「启动失败」覆盖取消终态
             return
         reason = str(exc)[:300]
+        text = _start_failure_text(exc)
         logger.warning("子任务启动失败 child=%s error=%s", child_id, reason)
         with contextlib.suppress(Exception):
             child = await container.task_repo.set_status(child_id, TaskStatus.FAILED)
@@ -252,17 +303,22 @@ class SubtaskDispatcher:
                     MessageDraft(
                         role=TaskMessageRole.ASSISTANT.value,
                         kind="run_finished",
-                        content=UNAVAILABLE_MESSAGE,
-                        payload={"status": str(TaskStatus.FAILED), "error": reason},
+                        content=text,
+                        payload={
+                            "status": str(TaskStatus.FAILED),
+                            "error": reason,
+                            "unavailable": text == UNAVAILABLE_MESSAGE,
+                        },
                     )
                 ],
             )
             await container.task_stream.publish(
                 child.id,
                 "run_finished",
-                {"status": str(TaskStatus.FAILED), "message": UNAVAILABLE_MESSAGE},
+                {"status": str(TaskStatus.FAILED), "message": text},
             )
-        await self.on_child_terminal(child, TaskStatus.FAILED, UNAVAILABLE_MESSAGE)
+        # 父对话回写与子任务消息用同一句话，用户在哪边看到的解释都一致。
+        await self.on_child_terminal(child, TaskStatus.FAILED, text)
 
     # --- 终态回写父对话 ---
 

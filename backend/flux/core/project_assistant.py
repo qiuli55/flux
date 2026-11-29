@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
 from flux.core.attachment_store import resolve_uploads, size_label
+from flux.core.context.projection import redact_text, redacted_message, task_projection
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import TaskMessageRole, TaskOrigin, TaskStatus
 from flux.errors import BadRequestError, ConflictError, NotFoundError, ValidationError
@@ -44,6 +45,12 @@ _FORK_SOURCE_MESSAGES = 24
 _FORK_SUMMARY_CHARS = 4000
 #: 进度汇总里每段对话最多列出的摘录字数。
 _PROGRESS_EXCERPT = 80
+#: 进度摘录取最近几条候选消息：最后一条可能是安全输入，要往前换一条可见的。
+_PROGRESS_LAST_MESSAGES = 10
+#: 安全输入类消息的正文不进摘录 / 只读上下文（密钥内容与提示卡都不外带）。
+_SECURE_MESSAGE_KINDS = frozenset({"secure_input", "secure_input_result"})
+#: 最近消息全是安全输入时的脱敏占位（不显示原文，也不冒充空对话）。
+_SECURE_EXCERPT = "（涉及安全输入，已隐藏）"
 
 #: 进行中的任务状态：这些状态可能被归入「进行中」或「可能已停住」。
 _ACTIVE_STATUSES = {
@@ -133,6 +140,24 @@ class ProjectAssistantRepository:
             await session.commit()
             return conversation_id
 
+    async def delete_by_conversation(self, conversation_task_id: uuid.UUID) -> bool:
+        """按常驻对话删项目助理记录：从任务列表直接删对话时不能留下孤儿记录。
+
+        返回是否真的删掉了一行。只按 ``conversation_task_id`` 精确定位，不误删其它
+        项目助理；SQLite 默认不启用外键级联，所以必须显式清理。
+        """
+        async with self._session_factory() as session:
+            assistant = await session.scalar(
+                select(ProjectAssistant).where(
+                    ProjectAssistant.conversation_task_id == conversation_task_id
+                )
+            )
+            if assistant is None:
+                return False
+            await session.delete(assistant)
+            await session.commit()
+            return True
+
 
 class ProjectAssistantService:
     """建议 / 创建 / 只读上下文：不碰任何写路径，除非调用方明确要求创建。"""
@@ -182,7 +207,9 @@ class ProjectAssistantService:
                     "name": name,
                     "project_id": project_id,
                     "conversation_count": len(tasks),
-                    "conversation_ids": [str(task.id) for task in tasks[:_SUGGESTION_PREVIEW]],
+                    # 创建源要带上该分组全部来源 id（与 conversation_count 一致）：
+                    # 只截前 5 条会让用户按建议创建后丢掉第 6 条及以后的来源。
+                    "conversation_ids": [str(task.id) for task in tasks],
                     "titles": [
                         (task.bot_name or task.description or "未命名对话").strip()[:40]
                         for task in tasks[:_SUGGESTION_PREVIEW]
@@ -213,9 +240,10 @@ class ProjectAssistantService:
             for message in messages:
                 if message.role not in {"user", "assistant"}:
                     continue
-                if message.kind in {"secure_input", "secure_input_result"}:
+                if message.kind in _SECURE_MESSAGE_KINDS:
                     continue  # 密钥内容绝不进汇总上下文
-                text = " ".join((message.content or "").split())
+                # 与投影 / 下发同口径：完整密钥字面量先打码，再拼进上下文。
+                text = redact_text(container, " ".join((message.content or "").split()))
                 if not text:
                     continue
                 speaker = "用户" if message.role == "user" else "助理/Agent"
@@ -279,12 +307,19 @@ class ProjectAssistantService:
             origin=TaskOrigin.PROJECT_ASSISTANT,
             bot_name=clean_name,
         )
-        assistant = await container.project_assistants.create(
-            name=clean_name,
-            conversation_task_id=conversation.id,
-            project_id=project_uuid,
-            source_task_ids=sources,
-        )
+        try:
+            assistant = await container.project_assistants.create(
+                name=clean_name,
+                conversation_task_id=conversation.id,
+                project_id=project_uuid,
+                source_task_ids=sources,
+            )
+        except Exception:
+            # 第二步失败时清掉刚建的常驻对话，避免留下 origin=project_assistant
+            # 的孤儿任务（它没有对应的 project_assistants 行，用户也删不到入口）。
+            with contextlib.suppress(Exception):
+                await container.task_repo.delete(conversation.id)
+            raise
         logger.info(
             "已创建项目助理 id=%s name=%s 来源对话=%d conversation=%s",
             assistant.id,
@@ -314,12 +349,29 @@ class ProjectAssistantService:
             except (ValueError, NotFoundError):
                 missing.append(task_id)
                 continue
-            messages, _ = await container.task_repo.list_messages(task_uuid, limit=1)
+            # 最后一条可能是 secure_input / secure_input_result：时间戳照常用它，
+            # 但摘录要换一条可见消息（没有可见消息时给脱敏占位，绝不带出原文）。
+            messages, _ = await container.task_repo.list_messages(
+                task_uuid, limit=_PROGRESS_LAST_MESSAGES
+            )
             last_message = messages[-1] if messages else None
             last_activity = _last_activity(task, last_message)
             idle_seconds = _idle_seconds(last_activity, now)
             bucket = _progress_bucket(task.status, idle_seconds)
             counts[bucket] += 1
+            visible = next(
+                (
+                    message
+                    for message in reversed(messages)
+                    if message.kind not in _SECURE_MESSAGE_KINDS
+                ),
+                None,
+            )
+            excerpt = redact_text(
+                container, _excerpt(visible.content if visible is not None else "")
+            )
+            if visible is None and last_message is not None:
+                excerpt = _SECURE_EXCERPT
             items.append(
                 {
                     "task_id": str(task.id),
@@ -330,9 +382,7 @@ class ProjectAssistantService:
                     "bucket_label": _BUCKET_LABELS[bucket],
                     "idle_hours": round(idle_seconds / 3600, 1),
                     "last_activity_at": last_activity.isoformat(),
-                    "last_message": _excerpt(
-                        last_message.content if last_message is not None else ""
-                    ),
+                    "last_message": excerpt,
                     "message_count": await _message_count(container, task_uuid),
                     "read_only": True,
                 }
@@ -376,8 +426,9 @@ class ProjectAssistantService:
             "assistant_id": str(assistant.id),
             "read_only": True,
             "has_more": has_more,
-            "task": task.to_dict(),
-            "messages": [message.to_dict() for message in messages],
+            # 与任务 API 同一套投影：正文 / 确认卡 / 决策记录离开服务端前统一打码。
+            "task": task_projection(container, task),
+            "messages": [redacted_message(container, message) for message in messages],
         }
 
     async def continue_confirmed(
@@ -467,8 +518,8 @@ class ProjectAssistantService:
             raise
         logger.info("接着干：项目助理=%s 目标对话=%s 附件=%d", assistant.id, task.id, len(files))
         return {
-            "task": result.task.to_dict(),
-            "messages": [user_message.to_dict()],
+            "task": task_projection(container, result.task),
+            "messages": [redacted_message(container, user_message)],
             "read_only": False,
         }
 
@@ -531,7 +582,7 @@ class ProjectAssistantService:
             len(summary),
         )
         return {
-            "task": fork.to_dict(),
+            "task": task_projection(container, fork),
             "source_task_id": str(source.id),
             "summary_chars": len(summary),
             "parent_task_id": None,
@@ -588,9 +639,9 @@ class ProjectAssistantService:
         for message in messages:
             if message.role not in {"user", "assistant"}:
                 continue
-            if message.kind in {"secure_input", "secure_input_result", "attachments"}:
+            if message.kind in {*_SECURE_MESSAGE_KINDS, "attachments"}:
                 continue
-            text = " ".join((message.content or "").split())
+            text = redact_text(self._container, " ".join((message.content or "").split()))
             if not text:
                 continue
             speaker = "用户" if message.role == "user" else "助理/Agent"

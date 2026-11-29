@@ -43,6 +43,12 @@ from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
 from flux.core.project_assistant import progress_text
 from flux.core.task_engine.assistant import validate_confirmation_items
+from flux.core.task_engine.cancellation import (
+    StopOutcome,
+    active_children,
+    stop_active_children,
+    stop_task,
+)
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
     context_message_limit,
@@ -50,12 +56,11 @@ from flux.core.task_engine.context_usage import (
 )
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
 from flux.core.task_engine.repository import MessageDraft
-from flux.core.task_engine.subtask_dispatcher import subtask_payload
+from flux.core.task_engine.subtask_dispatcher import status_label, subtask_payload
 from flux.core.task_engine.subtask_router import RouteAction, route_message
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
-    DshRunStatus,
     TaskMessageRole,
     TaskOrigin,
     TaskStatus,
@@ -187,14 +192,6 @@ class _StreamingDeltaRedactor:
         return safe_cut(self._raw[:suspicious], self._literals)
 
 
-#: 子任务仍在进行中的状态：更换时要停掉的就是这些。
-_ACTIVE_SUBTASK_STATUSES = {
-    TaskStatus.PENDING.value,
-    TaskStatus.RUNNING.value,
-    TaskStatus.WAITING_FOR_USER_DECISION.value,
-}
-
-
 def _is_subtask(task: Task) -> bool:
     return task.parent_task_id is not None or task.origin == TaskOrigin.SUBTASK.value
 
@@ -206,11 +203,6 @@ def _require_not_subtask(task: Task, task_id: str) -> None:
             "这是临时子任务，只能查看过程；要调整请回到助理对话说，由助理转达或重新安排。",
             details={"task_id": task_id, "parent_task_id": str(task.parent_task_id)},
         )
-
-
-async def _active_children(container: Container, parent_id: uuid.UUID) -> list[Task]:
-    children = await container.task_repo.list_children(parent_id)
-    return [child for child in children if child.status in _ACTIVE_SUBTASK_STATUSES]
 
 
 def _resolve_agent_hint(container: Container, hint: str | None) -> uuid.UUID | None:
@@ -770,8 +762,36 @@ async def _assistant_reply(
 ) -> dict[str, object]:
     """主助理：闲聊走快路径；执行需求立即派子任务，父请求不等执行。"""
     task_uuid = task.id
-    active = await _active_children(container, task_uuid)
+    active = await active_children(container, task_uuid)
     decision = route_message(prompt_text, has_active_subtask=bool(active))
+
+    if decision.action is RouteAction.CANCEL:
+        # 口头「取消子任务」不能掉进快聊：按与 /cancel 相同的语义停掉最近一个进行中的
+        # 子任务，并在主对话如实说明结果。取消失败由 cancel_active 抛出冲突，不粉饰。
+        cancelled = await container.subtask_dispatcher.cancel_active(task)
+        if cancelled:
+            text = f"已停止最近的子任务（{status_label(cancelled[-1].status)}）。"
+        else:
+            text = "现在没有正在跑的子任务。"
+        reply = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [MessageDraft(role=TaskMessageRole.ASSISTANT.value, content=text)],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
+        )
+        return ok(
+            {
+                "task": task_projection(container, task),
+                "messages": [
+                    redacted_message(container, user_message),
+                    redacted_message(container, reply),
+                ],
+            },
+            metadata={"route": decision.action.value},
+        )
 
     if decision.action is RouteAction.CHAT:
         history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
@@ -1513,6 +1533,24 @@ async def choose_decision(
     )
 
 
+async def _stop_children_or_conflict(container: Container, task: Task, action: str) -> None:
+    """取消 / 删除父对话前，先停掉它名下所有未终态子任务。
+
+    子任务清理失败时 Agent 可能仍在改工作区：这时不能假装父对话已经安全地停下，
+    返回 409 让调用方先处理这些子任务（子任务本身已按真实结局记为 failed）。
+    """
+    results = await stop_active_children(container, task.id)
+    failed = [child for child, outcome in results if outcome is StopOutcome.FAILED]
+    if failed:
+        raise ConflictError(
+            f"有子任务没能停下来，仍可能有 Agent 在改工作区；请先停干净子任务再{action}",
+            details={
+                "task_id": str(task.id),
+                "failed_subtask_ids": [str(child.id) for child in failed],
+            },
+        )
+
+
 @router.post("/{task_id}/cancel")
 async def cancel_task(
     task_id: str, container: Container = Depends(get_container)
@@ -1524,24 +1562,14 @@ async def cancel_task(
             f"任务 {task_id} 已处于终态 {task.status}，无法取消",
             details={"task_id": task_id, "status": task.status},
         )
+    # 主助理派活后父对话通常仍是 pending：取消父对话必须连它名下正在跑的子任务一起停，
+    # 否则会出现「父对话已取消、子 Agent 还在改工作区」的矛盾状态。
+    await _stop_children_or_conflict(container, task, "取消")
     # 队列是进程内的易失结构，数据库才是任务状态的权威：
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
-    with contextlib.suppress(NotFoundError):
-        container.scheduler.cancel(str(task.id))
-    if task.run_id:
-        # 取消任务要连它正在跑的 DSH Run 一起停——留一个还在改文件的 Agent 与"已取消"是矛盾的。
-        # P2-15：以 Run 的终态为准映射任务状态——进程树确认清理干净才是 cancelled，
-        # 清理失败（FAILED）或超时（TIMEOUT）都按 failed 记录，不粉饰成"取消成功"。
-        run_status = await _cancel_run(container, task.run_id)
-        if run_status is DshRunStatus.COMPLETED:
-            # 取消来晚了：Run 已成功结束（竞态窗口：Run 落终态、任务尚未被桥接收尾）。
-            # 任务按 Run 的真实结局收尾，绝不把一次成功的执行改判成失败。
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.COMPLETED)
-            return ok(task_projection(container, task))
-        if run_status is not None and run_status is not DshRunStatus.CANCELLED:
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
-            return ok(task_projection(container, task))
-    task = await container.task_repo.set_status(task_uuid, TaskStatus.CANCELLED)
+    # 以 Run 终态为准映射任务状态（见 cancellation.stop_task），不粉饰清理失败。
+    await stop_task(container, task)
+    task = await container.task_repo.get(task_uuid)
     return ok(task_projection(container, task))
 
 
@@ -1552,7 +1580,8 @@ async def delete_task(
     """彻底删除一段对话（任务）：消息与运行记录一并清除，不做软删除。
 
     正在执行（running / waiting_for_user_decision）的对话必须先停止：
-    删掉一个 Agent 仍在改文件的任务是矛盾的。
+    删掉一个 Agent 仍在改文件的任务是矛盾的。父对话即使仍是 pending，只要名下有
+    未终态子任务，也必须先把子任务停干净；停不干净就返回 409，不裸删库记录。
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
@@ -1561,10 +1590,16 @@ async def delete_task(
             f"对话 {task_id} 正在执行，先停止后再删除",
             details={"task_id": task_id, "status": task.status},
         )
+    # 删除会级联删掉子任务行：先逐个停掉还在跑的子任务，停不干净就不删。
+    await _stop_children_or_conflict(container, task, "删除")
     # 队列是进程内的易失结构：pending 任务可能还排在队列里，删之前先摘掉，
     # 否则调度器之后取到一条已经不存在的任务。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
+    if task.origin == TaskOrigin.PROJECT_ASSISTANT.value:
+        # 从任务列表直接删项目助理的常驻对话时，把对应的 project_assistants 行一并
+        # 清掉；否则切换器里会留下指向已删对话的孤儿记录（SQLite 默认不级联外键）。
+        await container.project_assistants.delete_by_conversation(task_uuid)
     messages, runs = await container.task_repo.delete(task_uuid)
     # 工作记忆卡与会话绑定同样随任务清除：任务没了，旧会话也不能被继承。
     cards = await container.task_memory.delete_for_task(task_uuid)
@@ -1578,11 +1613,3 @@ async def delete_task(
         sessions,
     )
     return ok({"id": task_id, "deleted": True, "messages": messages, "runs": runs})
-
-
-async def _cancel_run(container: Container, run_id: str) -> DshRunStatus | None:
-    """取消任务所属的 DSH Run；Run 不存在时返回 None（历史任务没有 Run，不算失败）。"""
-    try:
-        return (await container.dsh.cancel(run_id)).status
-    except NotFoundError:
-        return None
