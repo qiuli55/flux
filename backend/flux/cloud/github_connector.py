@@ -142,7 +142,7 @@ class GitHubConnectorCloud:
     async def put_connection(
         self,
         *,
-        user_id: str,
+        user_id: int,
         github_token: str,
         token_type: str,
         scope: str,

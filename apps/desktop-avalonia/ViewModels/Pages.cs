@@ -52,6 +52,10 @@ public partial class AccountViewModel : ViewModelBase
     [ObservableProperty]
     private bool _gitHubBusy;
 
+    /// <summary>正在等待浏览器里的 GitHub 授权（可取消）。</summary>
+    [ObservableProperty]
+    private bool _gitHubWaiting;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasGitHubError))]
     private string _gitHubError = "";
@@ -65,4 +69,6 @@ public partial class AccountViewModel : ViewModelBase
     public IAsyncRelayCommand? ConnectGitHubCommand { get; init; }
 
     public IAsyncRelayCommand? DisconnectGitHubCommand { get; init; }
+
+    public IRelayCommand? CancelGitHubWaitCommand { get; init; }
 }

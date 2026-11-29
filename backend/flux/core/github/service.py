@@ -63,6 +63,12 @@ _CLIENT_KINDS = frozenset({"mobile", "desktop", "web"})
 
 _PENDING = "pending"
 
+#: 账号云查询结果的三种语义。区分「权威未连接」与「暂时不可用」是本模块的核心：
+#: 前者必须清本地缓存并拒绝请求，后者才允许短时离线回退本地密文。
+_CLOUD_CONNECTED = "connected"
+_CLOUD_DISCONNECTED = "disconnected"
+_CLOUD_UNAVAILABLE = "unavailable"
+
 
 @dataclass
 class _OAuthFlow:
@@ -203,10 +209,24 @@ class GitHubService:
         logger.info("GitHub 账号已保存 login=%s kind=%s", record.get("login"), kind)
 
     async def _token(self) -> str:
-        """优先使用账号云托管的 token；未连接或无云会话时回退本地加密文件。"""
-        cloud_token = await self._cloud_github_token()
-        if cloud_token:
-            return cloud_token
+        """优先使用账号云托管的 token；无云会话或暂时不可用时回退本地加密文件。
+
+        有有效云会话时账号云是权威来源：云端明确「未连接」就清掉本地缓存并拒绝，
+        只有网络错误 / 5xx 这类暂时不可用才允许短时离线回退。
+        """
+        if self._cloud_configured():
+            user_token = await self._cloud_user_token()
+            if user_token:
+                state, cloud_token = await self._cloud_token_state(user_token)
+                if state == _CLOUD_CONNECTED and cloud_token:
+                    return cloud_token
+                if state == _CLOUD_DISCONNECTED:
+                    self._clear_local_account()
+                    raise ConfigurationError(
+                        "尚未连接 GitHub 账号",
+                        details={"hint": "账号云显示 GitHub 已断开，请重新连接"},
+                    )
+                # _CLOUD_UNAVAILABLE：短时离线回退到本地缓存
         account = self._load()
         if account is None:
             raise ConfigurationError(
@@ -215,28 +235,52 @@ class GitHubService:
             )
         return str(account.get("secret") or "")
 
-    async def _cloud_github_token(self) -> str | None:
-        if not self._cloud_configured():
-            return None
+    async def _cloud_token_state(self, user_token: str) -> tuple[str, str | None]:
+        """读取账号云托管 token，返回 (状态, token)。
+
+        - 404：账号云确认未连接（权威）；
+        - 网络错误 / 5xx：暂时不可用，调用方可以离线回退；
+        - 已返回 token：已连接。
+        """
         now = time.monotonic()
-        user_token = await self._cloud_user_token()
-        if not user_token:
-            return None
         cached = self._cloud_token_cache
         if cached is not None and now < cached[0] and cached[1] == user_token:
-            return cached[2]
+            return (_CLOUD_CONNECTED, cached[2])
         try:
             data = await self._cloud.get_token(user_token)
         except CloudConnectorError as exc:
-            logger.warning("账号云 GitHub 令牌读取失败，回退本地：%s", exc)
-            return None
+            logger.warning("账号云 GitHub 令牌读取失败，暂时回退本地缓存：%s", exc)
+            return (_CLOUD_UNAVAILABLE, None)
         if data is None:
-            return None
+            return (_CLOUD_DISCONNECTED, None)
         token = str(data.get("access_token") or "")
         if not token:
-            return None
+            # 云端声称已连接却没给令牌：按暂时不可用处理，避免误删本地离线缓存。
+            logger.warning("账号云未返回 GitHub token，暂时回退本地缓存")
+            return (_CLOUD_UNAVAILABLE, None)
         self._cloud_token_cache = (now + _CLOUD_TOKEN_TTL_SECONDS, user_token, token)
-        return token
+        return (_CLOUD_CONNECTED, token)
+
+    def _clear_local_account(self) -> bool:
+        """清掉本机登录态（文件 + 内存 + 云端 token 缓存），返回是否删除了文件。
+
+        删除失败必须显式报错，不能静默留下可用的本地密文。
+        """
+        path = self.account_path
+        removed = False
+        try:
+            if path.exists():
+                path.unlink()
+                removed = True
+        except OSError as exc:
+            raise ConfigurationError(
+                "清理本机 GitHub 登录态失败",
+                details={"path": str(path), "error": str(exc)},
+            ) from exc
+        self._account = None
+        self._loaded = True
+        self._cloud_token_cache = None
+        return removed
 
     # --- 状态 ---
 
@@ -271,17 +315,26 @@ class GitHubService:
         }
 
     async def current_status(self) -> dict[str, Any]:
-        """优先返回账号云上的 GitHub 状态；无云会话时回退本地加密登录态。"""
+        """优先返回账号云上的 GitHub 状态；无云会话时回退本地加密登录态。
+
+        有有效云会话时，账号云的「未连接」（404 或 connected=false）是权威结论：
+        清掉本机缓存并返回未连接。只有网络错误 / 5xx 才短时回退本地展示。
+        """
         if self._cloud_configured():
             user_token = await self._cloud_user_token()
             if user_token:
                 try:
                     data = await self._cloud.get_status(user_token)
                 except CloudConnectorError as exc:
-                    logger.warning("账号云 GitHub 状态读取失败，回退本地：%s", exc)
-                    data = None
-                if data is not None:
-                    return self._status_from_cloud(data)
+                    logger.warning("账号云 GitHub 状态读取失败，暂时回退本地缓存：%s", exc)
+                    return self.status()
+                if data is None:
+                    # 404：账号云确认没有连接，不能回显本地残留登录态。
+                    self._clear_local_account()
+                    return self._status_from_cloud({"connected": False})
+                if not bool(data.get("connected")):
+                    self._clear_local_account()
+                return self._status_from_cloud(data)
         return self.status()
 
     def _status_from_cloud(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -436,9 +489,9 @@ class GitHubService:
             verifier = str(cloud_context.get("code_verifier") or "")
             if not verifier:
                 raise ProviderError("账号云未返回 GitHub PKCE verifier，请重新连接 GitHub")
-            user_id = str(cloud_context.get("user_id") or "")
-            if not user_id:
-                raise ProviderError("账号云授权状态缺少用户标识，请重新连接 GitHub")
+            user_id = _positive_int(cloud_context.get("user_id"))
+            if user_id is None:
+                raise ProviderError("账号云授权状态缺少有效的用户标识，请重新连接 GitHub")
             client_kind = _normalize_client_kind(str(cloud_context.get("client_kind") or ""))
             redirect_uri = self.oauth_redirect_uri
         else:
@@ -458,7 +511,7 @@ class GitHubService:
             verifier = flow.code_verifier
             redirect_uri = flow.redirect_uri
             client_kind = flow.client_kind
-            user_id = ""
+            user_id = 0
         client_id = (self._settings.github_client_id or "").strip()
         client_secret = (self._settings.github_client_secret or "").strip()
         if not client_secret:
@@ -489,15 +542,36 @@ class GitHubService:
         profile, scopes = await self._fetch_user(token)
         scope_value = scopes or str(data.get("scope") or "")
         if cloud_context is not None:
-            await self._cloud.put_connection(
-                user_id=user_id,
-                github_token=token,
-                token_type=str(data.get("token_type") or "bearer"),
-                scope=scope_value,
-                github_login=str(profile.get("login") or ""),
-                github_name=str(profile.get("name") or ""),
-                github_avatar_url=str(profile.get("avatar_url") or ""),
-            )
+            try:
+                await self._cloud.put_connection(
+                    user_id=user_id,
+                    github_token=token,
+                    token_type=str(data.get("token_type") or "bearer"),
+                    scope=scope_value,
+                    github_login=str(profile.get("login") or ""),
+                    github_name=str(profile.get("name") or ""),
+                    github_avatar_url=str(profile.get("avatar_url") or ""),
+                )
+            except CloudConnectorError as exc:
+                # state 已被消费、GitHub 也已发出 token；至少把连接留在本机，
+                # 再向调用方说明云端托管失败（响应 / 日志都不含 token）。
+                self._cloud_token_cache = None
+                local_saved = False
+                try:
+                    self._persist(token, profile, kind="oauth", scopes=scope_value)
+                    local_saved = True
+                except ConfigurationError:
+                    logger.warning("账号云 GitHub 托管失败，本机缓存也写入失败")
+                if local_saved:
+                    raise ConfigurationError(
+                        "GitHub 已授权，但托管到账号云失败；本机已保留连接，"
+                        "尚未同步到其它设备，请稍后重试",
+                        details={"reason": str(exc)},
+                    ) from exc
+                raise ConfigurationError(
+                    "GitHub 已授权，但托管到账号云失败，本机也没能保存连接，请重新连接 GitHub",
+                    details={"reason": str(exc)},
+                ) from exc
             self._cloud_token_cache = None
             try:
                 self._persist(token, profile, kind="oauth", scopes=scope_value)
@@ -654,7 +728,12 @@ class GitHubService:
         return self.status()
 
     async def logout(self) -> dict[str, Any]:
-        """断开 GitHub：有云会话时先删云端托管凭据，再清本地缓存。"""
+        """断开 GitHub：有云会话时先删云端托管凭据，再清本地缓存。
+
+        云端解绑失败（网络错误 / 5xx）时不能假装成功：保留本地状态并抛出
+        中文领域错误，避免出现「客户端以为已解绑、云端仍连着」的错觉。
+        404 视为云端本来就没连接（`allow_404=True` 已返回 None）。
+        """
         cloud_removed = False
         if self._cloud_configured():
             user_token = await self._cloud_user_token()
@@ -663,27 +742,21 @@ class GitHubService:
                     await self._cloud.delete_connection(user_token)
                     cloud_removed = True
                 except CloudConnectorError as exc:
-                    logger.warning("账号云 GitHub 解绑失败，继续清理本地：%s", exc)
-        removed = False
-        path = self.account_path
-        try:
-            if path.exists():
-                path.unlink()
-                removed = True
-        except OSError as exc:
-            raise ConfigurationError(
-                "删除 GitHub 登录态失败",
-                details={"path": str(path), "error": str(exc)},
-            ) from exc
-        self._account = None
-        self._loaded = True
-        self._cloud_token_cache = None
+                    logger.warning("账号云 GitHub 解绑失败：%s", exc)
+                    raise ProviderError(
+                        "无法从账号云断开 GitHub，请稍后重试",
+                        details={"reason": str(exc)},
+                    ) from exc
+        removed = self._clear_local_account()
         for login in self._logins.values():
             if login.status == _PENDING:
                 login.status = "cancelled"
                 login.message = "已退出登录"
         logger.info("GitHub 账号已退出 removed=%s cloud=%s", removed, cloud_removed)
-        return {"removed": removed or cloud_removed, "status": self.status()}
+        return {
+            "removed": removed or cloud_removed,
+            "status": await self.current_status(),
+        }
 
     # --- 仓库 ---
 
@@ -990,6 +1063,17 @@ def _clean_path(path: str) -> str:
 def _normalize_client_kind(value: str) -> str:
     kind = (value or "").strip().lower()
     return kind if kind in _CLIENT_KINDS else "desktop"
+
+
+def _positive_int(value: Any) -> int | None:
+    """把账号云返回的 user_id 解析成正整数；解析失败返回 None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
 
 
 def _pkce_verifier() -> str:

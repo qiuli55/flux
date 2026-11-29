@@ -99,11 +99,17 @@
                         <Button Content="连接 GitHub"
                                 Classes="btn primary"
                                 Command="{Binding ConnectGitHubCommand}"
-                                IsVisible="{Binding !GitHubConnected}" />
+                                IsVisible="{Binding !GitHubConnected}"
+                                IsEnabled="{Binding !GitHubBusy}" />
                         <Button Content="断开 GitHub"
                                 Classes="btn danger"
                                 Command="{Binding DisconnectGitHubCommand}"
-                                IsVisible="{Binding GitHubConnected}" />
+                                IsVisible="{Binding GitHubConnected}"
+                                IsEnabled="{Binding !GitHubBusy}" />
+                        <Button Content="取消等待"
+                                Classes="btn"
+                                Command="{Binding CancelGitHubWaitCommand}"
+                                IsVisible="{Binding GitHubWaiting}" />
                     </StackPanel>
                 </StackPanel>
             </Border>

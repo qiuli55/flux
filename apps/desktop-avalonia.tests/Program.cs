@@ -316,6 +316,13 @@ internal static class Program
         Equal("GitHub 名字与 login 相同", "@qiuli55", GitHubAccountFormat.Describe(true, "qiuli55", "qiuli55"));
         Equal("GitHub 名字补充", "@qiuli55（Qiuli）", GitHubAccountFormat.Describe(true, "qiuli55", "Qiuli"));
         Equal("GitHub 缺 login", "已连接", GitHubAccountFormat.Describe(true, "  ", "Qiuli"));
+        Equal(
+            "GitHub 超时文案",
+            "等待 GitHub 授权超时，请重试或确认已在浏览器完成授权。",
+            GitHubAccountFormat.TimeoutMessage);
+        Equal("GitHub 取消文案", "已取消等待 GitHub 授权", GitHubAccountFormat.CancelledMessage);
+        True("GitHub 超时文案含超时", GitHubAccountFormat.TimeoutMessage.Contains("超时"));
+        True("GitHub 取消文案含取消", GitHubAccountFormat.CancelledMessage.Contains("取消"));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

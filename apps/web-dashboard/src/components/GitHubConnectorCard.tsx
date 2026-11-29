@@ -9,7 +9,13 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { GitHubStatus } from "../api/types";
 import { toast } from "../app/toast";
-import { githubStatusLabel, shouldStopGitHubPolling } from "../pages/githubConnect";
+import {
+  GITHUB_POLL_CANCELLED_MESSAGE,
+  GITHUB_POLL_TIMEOUT_MESSAGE,
+  githubStatusLabel,
+  shouldStopGitHubPolling,
+  shouldTimeOutGitHubPolling,
+} from "../pages/githubConnect";
 import { Button, Card, SectionTitle } from "../shell/ui";
 
 const POLL_INTERVAL_MS = 2000;
@@ -18,8 +24,11 @@ const MAX_POLL_ATTEMPTS = 90;
 export function GitHubConnectorCard() {
   const [status, setStatus] = useState<GitHubStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
   const pollRef = useRef<number | null>(null);
+  const attemptsRef = useRef(0);
+  const popupRef = useRef<Window | null>(null);
 
   function stopPolling() {
     if (pollRef.current !== null) {
@@ -28,14 +37,36 @@ export function GitHubConnectorCard() {
     }
   }
 
-  async function refresh() {
+  /** 结束等待授权：停轮询、退 busy，并展示终态文案（空串表示已连接）。 */
+  function finishWaiting(message = "") {
+    stopPolling();
+    setWaiting(false);
+    setBusy(false);
+    setError(message);
+  }
+
+  async function refresh(): Promise<GitHubStatus | null> {
     try {
       const data = await api.githubStatus();
       setStatus(data);
-      if (shouldStopGitHubPolling(data)) stopPolling();
+      return data;
     } catch (e) {
       if (e instanceof ApiError) setError(e.message);
+      return null;
     }
+  }
+
+  function pollTick() {
+    attemptsRef.current += 1;
+    void refresh().then((data) => {
+      if (shouldStopGitHubPolling(data)) {
+        finishWaiting();
+        return;
+      }
+      if (shouldTimeOutGitHubPolling(attemptsRef.current, MAX_POLL_ATTEMPTS)) {
+        finishWaiting(GITHUB_POLL_TIMEOUT_MESSAGE);
+      }
+    });
   }
 
   useEffect(() => {
@@ -46,20 +77,24 @@ export function GitHubConnectorCard() {
   }, []);
 
   async function connect() {
+    stopPolling();
     setBusy(true);
+    setWaiting(true);
     setError("");
+    attemptsRef.current = 0;
     // 先同步开一个空窗口保住用户手势，拿到授权地址后再导航。
     const popup = window.open("about:blank", "_blank");
+    popupRef.current = popup;
     try {
       const start = await api.startGitHubOAuth("web");
       if (!start.oauth_ready) {
         popup?.close();
-        setError("服务端尚未配置 GitHub OAuth App 的 client_secret。");
+        finishWaiting("服务端尚未配置 GitHub OAuth App 的 client_secret。");
         return;
       }
       if (!start.authorize_url) {
         popup?.close();
-        setError("后端没有返回 GitHub 授权地址，请稍后重试。");
+        finishWaiting("后端没有返回 GitHub 授权地址，请稍后重试。");
         return;
       }
       if (popup) {
@@ -68,20 +103,18 @@ export function GitHubConnectorCard() {
       } else {
         window.location.assign(start.authorize_url);
       }
-      stopPolling();
-      let attempts = 0;
-      pollRef.current = window.setInterval(() => {
-        attempts += 1;
-        void refresh();
-        if (attempts >= MAX_POLL_ATTEMPTS) stopPolling();
-      }, POLL_INTERVAL_MS);
+      pollRef.current = window.setInterval(pollTick, POLL_INTERVAL_MS);
       toast("已打开 GitHub 授权页，完成后本页会自动刷新");
     } catch (e) {
       popup?.close();
-      if (e instanceof ApiError) setError(e.message);
-    } finally {
-      setBusy(false);
+      finishWaiting(e instanceof ApiError ? e.message : "");
     }
+  }
+
+  function cancelWait() {
+    popupRef.current?.close();
+    popupRef.current = null;
+    finishWaiting(GITHUB_POLL_CANCELLED_MESSAGE);
   }
 
   async function disconnect() {
@@ -119,14 +152,31 @@ export function GitHubConnectorCard() {
         </div>
         <div className="fx-ctl">
           {connected ? (
-            <Button variant="danger" icon="trash" busy={busy} onClick={() => void disconnect()}>
+            <Button
+              variant="danger"
+              icon="trash"
+              busy={busy}
+              disabled={busy}
+              onClick={() => void disconnect()}
+            >
               断开 GitHub
             </Button>
           ) : (
-            <Button variant="primary" icon="git" busy={busy} onClick={() => void connect()}>
+            <Button
+              variant="primary"
+              icon="git"
+              busy={busy}
+              disabled={busy}
+              onClick={() => void connect()}
+            >
               连接 GitHub
             </Button>
           )}
+          {waiting ? (
+            <Button variant="default" onClick={cancelWait}>
+              取消等待
+            </Button>
+          ) : null}
         </div>
       </div>
       {error ? (

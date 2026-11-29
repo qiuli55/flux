@@ -40,6 +40,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private NavItem? _accountNavItem;
     private string? _loginUrl;
     private CancellationTokenSource? _githubPollCts;
+    private bool _githubWaitCancelledByUser;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBooting))]
@@ -159,6 +160,7 @@ public partial class MainWindowViewModel : ViewModelBase
             LogoutCommand = LogoutCommand,
             ConnectGitHubCommand = ConnectGitHubCommand,
             DisconnectGitHubCommand = DisconnectGitHubCommand,
+            CancelGitHubWaitCommand = CancelGitHubWaitCommand,
         };
         _accountNavItem = new NavItem("account", "账户", GroupPlatform, Account, "user")
         {
@@ -354,7 +356,9 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         Account.GitHubBusy = true;
+        Account.GitHubWaiting = false;
         Account.GitHubError = "";
+        _githubWaitCancelledByUser = false;
         try
         {
             var start = (await _api.StartGitHubOAuthAsync("desktop").ConfigureAwait(true))?.Data;
@@ -370,6 +374,7 @@ public partial class MainWindowViewModel : ViewModelBase
             }
 
             OpenInSystemBrowser(start.AuthorizeUrl);
+            Account.GitHubWaiting = true;
             await PollGitHubUntilConnectedAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
@@ -378,8 +383,22 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         finally
         {
+            Account.GitHubWaiting = false;
             Account.GitHubBusy = false;
         }
+    }
+
+    /// <summary>用户主动取消等待浏览器授权：停轮询并给出可感知的提示。</summary>
+    [RelayCommand]
+    private void CancelGitHubWait()
+    {
+        if (!Account.GitHubWaiting)
+        {
+            return;
+        }
+
+        _githubWaitCancelledByUser = true;
+        StopGitHubPolling();
     }
 
     /// <summary>断开 GitHub：云端账号级解绑 + 本地缓存清理，然后刷新状态。</summary>
@@ -392,6 +411,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         Account.GitHubBusy = true;
+        Account.GitHubWaiting = false;
         Account.GitHubError = "";
         StopGitHubPolling();
         try
@@ -436,10 +456,16 @@ public partial class MainWindowViewModel : ViewModelBase
                     return;
                 }
             }
+
+            Account.GitHubError = GitHubAccountFormat.TimeoutMessage;
         }
         catch (OperationCanceledException)
         {
-            // 用户主动断开或窗口关闭：不需要额外提示。
+            // 用户主动取消才提示；断开或窗口关闭导致的取消不弹已经看不见的文案。
+            if (_githubWaitCancelledByUser)
+            {
+                Account.GitHubError = GitHubAccountFormat.CancelledMessage;
+            }
         }
         finally
         {
@@ -448,6 +474,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 _githubPollCts = null;
             }
             cts.Dispose();
+            _githubWaitCancelledByUser = false;
         }
     }
 

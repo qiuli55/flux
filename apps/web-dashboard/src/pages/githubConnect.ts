@@ -14,3 +14,15 @@ export function githubStatusLabel(status: GitHubStatus | null): string {
 export function shouldStopGitHubPolling(status: GitHubStatus | null): boolean {
   return Boolean(status?.logged_in);
 }
+
+/** 等待 GitHub 授权超时文案（轮询次数用尽）。 */
+export const GITHUB_POLL_TIMEOUT_MESSAGE =
+  "等待 GitHub 授权超时，请重试或确认已在浏览器完成授权。";
+
+/** 用户主动取消等待 GitHub 授权文案。 */
+export const GITHUB_POLL_CANCELLED_MESSAGE = "已取消等待 GitHub 授权";
+
+/** 轮询次数是否已用尽；用尽后应停止轮询并提示超时。 */
+export function shouldTimeOutGitHubPolling(attempts: number, maxAttempts: number): boolean {
+  return attempts >= maxAttempts;
+}
