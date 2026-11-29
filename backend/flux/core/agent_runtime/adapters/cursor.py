@@ -34,7 +34,8 @@ class CursorAdapter(GenericCliAdapter):
             "auth_ok_markers": ("logged in", "authenticated", "signed in", "已登录"),
             "auth_missing_markers": ("not logged in", "logged out", "未登录", "not authenticated"),
             "run_args": (),
-            "capabilities": ("mcp", "stream"),
+            # print 模式没有向官方 CLI 注入 Flux MCP：不要声明实际不具备的能力。
+            "capabilities": ("stream",),
         }
         config.update(overrides)
         super().__init__(**config)  # type: ignore[arg-type]

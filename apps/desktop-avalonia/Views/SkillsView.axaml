@@ -115,6 +115,9 @@
                             <TextBlock Text="用你自己的账号连接 Cursor / 谷歌 Antigravity。授权在电脑上的官方 CLI 完成，Flux 只下发任务并接收结果。"
                                        FontSize="11" TextWrapping="Wrap"
                                        Foreground="{DynamicResource TnText4}" />
+                            <TextBlock Text="{Binding AgentPermissionNotice}"
+                                       FontSize="11" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource TnDanger}" />
                         </StackPanel>
                         <ItemsControl ItemsSource="{Binding AgentConnectors}">
                             <ItemsControl.ItemTemplate>
@@ -134,10 +137,14 @@
                                                            TextWrapping="Wrap"
                                                            Foreground="{DynamicResource TnDanger}"
                                                            IsVisible="{Binding HasMessage}" />
+                                                <TextBlock Text="{Binding Url}" FontSize="10"
+                                                           TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource TnText4}"
+                                                           IsVisible="{Binding HasUrl}" />
                                                 <Button Classes="btn subtle" Content="打开官方授权页"
                                                         HorizontalAlignment="Left"
                                                         Command="{Binding OpenUrlCommand}"
-                                                        IsVisible="{Binding HasUrl}" />
+                                                        IsVisible="{Binding CanOpenUrl}" />
                                                 <StackPanel Orientation="Horizontal" Spacing="8"
                                                             IsVisible="{Binding NeedsCode}">
                                                     <TextBox Text="{Binding Code, Mode=TwoWay}"

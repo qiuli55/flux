@@ -8036,7 +8036,7 @@
     },
     "/api/v1/mcp-connectors": {
       "get": {
-        "description": "内置连接器目录 + 用户自定义 MCP 连接器（GitHub / Cursor / Antigravity 状态实时映射）。",
+        "description": "内置连接器目录 + 用户自定义 MCP 连接器（Cursor / Antigravity 状态映射）。\n\n列表接口走 `probe=False`：只读 Flux 的成功标记，不每次同步拉起官方 CLI。\n账号页与登录轮询仍用默认 `probe=True` 做实时探测。",
         "operationId": "list_connectors_api_v1_mcp_connectors_get",
         "responses": {
           "200": {

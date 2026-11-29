@@ -24,14 +24,18 @@ import shlex
 import shutil
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from flux.config import Settings
 from flux.core.agent_runtime.adapters.base import run_probe
 from flux.core.agent_runtime.platforms import executable_argv, popen_kwargs, secure_file
+from flux.core.agent_runtime.subprocess_env import minimal_subprocess_env
+from flux.core.context.redact import redact
 from flux.errors import ConfigurationError, NotFoundError, ValidationError
 from flux.logging import get_logger
 
@@ -147,8 +151,19 @@ def _has_marker(text: str, markers: tuple[str, ...]) -> bool:
     return False
 
 
+def _host_matches(hostname: str, domains: tuple[str, ...]) -> bool:
+    """主机名是否等于白名单域或其合法子域（大小写不敏感）。"""
+    host = hostname.lower().rstrip(".")
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+
+
 def parse_login_url(text: str, domains: tuple[str, ...]) -> str:
     """从官方 CLI 输出里取授权页链接；只接受配置里的官方域名。
+
+    校验用 `urlsplit` 而不是字符串截取：
+    - 只接受 `https`；
+    - 任何带 userinfo（`user:pass@`）的链接一律丢弃，即使 hostname 碰巧是官方域；
+    - 用解析后的 `hostname`（不是 netloc）做精确域 / 合法子域匹配。
 
     终端宽度较窄时链接可能折行，这里取同一域名下最长的一条；取不到返回空串。
     """
@@ -156,12 +171,20 @@ def parse_login_url(text: str, domains: tuple[str, ...]) -> str:
     candidates: list[str] = []
     for match in _URL_RE.finditer(plain):
         value = match.group(0).rstrip(".,;:)]}>")
-        host = ""
-        with contextlib.suppress(ValueError):
-            host = value.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0].lower()
-        if not host:
+        try:
+            parts = urlsplit(value)
+        except ValueError:
             continue
-        if any(host == domain or host.endswith(f".{domain}") for domain in domains):
+        if parts.scheme.lower() != "https":
+            continue
+        # 严格拒绝任何 userinfo：`https://cursor.com:443@example.invalid/` 的
+        # netloc 前半段是官方域，但真正的主机是 example.invalid。
+        if parts.username or parts.password:
+            continue
+        hostname = parts.hostname
+        if not hostname:
+            continue
+        if _host_matches(hostname, domains):
             candidates.append(value)
     if not candidates:
         return ""
@@ -174,9 +197,14 @@ def parse_needs_code(text: str) -> bool:
     return any(marker in lowered for marker in _CODE_PROMPT_MARKERS)
 
 
-def _redact(text: str, limit: int = 400) -> str:
-    """给用户看的失败摘要：去控制序列、抹掉可能的令牌、只留最后几行。"""
+def _redact(text: str, limit: int = 400, *, literals: Sequence[str] = ()) -> str:
+    """给用户看的失败摘要：去控制序列、统一打码、只留最后几行。
+
+    顺序与 `claude_account._redact` 一致：打码必须作用于**完整原文**，再截断 / 去 URL。
+    这样 `FLUX_REDACTION_LITERALS` 里的精确字面量不会因为先截断只剩片段而漏出。
+    """
     cleaned = _SECRET_RE.sub("[已隐藏令牌]", strip_ansi(text))
+    cleaned = redact(cleaned, literals=literals).text
     # 失败输出里可能带一次性授权链接（含 challenge/token）；链接已单独返回，摘要里不再重复。
     cleaned = _URL_RE.sub("[链接已隐藏]", cleaned)
     lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
@@ -228,6 +256,11 @@ class BrowserCliAccountService:
 
     def set_activation(self, callback: Any) -> None:
         self._activation = callback
+
+    @property
+    def _literals(self) -> tuple[str, ...]:
+        """配置的可控脱敏字面量（`FLUX_REDACTION_LITERALS`），与项目其余路径同口径。"""
+        return self._settings.redaction_literal_list
 
     # --- 路径 / 可执行文件 ---
 
@@ -447,9 +480,12 @@ class BrowserCliAccountService:
         return session.public()
 
     def _login_env(self) -> dict[str, str]:
-        env = {
-            key: value for key, value in os.environ.items() if key not in self._config.api_key_envs
-        }
+        # 只带进程运行所需的基础变量：宿主机上的其它密钥（云厂商、无关 *_API_KEY /
+        # *_SECRET / *_TOKEN）不进入官方登录进程。登录前还要清掉本账号的 key 变量，
+        # 避免官方 CLI 判定「已有凭据」而跳过浏览器授权。
+        env = minimal_subprocess_env()
+        for key in self._config.api_key_envs:
+            env.pop(key, None)
         env.update(
             {
                 # 不让 CLI 在服务器/容器里尝试拉起桌面浏览器：授权链接交给客户端打开
@@ -514,11 +550,20 @@ class BrowserCliAccountService:
         # 避免把成功输出里的链接误判为失败。
         matchable = _URL_RE.sub(" ", text)
         if returncode == 0 and not _has_marker(matchable, _FAILURE_MARKERS):
+            # 成功判定以官方 `status == "ok"` 为准：`unknown` 不能静默成功，
+            # 否则无法确认官方登录态时也会写标记并自动接入。
             auth = self._probe_auth()
             if auth == "missing":
                 session.status = "failed"
                 session.message = (
                     f"{self._config.display_name} 官方 CLI 报告未登录，请重新发起授权。"
+                )
+                return
+            if auth != "ok":
+                session.status = "failed"
+                session.message = (
+                    f"无法确认 {self._config.display_name} 官方登录态：官方 CLI 没有明确报告"
+                    "已登录，请重新发起授权。"
                 )
                 return
             try:
@@ -533,8 +578,9 @@ class BrowserCliAccountService:
             logger.info("%s 账号登录成功 login=%s", self._config.runtime_id, session.login_id)
             self._schedule_activation()
             return
+        literals = self._literals
         session.status = "failed"
-        detail = _redact(session.output) or (
+        detail = _redact(session.output, literals=literals) or (
             f"{self._config.display_name} 登录进程退出码 {returncode}"
         )
         session.message = f"{self._config.display_name} 官方授权失败：{detail}"
@@ -543,7 +589,7 @@ class BrowserCliAccountService:
             self._config.runtime_id,
             session.login_id,
             returncode,
-            _redact(session.output),
+            _redact(session.output, literals=literals),
         )
 
     def _schedule_activation(self) -> asyncio.Task[None] | None:

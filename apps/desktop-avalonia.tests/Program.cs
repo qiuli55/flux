@@ -27,6 +27,7 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckAgentLinks();
 
         if (_failed == 0)
         {
@@ -306,6 +307,57 @@ internal static class Program
         Equal("直连文案", "直连 · 不使用代理", BrowserProxy.Describe(direct));
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
+    }
+
+    private static void CheckAgentLinks()
+    {
+        // 合法官方授权链接
+        True(
+            "Cursor 官方链接放行",
+            AgentLinkRules.IsOfficialLoginUrl(
+                "cursor", "https://cursor.com/loginDeepControl?challenge=abc"));
+        True(
+            "Cursor 子域放行",
+            AgentLinkRules.IsOfficialLoginUrl("cursor", "https://www.cursor.com/login?x=1"));
+        True(
+            "Antigravity 官方链接放行",
+            AgentLinkRules.IsOfficialLoginUrl(
+                "antigravity", "https://accounts.google.com/o/oauth2/v2/auth?x=1"));
+        True(
+            "Antigravity 自有域放行",
+            AgentLinkRules.IsOfficialLoginUrl(
+                "antigravity", "https://antigravity.google/oauth?x=1"));
+
+        // userinfo 绕过与过宽 Google 子域
+        True(
+            "userinfo 绕过被拒",
+            !AgentLinkRules.IsOfficialLoginUrl(
+                "cursor", "https://cursor.com:443@example.invalid/login"));
+        True(
+            "Google userinfo 绕过被拒",
+            !AgentLinkRules.IsOfficialLoginUrl(
+                "antigravity", "https://accounts.google.com:443@example.invalid/x"));
+        True(
+            "sites.google.com 被拒",
+            !AgentLinkRules.IsOfficialLoginUrl(
+                "antigravity", "https://sites.google.com/evil-page"));
+        True(
+            "裸 google.com 被拒",
+            !AgentLinkRules.IsOfficialLoginUrl(
+                "antigravity", "https://google.com/o/oauth2"));
+        True(
+            "http 被拒",
+            !AgentLinkRules.IsOfficialLoginUrl("cursor", "http://cursor.com/login"));
+        True(
+            "相似域名被拒",
+            !AgentLinkRules.IsOfficialLoginUrl(
+                "cursor", "https://cursor.com.example.invalid/login"));
+        True(
+            "另一独立域名被拒",
+            !AgentLinkRules.IsOfficialLoginUrl("cursor", "https://evil.example/login"));
+
+        True("权限提示包含免审核", AgentLinkRules.PermissionNotice.Contains("免审核"));
+        True("权限提示包含只读", AgentLinkRules.PermissionNotice.Contains("只读"));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

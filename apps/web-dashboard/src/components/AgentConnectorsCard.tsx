@@ -10,8 +10,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentCliLoginSession, McpConnector } from "../api/types";
 import { toast } from "../app/toast";
-
-type AgentKind = "cursor" | "antigravity";
+import {
+  AGENT_PERMISSION_NOTICE,
+  type AgentKind,
+  isOfficialAgentLoginUrl,
+} from "../utils/agentLinks";
 
 const KIND_TITLES: Record<AgentKind, string> = {
   cursor: "Cursor",
@@ -157,6 +160,9 @@ export function AgentConnectorsCard({ onChanged }: { onChanged: () => void }) {
         用你自己的账号连接 Cursor / 谷歌 Antigravity。授权在电脑上的官方 CLI 完成，
         Flux 只下发任务并接收结果。
       </p>
+      <p className="ext-agent-note" role="note">
+        {AGENT_PERMISSION_NOTICE}
+      </p>
       {error ? <div className="empty-note">{error}</div> : null}
       <ul className="side-list">
         {items.map((item) => {
@@ -177,14 +183,28 @@ export function AgentConnectorsCard({ onChanged }: { onChanged: () => void }) {
                     {item.error ? ` · ${item.error}` : ""}
                   </i>
                   {session?.url ? (
-                    <a
-                      className="btn btn-xs"
-                      href={session.url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      打开官方授权页
-                    </a>
+                    isOfficialAgentLoginUrl(kind, session.url) ? (
+                      <a
+                        className="btn btn-xs"
+                        href={session.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(event) => {
+                          // 打开前再复核一次：非法链接不跳转。
+                          if (!isOfficialAgentLoginUrl(kind, session.url)) {
+                            event.preventDefault();
+                            setError("授权链接不是官方地址，已拒绝打开。");
+                          }
+                        }}
+                      >
+                        打开官方授权页
+                      </a>
+                    ) : (
+                      <div className="empty-note" role="alert">
+                        授权链接不是官方地址，已拒绝打开。
+                        <span> {session.url}</span>
+                      </div>
+                    )
                   ) : null}
                   {session?.message ? (
                     <i style={{ color: session.status === "failed" ? "#e05a4f" : undefined }}>

@@ -44,16 +44,34 @@ Claude Code / Codex / OpenCode 同级的**可选 Agent**。运行时 id 固定�
 - 未 READY 的 `cursor` / `antigravity` Agent 不出现在手机可选 Agent 列表；
   Web / 桌面会保留「未接入」提示，起 Run 时后端仍会 409。
 
+## 权限模式（重要）
+
+Cursor / Antigravity 的官方 CLI **没有**可验证的只读 / 逐次审批 / 沙箱参数：
+仓库文档、注释与本机 `agent` / `agy` 都无法确认这类标志存在（本机
+`/usr/local/lib/cursor-agent/cursor-agent` 只是立即 `exit 127` 的桩）。因此 Flux
+不会编造 `--force` / `--yolo` 等参数，也不会只靠 prompt 文本或 `FLUX_PERMISSION_MODE`
+假装已经受限。
+
+- **只有「免审核（unattended）」模式允许启动**这两个 runtime；
+- `plan` / `normal` / `full` 在本轮 Run 的 `CliRuntime.prepare` 阶段直接拒绝，返回
+  简体中文 `ConfigurationError`，列出当前可用模式；
+- Web / 桌面 / Android 在连接器与 Agent 选择处明确提示这一限制。
+
 ## 已知限制（本 PR 不做）
 
 - 未在真实 Cursor / Google 账号上做官方登录验收；只在 JVM、后端单测和假 CLI 上验证。
 - Cursor / Antigravity 的官方 print 模式没有与 Claude Code `--mcp-config` 等价的、
   Flux 可安全注入的隔离配置参数；因此本轮不向它们注入 Flux MCP，不改用户全局配置。
   上下文通过执行指令、workspace（cwd）和附件路径下发，结果经统一事件回流。
-  这是与现有三个 runtime 的主要差异，后续确认官方 MCP 配置方式后再补。
+  Adapter 的 `capabilities` 只声明 `stream`，不再声明 `mcp`。
 - Cursor 声明原生逐 token（`--stream-partial-output`）；Antigravity 官方未承诺 token
   级增量，`native_streaming=False`，不把消息级事件冒充逐 token。
 - 不复用进程：两者都是一轮一个 `--print` 进程；续聊上下文由编排层随指令带入。
+- 授权链接在服务端用 `urlsplit` 校验（仅 https、拒绝 userinfo、精确域 / 合法子域）；
+  Antigravity 只接受 `accounts.google.com` 与 `antigravity.google`，不接受裸
+  `google.com`。三端打开前会用同一套白名单再复核一次。
+- 登录失败摘要先走 `flux.core.context.redact`（含 `FLUX_REDACTION_LITERALS`），
+  再截断 / 去 URL；登录与 Run 子进程使用最小必要环境白名单，不继承宿主机其它密钥。
 
 ## 测试
 

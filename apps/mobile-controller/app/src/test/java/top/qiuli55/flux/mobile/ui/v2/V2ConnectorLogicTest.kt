@@ -163,6 +163,56 @@ class V2ConnectorLogicTest {
     }
 
     @Test
+    fun `official login url whitelist rejects userinfo and wide google subdomains`() {
+        // 合法官方链接
+        assertTrue(
+            isOfficialAgentLoginUrl("cursor", "https://cursor.com/login?challenge=abc"),
+        )
+        assertTrue(isOfficialAgentLoginUrl("cursor", "https://www.cursor.com/login?x=1"))
+        assertTrue(
+            isOfficialAgentLoginUrl(
+                "antigravity",
+                "https://accounts.google.com/o/oauth2/v2/auth?x=1",
+            ),
+        )
+        assertTrue(
+            isOfficialAgentLoginUrl("antigravity", "https://antigravity.google/oauth?x=1"),
+        )
+
+        // userinfo 绕过 / 过宽 Google 子域 / 明文 / 相似域名
+        assertFalse(
+            isOfficialAgentLoginUrl(
+                "cursor",
+                "https://cursor.com:443@example.invalid/login",
+            ),
+        )
+        assertFalse(
+            isOfficialAgentLoginUrl(
+                "antigravity",
+                "https://accounts.google.com:443@example.invalid/x",
+            ),
+        )
+        assertFalse(
+            isOfficialAgentLoginUrl("antigravity", "https://sites.google.com/evil-page"),
+        )
+        assertFalse(isOfficialAgentLoginUrl("antigravity", "https://google.com/o/oauth2"))
+        assertFalse(isOfficialAgentLoginUrl("cursor", "http://cursor.com/login"))
+        assertFalse(
+            isOfficialAgentLoginUrl("cursor", "https://cursor.com.example.invalid/login"),
+        )
+        assertFalse(isOfficialAgentLoginUrl("cursor", "https://evil.example/login"))
+    }
+
+    @Test
+    fun `agent runtime permission notice names the unattended limit`() {
+        val cursor = agentRuntimePermissionNotice("cursor")
+        assertTrue(cursor.contains("Cursor"))
+        assertTrue(cursor.contains("只读"))
+        assertTrue(cursor.contains("免审核"))
+        assertTrue(agentRuntimePermissionNotice("antigravity").contains("Antigravity"))
+    }
+
+    @Test
     fun `official cli prerequisite is explained when not installed`() {
         assertTrue(
             agentConnectorPrerequisite("cursor", binaryFound = false).contains("agent"),

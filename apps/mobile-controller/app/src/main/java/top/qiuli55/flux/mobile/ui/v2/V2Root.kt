@@ -302,6 +302,7 @@ fun FluxV2Root() {
             title = if (assistant) "助理" else "新的对话",
             device = chatDevice,
             agentId = option.agent.id,
+            runtime = option.agent.runtime.ifBlank { "dsh" },
             model = firstModel?.model ?: V2Registry.models.firstOrNull() ?: "",
             modelKeyId = firstModel?.keyId,
             isAssistant = assistant,
@@ -1343,8 +1344,13 @@ fun FluxV2Root() {
                             chat = currentChat,
                             options = agentsForDevice(currentChat.device),
                             onPick = { agentId, model ->
+                                val pickedRuntime = agentsForDevice(currentChat.device)
+                                    .firstOrNull { it.agent.id == agentId }
+                                    ?.agent?.runtime
+                                    ?.ifBlank { "dsh" }
                                 chat = currentChat.copy(
                                     agentId = agentId,
+                                    runtime = pickedRuntime ?: currentChat.runtime,
                                     model = model.model,
                                     modelKeyId = model.keyId,
                                 )

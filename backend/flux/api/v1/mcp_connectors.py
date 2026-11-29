@@ -18,12 +18,16 @@ router = APIRouter(prefix="/mcp-connectors", tags=["mcp-connectors"])
 
 @router.get("")
 async def list_connectors(container: Container = Depends(get_container)) -> dict[str, object]:
-    """内置连接器目录 + 用户自定义 MCP 连接器（GitHub / Cursor / Antigravity 状态实时映射）。"""
+    """内置连接器目录 + 用户自定义 MCP 连接器（Cursor / Antigravity 状态映射）。
+
+    列表接口走 `probe=False`：只读 Flux 的成功标记，不每次同步拉起官方 CLI。
+    账号页与登录轮询仍用默认 `probe=True` 做实时探测。
+    """
     return ok(
         container.mcp_connectors.list_all(
             container.github.status(),
-            cursor_status=container.cursor_account.status(),
-            antigravity_status=container.antigravity_account.status(),
+            cursor_status=container.cursor_account.status(probe=False),
+            antigravity_status=container.antigravity_account.status(probe=False),
         )
     )
 

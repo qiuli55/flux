@@ -31,7 +31,9 @@ CONFIG = BrowserCliAccountConfig(
     login_args=("login",),
     logout_args=("logout",),
     status_args=("status",),
-    url_domains=("accounts.google.com", "antigravity.google", "google.com"),
+    # 只接受官方授权主机及其子域：**不要**放裸 `google.com`，否则
+    # sites.google.com / mail.google.com 等任意 Google 子域都会被当成授权页。
+    url_domains=("accounts.google.com", "antigravity.google"),
     install_hint=(
         "请先在电脑上安装官方 Antigravity CLI（命令名 agy），"
         "或设置 FLUX_ANTIGRAVITY_CLI_BINARY 指向它。"

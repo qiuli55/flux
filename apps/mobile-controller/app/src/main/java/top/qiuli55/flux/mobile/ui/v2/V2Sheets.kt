@@ -589,6 +589,15 @@ fun AgentPickerSheet(
                         )
                     }
                 }
+                if (agent.runtime == "cursor" || agent.runtime == "antigravity") {
+                    Spacer(Modifier.height(4.dp))
+                    Label(
+                        agentRuntimePermissionNotice(agent.runtime),
+                        10f,
+                        V2Colors.amber700,
+                        maxLines = 4,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 // 模型清单：浅灰圆角块，选中的直接打勾，点一下即生效
                 Column(

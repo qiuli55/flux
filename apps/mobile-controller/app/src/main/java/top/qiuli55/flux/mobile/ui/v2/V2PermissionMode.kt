@@ -133,6 +133,7 @@ internal fun PermissionModePill(mode: String, enabled: Boolean = true, onClick: 
 @Composable
 internal fun PermissionModeSheet(
     mode: String,
+    agentRuntime: String = "",
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -148,6 +149,15 @@ internal fun PermissionModeSheet(
             Label("权限模式", 21f, V2Colors.ink(.95f), FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
             Label("只影响后续消息；正在跑的一轮按原模式跑完", 12.5f, V2Colors.ink(.40f))
+            if (agentRuntime == "cursor" || agentRuntime == "antigravity") {
+                Spacer(Modifier.height(8.dp))
+                Label(
+                    agentRuntimePermissionNotice(agentRuntime),
+                    10.5f,
+                    V2Colors.amber700,
+                    maxLines = 5,
+                )
+            }
             Spacer(Modifier.height(10.dp))
             listOf("plan", "normal", "full", "unattended").forEachIndexed { index, item ->
                 PermissionModeOption(

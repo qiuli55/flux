@@ -25,16 +25,21 @@ from flux.core.agent_runtime import browser_cli_account
 from flux.core.agent_runtime.adapters import build_default_adapters
 from flux.core.agent_runtime.adapters.antigravity import AntigravityAdapter
 from flux.core.agent_runtime.adapters.cursor import CursorAdapter
+from flux.core.agent_runtime.antigravity_account import (
+    CONFIG as ANTIGRAVITY_CONFIG,
+)
 from flux.core.agent_runtime.antigravity_account import AntigravityAccountService
 from flux.core.agent_runtime.browser_cli_account import (
     parse_login_url,
     parse_needs_code,
 )
+from flux.core.agent_runtime.cursor_account import CONFIG as CURSOR_CONFIG
 from flux.core.agent_runtime.cursor_account import CursorAccountService
 from flux.core.agent_runtime.model_catalog import default_model_for_runtime, models_for_runtime
 from flux.core.agent_runtime.runtimes.base import (
     KNOWN_RUNTIMES,
     RUNTIME_ANTIGRAVITY,
+    RUNTIME_CODEX,
     RUNTIME_CURSOR,
     RUNTIME_NATIVE_STREAMING,
 )
@@ -55,18 +60,21 @@ from flux.errors import ConfigurationError
 # ---------------------------------------------------------------- 夹具 / 假 CLI
 
 _FAKE_CLI = """#!/usr/bin/env python3
-import os
+import json
 import sys
 import time
 from pathlib import Path
 
+here = Path(__file__).resolve().parent
+config_path = here / "fake-cli-config.json"
+config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+state = Path(config.get("state") or (here / "state"))
 args = sys.argv[1:]
-state = Path(os.environ["FAKE_CLI_STATE"])
-mode = os.environ.get("FAKE_CLI_MODE", "ok")
-url = os.environ.get("FAKE_CLI_URL", "https://cursor.com/loginDeepControl?challenge=abc")
+mode = config.get("mode", "ok")
+url = config.get("url", "https://cursor.com/loginDeepControl?challenge=abc")
 
 if args and args[0] == "--version":
-    print(os.environ.get("FAKE_CLI_VERSION", "cursor-agent 1.2.3"))
+    print(config.get("version", "cursor-agent 1.2.3"))
 elif args and args[0] == "status":
     if state.read_text().strip() == "yes":
         print("Logged in as user@example.com")
@@ -76,7 +84,7 @@ elif args and args[0] == "login":
     if mode == "slow":
         time.sleep(30)
     if mode == "fail":
-        print("login failed: cancelled")
+        print(config.get("error", "login failed: cancelled"))
         sys.exit(1)
     print(f"Open {url} to continue")
     if mode == "code":
@@ -116,24 +124,40 @@ def _fake_cli(tmp_path: Path) -> Path:
         path.chmod(0o755)
         binary = path
     (tmp_path / "state").write_text("no", encoding="utf-8")
+    (tmp_path / "fake-cli-config.json").write_text(
+        json.dumps({"state": str(tmp_path / "state")}), encoding="utf-8"
+    )
     return binary
 
 
-def _settings(tmp_path: Path) -> Settings:
-    return Settings(
-        env="test",
-        log_level="WARNING",
-        database_url=f"sqlite+aiosqlite:///{tmp_path / 'flux.db'}",
-        cursor_account_home=str(tmp_path / "cursor-account"),
-        antigravity_account_home=str(tmp_path / "antigravity-account"),
-        mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
-    )
+def _set_fake_config(tmp_path: Path, **changes: object) -> None:
+    """改假 CLI 的行为。
+
+    登录 / Run 子进程现在走最小环境白名单，不再继承宿主机的 `FAKE_CLI_*` 变量；
+    假 CLI 改为从自己目录下的 JSON 读取行为配置。
+    """
+    path = tmp_path / "fake-cli-config.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data.update(changes)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _settings(tmp_path: Path, **overrides: object) -> Settings:
+    base: dict[str, object] = {
+        "env": "test",
+        "log_level": "WARNING",
+        "database_url": f"sqlite+aiosqlite:///{tmp_path / 'flux.db'}",
+        "cursor_account_home": str(tmp_path / "cursor-account"),
+        "antigravity_account_home": str(tmp_path / "antigravity-account"),
+        "mcp_connectors_file": str(tmp_path / "mcp-connectors.json"),
+    }
+    base.update(overrides)
+    return Settings(**base)  # type: ignore[arg-type]
 
 
 @pytest.fixture()
 def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = _fake_cli(tmp_path)
-    monkeypatch.setenv("FAKE_CLI_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("FLUX_CURSOR_CLI_BINARY", str(path))
     monkeypatch.setenv("FLUX_ANTIGRAVITY_CLI_BINARY", str(path))
     return path
@@ -166,7 +190,8 @@ def test_cursor_adapter_discovers_installed_and_logged_in() -> None:
     assert probe.status.value == "CONNECTED"
     assert probe.version == "1.2.3"
     assert probe.auth_status == "ok"
-    assert probe.capabilities == ("mcp", "stream")
+    # print 模式没有注入 Flux MCP：只声明真实具备的 stream 能力。
+    assert probe.capabilities == ("stream",)
 
 
 def test_antigravity_adapter_reports_missing_auth_without_pretending() -> None:
@@ -204,6 +229,64 @@ def test_parse_login_url_only_accepts_official_domains() -> None:
         == "https://cursor.com/loginDeepControl?challenge=abc"
     )
     assert parse_login_url("https://evil.example/login", ("cursor.com",)) == ""
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # userinfo 绕过：netloc 前半段像官方域，真正主机是 example.invalid
+        "https://cursor.com:443@example.invalid/login",
+        "https://cursor.com@example.invalid/login",
+        # 明文 / 非 https
+        "http://cursor.com/login",
+        # 只相似、不是合法子域
+        "https://cursor.com.example.invalid/login",
+        # 另一个独立域名
+        "https://evil.example/login",
+    ],
+)
+def test_parse_login_url_rejects_cursor_bypasses(url: str) -> None:
+    assert parse_login_url(f"Open {url} to continue", CURSOR_CONFIG.url_domains) == ""
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://accounts.google.com:443@example.invalid/x",
+        "https://accounts.google.com@example.invalid/x",
+        # 收窄后不再接受任意 google.com 子域
+        "https://sites.google.com/evil-page",
+        "https://mail.google.com/mail/u/0",
+        "https://google.com/o/oauth2",
+        "http://accounts.google.com/o/oauth2",
+        "https://accounts.google.com.example.invalid/x",
+    ],
+)
+def test_parse_login_url_rejects_antigravity_bypasses(url: str) -> None:
+    assert parse_login_url(f"Open {url} to continue", ANTIGRAVITY_CONFIG.url_domains) == ""
+
+
+@pytest.mark.parametrize(
+    ("url", "domains"),
+    [
+        ("https://cursor.com/login?x=1", CURSOR_CONFIG.url_domains),
+        ("https://www.cursor.com/login?x=1", CURSOR_CONFIG.url_domains),
+        ("https://cursor.sh/login?x=1", CURSOR_CONFIG.url_domains),
+        ("https://accounts.google.com/o/oauth2/v2/auth?x=1", ANTIGRAVITY_CONFIG.url_domains),
+        ("https://auth.accounts.google.com/o/oauth2?x=1", ANTIGRAVITY_CONFIG.url_domains),
+        ("https://antigravity.google/oauth?x=1", ANTIGRAVITY_CONFIG.url_domains),
+    ],
+)
+def test_parse_login_url_accepts_official_hosts(url: str, domains: tuple[str, ...]) -> None:
+    assert parse_login_url(f"Open {url} to continue", domains) == url
+
+
+def test_antigravity_domains_do_not_include_bare_google_com() -> None:
+    assert "google.com" not in ANTIGRAVITY_CONFIG.url_domains
+    assert set(ANTIGRAVITY_CONFIG.url_domains) == {
+        "accounts.google.com",
+        "antigravity.google",
+    }
 
 
 def test_parse_needs_code_does_not_treat_url_code_as_prompt() -> None:
@@ -258,12 +341,11 @@ def _wait_until(predicate, *, timeout: float = 2.0) -> bool:
 def test_start_login_returns_official_url_and_polls_to_success(
     tmp_path: Path,
     fake_cli: Path,
-    monkeypatch: pytest.MonkeyPatch,
     service_cls,
     url: str,
     domains: tuple[str, ...],
 ) -> None:
-    monkeypatch.setenv("FAKE_CLI_URL", url)
+    _set_fake_config(tmp_path, url=url)
     service = service_cls(_settings(tmp_path))
 
     async def scenario():
@@ -373,10 +455,8 @@ def test_finished_login_can_be_restarted(tmp_path: Path, fake_cli: Path) -> None
     assert state["status"] == "success"
 
 
-def test_login_failure_is_readable_and_not_marked_connected(
-    tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("FAKE_CLI_MODE", "fail")
+def test_login_failure_is_readable_and_not_marked_connected(tmp_path: Path, fake_cli: Path) -> None:
+    _set_fake_config(tmp_path, mode="fail")
     service = CursorAccountService(_settings(tmp_path))
 
     async def scenario():
@@ -408,7 +488,7 @@ def test_login_without_binary_explains_install_prerequisite(
 def test_login_timeout_marks_failed(
     tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_CLI_MODE", "slow")
+    _set_fake_config(tmp_path, mode="slow")
     monkeypatch.setattr(browser_cli_account, "_PROMPT_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(browser_cli_account, "_LOGIN_MAX_SECONDS", 0.3)
     service = CursorAccountService(_settings(tmp_path))
@@ -425,11 +505,8 @@ def test_login_timeout_marks_failed(
     assert "超时" in state["message"]
 
 
-def test_submit_code_only_when_cli_asks(
-    tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("FAKE_CLI_MODE", "code")
-    monkeypatch.setenv("FAKE_CLI_URL", "https://cursor.com/login?x=1")
+def test_submit_code_only_when_cli_asks(tmp_path: Path, fake_cli: Path) -> None:
+    _set_fake_config(tmp_path, mode="code", url="https://cursor.com/login?x=1")
     service = CursorAccountService(_settings(tmp_path))
 
     async def scenario():
@@ -486,10 +563,10 @@ def test_stale_marker_is_surfaced_as_relogin_not_logged_in(tmp_path: Path, fake_
 
 
 def test_login_url_with_error_parameter_is_not_treated_as_failure(
-    tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_cli: Path
 ) -> None:
     """授权链接里的 `error=` 只是查询参数，不能把成功登录误判为失败。"""
-    monkeypatch.setenv("FAKE_CLI_URL", "https://cursor.com/login?error=0&challenge=abc")
+    _set_fake_config(tmp_path, url="https://cursor.com/login?error=0&challenge=abc")
     service = CursorAccountService(_settings(tmp_path))
 
     async def scenario():
@@ -527,6 +604,102 @@ def test_probe_auth_requires_whole_word_success(tmp_path: Path, fake_cli: Path) 
 
     service._probe = lambda argv, *, timeout=10.0: (0, "login successful")  # noqa: ARG005
     assert service._probe_auth() == "ok"
+
+
+def _settle_session(output: str) -> browser_cli_account._LoginSession:
+    session = browser_cli_account._LoginSession(login_id="unit", process=SimpleNamespace())
+    session.output = output
+    return session
+
+
+def test_settle_requires_official_ok_before_writing_marker(tmp_path: Path, fake_cli: Path) -> None:
+    """成功判定以官方 `status == "ok"` 为准：unknown 不得静默成功。"""
+    service = CursorAccountService(_settings(tmp_path))
+    activated: list[str] = []
+    service.set_activation(lambda runtime: activated.append(runtime))
+    service._probe = lambda argv, *, timeout=10.0: (0, "unrecognized account payload")  # noqa: ARG005
+
+    session = _settle_session("login success: no errors reported")
+    service._settle(session, 0)
+
+    assert session.status == "failed"
+    assert "无法确认" in session.message
+    assert not service.marker_path.exists()
+    assert activated == []
+    assert service._activation_task is None
+
+
+def test_settle_reports_missing_official_login_as_failure(tmp_path: Path, fake_cli: Path) -> None:
+    service = CursorAccountService(_settings(tmp_path))
+    service._probe = lambda argv, *, timeout=10.0: (0, "Not logged in")  # noqa: ARG005
+
+    session = _settle_session("login success: no errors reported")
+    service._settle(session, 0)
+
+    assert session.status == "failed"
+    assert "未登录" in session.message
+    assert not service.marker_path.exists()
+
+
+def test_settle_with_official_ok_writes_marker_and_activates(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    service = CursorAccountService(_settings(tmp_path))
+    activated: list[str] = []
+    service.set_activation(lambda runtime: activated.append(runtime))
+    service._probe = lambda argv, *, timeout=10.0: (0, "Logged in as user@example.com")  # noqa: ARG005
+
+    async def scenario():
+        session = _settle_session("login success: no errors reported")
+        service._settle(session, 0)
+        task = service._activation_task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=2.0)
+        return session
+
+    session = _run(scenario())
+
+    assert session.status == "success"
+    assert service.marker_path.is_file()
+    assert activated == ["cursor"]
+
+
+def test_login_failure_summary_uses_configured_redaction_literals(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    """失败摘要必须先走 #42 统一打码，再截断 / 去 URL。"""
+    literal = "flux-redact-literal-DEMO-0001"
+    session_token = "flux-session-token-DEMO-0002"  # 非 sk- / 非 JWT 形态
+    _set_fake_config(
+        tmp_path,
+        mode="fail",
+        error=f"login failed: {literal} {session_token}",
+    )
+    service = CursorAccountService(
+        _settings(tmp_path, redaction_literals=f"{literal},{session_token}")
+    )
+
+    async def scenario():
+        session = await service.start_login()
+        for _ in range(30):
+            state = service.login_state(session["login_id"])
+            if state["status"] not in ("starting", "pending"):
+                return state
+            await asyncio.sleep(0.05)
+        raise AssertionError("登录没有收敛到终态")
+
+    state = _run(scenario())
+    assert state["status"] == "failed"
+    # 这就是 REST 响应里的 message。
+    assert literal not in state["message"]
+    assert session_token not in state["message"]
+
+    direct = browser_cli_account._redact(
+        f"login failed: {literal} {session_token}",
+        literals=service._literals,
+    )
+    assert literal not in direct
+    assert session_token not in direct
 
 
 def test_logout_keeps_marker_when_official_logout_fails_and_status_unknown(
@@ -767,6 +940,92 @@ def test_new_runtimes_do_not_accept_vault_key_channel(tmp_path: Path) -> None:
         runtime._write_runtime_config(tmp_path / "run", "token", "run-1", channel=channel)
 
 
+@pytest.mark.parametrize("runtime_id", [RUNTIME_CURSOR, RUNTIME_ANTIGRAVITY])
+@pytest.mark.parametrize("mode", ["plan", "normal", "full"])
+def test_restricted_permission_modes_are_rejected_before_launch(
+    tmp_path: Path, runtime_id: str, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """官方 CLI 没有可验证的只读 / 审批参数：受限模式必须在 prepare 阶段拒绝。"""
+    runtime = _cli_runtime(tmp_path, runtime_id)
+    launched: list[object] = []
+    monkeypatch.setattr(
+        runtime,
+        "_build_argv",
+        lambda *args, **kwargs: launched.append(args) or ("should-not-run",),
+    )
+    task = SimpleNamespace(permission_mode=mode)
+    agent = SimpleNamespace(id_str="agent-1")
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        _run(runtime.prepare(task=task, agent=agent, run_id="run-1", instruction="修一下"))
+
+    message = str(excinfo.value)
+    assert "暂不支持" in message
+    assert "免审核" in message
+    assert "官方 CLI" in message
+    assert launched == []
+
+
+@pytest.mark.parametrize("runtime_id", [RUNTIME_CURSOR, RUNTIME_ANTIGRAVITY])
+def test_unattended_mode_still_builds_official_print_argv(tmp_path: Path, runtime_id: str) -> None:
+    runtime = _cli_runtime(tmp_path, runtime_id)
+    argv = runtime._build_argv("修一下", "unattended")
+    assert "--print" in argv
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert argv[-1] == "修一下"
+
+
+def test_login_env_is_minimal_whitelist(
+    tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """登录子进程不能继承宿主机的其它密钥。"""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "flux-fake-aws-secret")
+    monkeypatch.setenv("UNRELATED_API_KEY", "flux-fake-other-key")
+    monkeypatch.setenv("CURSOR_API_KEY", "flux-fake-cursor-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "flux-fake-gemini-key")
+    service = CursorAccountService(_settings(tmp_path))
+
+    env = service._login_env()
+
+    assert env.get("PATH") == os.environ.get("PATH")
+    assert env["NO_OPEN_BROWSER"] == "1"
+    for key in (
+        "AWS_SECRET_ACCESS_KEY",
+        "UNRELATED_API_KEY",
+        "CURSOR_API_KEY",
+        "GEMINI_API_KEY",
+    ):
+        assert key not in env
+
+
+@pytest.mark.parametrize("runtime_id", [RUNTIME_CURSOR, RUNTIME_ANTIGRAVITY])
+def test_agent_runtime_env_is_minimal_whitelist(
+    tmp_path: Path, runtime_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run 子进程同样只带最小环境；Flux 自己写入的变量仍会追加。"""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "flux-fake-aws-secret")
+    monkeypatch.setenv("UNRELATED_API_KEY", "flux-fake-other-key")
+    runtime = _cli_runtime(tmp_path, runtime_id)
+
+    env = runtime._base_env()
+    env.update({"PWD": "/work/project", "FLUX_PERMISSION_MODE": "unattended"})
+
+    assert env.get("PATH") == os.environ.get("PATH")
+    assert env["PWD"] == "/work/project"
+    assert env["FLUX_PERMISSION_MODE"] == "unattended"
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "UNRELATED_API_KEY" not in env
+
+
+def test_other_runtime_env_keeps_existing_os_environ_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本次只收口 Cursor / Antigravity，不悄悄改变其它 runtime。"""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "flux-fake-aws-secret")
+    runtime = _cli_runtime(tmp_path, RUNTIME_CODEX)
+    assert runtime._base_env().get("AWS_SECRET_ACCESS_KEY") == "flux-fake-aws-secret"
+
+
 def test_model_catalog_only_uses_configured_ids() -> None:
     settings = Settings(cursor_model="cursor-fast", antigravity_model="")
     assert models_for_runtime(settings, RUNTIME_CURSOR) == ["cursor-fast"]
@@ -797,12 +1056,18 @@ def test_connector_list_contains_cursor_and_antigravity_with_honest_status(
 
 def test_connector_api_lists_cursor_and_antigravity(client: TestClient) -> None:
     container: Container = client.app.state.container  # type: ignore[attr-defined]
-    container.cursor_account = SimpleNamespace(
-        status=lambda: {"logged_in": True, "stale_login": False}
-    )
-    container.antigravity_account = SimpleNamespace(
-        status=lambda: {"logged_in": False, "stale_login": False}
-    )
+    probes: list[bool] = []
+
+    def cursor_status(*, probe: bool = True):
+        probes.append(probe)
+        return {"logged_in": True, "stale_login": False}
+
+    def antigravity_status(*, probe: bool = True):
+        probes.append(probe)
+        return {"logged_in": False, "stale_login": False}
+
+    container.cursor_account = SimpleNamespace(status=cursor_status)
+    container.antigravity_account = SimpleNamespace(status=antigravity_status)
     response = client.get("/api/v1/mcp-connectors")
     assert response.status_code == 200
     items = {item["id"]: item for item in response.json()["data"]["items"]}
@@ -810,6 +1075,24 @@ def test_connector_api_lists_cursor_and_antigravity(client: TestClient) -> None:
     assert items["cursor"]["name"] == "Cursor"
     assert items["antigravity"]["status"] == "disconnected"
     assert items["antigravity"]["name"] == "谷歌 / Antigravity"
+    # 列表接口不能每次同步拉起官方 CLI：两个 status 都必须传 probe=False。
+    assert probes == [False, False]
+
+
+def test_status_probe_false_does_not_call_official_cli(tmp_path: Path, fake_cli: Path) -> None:
+    service = CursorAccountService(_settings(tmp_path))
+    calls: list[tuple[str, ...]] = []
+
+    def probe(argv, *, timeout: float = 10.0):  # noqa: ANN001, ARG001
+        calls.append(tuple(argv))
+        return 0, "Logged in as user@example.com"
+
+    service._probe = probe  # type: ignore[assignment]
+    payload = service.status(probe=False)
+
+    assert calls == []
+    assert payload["official_status"] == "unknown"
+    assert payload["binary_found"] is True
 
 
 # ---------------------------------------------------------------- 账号 API

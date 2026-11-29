@@ -143,6 +143,8 @@ data class V2ChatState(
     val title: String,
     val device: String,
     val agentId: String,
+    /** 当前 Agent 的执行引擎（dsh / codex / cursor / antigravity…）。 */
+    val runtime: String = "dsh",
     val model: String,
     /** 模型来自哪条 key 库条目；null = 原生模型。 */
     val modelKeyId: String? = null,
@@ -1099,6 +1101,7 @@ fun V2ChatScreen(
     if (modeSheetOpen) {
         PermissionModeSheet(
             mode = chat.permissionMode,
+            agentRuntime = chat.runtime,
             onSelect = { mode ->
                 modeSheetOpen = false
                 onPermissionModeChange(mode)

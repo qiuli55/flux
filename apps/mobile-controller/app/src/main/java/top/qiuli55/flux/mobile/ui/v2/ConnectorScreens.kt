@@ -101,6 +101,34 @@ internal fun connectorSubtitle(item: McpConnector): String = when (item.status) 
     else -> item.description.takeIf { it.isNotBlank() } ?: "未连接"
 }
 
+/** 与后端一致的官方授权主机白名单（Antigravity 不含裸 google.com）。 */
+internal val AGENT_OFFICIAL_HOSTS: Map<String, List<String>> = mapOf(
+    "cursor" to listOf("cursor.com", "cursor.sh"),
+    "antigravity" to listOf("accounts.google.com", "antigravity.google"),
+)
+
+/**
+ * 打开授权链接前的客户端复核：https + 官方主机白名单 + 拒绝 userinfo。
+ *
+ * 后端已经挑过一轮，但这里必须在真正交给内置浏览器前再校验一次：
+ * `https://cursor.com:443@example.invalid/` 的 netloc 前半段像官方域，真正主机不是。
+ */
+internal fun isOfficialAgentLoginUrl(kind: String, url: String): Boolean {
+    val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.userInfo.isNullOrEmpty()) return false
+    val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+    if (host.isEmpty()) return false
+    val domains = AGENT_OFFICIAL_HOSTS[kind] ?: return false
+    return domains.any { host == it || host.endsWith(".$it") }
+}
+
+/** 权限模式限制提示：这两个引擎只有「免审核」模式可以启动。 */
+internal fun agentRuntimePermissionNotice(kind: String): String =
+    "${agentConnectorTitle(kind)} 官方 CLI 暂未提供可验证的只读 / 审批参数：" +
+        "Flux 无法强制执行 Plan、正常、完全访问模式，只有「免审核」模式可以启动；" +
+        "其它模式会在启动时被后端拒绝。"
+
 /** 入口文案必须点名官方产品：Cursor / 谷歌 / Antigravity。 */
 internal fun agentConnectorConnectLabel(kind: String): String =
     if (kind == "cursor") "连接 Cursor" else "连接谷歌 / Antigravity"
@@ -985,6 +1013,14 @@ fun AgentConnectorSheet(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+            Label(
+                agentRuntimePermissionNotice(kind),
+                10f,
+                V2Colors.amber700,
+                maxLines = 5,
+            )
+
             if (pending || session?.status == "failed") {
                 Spacer(Modifier.height(10.dp))
                 WhiteCard(Modifier.fillMaxWidth()) {
@@ -998,13 +1034,23 @@ fun AgentConnectorSheet(
                             if (session?.status == "failed") V2Colors.rose else V2Colors.ink(.44f),
                             maxLines = 3,
                         )
-                        if (!session?.url.isNullOrBlank()) {
+                        val sessionUrl = session?.url.orEmpty()
+                        if (sessionUrl.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
-                            PrimaryButton(
-                                text = "打开官方授权页",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { onOpenUrl(session?.url.orEmpty()) },
-                            )
+                            if (isOfficialAgentLoginUrl(kind, sessionUrl)) {
+                                PrimaryButton(
+                                    text = "打开官方授权页",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onOpenUrl(sessionUrl) },
+                                )
+                            } else {
+                                Label(
+                                    "授权链接不是官方地址，已拒绝打开：$sessionUrl",
+                                    10f,
+                                    V2Colors.rose,
+                                    maxLines = 4,
+                                )
+                            }
                         }
                         if (session != null && session.needsCode && pending) {
                             Spacer(Modifier.height(12.dp))

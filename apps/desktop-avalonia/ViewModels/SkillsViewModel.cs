@@ -70,6 +70,10 @@ public sealed partial class AgentConnectorView : ObservableObject
     [ObservableProperty]
     private bool _hasUrl;
 
+    /// <summary>授权链接通过官方主机白名单校验后才允许打开。</summary>
+    [ObservableProperty]
+    private bool _canOpenUrl;
+
     [ObservableProperty]
     private bool _needsCode;
 
@@ -112,6 +116,7 @@ public sealed partial class AgentConnectorView : ObservableObject
         {
             Url = "";
             HasUrl = false;
+            CanOpenUrl = false;
         }
     }
 
@@ -120,8 +125,13 @@ public sealed partial class AgentConnectorView : ObservableObject
         LoginId = session.LoginId;
         Url = session.Url;
         HasUrl = !string.IsNullOrWhiteSpace(session.Url);
+        CanOpenUrl = AgentLinkRules.IsOfficialLoginUrl(Id, session.Url);
         NeedsCode = session.NeedsCode && IsPending(session.Status);
         Message = session.Message;
+        if (HasUrl && !CanOpenUrl && string.IsNullOrWhiteSpace(Message))
+        {
+            Message = "授权链接不是官方地址，已拒绝打开。";
+        }
         IsBusy = IsPending(session.Status);
         if (session.Status == "success")
         {
@@ -129,6 +139,8 @@ public sealed partial class AgentConnectorView : ObservableObject
             StatusText = "已连接 · 官方 CLI 登录态";
             NeedsCode = false;
             HasUrl = false;
+            CanOpenUrl = false;
+            Message = "";
         }
     }
 
@@ -136,6 +148,7 @@ public sealed partial class AgentConnectorView : ObservableObject
     {
         Url = "";
         HasUrl = false;
+        CanOpenUrl = false;
         NeedsCode = false;
         Message = "";
         Code = "";
@@ -148,6 +161,12 @@ public sealed partial class AgentConnectorView : ObservableObject
         var url = Url;
         if (string.IsNullOrWhiteSpace(url))
         {
+            return;
+        }
+        // 打开前再复核官方主机白名单：非法链接不发进程、不跳转，只给提示。
+        if (!AgentLinkRules.IsOfficialLoginUrl(Id, url))
+        {
+            Message = "授权链接不是官方地址，已拒绝打开。";
             return;
         }
         try
@@ -197,6 +216,9 @@ public sealed partial class SkillsViewModel : ViewModelBase
 
     /// <summary>「连接器」里的 Cursor / 谷歌 Antigravity 官方账号入口。</summary>
     public ObservableCollection<AgentConnectorView> AgentConnectors { get; } = new();
+
+    /// <summary>权限模式限制提示：这两个引擎只有「免审核」模式可以启动。</summary>
+    public string AgentPermissionNotice => AgentLinkRules.PermissionNotice;
 
     private readonly Dictionary<string, AgentConnectorView> _agentViews = new();
 

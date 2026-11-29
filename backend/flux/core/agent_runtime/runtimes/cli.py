@@ -84,6 +84,7 @@ from flux.core.agent_runtime.runtimes.opencode_server import (
     pick_port,
     serve_argv,
 )
+from flux.core.agent_runtime.subprocess_env import minimal_subprocess_env
 from flux.core.agent_runtime.supervisor import RunSupervisor
 from flux.core.billing.sources import resolve_default_model
 from flux.core.event.bus import EventBus, Events
@@ -356,6 +357,28 @@ _SPECS: dict[str, _CliSpec] = {
         extra_args=("--print", "--output-format", "stream-json"),
         model_flag="--model",
     ),
+}
+
+#: 官方 CLI **没有**可验证的只读 / 审批参数，Flux 无法强制执行受限权限模式的 runtime。
+#:
+#: 调查结论（2026-11-30）：仓库文档、注释与本机 `agent` / `agy` 均未提供可确认的
+#: 只读 / 逐次审批 / 沙箱标志（本机 `/usr/local/lib/cursor-agent/cursor-agent` 只是
+#: 立即 `exit 127` 的桩，`agent` / `agy` 不在 PATH）。因此不臆造 `--force` / `--yolo`
+#: 等参数：只有完全放行的「免审核」模式允许启动，其它模式在 prepare 阶段直接拒绝。
+UNATTENDED_ONLY_RUNTIMES: frozenset[str] = frozenset({RUNTIME_CURSOR, RUNTIME_ANTIGRAVITY})
+
+#: 拒绝启动时用的产品名（与连接器 UI 文案一致）
+_AGENT_RUNTIME_TITLES: dict[str, str] = {
+    RUNTIME_CURSOR: "Cursor",
+    RUNTIME_ANTIGRAVITY: "谷歌 / Antigravity",
+}
+
+#: 权限模式中文名（拒绝启动的报错要写清当前模式与可用模式）
+_PERMISSION_MODE_TITLES: dict[str, str] = {
+    PermissionMode.PLAN.value: "Plan（只读）",
+    PermissionMode.NORMAL.value: "正常模式",
+    PermissionMode.FULL.value: "完全访问",
+    PermissionMode.UNATTENDED.value: "免审核（无人值守）",
 }
 
 
@@ -640,6 +663,26 @@ class CliRuntime:
             )
         # 本轮权限模式快照：切换模式只影响下一轮，正在跑的这一轮按启动时的模式跑完
         mode = normalize_mode(getattr(task, "permission_mode", None))
+        # 官方 Cursor / Antigravity CLI 没有可验证的只读 / 审批参数：Flux 不能假装
+        # 已经按 Plan / Normal / Full 约束了它们。只允许完全放行的「免审核」模式启动。
+        if self.runtime_id in UNATTENDED_ONLY_RUNTIMES and mode != PermissionMode.UNATTENDED.value:
+            title = _AGENT_RUNTIME_TITLES.get(self.runtime_id, self.runtime_id)
+            current = _PERMISSION_MODE_TITLES.get(mode, mode)
+            raise ConfigurationError(
+                f"{title} 引擎暂不支持 Flux 的「{current}」权限模式：官方 CLI 没有可验证的"
+                "只读 / 审批参数，Flux 无法强制执行该模式的限制。"
+                "当前可用模式：仅「免审核（无人值守）」；请切换权限模式后再启动。",
+                details={
+                    "runtime": self.runtime_id,
+                    "permission_mode": mode,
+                    "supported_modes": [PermissionMode.UNATTENDED.value],
+                    "unsupported_modes": [
+                        PermissionMode.PLAN.value,
+                        PermissionMode.NORMAL.value,
+                        PermissionMode.FULL.value,
+                    ],
+                },
+            )
         # 任务级模型覆盖（移动端切换模型）；留空 = 用 runtime 配置里的默认模型
         model_override = str(getattr(task, "model", "") or "").strip()
         # 计费归因要的是「本轮真实模型」：没覆盖时取 runtime 的配置默认值
@@ -725,7 +768,7 @@ class CliRuntime:
             await self._revoke(token_id)
             raise
 
-        env = {**os.environ}
+        env = self._base_env()
         env.update(
             build_runtime_env(
                 # 池化进程是任务级常驻：不写死某一轮的 run_id（否则下一轮就是过期 id）。
@@ -1104,6 +1147,16 @@ class CliRuntime:
         if self.runtime_id == RUNTIME_ANTIGRAVITY:
             return (self._settings.antigravity_model or "").strip()
         return ""
+
+    def _base_env(self) -> dict[str, str]:
+        """启动子进程的基础环境。
+
+        Cursor / Antigravity 走最小必要白名单，避免把宿主机上其它密钥带进官方 CLI；
+        其余 runtime 保持既有 `os.environ` 语义不变（本次验收只收口这两个引擎）。
+        """
+        if self.runtime_id in UNATTENDED_ONLY_RUNTIMES:
+            return minimal_subprocess_env()
+        return {**os.environ}
 
     def _binary_path(self) -> str:
         """CLI 可执行文件：环境变量覆盖优先，否则用 Adapter 探测到的绝对路径。"""
