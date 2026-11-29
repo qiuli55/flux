@@ -50,6 +50,10 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     decisions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # 该任务触发的 DSH Run（P0-05）。Run 结束时靠它把终态回写到任务上。
     run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # 停止失败时未能确认停掉的 Run（2026-11-30）：此时任务状态已是 failed，但 Agent
+    # 进程可能仍在改工作区。后续取消 / 删除父对话必须继续用这个 run_id 补停，绝不能
+    # 因为 status=failed 就当成已安全终结。确认停干净后清空。
+    unstopped_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 任务级模型覆盖（移动端对话页切换 Agent 的模型）；None = 用该 Agent runtime 的默认模型。
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # 任务级模型来自哪条 key 库条目；None = 原生模型（不需要 key 库凭据）。
@@ -64,7 +68,21 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # 助理对话是真实任务（能跑 Agent、选模型），但不进首页对话列表。
     # 取值见 flux.enums.TaskOrigin；旧数据由 server_default 补成 chat。
     origin: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="chat", server_default="chat", index=True
+        # project_assistant 有 17 个字符：列宽必须 >=32，PostgreSQL 会严格校验
+        String(32),
+        nullable=False,
+        default="chat",
+        server_default="chat",
+        index=True,
+    )
+    # 临时子任务（2026-11-28）：挂在主助理对话下的一次执行工作。
+    # 子任务本身是真实 Task（有 Run / 流式输出 / 产出），但只作为只读过程视图展示，
+    # 不进「对话」列表。删除父对话时级联删除子任务。
+    parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
     )
     # Bot 档案（2026-11-04）：每条对话都视为一个 bot，群聊里用它展示身份。
     # 头像不允许上传图片，只由「形状 × 颜色」组合而成（取值见 flux.core.group.avatar）。
@@ -110,6 +128,9 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 str(self.pending_agent_id) if self.pending_agent_id is not None else None
             ),
             "origin": self.origin or "chat",
+            "parent_task_id": (
+                str(self.parent_task_id) if self.parent_task_id is not None else None
+            ),
             "bot_name": self.bot_name,
             "avatar_shape": self.avatar_shape or "circle",
             "avatar_color": self.avatar_color or "violet",

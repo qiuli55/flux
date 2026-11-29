@@ -41,7 +41,14 @@ from flux.core.context.projection import (
 from flux.core.event.bus import Events
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
+from flux.core.project_assistant import progress_text
 from flux.core.task_engine.assistant import validate_confirmation_items
+from flux.core.task_engine.cancellation import (
+    StopOutcome,
+    active_children,
+    stop_active_children,
+    stop_task,
+)
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
     context_message_limit,
@@ -49,10 +56,11 @@ from flux.core.task_engine.context_usage import (
 )
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
 from flux.core.task_engine.repository import MessageDraft
+from flux.core.task_engine.subtask_dispatcher import status_label, subtask_payload
+from flux.core.task_engine.subtask_router import RouteAction, route_message
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
-    DshRunStatus,
     TaskMessageRole,
     TaskOrigin,
     TaskStatus,
@@ -184,6 +192,68 @@ class _StreamingDeltaRedactor:
         return safe_cut(self._raw[:suspicious], self._literals)
 
 
+def _redacted_error_text(container: Container, exc: BaseException) -> str:
+    """把异常转成可下发的错误文案：先整体打码，再退到安全切点并截断 500 字。
+
+    反序（先 `str(exc)[:500]` 再打码）会把跨截断边界的密钥切成两半：前半截留在
+    响应里，后半截被丢掉，两半都命中不了完整字面量规则。这里先对原文打码，
+    再只在确实停在未完成密钥前缀时退到安全切点，最后才截 500 字。
+    """
+    redacted = redact_text(container, str(exc))
+    literals = tuple(getattr(container.settings, "redaction_literal_list", ()) or ())
+    suspicious = incomplete_secret_start(redacted, literals)
+    cut = len(redacted) if suspicious is None else safe_cut(redacted[:suspicious], literals)
+    return redacted[: min(cut, 500)]
+
+
+def _is_subtask(task: Task) -> bool:
+    return task.parent_task_id is not None or task.origin == TaskOrigin.SUBTASK.value
+
+
+def _require_not_subtask(task: Task, task_id: str) -> None:
+    """子任务是只读过程视图：用户不能在里面直接指挥 Agent。"""
+    if _is_subtask(task):
+        raise ConflictError(
+            "这是临时子任务，只能查看过程；要调整请回到助理对话说，由助理转达或重新安排。",
+            details={"task_id": task_id, "parent_task_id": str(task.parent_task_id)},
+        )
+
+
+def _resolve_agent_hint(container: Container, hint: str | None) -> uuid.UUID | None:
+    """把「换用 Codex 做」里的名字解析成注册表 Agent id；认不出就返回 None。"""
+    if not hint:
+        return None
+    wanted = hint.strip().lower()
+    if not wanted:
+        return None
+    for handle in container.agents.list():
+        name = str(getattr(handle.spec, "name", "") or "").lower()
+        if not name:
+            continue
+        if wanted == name or wanted in name or name in wanted:
+            return handle.id
+    return None
+
+
+def _dispatch_selection(
+    container: Container, parent: Task, decision: Any
+) -> tuple[uuid.UUID | None, str | None, uuid.UUID | None]:
+    """算出新子任务应快照的 agent / model / api_key_id。
+
+    默认用父对话当下的选择；只有用户明确说了「换用 X」才改，助理不得自行更换。
+    """
+    agent_id = _resolve_agent_hint(container, getattr(decision, "agent_hint", None))
+    if agent_id is not None:
+        # 换 Agent 与现有切换口径一致：模型覆盖失效，回到新 Agent 的默认模型
+        model = getattr(decision, "model_hint", None)
+        return agent_id, model, None
+    model_hint = getattr(decision, "model_hint", None)
+    if model_hint:
+        key_id = parent.api_key_id if model_hint == parent.model else None
+        return parent.agent_id, model_hint, key_id
+    return parent.agent_id, parent.model, parent.api_key_id
+
+
 async def _record_attachments(
     container: Container, task_uuid: uuid.UUID, files: list[UploadedFile]
 ) -> None:
@@ -235,6 +305,16 @@ def _task_id(value: str) -> uuid.UUID:
 async def create_task(
     payload: TaskCreateRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
+    if payload.origin == TaskOrigin.SUBTASK:
+        raise BadRequestError(
+            "临时子任务只能由主助理派出，不能直接创建",
+            details={"origin": payload.origin.value},
+        )
+    if payload.origin == TaskOrigin.PROJECT_ASSISTANT:
+        raise BadRequestError(
+            "项目助理只能通过 /assistants 创建",
+            details={"origin": payload.origin.value},
+        )
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
     agent_id = _parse_uuid(payload.agent_id, field="agent_id") if payload.agent_id else None
     runtime = DEFAULT_RUNTIME
@@ -298,7 +378,12 @@ async def create_task(
         )
     await _record_attachments(container, task.id, files)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
-    if payload.start:
+    # 主助理对话（origin=assistant）同样不在父任务上起 Agent：执行一律走临时子任务，
+    # 父对话只负责快聊与调度。
+    if payload.start and task.origin not in {
+        TaskOrigin.ASSISTANT.value,
+        TaskOrigin.PROJECT_ASSISTANT.value,
+    }:
         container.scheduler.submit(
             str(task.id),
             task.description,
@@ -341,8 +426,15 @@ async def list_tasks(
     if limit < 1 or limit > 200:
         raise BadRequestError("limit 必须在 1~200 之间", details={"limit": limit})
     tasks = await container.task_repo.list(
-        project_id=project_uuid, status=wanted, origin=origin_filter, limit=limit
+        project_id=project_uuid,
+        status=wanted,
+        origin=origin_filter,
+        limit=limit,
+        exclude_children=origin_filter != TaskOrigin.SUBTASK,
     )
+    if origin_filter is None:
+        # 项目助理对话只从右上角切换器进入，不在「对话」列表里当普通聊天出现
+        tasks = [task for task in tasks if task.origin != TaskOrigin.PROJECT_ASSISTANT.value]
     return ok([task_projection(container, t) for t in tasks], metadata={"count": len(tasks)})
 
 
@@ -359,6 +451,24 @@ async def get_task(
 ) -> dict[str, object]:
     task = await container.task_repo.get(_task_id(task_id))
     return ok(task_projection(container, task))
+
+
+@router.get("/{task_id}/subtasks")
+async def list_task_subtasks(
+    task_id: str, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """某主助理对话下的临时子任务（按派出顺序），供卡片与只读过程视图使用。"""
+    task_uuid = _task_id(task_id)
+    await container.task_repo.get(task_uuid)
+    children = await container.task_repo.list_children(task_uuid)
+    summaries = [
+        {
+            **subtask_payload(child, source=container),
+            "created_at": child.created_at.isoformat() if child.created_at else None,
+        }
+        for child in children
+    ]
+    return ok(summaries, metadata={"count": len(summaries)})
 
 
 @router.get("/{task_id}/messages")
@@ -510,24 +620,34 @@ async def create_task_message(
     payload: TaskMessageCreateRequest,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """发一条消息并取回助手的真实回复。
+    """发一条消息并取回回复。
 
-    用户消息先落库（模型调用失败时它也不会丢，刷新页面仍在），
-    随后调用模型生成回复并落库——两个步骤都是真实数据，服务端不接受伪造的 assistant 消息。
+    - 普通对话（origin=chat）：助手回复 + 真实 Agent 执行，行为不变；
+    - 主助理（origin=assistant）：只快聊；执行需求派临时子任务，父请求不等待执行；
+    - 项目助理（origin=project_assistant）：只读已有对话汇报，不派子任务；
+    - 临时子任务（origin=subtask）：拒绝用户直接发消息，只允许查看过程。
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_not_subtask(task, task_id)
     content = payload.content.strip()
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
             "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
         )
+    is_assistant = task.origin in {
+        TaskOrigin.ASSISTANT.value,
+        TaskOrigin.PROJECT_ASSISTANT.value,
+    }
     if task.status in _FINAL_STATUSES:
-        raise ConflictError(
-            f"任务 {task_id} 已处于终态 {task.status}，不能再追加消息",
-            details={"task_id": task_id, "status": task.status},
-        )
+        if not is_assistant:
+            raise ConflictError(
+                f"任务 {task_id} 已处于终态 {task.status}，不能再追加消息",
+                details={"task_id": task_id, "status": task.status},
+            )
+        # 已结束的助理对话：恢复为可追加消息，但不启动父 Agent（执行一律走子任务）
+        task = await container.task_repo.reopen(task_uuid)
 
     user_message = (
         await container.task_repo.add_messages(
@@ -539,6 +659,24 @@ async def create_task_message(
     )
     await _record_attachments(container, task_uuid, files)
 
+    # 附件消息不进助手历史（kind=attachments），所以把附件清单拼进本轮提问，
+    # 否则用户「文字 + 附件」一起发时助手只看到文字、不知道有文件。
+    prompt_text = content or _attachments_brief(files)
+    if files and content:
+        prompt_text = content + "\n\n" + _attachments_brief(files)
+
+    if task.origin == TaskOrigin.PROJECT_ASSISTANT.value:
+        return await _project_assistant_reply(container, task, user_message, prompt_text)
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        return await _assistant_reply(container, task, user_message, prompt_text)
+    return await _chat_reply(container, task, user_message, prompt_text)
+
+
+async def _chat_reply(
+    container: Container, task: Task, user_message: Any, prompt_text: str
+) -> dict[str, object]:
+    """普通对话：助手真实回复，并把任务推进 running（既有行为保持不变）。"""
+    task_uuid = task.id
     history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
     context = (
         await container.brain.context(task.project_id) if task.project_id is not None else None
@@ -560,11 +698,6 @@ async def create_task_message(
         # 中途失败只放已确认安全的前缀，未完成的字面量 / 令牌残片直接丢弃。
         await _publish_delta(stream_redactor.flush(abort=abort))
 
-    # 附件消息不进助手历史（kind=attachments），所以把附件清单拼进本轮提问，
-    # 否则用户「文字 + 附件」一起发时助手只看到文字、不知道有文件。
-    prompt_text = content or _attachments_brief(files)
-    if files and content:
-        prompt_text = content + "\n\n" + _attachments_brief(files)
     try:
         turn = await container.assistant.respond(
             description=task.description,
@@ -585,11 +718,11 @@ async def create_task_message(
     except Exception as exc:  # noqa: BLE001 - 先通知正在看的客户端，再按原样抛给调用方
         # 本轮异常结束只放已确认安全的前缀；未完成的前缀残片不能当正文补发。
         await _flush_delta(abort=True)
-        # 先对完整异常文本打码，再截断：反序会把跨边界的字面量切成片段漏出。
+        # 先对完整异常文本打码，再退到安全切点并截断：反序会把跨边界的字面量切成片段漏出。
         await container.task_stream.publish(
             task_uuid,
             "assistant_error",
-            {"error": redact_text(container, str(exc))[:500]},
+            {"error": _redacted_error_text(container, exc)},
         )
         raise
     # 正常结束：先补发暂缓的增量，再发最终整条消息（最终消息会整体打码）。
@@ -605,7 +738,6 @@ async def create_task_message(
             [
                 MessageDraft(
                     role=TaskMessageRole.ASSISTANT.value,
-                    # 需要用户填密钥时，气泡本身就是那张安全输入卡（正文仍是回复文案）
                     kind="secure_input" if turn.secure_input else "text",
                     content=stored_reply,
                     payload=stored_payload,
@@ -616,7 +748,6 @@ async def create_task_message(
     await container.task_stream.publish(
         task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
     )
-
     if turn.confirmation:
         # 助手每给出一次确认，就刷新任务上的确认卡（P0-06）。用户在"开始执行"前改过的那份
         # 是执行依据；这里覆盖的是"又有了新信息"的情况——新一轮结论比旧结论更接近最终需求。
@@ -626,9 +757,7 @@ async def create_task_message(
             task_uuid,
             {"items": confirmation_items, "actor": "assistant", "updated_at": _now_iso()},
         )
-
     if task.status == TaskStatus.PENDING.value:
-        # 平台已真实开始处理这条任务：状态从 pending 进入 running（有实际动作才改状态）
         task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
     return ok(
         {
@@ -639,6 +768,241 @@ async def create_task_message(
             ],
         },
         metadata={"provider": turn.provider, "model": turn.model},
+    )
+
+
+async def _assistant_reply(
+    container: Container, task: Task, user_message: Any, prompt_text: str
+) -> dict[str, object]:
+    """主助理：闲聊走快路径；执行需求立即派子任务，父请求不等执行。"""
+    task_uuid = task.id
+    active = await active_children(container, task_uuid)
+    decision = route_message(prompt_text, has_active_subtask=bool(active))
+
+    if decision.action is RouteAction.CANCEL:
+        # 口头「取消子任务」不能掉进快聊：按与 /cancel 相同的语义停掉最近一个进行中的
+        # 子任务，并在主对话如实说明结果。取消失败由 cancel_active 抛出冲突，不粉饰。
+        cancelled = await container.subtask_dispatcher.cancel_active(task)
+        if cancelled:
+            text = f"已停止最近的子任务（{status_label(cancelled[-1].status)}）。"
+        else:
+            text = "现在没有正在跑的子任务。"
+        reply = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [MessageDraft(role=TaskMessageRole.ASSISTANT.value, content=text)],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
+        )
+        return ok(
+            {
+                "task": task_projection(container, task),
+                "messages": [
+                    redacted_message(container, user_message),
+                    redacted_message(container, reply),
+                ],
+            },
+            metadata={"route": decision.action.value},
+        )
+
+    if decision.action is RouteAction.CHAT:
+        history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
+        context = (
+            await container.brain.context(task.project_id) if task.project_id is not None else None
+        )
+        # 与普通对话同一套跨帧打码：主助理的流式增量不能只单帧打码，否则被拆到
+        # 相邻两帧的配置字面量/令牌会在客户端拼接后还原明文。
+        stream_redactor = _StreamingDeltaRedactor(container)
+        await container.task_stream.publish(task_uuid, "assistant_start", {})
+
+        async def _publish_delta(text: str) -> None:
+            if text:
+                await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
+
+        async def _on_delta(text: str) -> None:
+            await _publish_delta(stream_redactor.feed(text))
+
+        async def _flush_delta(*, abort: bool = False) -> None:
+            await _publish_delta(stream_redactor.flush(abort=abort))
+
+        try:
+            turn = await container.assistant.respond(
+                description=task.description,
+                message=prompt_text,
+                history=[
+                    ChatMessage(role=m.role, content=m.content)
+                    for m in history
+                    if m.kind in CONTEXT_MESSAGE_KINDS and m.id != user_message.id
+                ],
+                context=context,
+                on_delta=_on_delta,
+                persona="dispatcher",
+            )
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                await _flush_delta(abort=True)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # 异常结束只放已确认安全的前缀；错误文案先打码再安全截断。
+            await _flush_delta(abort=True)
+            await container.task_stream.publish(
+                task_uuid, "assistant_error", {"error": _redacted_error_text(container, exc)}
+            )
+            raise
+        # 正常结束必须 flush，否则被暂缓的安全尾巴发不出去。
+        await _flush_delta()
+        reply = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [
+                    MessageDraft(
+                        role=TaskMessageRole.ASSISTANT.value,
+                        kind="secure_input" if turn.secure_input else "text",
+                        content=turn.reply,
+                        payload=turn.payload(),
+                    )
+                ],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
+        )
+        # 注意：这里不改父任务状态。助理-only 的回复不代表电脑 Agent 正在执行。
+        return ok(
+            {
+                "task": task_projection(container, task),
+                "messages": [
+                    redacted_message(container, user_message),
+                    redacted_message(container, reply),
+                ],
+            },
+            metadata={
+                "provider": turn.provider,
+                "model": turn.model,
+                "route": decision.action.value,
+            },
+        )
+
+    agent_id, model, key_id = _dispatch_selection(container, task, decision)
+    replace = decision.action is RouteAction.REPLACE
+    if replace and not active:
+        note = "当前没有正在跑的子任务，已按你的要求派一个新的。"
+    elif decision.action is RouteAction.ADD:
+        note = "已再开一个子任务并行处理，原来那个继续跑。"
+    else:
+        note = None
+    child, messages = await container.subtask_dispatcher.dispatch(
+        task,
+        prompt_text,
+        agent_id=agent_id,
+        model=model,
+        api_key_id=key_id,
+        replace=replace,
+        note=note,
+    )
+    return ok(
+        {
+            "task": task_projection(container, task),
+            "messages": [
+                redacted_message(container, user_message),
+                *[redacted_message(container, m) for m in messages],
+            ],
+            "subtask": subtask_payload(child, source=container),
+        },
+        metadata={
+            "route": decision.action.value,
+            "subtask_id": str(child.id),
+            "reason": decision.reason,
+        },
+    )
+
+
+async def _project_assistant_reply(
+    container: Container, task: Task, user_message: Any, prompt_text: str
+) -> dict[str, object]:
+    """项目助理：只读来源对话做汇总；绝不派子任务、绝不写来源对话。"""
+    task_uuid = task.id
+    assistant = await container.project_assistants.get_by_conversation(task_uuid)
+    context = (
+        await container.project_assistant_service.read_only_context(assistant)
+        if assistant is not None
+        else "（还没有关联任何项目对话）"
+    )
+    # 进入项目助理对话 / 询问进度时，先给一份确定性的状态汇总，再让助理补充分析。
+    # 这份汇总只读服务端已有记录，不启动电脑 Agent、不派子任务。
+    summary_text = ""
+    if assistant is not None:
+        progress = await container.project_assistant_service.progress(assistant)
+        summary_text = progress_text(progress)
+    history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
+    # 项目助理的流式增量同样走跨帧打码器：单帧打码挡不住被拆分到相邻两帧的密钥。
+    stream_redactor = _StreamingDeltaRedactor(container)
+    await container.task_stream.publish(task_uuid, "assistant_start", {})
+
+    async def _publish_delta(text: str) -> None:
+        if text:
+            await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
+
+    async def _on_delta(text: str) -> None:
+        await _publish_delta(stream_redactor.feed(text))
+
+    async def _flush_delta(*, abort: bool = False) -> None:
+        await _publish_delta(stream_redactor.flush(abort=abort))
+
+    try:
+        turn = await container.assistant.respond(
+            description=assistant.name if assistant is not None else task.description,
+            message=prompt_text,
+            history=[
+                ChatMessage(role=m.role, content=m.content)
+                for m in history
+                if m.kind in CONTEXT_MESSAGE_KINDS and m.id != user_message.id
+            ],
+            context=context,
+            on_delta=_on_delta,
+            persona="project_assistant",
+        )
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await _flush_delta(abort=True)
+        raise
+    except Exception:
+        # 中途失败只放已确认安全的前缀，未完成的字面量/令牌残片直接丢弃。
+        await _flush_delta(abort=True)
+        raise
+    await _flush_delta()
+    reply_text = f"{summary_text}\n\n{turn.reply}" if summary_text else turn.reply
+    payload = turn.payload()
+    if summary_text:
+        # 客户端可据此渲染「进度汇总」区块，而不必从正文里猜。
+        payload = {**payload, "progress_summary": True}
+    reply = (
+        await container.task_repo.add_messages(
+            task_uuid,
+            [
+                MessageDraft(
+                    role=TaskMessageRole.ASSISTANT.value,
+                    content=reply_text,
+                    payload=payload,
+                )
+            ],
+        )
+    )[0]
+    await container.task_stream.publish(
+        task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
+    )
+    # 子任务能力边界：项目助理永远不派子任务，父对话保持可聊
+    return ok(
+        {
+            "task": task_projection(container, task),
+            "messages": [
+                redacted_message(container, user_message),
+                redacted_message(container, reply),
+            ],
+        },
+        metadata={"provider": turn.provider, "model": turn.model, "route": "chat"},
     )
 
 
@@ -808,6 +1172,15 @@ async def continue_task(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_not_subtask(task, task_id)
+    if task.origin in {
+        TaskOrigin.ASSISTANT.value,
+        TaskOrigin.PROJECT_ASSISTANT.value,
+    }:
+        raise ConflictError(
+            "助理对话不直接在父任务上续跑：请直接发消息，执行需求会派临时子任务。",
+            details={"task_id": task_id, "origin": task.origin},
+        )
     content = payload.content.strip()
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
@@ -953,6 +1326,7 @@ async def switch_task_agent(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_not_subtask(task, task_id)
     _parse_uuid(payload.agent_id, field="agent_id")
     target = container.agents.get(payload.agent_id)
     if target.spec.kind == AGENT_KIND_EXTERNAL:
@@ -991,6 +1365,7 @@ async def switch_task_model(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_not_subtask(task, task_id)
     if task.status == TaskStatus.RUNNING.value:
         raise ConflictError(
             f"任务 {task_id} 正在执行，先停止 Agent 再切换模型",
@@ -1027,6 +1402,28 @@ async def start_task(
     """
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
+    _require_not_subtask(task, task_id)
+    if task.origin == TaskOrigin.PROJECT_ASSISTANT.value:
+        raise ConflictError(
+            "项目助理没有创建临时子任务的能力；需要执行请回到主助理。",
+            details={"task_id": task_id, "origin": task.origin},
+        )
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        # 旧客户端仍可能 create(start=true) 后调 /start：执行必须发生在子任务里，
+        # 绝不能把父助理对话变成执行会话。
+        child, messages = await container.subtask_dispatcher.dispatch(
+            task,
+            task.description,
+            note="已按这个需求派出临时子任务，你可以继续跟我说。",
+        )
+        return ok(
+            {
+                "task": task_projection(container, task),
+                "run": {},
+                "message": redacted_message(container, messages[0]),
+                "subtask": subtask_payload(child, source=container),
+            }
+        )
     if task.run_id:
         raise ConflictError(
             f"任务 {task_id} 已开始执行，不能重复触发",
@@ -1187,6 +1584,24 @@ async def choose_decision(
     )
 
 
+async def _stop_children_or_conflict(container: Container, task: Task, action: str) -> None:
+    """取消 / 删除父对话前，先停掉它名下所有未终态子任务。
+
+    子任务清理失败时 Agent 可能仍在改工作区：这时不能假装父对话已经安全地停下，
+    返回 409 让调用方先处理这些子任务（子任务本身已按真实结局记为 failed）。
+    """
+    results = await stop_active_children(container, task.id)
+    failed = [child for child, outcome in results if outcome is StopOutcome.FAILED]
+    if failed:
+        raise ConflictError(
+            f"有子任务没能停下来，仍可能有 Agent 在改工作区；请先停干净子任务再{action}",
+            details={
+                "task_id": str(task.id),
+                "failed_subtask_ids": [str(child.id) for child in failed],
+            },
+        )
+
+
 @router.post("/{task_id}/cancel")
 async def cancel_task(
     task_id: str, container: Container = Depends(get_container)
@@ -1198,24 +1613,14 @@ async def cancel_task(
             f"任务 {task_id} 已处于终态 {task.status}，无法取消",
             details={"task_id": task_id, "status": task.status},
         )
+    # 主助理派活后父对话通常仍是 pending：取消父对话必须连它名下正在跑的子任务一起停，
+    # 否则会出现「父对话已取消、子 Agent 还在改工作区」的矛盾状态。
+    await _stop_children_or_conflict(container, task, "取消")
     # 队列是进程内的易失结构，数据库才是任务状态的权威：
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
-    with contextlib.suppress(NotFoundError):
-        container.scheduler.cancel(str(task.id))
-    if task.run_id:
-        # 取消任务要连它正在跑的 DSH Run 一起停——留一个还在改文件的 Agent 与"已取消"是矛盾的。
-        # P2-15：以 Run 的终态为准映射任务状态——进程树确认清理干净才是 cancelled，
-        # 清理失败（FAILED）或超时（TIMEOUT）都按 failed 记录，不粉饰成"取消成功"。
-        run_status = await _cancel_run(container, task.run_id)
-        if run_status is DshRunStatus.COMPLETED:
-            # 取消来晚了：Run 已成功结束（竞态窗口：Run 落终态、任务尚未被桥接收尾）。
-            # 任务按 Run 的真实结局收尾，绝不把一次成功的执行改判成失败。
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.COMPLETED)
-            return ok(task_projection(container, task))
-        if run_status is not None and run_status is not DshRunStatus.CANCELLED:
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
-            return ok(task_projection(container, task))
-    task = await container.task_repo.set_status(task_uuid, TaskStatus.CANCELLED)
+    # 以 Run 终态为准映射任务状态（见 cancellation.stop_task），不粉饰清理失败。
+    await stop_task(container, task)
+    task = await container.task_repo.get(task_uuid)
     return ok(task_projection(container, task))
 
 
@@ -1226,7 +1631,8 @@ async def delete_task(
     """彻底删除一段对话（任务）：消息与运行记录一并清除，不做软删除。
 
     正在执行（running / waiting_for_user_decision）的对话必须先停止：
-    删掉一个 Agent 仍在改文件的任务是矛盾的。
+    删掉一个 Agent 仍在改文件的任务是矛盾的。父对话即使仍是 pending，只要名下有
+    未终态子任务，也必须先把子任务停干净；停不干净就返回 409，不裸删库记录。
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
@@ -1235,10 +1641,16 @@ async def delete_task(
             f"对话 {task_id} 正在执行，先停止后再删除",
             details={"task_id": task_id, "status": task.status},
         )
+    # 删除会级联删掉子任务行：先逐个停掉还在跑的子任务，停不干净就不删。
+    await _stop_children_or_conflict(container, task, "删除")
     # 队列是进程内的易失结构：pending 任务可能还排在队列里，删之前先摘掉，
     # 否则调度器之后取到一条已经不存在的任务。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
+    if task.origin == TaskOrigin.PROJECT_ASSISTANT.value:
+        # 从任务列表直接删项目助理的常驻对话时，把对应的 project_assistants 行一并
+        # 清掉；否则切换器里会留下指向已删对话的孤儿记录（SQLite 默认不级联外键）。
+        await container.project_assistants.delete_by_conversation(task_uuid)
     messages, runs = await container.task_repo.delete(task_uuid)
     # 工作记忆卡与会话绑定同样随任务清除：任务没了，旧会话也不能被继承。
     cards = await container.task_memory.delete_for_task(task_uuid)
@@ -1252,11 +1664,3 @@ async def delete_task(
         sessions,
     )
     return ok({"id": task_id, "deleted": True, "messages": messages, "runs": runs})
-
-
-async def _cancel_run(container: Container, run_id: str) -> DshRunStatus | None:
-    """取消任务所属的 DSH Run；Run 不存在时返回 None（历史任务没有 Run，不算失败）。"""
-    try:
-        return (await container.dsh.cancel(run_id)).status
-    except NotFoundError:
-        return None

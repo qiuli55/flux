@@ -2016,3 +2016,402 @@ async def test_group_repository_without_injected_source_sanitizes_bot_messages(
         assert TOKEN_PLACEHOLDER in state.memory
     finally:
         await engine.dispose()
+
+
+# --- 第十一批：PR #46 新增路径（assistant / project_assistant）打码 ---
+
+ASSISTANT_PREFIX = LITERAL[:11]  # CUSTOM_LITE
+ASSISTANT_FRAGMENT = LITERAL[8:]  # ITERAL_SMOKE_XYZ
+
+
+def _create_api_task(
+    client: TestClient, *, description: str = "主助理", origin: str | None = None
+) -> dict:
+    body: dict[str, object] = {"description": description, "start": False}
+    if origin is not None:
+        body["origin"] = origin
+    response = client.post("/api/v1/tasks", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def _streaming_respond(chunks: list[str]) -> object:
+    """构造一个按给定片段回调 on_delta 的假 respond。"""
+    from flux.core.task_engine.assistant import AssistantTurn, TaskAssistant
+
+    reply = "".join(chunks)
+
+    async def fake_respond(self: TaskAssistant, *, on_delta: object = None, **_kwargs: object):
+        assert callable(on_delta)
+        for chunk in chunks:
+            await on_delta(chunk)  # type: ignore[misc]
+        return AssistantTurn(reply=reply, provider="fake", model="fake-model")
+
+    return fake_respond
+
+
+def _delta_texts(events: list[dict[str, object]]) -> list[str]:
+    return [
+        str(event["data"].get("text") or "")  # type: ignore[union-attr]
+        for event in events
+        if event["type"] == "assistant_delta"
+    ]
+
+
+def test_assistant_origin_delta_redacts_literal_split_across_frames(
+    literal_settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """主助理（origin=assistant）的流式增量必须跨帧打码，不能单帧各自通过。"""
+    from flux.core.task_engine.assistant import TaskAssistant
+
+    chunks = ["好的，口令是 ", ASSISTANT_PREFIX, LITERAL[11:], "，请妥善保存。"]
+    monkeypatch.setattr(TaskAssistant, "respond", _streaming_respond(chunks))
+
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+        task = _create_api_task(client, origin="assistant")
+        response = client.post(f"/api/v1/tasks/{task['id']}/messages", json={"content": "你好"})
+        assert response.status_code == 200, response.text
+        events = [event.to_dict() for event in container.task_stream.poll(task["id"])]
+
+    deltas = _delta_texts(events)
+    joined = "".join(deltas)
+    for frame in deltas:
+        assert LITERAL not in frame
+        assert ASSISTANT_PREFIX not in frame
+        assert ASSISTANT_FRAGMENT not in frame
+    assert LITERAL not in joined
+    assert ASSISTANT_PREFIX not in joined
+    assert ASSISTANT_FRAGMENT not in joined
+    assert PLACEHOLDER in joined
+    assert "好的，口令是" in joined
+    # 最终投影（SSE + HTTP 响应）同样整体打码。
+    for payload in (
+        json.dumps(events, ensure_ascii=False),
+        json.dumps(response.json(), ensure_ascii=False),
+    ):
+        assert LITERAL not in payload
+        assert ASSISTANT_FRAGMENT not in payload
+        assert PLACEHOLDER in payload
+
+
+def test_project_assistant_delta_redacts_literal_split_across_frames(
+    literal_settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """项目助理的流式增量同样走跨帧打码器（该路径两种 origin 都要覆盖）。"""
+    from flux.core.task_engine.assistant import TaskAssistant
+
+    chunks = ["汇总：口令是 ", ASSISTANT_PREFIX, LITERAL[11:], "，仅你可见。"]
+    monkeypatch.setattr(TaskAssistant, "respond", _streaming_respond(chunks))
+
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+        created = client.post(
+            "/api/v1/assistants",
+            json={"name": "项目A", "source_task_ids": [], "confirmed": True},
+        )
+        assert created.status_code == 200, created.text
+        conversation_id = created.json()["data"]["conversation_task_id"]
+        response = client.post(
+            f"/api/v1/tasks/{conversation_id}/messages", json={"content": "进度怎么样？"}
+        )
+        assert response.status_code == 200, response.text
+        events = [event.to_dict() for event in container.task_stream.poll(conversation_id)]
+
+    deltas = _delta_texts(events)
+    joined = "".join(deltas)
+    for frame in deltas:
+        assert LITERAL not in frame
+        assert ASSISTANT_PREFIX not in frame
+        assert ASSISTANT_FRAGMENT not in frame
+    assert LITERAL not in joined
+    assert ASSISTANT_FRAGMENT not in joined
+    for payload in (
+        json.dumps(events, ensure_ascii=False),
+        json.dumps(response.json(), ensure_ascii=False),
+    ):
+        assert LITERAL not in payload
+        assert ASSISTANT_FRAGMENT not in payload
+        assert PLACEHOLDER in payload
+
+
+def test_assistant_origin_error_event_redacts_before_truncation(
+    literal_settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """主助理错误事件先打码再截断：字面量跨 500 字边界也不留半截。"""
+    from flux.core.task_engine.assistant import TaskAssistant
+
+    # 让完整字面量跨过 500 字截断点：先截后打码会漏出后半段残片。
+    error_text = "P" * (500 - len(ASSISTANT_FRAGMENT)) + LITERAL + "TAIL"
+
+    async def boom(self: TaskAssistant, **_kwargs: object) -> None:
+        raise RuntimeError(error_text)
+
+    monkeypatch.setattr(TaskAssistant, "respond", boom)
+    app = create_app(literal_settings)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+        task = _create_api_task(client, origin="assistant")
+        response = client.post(f"/api/v1/tasks/{task['id']}/messages", json={"content": "你好"})
+        assert response.status_code == 500
+        events = [event.to_dict() for event in container.task_stream.poll(task["id"])]
+
+    error = next(event for event in events if event["type"] == "assistant_error")
+    text = str(error["data"]["error"])  # type: ignore[index]
+    assert len(text) <= 500
+    assert LITERAL not in text
+    assert ASSISTANT_FRAGMENT not in text
+    assert LITERAL[:8] not in text
+
+
+def test_subtask_payload_redacts_title_and_result_before_truncation(
+    literal_settings: Settings,
+) -> None:
+    """标题 / 结果先打码再截断：跨 120 / 2000 字边界都不留密钥残片。"""
+    from flux.core.task_engine.subtask_dispatcher import subtask_payload
+
+    description = "修复" + "P" * (120 - len(ASSISTANT_FRAGMENT) - 2) + LITERAL + "TAIL"
+    task = SimpleNamespace(
+        id=uuid.uuid4(),
+        parent_task_id=None,
+        status=TaskStatus.CANCELLED.value,
+        agent_id=None,
+        model=None,
+        api_key_id=None,
+        bot_name=None,
+        description=description,
+    )
+    payload = subtask_payload(
+        task,
+        source=literal_settings,
+        result="结果 " + "Q" * (2000 - 8 - 3) + LITERAL + "TAIL",
+    )
+    assert payload["title"].startswith("修复")
+    assert LITERAL not in payload["title"]
+    assert ASSISTANT_FRAGMENT not in payload["title"]
+    assert LITERAL not in payload["result"]
+    assert ASSISTANT_FRAGMENT not in payload["result"]
+    # 打码后再截断，占位符本身可能被截掉一截，但已不再是密钥。
+    assert "[REDACTE" in payload["result"]
+
+
+def test_subtask_title_redacted_on_messages_subtasks_and_start_exits(
+    literal_settings: Settings, db_schema: None
+) -> None:
+    """POST /messages、GET /subtasks、POST /start 三个出口的 title 都不得带明文。"""
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+
+        async def _noop_start(task: object, *args: object, **kwargs: object) -> None:
+            return None
+
+        container.task_run_service.start = _noop_start  # type: ignore[method-assign]
+
+        # POST /messages：需求里的字面量跨过 bot_name 的 40 字截断点。
+        task = _create_api_task(client, origin="assistant")
+        requirement = "修复" + "P" * 30 + LITERAL + "TAIL"
+        response = client.post(
+            f"/api/v1/tasks/{task['id']}/messages", json={"content": requirement}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        subtask = body["data"]["subtask"]
+        child_id = subtask["subtask_id"]
+        assert LITERAL not in subtask["title"]
+        assert ASSISTANT_FRAGMENT not in subtask["title"]
+        assert LITERAL not in json.dumps(body, ensure_ascii=False)
+        # 先打码再截断：40 字边界落在占位符中间，留下的是占位符前缀而非密钥。
+        assert "[REDACTE" in subtask["title"]
+
+        # GET /subtasks 是另一个独立出口。
+        listed = client.get(f"/api/v1/tasks/{task['id']}/subtasks")
+        assert listed.status_code == 200, listed.text
+        assert LITERAL not in json.dumps(listed.json(), ensure_ascii=False)
+        assert ASSISTANT_FRAGMENT not in json.dumps(listed.json(), ensure_ascii=False)
+
+        # 落库的 bot_name 也是先打码再截断（审查要求写入前打码）。
+        stored = asyncio.run(container.task_repo.get(uuid.UUID(child_id)))
+        assert stored.bot_name is not None
+        assert LITERAL not in stored.bot_name
+        assert ASSISTANT_FRAGMENT not in stored.bot_name
+
+        # POST /start（旧客户端路径）同样派子任务并下发 title。
+        start_task = _create_api_task(
+            client,
+            description="修复" + "P" * 100 + LITERAL + "TAIL",
+            origin="assistant",
+        )
+        started = client.post(f"/api/v1/tasks/{start_task['id']}/start", json={})
+        assert started.status_code == 200, started.text
+        started_subtask = started.json()["data"]["subtask"]
+        assert LITERAL not in started_subtask["title"]
+        assert ASSISTANT_FRAGMENT not in started_subtask["title"]
+        assert LITERAL not in json.dumps(started.json(), ensure_ascii=False)
+
+
+def _add_raw_message(client: TestClient, task_id: str, role: str, content: str) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+
+    async def _run() -> None:
+        await container.task_repo.add_messages(
+            uuid.UUID(task_id), [MessageDraft(role=role, content=content)]
+        )
+
+    asyncio.run(_run())
+
+
+def test_progress_excerpt_and_title_redact_before_truncation(
+    literal_settings: Settings, db_schema: None
+) -> None:
+    """进度摘录先打码再折空白/截断；标题同样先打码再截断。"""
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        # 标题：字面量跨过标题的 60 字截断点。
+        source = _create_api_task(client, description="标题" + "P" * 54 + LITERAL + "TAIL")
+        # 摘录：字面量跨过摘录的 80 字截断点。
+        _add_raw_message(client, source["id"], "user", "P" * 72 + LITERAL + "TAIL")
+        created = client.post(
+            "/api/v1/assistants",
+            json={"name": "项目A", "source_task_ids": [source["id"]], "confirmed": True},
+        )
+        assert created.status_code == 200, created.text
+        assistant_id = created.json()["data"]["id"]
+
+        progress = client.get(f"/api/v1/assistants/{assistant_id}/progress")
+        assert progress.status_code == 200, progress.text
+        item = next(
+            row
+            for row in progress.json()["data"]["conversations"]
+            if row["task_id"] == source["id"]
+        )
+
+    assert item["title"].startswith("标题")
+    assert LITERAL not in item["title"]
+    assert ASSISTANT_FRAGMENT not in item["title"]
+    assert item["last_message"].startswith("P")
+    assert LITERAL not in item["last_message"]
+    assert ASSISTANT_FRAGMENT not in item["last_message"]
+
+
+def test_suggestions_titles_redact_before_truncation(
+    literal_settings: Settings, db_schema: None
+) -> None:
+    """项目助理建议里的对话标题同样是投影：先打码再截断到 40 字。"""
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        task = _create_api_task(client, description="P" * 32 + LITERAL + "TAIL")
+        response = client.get("/api/v1/assistants/suggestions")
+        assert response.status_code == 200, response.text
+        body = json.dumps(response.json(), ensure_ascii=False)
+
+    assert task["id"]
+    assert LITERAL not in body
+    assert ASSISTANT_FRAGMENT not in body
+    # 先打码再截到 40 字：40 字边界落在占位符里是预期结果。
+    assert "[REDACTE" in body
+
+
+def test_project_assistant_context_and_fork_summary_redact_before_truncate(
+    literal_settings: Settings, db_schema: None
+) -> None:
+    """只读上下文 / 副本摘要都先打码再折空白与截断，跨边界不留残片。"""
+    from flux.core.task_engine.assistant import AssistantTurn
+
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+        source = _create_api_task(client, description="标题" + "P" * 54 + LITERAL + "TAIL")
+        # 一条含完整字面量（用于确认占位符出现），一条跨 600 / 400 字截断点。
+        _add_raw_message(client, source["id"], "user", "口令 " + LITERAL)
+        _add_raw_message(
+            client,
+            source["id"],
+            "user",
+            "P" * (600 - len(ASSISTANT_FRAGMENT)) + LITERAL + "TAIL",
+        )
+
+        captured: dict[str, object] = {}
+
+        async def fake_respond(**kwargs: object) -> AssistantTurn:
+            captured.update(kwargs)
+            return AssistantTurn(reply="收到。", provider="fake", model="fake")
+
+        container.assistant.respond = fake_respond  # type: ignore[method-assign]
+        created = client.post(
+            "/api/v1/assistants",
+            json={"name": "项目A", "source_task_ids": [source["id"]], "confirmed": True},
+        )
+        assert created.status_code == 200, created.text
+        conversation_id = created.json()["data"]["conversation_task_id"]
+        sent = client.post(
+            f"/api/v1/tasks/{conversation_id}/messages", json={"content": "进度怎么样？"}
+        )
+        assert sent.status_code == 200, sent.text
+
+        context = str(captured["context"])
+        assert LITERAL not in context
+        assert ASSISTANT_FRAGMENT not in context
+        assert PLACEHOLDER in context
+        assert "标题" in context
+
+        fork = client.post(
+            f"/api/v1/assistants/{created.json()['data']['id']}/fork",
+            json={"source_task_id": source["id"], "name": "副本", "confirmed": True},
+        )
+        assert fork.status_code == 200, fork.text
+        fork_id = fork.json()["data"]["task"]["id"]
+        rows, _ = asyncio.run(container.task_repo.list_messages(uuid.UUID(fork_id)))
+        summary = next(message.content for message in rows if message.kind == "summary")
+
+    assert LITERAL not in summary
+    assert ASSISTANT_FRAGMENT not in summary
+    assert PLACEHOLDER in summary
+
+
+def test_project_assistant_continue_user_messages_redact_literal(
+    literal_settings: Settings, db_schema: None
+) -> None:
+    """「接着干」推送的两处用户消息必须走消息投影，不能 to_dict() 原样带明文。"""
+    app = create_app(literal_settings)
+    with TestClient(app) as client:
+        container: Container = client.app.state.container  # type: ignore[attr-defined]
+        source = _create_api_task(client)
+        # 目标对话必须是已结束的一轮，「接着干」才允许续跑（pending 会被当成进行中）。
+        asyncio.run(container.task_repo.set_status(uuid.UUID(source["id"]), TaskStatus.COMPLETED))
+        created = client.post(
+            "/api/v1/assistants",
+            json={"name": "项目A", "source_task_ids": [source["id"]], "confirmed": True},
+        )
+        assert created.status_code == 200, created.text
+        assistant_id = created.json()["data"]["id"]
+
+        async def fake_start(task: object, *args: object, **kwargs: object) -> object:
+            updated = await container.task_repo.set_status(  # type: ignore[attr-defined]
+                task.id,
+                TaskStatus.RUNNING,  # type: ignore[attr-defined]
+            )
+            return SimpleNamespace(task=updated, run={"run_id": "fake"})
+
+        container.task_run_service.start = fake_start  # type: ignore[method-assign]
+        response = client.post(
+            f"/api/v1/assistants/{assistant_id}/continue",
+            json={
+                "source_task_id": source["id"],
+                "content": "接着干 " + LITERAL,
+                "confirmed": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        events = [event.to_dict() for event in container.task_stream.poll(source["id"])]
+
+    user_events = [event for event in events if event["type"] == "user_message"]
+    assert user_events
+    streamed = json.dumps(user_events, ensure_ascii=False)
+    assert LITERAL not in streamed
+    assert PLACEHOLDER in streamed
+    body = json.dumps(response.json(), ensure_ascii=False)
+    assert LITERAL not in body
+    assert PLACEHOLDER in body

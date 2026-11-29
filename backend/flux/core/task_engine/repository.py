@@ -22,6 +22,7 @@ from flux.core.context.projection import (
     sanitize_assistant_value,
 )
 from flux.enums import (
+    TERMINAL_TASK_STATUSES,
     DecisionMode,
     DecisionStatus,
     PermissionMode,
@@ -29,7 +30,7 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, InvalidTransitionError, NotFoundError
 from flux.logging import get_logger
 from flux.models.agent_run import AgentRun
 from flux.models.project import Project
@@ -118,6 +119,7 @@ class TaskRepository:
         bot_name: str | None = None,
         avatar_shape: str = "circle",
         avatar_color: str = "violet",
+        parent_task_id: uuid.UUID | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -148,6 +150,7 @@ class TaskRepository:
                 bot_name=(bot_name or "").strip()[:64] or None,
                 avatar_shape=avatar_shape,
                 avatar_color=avatar_color,
+                parent_task_id=parent_task_id,
             )
             session.add(task)
             await self._commit(session)
@@ -170,8 +173,14 @@ class TaskRepository:
         status: TaskStatus | None = None,
         origin: TaskOrigin | None = None,
         limit: int = 50,
+        parent_task_id: uuid.UUID | None = None,
+        exclude_children: bool = True,
     ) -> list[Task]:
-        """按创建时间倒序列出任务；project_id / status / origin 为可选过滤条件（列表页用）。"""
+        """按创建时间倒序列出任务；project_id / status / origin 为可选过滤条件（列表页用）。
+
+        默认排除临时子任务（`parent_task_id IS NULL`）：子任务只挂在主助理对话下，
+        不能出现在「对话」列表里像一段独立聊天。传 parent_task_id 可只取某父对话的子任务。
+        """
         statement = select(Task).order_by(Task.created_at.desc(), Task.id.desc()).limit(limit)
         if project_id is not None:
             statement = statement.where(Task.project_id == project_id)
@@ -179,8 +188,27 @@ class TaskRepository:
             statement = statement.where(Task.status == status.value)
         if origin is not None:
             statement = statement.where(Task.origin == origin.value)
+        if parent_task_id is not None:
+            statement = statement.where(Task.parent_task_id == parent_task_id)
+        elif exclude_children:
+            statement = statement.where(Task.parent_task_id.is_(None))
         async with self._session_factory() as session:
             return list(await session.scalars(statement))
+
+    async def list_children(self, parent_id: uuid.UUID) -> list[Task]:
+        """某主对话下的全部临时子任务（按创建时间升序，卡片按派出顺序展示）。"""
+        async with self._session_factory() as session:
+            return list(
+                await session.scalars(
+                    select(Task)
+                    .where(Task.parent_task_id == parent_id)
+                    .order_by(Task.created_at.asc(), Task.id.asc())
+                )
+            )
+
+    async def list_project_assistant_children(self, parent_id: uuid.UUID) -> list[Task]:
+        """按顺序取某父对话的子任务（别名，语义更清楚的调用点用）。"""
+        return await self.list_children(parent_id)
 
     async def list_conversations(
         self,
@@ -190,6 +218,7 @@ class TaskRepository:
         origin: TaskOrigin | None = None,
         keyword: str | None = None,
         limit: int = 50,
+        exclude_children: bool = True,
     ) -> list[ConversationSummary]:
         """对话列表 + 每条的消息条数 / 最后消息时间与摘录（助理通读全部对话用）。
 
@@ -226,6 +255,9 @@ class TaskRepository:
             statement = statement.where(Task.origin == origin.value)
         if keyword:
             statement = statement.where(Task.description.ilike(f"%{keyword.strip()}%"))
+        if exclude_children:
+            # 临时子任务不是独立对话：通读全部对话时也不该把它们当成用户的历史聊天
+            statement = statement.where(Task.parent_task_id.is_(None))
         async with self._session_factory() as session:
             rows = await session.execute(statement)
             return [
@@ -239,14 +271,112 @@ class TaskRepository:
             ]
 
     async def set_status(self, task_id: uuid.UUID, status: TaskStatus) -> Task:
-        """不存在时抛 NotFoundError。"""
+        """不存在时抛 NotFoundError。
+
+        转入 `running` 是唯一受「终态不可逆」约束的转换：任务在取消 / 删除窗口内
+        已经进入终态时，绝不能再被任何路径覆盖回 running（`reopen()` 回到 pending
+        仍是合法路径，故这里只拦 running，不全局禁止写终态）。
+        """
         async with self._session_factory() as session:
-            task = await session.get(Task, task_id)
-            if task is None:
-                raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+            if status is TaskStatus.RUNNING:
+                # 条件 UPDATE 是一次原子检查 + 写入：非终态才允许转 running。
+                result = await session.execute(
+                    update(Task)
+                    .where(
+                        Task.id == task_id,
+                        Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                    )
+                    .values(status=status.value)
+                    .execution_options(synchronize_session=False)
+                )
+                if not int(result.rowcount or 0):
+                    task = await session.get(Task, task_id)
+                    if task is None:
+                        raise NotFoundError(
+                            f"任务 {task_id} 不存在", details={"task_id": str(task_id)}
+                        )
+                    raise InvalidTransitionError(
+                        f"任务 {task_id} 已处于终态 {task.status}，不能回到 running",
+                        details={"task_id": str(task_id), "status": task.status},
+                    )
+                await self._commit(session)
+                updated = await session.get(Task, task_id)
+                assert updated is not None
+                return updated
+            task = await self._require(session, task_id)
             task.status = status.value
             await self._commit(session)
             return task
+
+    async def record_stop_result(
+        self, task_id: uuid.UUID, status: TaskStatus, *, unstopped_run_id: str | None = None
+    ) -> Task:
+        """把一次停止动作的真实结果落库（状态 + 是否还有未确认停掉的 Run）。
+
+        ``unstopped_run_id`` 非空表示取消 Run 失败 / 未拿到取消确认：任务虽然记
+        ``failed``，但对应 Run 可能仍活着。后续取消 / 删除父对话必须据此继续补停，
+        不能把 ``failed`` 当成已安全终结。
+        """
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.status = status.value
+            task.unstopped_run_id = unstopped_run_id
+            await self._commit(session)
+            return task
+
+    async def mark_running(self, task_id: uuid.UUID, run_id: str) -> Task | None:
+        """原子地把「非终态任务」转入 running 并登记本次 run_id。
+
+        返回 None 表示任务已进入终态（取消 / 完成 / 失败）或已不存在——调用方必须
+        放弃启动，不能把终态覆盖回 running，也不能在此时拉起 runtime。
+
+        run_id 与 status 放在同一条条件 UPDATE 里写入：不会出现「run_id 已写下、
+        转 running 却失败」而把 run_id 留在已取消任务上的中间态。
+        """
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                )
+                .values(
+                    run_id=run_id,
+                    status=TaskStatus.RUNNING.value,
+                    # 新一轮拿到干净登记：上一轮未确认停掉的标记不再适用。
+                    unstopped_run_id=None,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if not int(result.rowcount or 0):
+                return None
+            await self._commit(session)
+            return await session.get(Task, task_id)
+
+    async def rollback_run(
+        self, task_id: uuid.UUID, run_id: str, previous_status: str
+    ) -> Task | None:
+        """起 Run 失败时撤回本次预登记（run_id + running）。
+
+        只在任务仍非终态、且 run_id 还是本次登记的值时才回滚：取消 / 删除发生在
+        启动窗口内时，终态不能被「启动失败」的收尾覆盖；返回 None 表示没有回滚
+        （任务已终态 / 已删除 / 已被别的 Run 接管），调用方不得假装回滚成功。
+        """
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.run_id == run_id,
+                    Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                )
+                .values(run_id=None, status=previous_status)
+                .execution_options(synchronize_session=False)
+            )
+            if not int(result.rowcount or 0):
+                return None
+            await self._commit(session)
+            return await session.get(Task, task_id)
 
     async def set_decision_mode(self, task_id: uuid.UUID, mode: DecisionMode) -> Task:
         """切换任务级决策策略（文档 §5）：只影响后续遇到的决策点，不改历史记录。"""
@@ -361,6 +491,7 @@ class TaskRepository:
             task = await self._require(session, task_id)
             task.status = TaskStatus.PENDING.value
             task.run_id = None
+            task.unstopped_run_id = None
             await self._commit(session)
             return task
 
@@ -621,12 +752,20 @@ class TaskRepository:
         """
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
-            messages = await session.execute(
-                delete(TaskMessage).where(TaskMessage.task_id == task_id)
+            # 临时子任务随父对话一起删除：先收集子任务 id，再逐个清消息/运行记录。
+            # 不能只依赖数据库 ON DELETE CASCADE——SQLite 默认不开外键约束。
+            children = list(
+                await session.scalars(select(Task.id).where(Task.parent_task_id == task_id))
             )
-            runs = await session.execute(delete(AgentRun).where(AgentRun.task_id == task_id))
+            all_ids = [task_id, *children]
+            messages = await session.execute(
+                delete(TaskMessage).where(TaskMessage.task_id.in_(all_ids))
+            )
+            runs = await session.execute(delete(AgentRun).where(AgentRun.task_id.in_(all_ids)))
             # 执行轨迹（思考/命令/输出）是对话内容的一部分，随对话一起删除
-            await session.execute(delete(RunTraceItem).where(RunTraceItem.task_id == task_id))
+            await session.execute(delete(RunTraceItem).where(RunTraceItem.task_id.in_(all_ids)))
+            if children:
+                await session.execute(delete(Task).where(Task.id.in_(children)))
             await session.delete(task)
             await self._commit(session)
             return int(messages.rowcount or 0), int(runs.rowcount or 0)
