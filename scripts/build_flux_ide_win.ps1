@@ -90,9 +90,10 @@ if ($archive) {
     Expand-Archive -Path $archive -DestinationPath $Stage -Force
 }
 else {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/VSCodium/vscodium/releases/latest" `
+    # PowerShell 变量名大小写不敏感：这里绝不能叫 $release，否则会覆盖上面的 $Release 输出目录。
+    $vscodiumRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VSCodium/vscodium/releases/latest" `
         -Headers @{ "User-Agent" = "flux-ide-build" }
-    $tag = $release.tag_name
+    $tag = $vscodiumRelease.tag_name
     if (-not $tag) { Fail "获取 VSCodium 最新版本失败，请用 VSCODIUM_ARCHIVE 指定本地包" }
     $url = "https://github.com/VSCodium/vscodium/releases/download/$tag/VSCodium-$Rid-$tag.zip"
     $zip = Join-Path $Work "vscodium-$Rid.zip"
