@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudApi
 import top.qiuli55.flux.mobile.data.CloudApiException
@@ -302,17 +304,21 @@ class LoginViewModel(
                     password = form.password,
                     code = form.code.trim().takeIf { it.isNotBlank() },
                 )
-                // 表单已关闭 / 重开：不落会话、不登录、不写回新表单。
+                // `register()` 返回前表单已关闭 / 重开：不落会话、不登录、不写回新表单。
                 if (generation != registerGeneration) return@launch
-                saveAccount(session)
-                if (generation != registerGeneration) return@launch
-                registerCooldownJob?.cancel()
-                _state.value = _state.value.copy(
-                    busy = false,
-                    sheet = null,
-                    register = RegisterFormState(),
-                )
-                onSignedIn(session)
+                // 代际仍有效，从这里开始一次性完成「写会话 + 收口界面 + 登录回调」。
+                // 放进 NonCancellable：一旦开始写会话，就保证登录回调与界面收口一定发生，
+                // 不会出现「本地已落会话却漏掉 onSignedIn」的状态分裂。
+                withContext(NonCancellable) {
+                    saveAccount(session)
+                    registerCooldownJob?.cancel()
+                    _state.value = _state.value.copy(
+                        busy = false,
+                        sheet = null,
+                        register = RegisterFormState(),
+                    )
+                    onSignedIn(session)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

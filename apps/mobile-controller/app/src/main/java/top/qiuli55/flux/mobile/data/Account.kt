@@ -185,7 +185,7 @@ internal fun validateWebSessionUrl(raw: String, cloudUrl: String): String {
         "https" -> targetScheme == "https" && effectivePort(target) == effectivePort(cloud)
         else -> {
             // http 账号云只用于本机 / 测试；生产不会把归档地址放在裸 http 上。
-            cloudHost != null && cloudHost in LOOPBACK_HOSTS && when (targetScheme) {
+            cloudHost in LOOPBACK_HOSTS && when (targetScheme) {
                 "http" -> effectivePort(target) == effectivePort(cloud)
                 // 回环 http 允许升级到同主机 https。
                 "https" -> true

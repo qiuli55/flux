@@ -300,16 +300,24 @@ class V2AppViewModel : FluxViewModel() {
             try {
                 var active = activeSession
                 if (active.isExpiringSoon && active.refreshToken.isNotBlank()) {
-                    active = runCatching {
+                    // 不用 runCatching：它会吞掉 CancellationException，取消后仍可能
+                    // 继续去 webSession / onOpen。只有续期请求本身失败才回退到当前 token。
+                    val refreshed = try {
                         val fresh = CloudApi(active.cloudUrl).refresh(active.refreshToken)
                         fresh.copy(deviceId = active.deviceId, deviceName = active.deviceName)
-                    }.onSuccess { fresh ->
-                        FluxEnv.settings.saveAccount(fresh)
-                        if (fresh.hasDevice) {
-                            FluxEnv.settings.save(fresh.proxyBaseUrl, fresh.accessToken)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (refreshed != null) {
+                        active = refreshed
+                        FluxEnv.settings.saveAccount(refreshed)
+                        if (refreshed.hasDevice) {
+                            FluxEnv.settings.save(refreshed.proxyBaseUrl, refreshed.accessToken)
                         }
-                        _state.value = _state.value.copy(account = fresh)
-                    }.getOrElse { active }
+                        _state.value = _state.value.copy(account = refreshed)
+                    }
                 }
                 val url = CloudApi(active.cloudUrl).webSession(active.accessToken)
                 onOpen(url)
@@ -331,6 +339,9 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun logout() {
+        // 退出登录后不再让迟到的 webSession 回调打开内置浏览器。
+        accountSecurityJob?.cancel()
+        accountSecurityJob = null
         viewModelScope.launch {
             runCatching {
                 FluxEnv.settings.clearAccount()
