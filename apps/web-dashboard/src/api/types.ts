@@ -403,7 +403,7 @@ export interface ApiKeyEntry {
 
 export interface ApiKeyCreateRequest {
   name: string;
-  provider: "deepseek" | "openai" | "openai_compatible" | "anthropic";
+  provider: "deepseek" | "openai" | "openai_compatible" | "anthropic" | "gemini";
   base_url?: string;
   api_key: string;
   models: string[];
@@ -413,7 +413,7 @@ export interface ApiKeyCreateRequest {
 
 export interface ApiKeyUpdateRequest {
   name?: string;
-  provider?: "deepseek" | "openai" | "openai_compatible" | "anthropic";
+  provider?: "deepseek" | "openai" | "openai_compatible" | "anthropic" | "gemini";
   base_url?: string;
   api_key?: string;
   models?: string[];

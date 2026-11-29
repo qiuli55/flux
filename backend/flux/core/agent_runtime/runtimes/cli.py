@@ -2674,7 +2674,12 @@ def _opencode_config(
                 details={"key_id": getattr(channel, "key_id", "")},
             )
         provider_id = _key_provider_id(channel)
-        npm = "@ai-sdk/anthropic" if provider == "anthropic" else "@ai-sdk/openai-compatible"
+        # Gemini API Key 走官方原生协议（@ai-sdk/google + generativelanguage 端点）；
+        # 其余非 Anthropic 供应商继续用 OpenAI 兼容适配器。
+        npm = {
+            "anthropic": "@ai-sdk/anthropic",
+            "gemini": "@ai-sdk/google",
+        }.get(provider, "@ai-sdk/openai-compatible")
         payload["provider"] = {
             provider_id: {
                 "npm": npm,

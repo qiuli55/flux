@@ -7,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { API_BASE, api, ApiError } from "../api/client";
 import { toast } from "../app/toast";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
+import { takeKeyVaultProvider } from "../app/keyVaultIntent";
 import { Icon } from "../shell/Icon";
 import { setPref, usePrefs } from "../shell/prefs";
 import { Button, Card, PageHead, SectionTitle, Switch } from "../shell/ui";
@@ -46,7 +47,17 @@ export function SettingsPage() {
   const [tab, setTab] = useState<Tab>("appearance");
   const [root, setRoot] = useState<string>("—");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [initialKeyProvider, setInitialKeyProvider] = useState<string | null>(null);
   const prefs = usePrefs();
+
+  // 订阅页请求「保存 Gemini API Key」时，切到密钥库并预选供应商。
+  useEffect(() => {
+    const provider = takeKeyVaultProvider();
+    if (provider) {
+      setTab("keys");
+      setInitialKeyProvider(provider);
+    }
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -101,7 +112,7 @@ export function SettingsPage() {
             </Card>
           ) : null}
 
-          {tab === "keys" ? <KeyVaultPanel /> : null}
+          {tab === "keys" ? <KeyVaultPanel initialProvider={initialKeyProvider} /> : null}
 
           {tab === "about" ? (
             <Card pad>

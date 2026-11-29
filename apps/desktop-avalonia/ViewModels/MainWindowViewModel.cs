@@ -363,6 +363,15 @@ public partial class MainWindowViewModel : ViewModelBase
         NavItems.Add(new NavItem("designs", "设计", GroupPlatform, new DesignsViewModel(() => _api), "design") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("browser", "浏览器", GroupPlatform, new BrowserViewModel(), "globe") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("billing", "成本中心", GroupPlatform, new BillingViewModel(() => _api), "credit") { ActivateCommand = ActivateCommand });
+        NavItems.Add(new NavItem(
+            "subscriptions",
+            "订阅与账号",
+            GroupPlatform,
+            new SubscriptionsViewModel(
+                () => _api is null ? null : new SubscriptionsApiClient(_backend.BaseUrl),
+                OpenInternalBrowser,
+                OpenKeyVaultFromSubscriptions),
+            "user") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("diagnostics", "系统诊断", GroupPlatform, new DiagnosticsViewModel(() => _api), "activity") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("settings", "设置", GroupPlatform, new SettingsViewModel(() => _api, this), "settings") { ActivateCommand = ActivateCommand });
     }
@@ -442,6 +451,9 @@ public partial class MainWindowViewModel : ViewModelBase
             case BillingViewModel billing:
                 _ = billing.RefreshAsync();
                 break;
+            case SubscriptionsViewModel subscriptions:
+                _ = subscriptions.RefreshAsync();
+                break;
             case SettingsViewModel settings:
                 _ = settings.RefreshAsync();
                 break;
@@ -468,6 +480,35 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             Activate(target);
         }
+    }
+
+    /// <summary>用内置浏览器打开外部授权页（订阅页的企业 OAuth / 官方说明）。</summary>
+    private void OpenInternalBrowser(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+
+        NavigateTo("browser");
+        if (NavItems.FirstOrDefault(item => item.Key == "browser")?.Page is BrowserViewModel browser)
+        {
+            browser.OpenUrl(uri);
+        }
+    }
+
+    /// <summary>从订阅页进入设置里的密钥库，并预选 Gemini 供应商。</summary>
+    private void OpenKeyVaultFromSubscriptions()
+    {
+        NavigateTo("settings");
+        if (NavItems.FirstOrDefault(item => item.Key == "settings")?.Page is not SettingsViewModel settings)
+        {
+            return;
+        }
+
+        settings.SelectTabCommand.Execute("keys");
+        settings.StartCreateKeyCommand.Execute(null);
+        settings.KeyProvider = "gemini";
     }
 
     /// <summary>打开独立的 Flux IDE 窗口（VSCodium 打包产物）；已在运行则切到前台。</summary>

@@ -48,9 +48,11 @@ import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.ClaudeLoginSession
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.CodexLoginSession
+import top.qiuli55.flux.mobile.data.GeminiAccountStatus
+import top.qiuli55.flux.mobile.data.GeminiLoginSession
 
-/** 统一订阅入口的文案（测试锁定两家订阅都从这里进）。 */
-internal val SUBSCRIPTION_PROVIDERS = listOf("ChatGPT", "Claude Code")
+/** 统一订阅入口的文案（测试锁定三家订阅都从这里进）。 */
+internal val SUBSCRIPTION_PROVIDERS = listOf("ChatGPT", "Claude Code", "Gemini")
 
 // ---------------------------------------------------------------- 页面
 
@@ -73,6 +75,15 @@ fun SubscriptionsScreen(
     onClaudeLogout: () -> Unit,
     onSubmitClaudeCode: (loginId: String, code: String, onResult: (String?) -> Unit) -> Unit,
     onOpenClaudeUrl: (String) -> Unit,
+    geminiAccount: GeminiAccountStatus?,
+    geminiLogin: GeminiLoginSession?,
+    geminiLoading: Boolean,
+    geminiProjectSaving: Boolean,
+    onGeminiLogin: () -> Unit,
+    onGeminiLogout: () -> Unit,
+    onOpenGeminiUrl: (String) -> Unit,
+    onOpenGeminiApiKey: () -> Unit,
+    onSaveGeminiProject: (projectId: String, location: String, onResult: (String?) -> Unit) -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
 
@@ -183,6 +194,59 @@ fun SubscriptionsScreen(
                         onOpenUrl = onOpenClaudeUrl,
                         onSubmitCode = onSubmitClaudeCode,
                     )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            WhiteCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                GeminiAccountHeader(
+                    account = geminiAccount,
+                    login = geminiLogin,
+                    loading = geminiLoading,
+                )
+                ThinDivider(V2Colors.ink(.05f))
+                if (geminiAccount?.loggedIn == true) {
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Logout,
+                        title = "退出 Gemini 企业账号",
+                        description = "退出后所有端都显示未连接；个人 API Key 仍保留在密钥库",
+                        danger = true,
+                        onClick = onGeminiLogout,
+                    )
+                } else {
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Link,
+                        title = "保存 Gemini API Key（个人用户）",
+                        description = "打开密钥库：使用 Google AI Studio 官方 API Key，不是 Antigravity 登录",
+                        danger = false,
+                        onClick = onOpenGeminiApiKey,
+                    )
+                    ThinDivider(V2Colors.ink(.05f))
+                    SettingsActionRow(
+                        icon = Icons.Outlined.WorkspacePremium,
+                        title = if (geminiLoading) "正在启动登录…" else "登录企业 Google Cloud 账号",
+                        description = "仅企业 Gemini Code Assist / Vertex；不是个人 Antigravity 订阅",
+                        danger = false,
+                        onClick = onGeminiLogin,
+                    )
+                }
+                GeminiPersonalNote(
+                    account = geminiAccount,
+                    onOpenUrl = onOpenGeminiUrl,
+                )
+                if (geminiAccount?.status == "needs_project") {
+                    ThinDivider(V2Colors.ink(.05f))
+                    GeminiProjectPanel(
+                        account = geminiAccount,
+                        saving = geminiProjectSaving,
+                        onSave = onSaveGeminiProject,
+                    )
+                }
+                if (geminiLogin != null &&
+                    (geminiLogin.isPending || geminiLogin.status == "failed")
+                ) {
+                    ThinDivider(V2Colors.ink(.05f))
+                    GeminiLoginPanel(geminiLogin, onOpenUrl = onOpenGeminiUrl)
                 }
             }
 
@@ -476,5 +540,199 @@ private fun AuthLinkButton(text: String, url: String, onOpenUrl: (String) -> Uni
         Spacer(Modifier.width(8.dp))
         Label(text, 12f, V2Colors.accent, FontWeight.Medium, modifier = Modifier.weight(1f))
         Label("在内置浏览器打开", 9f, V2Colors.ink(.34f))
+    }
+}
+
+// ---------------------------------------------------------------- Gemini
+
+@Composable
+private fun GeminiAccountHeader(
+    account: GeminiAccountStatus?,
+    login: GeminiLoginSession?,
+    loading: Boolean,
+) {
+    val loggedIn = account?.loggedIn == true
+    val subtitle = when {
+        loggedIn -> listOfNotNull(
+            account?.email?.takeIf { it.isNotBlank() },
+            account?.projectId?.takeIf { it.isNotBlank() }?.let { "项目 $it" },
+        ).joinToString(" · ").ifBlank { "企业通道已就绪" }
+        account?.status == "needs_project" -> "企业账号已授权 · 填写项目后才就绪"
+        account?.status == "needs_reauth" -> "企业授权已失效 · 请重新登录"
+        login?.isPending == true -> "等待浏览器授权…"
+        loading -> "读取账号状态…"
+        account == null -> "账号状态暂不可用"
+        account?.status == "unavailable" -> "未配置企业 OAuth · 个人用户请用 API Key"
+        else -> "未连接 · 个人用户请用 Google AI Studio API Key"
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Language,
+            contentDescription = null,
+            tint = V2Colors.ink(.55f),
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Label("Gemini", 13.5f, V2Colors.ink(.90f))
+            Spacer(Modifier.height(2.dp))
+            Label(subtitle, 10f, V2Colors.ink(.36f), maxLines = 2)
+        }
+        if (loggedIn) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(V2Colors.accent.copy(alpha = .12f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Label("企业", 9.5f, V2Colors.accent, FontWeight.SemiBold)
+            }
+        } else if (account?.hasApiKey == true) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(V2Colors.ink(.07f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Label("API Key", 9.5f, V2Colors.ink(.42f), FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** 个人路径说明：明确 API Key 是官方用法，Antigravity 订阅不能在这里登录。 */
+@Composable
+private fun GeminiPersonalNote(
+    account: GeminiAccountStatus?,
+    onOpenUrl: (String) -> Unit,
+) {
+    val personal = account?.personalPath
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Label(
+            personal?.message?.takeIf { it.isNotBlank() }
+                ?: "个人 Google AI Free / Pro / Ultra 与 Antigravity 订阅不能在这里登录；" +
+                "请使用 Google AI Studio API Key（保存到密钥库）。",
+            9.5f,
+            V2Colors.ink(.40f),
+        )
+        if (personal?.docsUrl?.isNotBlank() == true) {
+            Spacer(Modifier.height(6.dp))
+            Label(
+                "查看 Google AI Studio 官方说明 ›",
+                9.5f,
+                V2Colors.accent,
+                modifier = Modifier.clickable { onOpenUrl(personal.docsUrl) },
+            )
+        }
+        val quota = account?.quota
+        if (quota != null && !quota.officialQuotaWired) {
+            Spacer(Modifier.height(4.dp))
+            Label("尚未接入官方额度接口，不显示任何估算数字。", 9f, V2Colors.ink(.30f))
+        }
+    }
+}
+
+@Composable
+private fun GeminiProjectPanel(
+    account: GeminiAccountStatus,
+    saving: Boolean,
+    onSave: (projectId: String, location: String, onResult: (String?) -> Unit) -> Unit,
+) {
+    var projectId by remember(account.email) { mutableStateOf(account.projectId.orEmpty()) }
+    var location by remember(account.email) {
+        mutableStateOf(account.location?.takeIf { it.isNotBlank() } ?: account.defaultLocation)
+    }
+    var error by remember(account.email) { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Label("填写 Google Cloud 项目（企业通道就绪所必需）", 10.5f, V2Colors.ink(.45f))
+        Spacer(Modifier.height(8.dp))
+        GeminiField(
+            value = projectId,
+            placeholder = "项目 ID，例如 my-gemini-project",
+            onValueChange = {
+                projectId = it
+                error = null
+            },
+        )
+        Spacer(Modifier.height(8.dp))
+        GeminiField(
+            value = location,
+            placeholder = "location，例如 global / us-central1",
+            onValueChange = {
+                location = it
+                error = null
+            },
+        )
+        error?.let {
+            Spacer(Modifier.height(6.dp))
+            Label(it, 8.5f, V2Colors.rose700)
+        }
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton(
+            text = if (saving) "正在保存…" else "保存项目配置",
+            enabled = projectId.isNotBlank() && !saving,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                onSave(projectId, location) { failure -> error = failure }
+            },
+        )
+    }
+}
+
+@Composable
+private fun GeminiField(value: String, placeholder: String, onValueChange: (String) -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(V2Colors.surface(.72f))
+            .border(1.dp, V2Colors.line, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.isEmpty()) {
+            Label(placeholder, 11f, V2Colors.ink(.30f), mono = false)
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(fontSize = 11.5.sp, color = V2Colors.ink(.86f)),
+            cursorBrush = SolidColor(V2Colors.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun GeminiLoginPanel(session: GeminiLoginSession, onOpenUrl: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        if (session.status == "failed") {
+            Label("登录失败", 11f, V2Colors.rose, FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Label(
+                session.message.ifBlank { "企业 Google Cloud 登录未完成，请重试或改用 API Key" },
+                9.5f,
+                V2Colors.ink(.38f),
+            )
+            return@Column
+        }
+        Label("1. 打开授权页并登录企业 Google Cloud 账号", 10.5f, V2Colors.ink(.45f))
+        if (session.authorizeUrl.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            AuthLinkButton("打开企业 Google 授权页", session.authorizeUrl, onOpenUrl)
+        }
+        Spacer(Modifier.height(10.dp))
+        Label(
+            "授权完成后浏览器会自动回跳，这里会自动更新；不需要手工复制授权码。",
+            9.5f,
+            V2Colors.ink(.34f),
+        )
     }
 }

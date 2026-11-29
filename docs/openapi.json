@@ -191,7 +191,8 @@
               "deepseek",
               "openai",
               "openai_compatible",
-              "anthropic"
+              "anthropic",
+              "gemini"
             ],
             "title": "Provider",
             "type": "string"
@@ -282,7 +283,8 @@
                   "deepseek",
                   "openai",
                   "openai_compatible",
-                  "anthropic"
+                  "anthropic",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -1253,6 +1255,49 @@
           }
         },
         "title": "FimRequest",
+        "type": "object"
+      },
+      "GeminiOAuthCallbackIn": {
+        "properties": {
+          "code": {
+            "default": "",
+            "description": "Google 授权码",
+            "maxLength": 4096,
+            "title": "Code",
+            "type": "string"
+          },
+          "state": {
+            "default": "",
+            "description": "服务端下发的 state",
+            "maxLength": 256,
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "title": "GeminiOAuthCallbackIn",
+        "type": "object"
+      },
+      "GeminiProjectIn": {
+        "properties": {
+          "location": {
+            "default": "",
+            "description": "Vertex location，如 global",
+            "maxLength": 64,
+            "title": "Location",
+            "type": "string"
+          },
+          "project_id": {
+            "description": "Google Cloud 项目 ID",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "GeminiProjectIn",
         "type": "object"
       },
       "GitCheckoutRequest": {
@@ -5726,6 +5771,303 @@
         "summary": "Status",
         "tags": [
           "dsh"
+        ]
+      }
+    },
+    "/api/v1/gemini": {
+      "get": {
+        "description": "当前 Gemini 订阅状态（不含任何令牌）。",
+        "operationId": "gemini_status_api_v1_gemini_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Gemini Status Api V1 Gemini Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Gemini Status",
+        "tags": [
+          "gemini"
+        ]
+      }
+    },
+    "/api/v1/gemini/login": {
+      "post": {
+        "description": "启动企业 Google Cloud OAuth；未配置客户端时返回清晰中文错误。",
+        "operationId": "start_login_api_v1_gemini_login_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Login Api V1 Gemini Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Login",
+        "tags": [
+          "gemini"
+        ]
+      }
+    },
+    "/api/v1/gemini/login/{login_id}": {
+      "get": {
+        "description": "轮询企业登录结果：pending / success / failed。",
+        "operationId": "login_state_api_v1_gemini_login__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Login State Api V1 Gemini Login  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Login State",
+        "tags": [
+          "gemini"
+        ]
+      }
+    },
+    "/api/v1/gemini/logout": {
+      "post": {
+        "description": "退出企业登录：撤销 token 并删除本机与账号云托管凭据。",
+        "operationId": "logout_api_v1_gemini_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Api V1 Gemini Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout",
+        "tags": [
+          "gemini"
+        ]
+      }
+    },
+    "/api/v1/gemini/oauth/callback": {
+      "get": {
+        "description": "浏览器直达的 HTTPS 回调（内置浏览器 / 系统浏览器）。",
+        "operationId": "complete_oauth_browser_api_v1_gemini_oauth_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Complete Oauth Browser",
+        "tags": [
+          "gemini"
+        ]
+      },
+      "post": {
+        "description": "客户端把浏览器拿到的 code + state 交回（与 GitHub 相同的双通道）。",
+        "operationId": "complete_oauth_api_v1_gemini_oauth_callback_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeminiOAuthCallbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Complete Oauth Api V1 Gemini Oauth Callback Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete Oauth",
+        "tags": [
+          "gemini"
+        ]
+      }
+    },
+    "/api/v1/gemini/project": {
+      "post": {
+        "description": "保存 / 更新 Google Cloud 项目与 location；保存后状态才可能变成 connected。",
+        "operationId": "save_project_api_v1_gemini_project_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeminiProjectIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Save Project Api V1 Gemini Project Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Save Project",
+        "tags": [
+          "gemini"
         ]
       }
     },

@@ -19,6 +19,7 @@ import { DiagnosticsPage } from "../pages/DiagnosticsPage";
 import { OverviewPage } from "../pages/OverviewPage";
 import { SettingsPage } from "../pages/SettingsPage";
 import { SkillsPage } from "../pages/SkillsPage";
+import { SubscriptionsPage } from "../pages/SubscriptionsPage";
 import { TasksPage } from "../pages/TasksPage";
 import { Icon } from "./Icon";
 import { NAV_GROUPS, NAV_MODES, VIEW_GROUP, VIEW_LABEL } from "./nav";
@@ -188,6 +189,7 @@ function Content({ view, navigate }: { view: View; navigate: (v: View) => void }
         {view === "tasks" ? <TasksPage navigate={navigate} /> : null}
         {view === "skills" ? <SkillsPage /> : null}
         {view === "billing" ? <BillingPage /> : null}
+        {view === "subscriptions" ? <SubscriptionsPage navigate={navigate} /> : null}
         {view === "diagnostics" ? <DiagnosticsPage /> : null}
         {view === "settings" ? <SettingsPage /> : null}
         {view === "solo" ? <div className="fx-embed"><SoloPage onOpenWorkspace={() => navigate("ide")} /></div> : null}

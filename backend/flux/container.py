@@ -41,6 +41,7 @@ from flux.core.context.repository import ContextStepRepository
 from flux.core.context.store import ContentStore
 from flux.core.context.trust import VerificationLedger
 from flux.core.event.bus import EventBus, Events
+from flux.core.gemini_subscription import GeminiSubscriptionService
 from flux.core.git_integration.client import GitClient
 from flux.core.git_integration.service import GitService
 from flux.core.github import GitHubService
@@ -167,6 +168,8 @@ class Container:
     codex_account: CodexAccountService = field(init=False)
     #: Claude Code 订阅（claude.ai）：官方 setup-token 登录与 Run 时的环境注入
     claude_account: ClaudeAccountService = field(init=False)
+    #: Gemini 订阅：企业 Google Cloud OAuth + 个人 API Key 指引（个人不包装 OAuth）
+    gemini_subscription: GeminiSubscriptionService = field(init=False)
     #: 设置页「连接器」：自定义 MCP 服务器探测、持久化与 Run 注入视图
     mcp_connectors: McpConnectorService = field(init=False)
     #: 计费与套餐额度（本地账本 + 官方快照对账 + 闸门）；必须容器级单例，
@@ -437,6 +440,8 @@ class Container:
         self.codex_account = CodexAccountService(self.settings)
         # Claude Code 订阅登录态与自定义 MCP 连接器存储（都只读写 Flux 自己的目录）
         self.claude_account = ClaudeAccountService(self.settings)
+        # Gemini 订阅：企业 Google Cloud OAuth 客户端与 GitHub / 账号云 / Workspace MCP 隔离
+        self.gemini_subscription = GeminiSubscriptionService(self.settings, self.key_vault)
         self.mcp_connectors = McpConnectorService(self.settings)
         # 计费账本与额度闸门：CLI runtime 的每一步用量都落到这里；先于 TaskRunService
         # 装配，因为 Run 创建前的额度检查要读它。
@@ -669,6 +674,7 @@ class Container:
         await self.knowledge_embedder.aclose()
         await self.dsh.shutdown()
         await self.github.aclose()
+        await self.gemini_subscription.aclose()
         await self.engine.dispose()
 
 
