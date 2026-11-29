@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -22,6 +23,9 @@ public enum BrowserAction
 /// </summary>
 public sealed partial class BrowserViewModel : ViewModelBase
 {
+    /// <summary>微软官方 WebView2 Evergreen Runtime 下载地址。</summary>
+    public const string WebView2DownloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
     private BrowserProxyConfig _proxy = new(BrowserProxyMode.System, "");
 
     public BrowserViewModel() => RefreshProxy();
@@ -81,6 +85,9 @@ public sealed partial class BrowserViewModel : ViewModelBase
 
     public bool HasNotice => Notice.Length > 0;
 
+    /// <summary>WebView2 只在 Windows 上提供官方下载入口。</summary>
+    public bool IsWindows => OperatingSystem.IsWindows();
+
     /// <summary>每次进入浏览器页都重新读一遍落盘偏好，这样设置里改完代理即可生效。</summary>
     public void RefreshProxy()
     {
@@ -130,6 +137,23 @@ public sealed partial class BrowserViewModel : ViewModelBase
     {
         IsEngineMissing = true;
         EngineMessage = message;
+    }
+
+    /// <summary>用系统默认浏览器打开 WebView2 官方下载页。</summary>
+    [RelayCommand]
+    private void DownloadWebView2()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(WebView2DownloadUrl)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Notice = "无法打开 WebView2 下载页面：" + ex.Message;
+        }
     }
 
     /// <summary>视图把导航开始事件回灌到状态栏。</summary>

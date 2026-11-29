@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,6 +40,8 @@ public partial class MainWindowViewModel : ViewModelBase
     private DispatcherTimer? _healthTimer;
     private NavItem? _accountNavItem;
     private string? _loginUrl;
+    private string? _serverUrl;
+    private bool _isCloudDirect;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBooting))]
@@ -52,6 +56,11 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
     private string _errorMessage = "";
+
+    /// <summary>启动失败时的诊断提示（数据目录、日志位置、云端直连开关）。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDiagnosticsHint))]
+    private string _diagnosticsHint = "";
 
     [ObservableProperty]
     private bool _isBusy;
@@ -211,32 +220,63 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public bool HasError => !string.IsNullOrWhiteSpace(ErrorMessage);
 
+    public bool HasDiagnosticsHint => !string.IsNullOrWhiteSpace(DiagnosticsHint);
+
     public bool HasEngine => !string.IsNullOrWhiteSpace(EngineText);
 
     public bool HasWorkspace => !string.IsNullOrWhiteSpace(WorkspaceText);
 
+    /// <summary>本次启动是否直连云端后端（FLUX_SERVER_URL）。</summary>
+    public bool IsCloudDirect => _isCloudDirect;
+
+    /// <summary>数据目录，失败页用于告诉用户去哪里找日志。</summary>
+    public string DataDirText => AppPaths.DataDir;
+
     /// <summary>侧栏工具组标题。</summary>
-    public string ToolGroupLabel => "Solo 入口";
+    public string ToolGroupLabel => "工作台";
 
     public async Task StartAsync()
     {
         try
         {
             ErrorMessage = "";
+            DiagnosticsHint = "";
             State = ShellState.Booting;
+
+            _api?.Dispose();
+            _api = null;
+
+            // 设置 FLUX_SERVER_URL 时跳过本机 Python，直接连云端后端。
+            // 适合便携运行时缺失、或用户在受管环境里统一走云端的场景。
+            var rawCloudUrl = (Environment.GetEnvironmentVariable("FLUX_SERVER_URL") ?? "").Trim();
+            if (rawCloudUrl.Length > 0)
+            {
+                _isCloudDirect = true;
+                _serverUrl = NormalizeServerUrl(rawCloudUrl)
+                    ?? throw new InvalidOperationException(
+                        $"FLUX_SERVER_URL 不是有效的 http(s) 地址：{rawCloudUrl}");
+                BackendText = "直连云端后端";
+                StatusMessage = $"正在连接云端后端（{_serverUrl}）…";
+                _backend.Dispose();
+
+                _api = new FluxApiClient(_serverUrl);
+                _auth = new CloudAuthService(_api, _listener);
+                SyncAccount();
+                await RefreshSessionAsync().ConfigureAwait(true);
+                StartHealthTimer();
+                RefreshCurrentPage();
+                LaunchIdeIfAvailable();
+                return;
+            }
+
+            _isCloudDirect = false;
+            BackendText = "后端未连接";
             StatusMessage = $"正在启动本地服务（{AppPaths.PythonExecutable}）…";
 
             await _backend.StartAsync(_listener.CallbackUrl).ConfigureAwait(true);
-
-            _api = new FluxApiClient(_backend.BaseUrl);
+            _serverUrl = _backend.BaseUrl;
+            _api = new FluxApiClient(_serverUrl);
             _auth = new CloudAuthService(_api, _listener);
-
-            // 后端就绪后再拉起独立 IDE 窗口：端口是随机的，需要把地址下发给 IDE 里的扩展。
-            // 没装 IDE 就跳过，不影响主流程。
-            if (IdeLauncher.IsAvailable)
-            {
-                IdeLauncher.Launch(out _, _backend.BaseUrl);
-            }
 
             SyncAccount();
             await RefreshSessionAsync().ConfigureAwait(true);
@@ -244,12 +284,77 @@ public partial class MainWindowViewModel : ViewModelBase
 
             // 首屏的 Activate 发生在后端拉起之前，这里补一次拉取，否则落地页会一直停在初始空值
             RefreshCurrentPage();
+            LaunchIdeIfAvailable();
         }
         catch (Exception ex)
         {
             State = ShellState.Failed;
             ErrorMessage = ex.Message;
+            DiagnosticsHint = BuildDiagnosticsHint();
         }
+    }
+
+    /// <summary>后端就绪后拉起独立 IDE 窗口：端口是随机的，需要把地址下发给 IDE 里的扩展。</summary>
+    private void LaunchIdeIfAvailable()
+    {
+        if (!IdeLauncher.IsAvailable)
+        {
+            return;
+        }
+
+        IdeLauncher.Launch(out _, _serverUrl, ResolveWorkspace());
+    }
+
+    /// <summary>启动失败时的中文诊断提示，不暴露密钥，只给数据目录与日志位置。</summary>
+    private string BuildDiagnosticsHint()
+    {
+        var lines = new List<string>
+        {
+            $"数据目录：{AppPaths.DataDir}",
+            $"日志目录：{Path.Combine(AppPaths.DataDir, "logs")}（desktop.log 记录桌面端日志）",
+            "可在「系统诊断」页查看后端与引擎状态。",
+        };
+
+        lines.Add(_isCloudDirect
+            ? "当前为直连云端后端模式（FLUX_SERVER_URL），请检查网络与地址是否可达。"
+            : "如需直连云端后端，可设置环境变量 FLUX_SERVER_URL 后重启 Flux。");
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <summary>当前工作区目录：FLUX_WORKSPACE_ROOT 优先，否则数据目录下的 workspace。</summary>
+    private static string ResolveWorkspace()
+    {
+        var env = Environment.GetEnvironmentVariable("FLUX_WORKSPACE_ROOT");
+        return string.IsNullOrWhiteSpace(env) ? Path.Combine(AppPaths.DataDir, "workspace") : env!;
+    }
+
+    /// <summary>云端地址归一化：允许省略协议（默认 https），只接受 http/https。</summary>
+    internal static string? NormalizeServerUrl(string? raw)
+    {
+        var value = (raw ?? "").Trim();
+        if (value.Length == 0)
+        {
+            return null;
+        }
+
+        if (!value.Contains("://", StringComparison.Ordinal))
+        {
+            value = "https://" + value;
+        }
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+            string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return null;
+        }
+
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null;
+        }
+
+        return value.TrimEnd('/');
     }
 
     private async Task RefreshSessionAsync()
@@ -264,7 +369,10 @@ public partial class MainWindowViewModel : ViewModelBase
         if (session is null)
         {
             State = ShellState.Failed;
-            ErrorMessage = "本地后端未响应 /api/v1/cloud/session。";
+            ErrorMessage = _isCloudDirect
+                ? $"无法连接云端后端（{_serverUrl}），请检查网络与 FLUX_SERVER_URL 是否可达。"
+                : "本地后端未响应 /api/v1/cloud/session。";
+            DiagnosticsHint = BuildDiagnosticsHint();
             return;
         }
 
@@ -303,10 +411,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void SyncAccount()
     {
-        Account.WorkspaceRoot = Environment.GetEnvironmentVariable("FLUX_WORKSPACE_ROOT")
-            ?? System.IO.Path.Combine(AppPaths.DataDir, "workspace");
+        Account.WorkspaceRoot = ResolveWorkspace();
         Account.DataDir = AppPaths.DataDir;
-        Account.BackendUrl = _backend.BaseUrl;
+        Account.BackendUrl = _serverUrl ?? "";
         Account.CallbackUrl = _listener.CallbackUrl;
     }
 
@@ -321,12 +428,12 @@ public partial class MainWindowViewModel : ViewModelBase
         if (health is not null && string.Equals(health.Status, "ok", StringComparison.OrdinalIgnoreCase))
         {
             IsHealthOk = true;
-            BackendText = $"后端正常 · {health.Env}";
+            BackendText = _isCloudDirect ? $"云端后端正常 · {health.Env}" : $"后端正常 · {health.Env}";
         }
         else
         {
             IsHealthOk = false;
-            BackendText = "后端未连接";
+            BackendText = _isCloudDirect ? "云端后端未连接" : "后端未连接";
         }
 
         var dsh = (await _api.DshStatusAsync().ConfigureAwait(true))?.Data;
@@ -359,7 +466,7 @@ public partial class MainWindowViewModel : ViewModelBase
         NavItems.Add(new NavItem("overview", "概览", GroupPlatform, new OverviewViewModel(() => _api, NavigateTo), "home") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("tasks", "任务", GroupPlatform, new TasksViewModel(() => _api, NavigateTo), "layers") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("assistant", "助理", GroupPlatform, new AssistantViewModel(() => _api), "bot") { ActivateCommand = ActivateCommand });
-        NavItems.Add(new NavItem("skills", "Skills", GroupPlatform, new SkillsViewModel(() => _api), "puzzle") { ActivateCommand = ActivateCommand });
+        NavItems.Add(new NavItem("skills", "技能", GroupPlatform, new SkillsViewModel(() => _api), "puzzle") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("designs", "设计", GroupPlatform, new DesignsViewModel(() => _api), "design") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("browser", "浏览器", GroupPlatform, new BrowserViewModel(), "globe") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("billing", "成本中心", GroupPlatform, new BillingViewModel(() => _api), "credit") { ActivateCommand = ActivateCommand });
@@ -369,10 +476,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void BuildTools()
     {
-        ToolItems.Add(new NavItem("solo", "SOLO", GroupCore, new SoloViewModel(() => _api, NavigateTo), "sparkles") { ActivateCommand = ActivateCommand });
+        ToolItems.Add(new NavItem("solo", "对话", GroupCore, new SoloViewModel(() => _api, NavigateTo), "sparkles") { ActivateCommand = ActivateCommand });
         ToolItems.Add(new NavItem("projects", "项目列表", GroupCore, new ProjectsViewModel(() => _api, NavigateTo), "folder") { ActivateCommand = ActivateCommand });
-        ToolItems.Add(new NavItem("terminal", "Agent Terminal", GroupCore, new TerminalViewModel(() => _api), "terminal") { ActivateCommand = ActivateCommand });
-        ToolItems.Add(new NavItem("agents", "Agent 面板", GroupCore, new AgentsViewModel(() => _api), "bot") { ActivateCommand = ActivateCommand });
+        ToolItems.Add(new NavItem("terminal", "终端", GroupCore, new TerminalViewModel(() => _api), "terminal") { ActivateCommand = ActivateCommand });
+        ToolItems.Add(new NavItem("agents", "代理面板", GroupCore, new AgentsViewModel(() => _api), "bot") { ActivateCommand = ActivateCommand });
 
         ApplyRailCompact();
     }
@@ -475,13 +582,50 @@ public partial class MainWindowViewModel : ViewModelBase
     private void OpenIdeWindow()
     {
         AppLog.Info($"打开 IDE · available={IdeLauncher.IsAvailable} · state={State}");
-        var ok = IdeLauncher.Launch(out var message, _api is null ? null : _backend.BaseUrl);
+        var ok = IdeLauncher.Launch(out var message, _serverUrl, ResolveWorkspace());
         StatusMessage = message;
         ShowToast(message);
         if (!ok)
         {
             AppLog.Warn($"打开 IDE 未成功 · {message}");
         }
+    }
+
+    /// <summary>失败页的「打开数据目录」：方便用户查看 ~/.flux 下的日志与数据库。</summary>
+    [RelayCommand]
+    private void OpenDataDir()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.DataDir);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = AppPaths.DataDir,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowToast("无法打开数据目录：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 失败页的「直连云端后端」：读取 FLUX_SERVER_URL 后重新启动。
+    /// 不在代码里写死任何云端地址或密钥。
+    /// </summary>
+    [RelayCommand]
+    private async Task UseCloudBackendAsync()
+    {
+        var url = (Environment.GetEnvironmentVariable("FLUX_SERVER_URL") ?? "").Trim();
+        if (url.Length == 0)
+        {
+            DiagnosticsHint = "未设置 FLUX_SERVER_URL，无法直连云端后端。" + Environment.NewLine +
+                              "请先设置环境变量（例如 https://你的-flux-云端地址）后重启 Flux，或继续重试本机后端。";
+            return;
+        }
+
+        await StartAsync().ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -683,13 +827,16 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private async Task RetryAsync()
     {
+        DiagnosticsHint = "";
         if (_api is null)
         {
             await StartAsync().ConfigureAwait(true);
             return;
         }
 
+        State = ShellState.Booting;
         await RefreshSessionAsync().ConfigureAwait(true);
+        StartHealthTimer();
     }
 
     [RelayCommand]

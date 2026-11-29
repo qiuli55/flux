@@ -6,7 +6,7 @@
         mc:Ignorable="d" d:DesignWidth="1440" d:DesignHeight="900"
         x:Class="Flux.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Icon="/Assets/avalonia-logo.ico"
+        Icon="/Assets/flux-app.ico"
         Title="Flux"
         Width="1440" Height="900" MinWidth="1024" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -259,7 +259,7 @@
                         <TextBlock Grid.Column="4" FontSize="11"
                                    Foreground="{DynamicResource TnText4}"
                                    VerticalAlignment="Center"
-                                   Text="Flux Console · Terminal Noir" />
+                                   Text="Flux 控制台" />
                     </Grid>
                 </Border>
             </Grid>
@@ -303,8 +303,23 @@
                     <TextBlock Text="启动失败" FontSize="20" FontWeight="SemiBold"
                                Foreground="{DynamicResource TnDanger}" />
                     <TextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" Classes="page-desc" />
-                    <Button Content="重试" Classes="btn primary" HorizontalAlignment="Left"
-                            Command="{Binding RetryCommand}" />
+                    <Border IsVisible="{Binding HasDiagnosticsHint}"
+                            Padding="12,10"
+                            Background="{DynamicResource TnPanel2}"
+                            BorderBrush="{DynamicResource TnLine}" BorderThickness="1"
+                            CornerRadius="6">
+                        <TextBlock Text="{Binding DiagnosticsHint}" TextWrapping="Wrap"
+                                   FontSize="12" LineHeight="20"
+                                   Foreground="{DynamicResource TnText3}" />
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button Content="重试" Classes="btn primary"
+                                Command="{Binding RetryCommand}" />
+                        <Button Content="直连云端后端" Classes="btn"
+                                Command="{Binding UseCloudBackendCommand}" />
+                        <Button Content="打开数据目录" Classes="btn quiet"
+                                Command="{Binding OpenDataDirCommand}" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
         </Border>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -14,6 +15,9 @@ namespace Flux.Desktop.Services;
 /// <summary>
 /// 以子进程方式拉起本地 Python 后端（uvicorn），并等待 /api/v1/health 就绪。
 /// 端口随机分配，避免与本机常驻实例（8801）冲突。
+/// 进程参数一律通过 <see cref="ProcessStartInfo.ArgumentList"/> 传递，
+/// 环境变量通过 <see cref="ProcessStartInfo.Environment"/> 传递，避免手工拼命令行时
+/// 中文、空格或引号被 shell 解释。
 /// </summary>
 public sealed class BackendHost : IDisposable
 {
@@ -44,8 +48,15 @@ public sealed class BackendHost : IDisposable
         if (!File.Exists(AppPaths.PythonExecutable))
         {
             throw new FileNotFoundException(
-                $"未找到后端 Python 解释器：{AppPaths.PythonExecutable}{Environment.NewLine}" +
-                $"请先在 {AppPaths.RepoRoot} 下创建 .venv 并安装 backend/requirements.txt。");
+                BuildMissingPythonMessage(AppPaths.PythonExecutable, AppPaths.IsPackagedLayout));
+        }
+
+        if (!File.Exists(AppPaths.BackendEntryPoint))
+        {
+            throw new FileNotFoundException(
+                $"未找到后端代码：{AppPaths.BackendEntryPoint}{Environment.NewLine}" +
+                "便携包请确认 backend 目录与 Flux.Desktop.exe 位于同一目录；" +
+                "开发环境请用 FLUX_REPO_ROOT 指向仓库根。");
         }
 
         var dataDir = EnsureDataDir();
@@ -53,10 +64,38 @@ public sealed class BackendHost : IDisposable
         await RunMigrationsAsync(dataDir, ct).ConfigureAwait(false);
         Port = GetFreePort();
 
+        var psi = CreateUvicornStartInfo(
+            AppPaths.PythonExecutable,
+            AppPaths.BackendDir,
+            dataDir,
+            Port,
+            cloudReturnUrl);
+
+        _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        _process.OutputDataReceived += (_, e) => AppendLog(e.Data);
+        _process.ErrorDataReceived += (_, e) => AppendLog(e.Data);
+        _process.Start();
+        _process.BeginOutputReadLine();
+        _process.BeginErrorReadLine();
+
+        await WaitForHealthAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 构造 uvicorn 启动信息（不启动进程，便于单测检查参数与环境变量）。
+    /// </summary>
+    internal static ProcessStartInfo CreateUvicornStartInfo(
+        string python,
+        string backendDir,
+        string dataDir,
+        int port,
+        string? cloudReturnUrl,
+        Func<string, string?>? envReader = null)
+    {
         var psi = new ProcessStartInfo
         {
-            FileName = AppPaths.PythonExecutable,
-            WorkingDirectory = AppPaths.BackendDir,
+            FileName = python,
+            WorkingDirectory = backendDir,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -65,26 +104,53 @@ public sealed class BackendHost : IDisposable
             StandardErrorEncoding = Encoding.UTF8,
         };
 
+        // 便携 embeddable Python 的 ._pth 会关闭环境变量（isolated 模式），
+        // PYTHONUTF8 不再生效，因此显式加 -X utf8 保证中文路径 / 日志不乱码。
         foreach (var arg in new[]
                  {
+                     "-X", "utf8",
                      "-m", "uvicorn", "flux.main:create_app", "--factory",
-                     "--host", "127.0.0.1", "--port", Port.ToString(),
+                     "--host", "127.0.0.1", "--port", port.ToString(CultureInfo.InvariantCulture),
                  })
         {
             psi.ArgumentList.Add(arg);
         }
 
+        ApplyBackendEnvironment(psi, backendDir, dataDir, port, envReader);
+
+        if (!string.IsNullOrWhiteSpace(cloudReturnUrl))
+        {
+            psi.Environment["FLUX_CLOUD_RETURN_URL"] = cloudReturnUrl!;
+        }
+
+        return psi;
+    }
+
+    /// <summary>
+    /// 统一注入后端子进程环境。Python 必须强制 UTF-8：Windows 默认代码页会让
+    /// 中文路径 / 日志 / 模型输出在子进程里乱码甚至抛 UnicodeEncodeError。
+    /// </summary>
+    internal static void ApplyBackendEnvironment(
+        ProcessStartInfo psi,
+        string backendDir,
+        string dataDir,
+        int port,
+        Func<string, string?>? envReader = null)
+    {
         var env = psi.Environment;
-        env["PYTHONPATH"] = AppPaths.BackendDir;
+        envReader ??= Environment.GetEnvironmentVariable;
+
+        env["PYTHONPATH"] = backendDir;
+        env["PYTHONUTF8"] = "1";
         env["PYTHONIOENCODING"] = "utf-8";
         env["FLUX_DATA_DIR"] = dataDir;
-        env["FLUX_DATABASE_URL"] = $"sqlite+aiosqlite:///{ToUrlPath(dataDir)}/flux.db";
-        env["FLUX_WORKSPACE_ROOT"] = Env("FLUX_WORKSPACE_ROOT") ?? Path.Combine(dataDir, "workspace");
-        env["FLUX_LOG_DIR"] = Env("FLUX_LOG_DIR") ?? Path.Combine(dataDir, "logs");
-        env["FLUX_CLOUD_LOGIN_REQUIRED"] = Env("FLUX_CLOUD_LOGIN_REQUIRED") ?? "1";
+        env["FLUX_DATABASE_URL"] = BuildDatabaseUrl(dataDir);
+        env["FLUX_WORKSPACE_ROOT"] = Env(envReader, "FLUX_WORKSPACE_ROOT") ?? Path.Combine(dataDir, "workspace");
+        env["FLUX_LOG_DIR"] = Env(envReader, "FLUX_LOG_DIR") ?? Path.Combine(dataDir, "logs");
+        env["FLUX_CLOUD_LOGIN_REQUIRED"] = Env(envReader, "FLUX_CLOUD_LOGIN_REQUIRED") ?? "1";
         // 端口是随机分配的，DSH 的 MCP 端点默认指向 8000 会连不上自己的后端，
         // 导致每次 Run 都以「flux-mcp 初始化失败」告终。这里显式指回本进程拉起的后端。
-        env["FLUX_DSH_MCP_URL"] = Env("FLUX_DSH_MCP_URL") ?? $"http://127.0.0.1:{Port}/mcp";
+        env["FLUX_DSH_MCP_URL"] = Env(envReader, "FLUX_DSH_MCP_URL") ?? $"http://127.0.0.1:{port}/mcp";
 
         // 子进程会继承当前进程的 HTTP(S)_PROXY。若它指向失效代理（本机常见）或与
         // 账号云不兼容的代理，后端回源 flux.qiuli55.top 的 httpx 调用会直接连接失败，
@@ -101,30 +167,52 @@ public sealed class BackendHost : IDisposable
 
         env["NO_PROXY"] = "127.0.0.1,localhost";
         env["no_proxy"] = "127.0.0.1,localhost";
-
-        if (!string.IsNullOrWhiteSpace(cloudReturnUrl))
-        {
-            env["FLUX_CLOUD_RETURN_URL"] = cloudReturnUrl;
-        }
-
-        _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _process.OutputDataReceived += (_, e) => AppendLog(e.Data);
-        _process.ErrorDataReceived += (_, e) => AppendLog(e.Data);
-        _process.Start();
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
-
-        await WaitForHealthAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>用仓库内的 alembic 把用户数据目录的 SQLite 迁到 head（幂等）。</summary>
-    private static async Task RunMigrationsAsync(string dataDir, CancellationToken ct)
+    /// <summary>
+    /// 生成 SQLite 连接串。
+    /// 关键点：SQLAlchemy 不会对 SQLite 数据库路径做 percent-decode。把中文或空格
+    /// 编码成 <c>%E5%BC%A0</c> / <c>%20</c> 会让它去找一个名字里带百分号的文件，
+    /// 所以这里保留中文与空格原样，只归一分隔符（Windows 反斜杠 → 正斜杠、去掉尾部斜杠）。
+    /// Windows 文件名不允许 <c>?</c>，因此无需处理 URL query 分隔符。
+    /// </summary>
+    internal static string BuildDatabaseUrl(string dataDir)
     {
-        var dbUrl = $"sqlite+aiosqlite:///{ToUrlPath(dataDir)}/flux.db";
+        var normalized = NormalizeUrlPath(dataDir);
+        return $"sqlite+aiosqlite:///{normalized}/flux.db";
+    }
+
+    internal static string NormalizeUrlPath(string path)
+    {
+        var normalized = path.Replace('\\', '/');
+        while (normalized.Length > 1 && normalized.EndsWith("/", StringComparison.Ordinal))
+        {
+            normalized = normalized[..^1];
+        }
+
+        return normalized;
+    }
+
+    internal static string BuildMissingPythonMessage(string pythonPath, bool packagedLayout) =>
+        packagedLayout
+            ? $"未找到便携 Python 运行时：{pythonPath}{Environment.NewLine}" +
+              "请重新解压完整的 Flux 安装包（runtime\\python 与 backend 必须和 Flux.Desktop.exe 位于同一目录）。"
+            : $"未找到后端 Python 解释器：{pythonPath}{Environment.NewLine}" +
+              "开发环境请先在仓库根创建 .venv 并安装 backend/requirements.txt；" +
+              "也可用 FLUX_PYTHON 指定解释器，或用 FLUX_REPO_ROOT 指定仓库根。";
+
+    /// <summary>构造数据库迁移启动信息（不启动进程，便于单测）。</summary>
+    internal static ProcessStartInfo CreateMigrationStartInfo(
+        string python,
+        string backendDir,
+        string dataDir,
+        Func<string, string?>? envReader = null)
+    {
+        var dbUrl = BuildDatabaseUrl(dataDir);
         var psi = new ProcessStartInfo
         {
-            FileName = AppPaths.PythonExecutable,
-            WorkingDirectory = AppPaths.BackendDir,
+            FileName = python,
+            WorkingDirectory = backendDir,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -133,15 +221,23 @@ public sealed class BackendHost : IDisposable
             StandardErrorEncoding = Encoding.UTF8,
         };
 
-        foreach (var arg in new[] { "-m", "alembic", "-x", $"db_url={dbUrl}", "upgrade", "head" })
+        foreach (var arg in new[] { "-X", "utf8", "-m", "alembic", "-x", $"db_url={dbUrl}", "upgrade", "head" })
         {
             psi.ArgumentList.Add(arg);
         }
 
-        psi.Environment["PYTHONPATH"] = AppPaths.BackendDir;
+        psi.Environment["PYTHONPATH"] = backendDir;
+        psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         psi.Environment["FLUX_DATA_DIR"] = dataDir;
         psi.Environment["FLUX_DATABASE_URL"] = dbUrl;
+        return psi;
+    }
+
+    /// <summary>用仓库内的 alembic 把用户数据目录的 SQLite 迁到 head（幂等）。</summary>
+    private static async Task RunMigrationsAsync(string dataDir, CancellationToken ct)
+    {
+        var psi = CreateMigrationStartInfo(AppPaths.PythonExecutable, AppPaths.BackendDir, dataDir);
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动数据库迁移进程");
@@ -211,13 +307,11 @@ public sealed class BackendHost : IDisposable
         return dataDir;
     }
 
-    private static string? Env(string key)
+    private static string? Env(Func<string, string?> envReader, string key)
     {
-        var value = Environment.GetEnvironmentVariable(key);
+        var value = envReader(key);
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
-
-    private static string ToUrlPath(string path) => path.Replace('\\', '/');
 
     private static int GetFreePort()
     {
@@ -260,11 +354,17 @@ public sealed class BackendHost : IDisposable
             {
                 if (OperatingSystem.IsWindows())
                 {
-                    using var killer = Process.Start(new ProcessStartInfo("taskkill", $"/PID {process.Id} /T /F")
+                    var killInfo = new ProcessStartInfo("taskkill")
                     {
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                    });
+                    };
+                    foreach (var arg in new[] { "/PID", process.Id.ToString(CultureInfo.InvariantCulture), "/T", "/F" })
+                    {
+                        killInfo.ArgumentList.Add(arg);
+                    }
+
+                    using var killer = Process.Start(killInfo);
                     killer?.WaitForExit(5000);
                 }
                 else

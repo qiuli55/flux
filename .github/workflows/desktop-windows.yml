@@ -1,0 +1,58 @@
+# Flux 原生 Avalonia 桌面端 —— Windows win-x64 可直接交付包
+#
+# 在 windows-latest 上编译桌面端、跑桌面端单元测试，并用打包脚本打入
+# Windows embeddable Python + backend，产出解压即用的 Flux-Desktop-win-x64.zip。
+# 若镜像里存在 Inno Setup（iscc），同时产出 Flux-Setup-win-x64.exe。
+# 不在日志里打印任何密钥；Flux IDE 二进制不入库，由打包脚本的可选挂接位处理。
+name: Desktop Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/desktop-avalonia/**"
+      - "scripts/build_desktop_avalonia_win.ps1"
+      - "scripts/flux-desktop-win-x64.iss"
+      - ".github/workflows/desktop-windows.yml"
+  pull_request:
+    paths:
+      - "apps/desktop-avalonia/**"
+      - "scripts/build_desktop_avalonia_win.ps1"
+      - "scripts/flux-desktop-win-x64.iss"
+      - ".github/workflows/desktop-windows.yml"
+
+jobs:
+  build-win-x64:
+    name: 打包 Windows win-x64 桌面端
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: 编译桌面端
+        run: dotnet build apps/desktop-avalonia/Flux.Desktop.csproj -c Release
+
+      - name: 桌面端单元测试
+        run: dotnet test apps/desktop-avalonia/Flux.Desktop.Tests/Flux.Desktop.Tests.csproj -c Release
+
+      # 脚本会下载 Windows embeddable Python 3.11、安装后端运行时依赖，
+      # 并把 runtime/python 与 backend 一起打进输出目录。
+      - name: 打包便携后端与免安装压缩包
+        shell: pwsh
+        run: ./scripts/build_desktop_avalonia_win.ps1 -Rid win-x64
+
+      # 免安装压缩包必须存在；安装包只在镜像有 iscc 时才生成，缺失时给出警告。
+      - name: 上传 Windows 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flux-Desktop-win-x64
+          path: |
+            apps/desktop-avalonia/release/Flux-Desktop-win-x64.zip
+            apps/desktop-avalonia/release/Flux-Setup-win-x64.exe
+          if-no-files-found: warn

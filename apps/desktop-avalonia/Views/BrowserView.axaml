@@ -92,6 +92,10 @@
                 <TextBlock Text="{Binding EngineMessage}" FontSize="12"
                            Foreground="{DynamicResource TnText3}"
                            TextWrapping="Wrap" TextAlignment="Center" />
+                <Button Content="下载 WebView2 运行时" Classes="btn primary"
+                        HorizontalAlignment="Center"
+                        IsVisible="{Binding IsWindows}"
+                        Command="{Binding DownloadWebView2Command}" />
             </StackPanel>
         </Border>
 

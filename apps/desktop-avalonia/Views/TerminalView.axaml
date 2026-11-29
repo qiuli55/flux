@@ -11,7 +11,7 @@
     <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="28,24,32,24">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,14">
             <StackPanel Grid.Column="0">
-                <TextBlock Classes="page-title" Text="Agent Terminal" Margin="0,0,0,5" />
+                <TextBlock Classes="page-title" Text="终端" Margin="0,0,0,5" />
                 <TextBlock Classes="page-desc" MaxWidth="700" HorizontalAlignment="Left"
                            Text="在服务器工作区里执行命令。输出按事件增量轮询，停止分优雅与强制两档。" />
             </StackPanel>
