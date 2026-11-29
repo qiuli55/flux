@@ -26,6 +26,20 @@ from flux.core.mcp_probe import McpProbeResult
 from flux.errors import ConflictError, ValidationError
 
 
+class _StubCloud:
+    """公开连接器没有云端记录：删除请求成功但 removed=false。"""
+
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    async def list_connections(self) -> list[dict]:
+        return []
+
+    async def delete_connection(self, connector_id: str) -> dict[str, bool]:
+        self.deleted.append(connector_id)
+        return {"removed": False}
+
+
 class _FakeProber:
     def __init__(self, *, ok: bool = True, error: str = "connection refused") -> None:
         self.ok = ok
@@ -133,12 +147,17 @@ def test_probe_failure_marks_error_and_removes_from_injection(tmp_path: Path) ->
 
 
 def test_remove_custom_connector(tmp_path: Path) -> None:
+    cloud = _StubCloud()
     service = McpConnectorService(
         _settings(tmp_path),
         prober=_FakeProber(ok=True),  # type: ignore[arg-type]
+        cloud=cloud,  # type: ignore[arg-type]
     )
     item = asyncio.run(service.add("demo", "https://example.com/mcp"))
-    assert asyncio.run(service.remove(item["id"]))["removed"] is True
+    result = asyncio.run(service.remove(item["id"]))
+    assert result["removed"] is True
+    assert result["cloud_removed"] is False
+    assert cloud.deleted == [item["id"]]
     assert service.list_custom() == []
 
 
@@ -180,6 +199,7 @@ def test_github_missing_repo_scope_needs_reconnect(tmp_path: Path) -> None:
 def test_api_add_probe_and_delete(client: TestClient) -> None:
     container: Container = client.app.state.container  # type: ignore[attr-defined]
     container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    container.mcp_connectors._cloud = _StubCloud()  # type: ignore[assignment]
 
     listing = client.get("/api/v1/mcp-connectors")
     assert listing.status_code == 200

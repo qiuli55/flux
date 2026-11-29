@@ -1117,11 +1117,24 @@ class McpConnectorService:
             return {"removed": True, "id": connector_id}
 
         records, _record = self._find_record(connector_id)
+        # 先删云：失败直接抛错，本地记录必须保留，避免一端断开却全端失效。
+        removed_cloud = await self._delete_custom_cloud(connector_id)
         kept = [item for item in records if item.id != connector_id]
         self._save(kept)
-        removed_cloud = await self._delete_cloud(connector_id)
         logger.info("自定义 MCP 连接器已移除 connector=%s cloud=%s", connector_id, removed_cloud)
         return {"removed": True, "id": connector_id, "cloud_removed": removed_cloud}
+
+    async def _delete_custom_cloud(self, connector_id: str) -> bool:
+        """自定义连接器删除云端凭据：失败即抛错；云端已不存在（404 / removed=false）视为可删。"""
+        try:
+            payload = await self._cloud_client().delete_connection(connector_id)
+        except McpCloudLoginRequired as exc:
+            raise AuthenticationError(str(exc)) from None
+        except McpCloudNotFound:
+            return False
+        except McpCloudError as exc:
+            raise ValidationError(f"删除账号云 MCP 连接失败：{exc}") from None
+        return bool(payload.get("removed"))
 
     async def _delete_cloud(self, connector_id: str) -> bool:
         try:

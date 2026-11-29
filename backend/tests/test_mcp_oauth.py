@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flux.config import Settings
+from flux.core.mcp_cloud import McpCloudError, McpCloudLoginRequired, McpCloudNotFound
 from flux.core.mcp_connectors import McpConnectorService
 from flux.core.mcp_oauth import (
     AuthorizationServerMetadata,
@@ -226,6 +227,13 @@ class _AuthProber:
         return McpProbeResult(ok=True, tools=("search", "fetch"), server_name="demo")
 
 
+class _PublicProber:
+    """公开 MCP：无需鉴权即可探测成功。"""
+
+    async def probe(self, url: str) -> McpProbeResult:
+        return McpProbeResult(ok=True, tools=("search",), server_name="public")
+
+
 class _FakeOauth:
     def __init__(self, *, discovery_ok: bool = True, refresh_ok: bool = True) -> None:
         self.discovery_ok = discovery_ok
@@ -287,6 +295,7 @@ class _FakeCloud:
     states: dict[str, dict] = field(default_factory=dict)
     connections: dict[str, dict] = field(default_factory=dict)
     deleted: list[str] = field(default_factory=list)
+    delete_error: Exception | None = None
 
     async def current_user_id(self) -> int:
         return self.user_id
@@ -311,8 +320,10 @@ class _FakeCloud:
         return payload
 
     async def delete_connection(self, connector_id):
-        removed = self.connections.pop(connector_id, None) is not None
         self.deleted.append(connector_id)
+        if self.delete_error is not None:
+            raise self.delete_error
+        removed = self.connections.pop(connector_id, None) is not None
         return {"removed": removed}
 
     async def consume_state(self, state):
@@ -618,6 +629,59 @@ def test_remove_catalog_disconnects_without_removing_entry(tmp_path: Path) -> No
     assert cloud.deleted == ["notion"]
     items = service.list_all(None, connections=[])["items"]
     assert any(item["id"] == "notion" for item in items)
+
+
+def test_remove_custom_connector_keeps_local_when_cloud_delete_fails(tmp_path: Path) -> None:
+    cloud = _FakeCloud(delete_error=McpCloudError("账号云不可用"))
+    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
+    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.remove(item["id"]))
+
+    assert "删除账号云 MCP 连接失败" in str(excinfo.value)
+    assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
+    saved = json.loads(service.path.read_text(encoding="utf-8"))
+    assert [entry["id"] for entry in saved["connectors"]] == [item["id"]]
+    assert cloud.deleted == [item["id"]]
+
+
+def test_remove_custom_connector_requires_login_for_cloud_delete(tmp_path: Path) -> None:
+    cloud = _FakeCloud(delete_error=McpCloudLoginRequired("请先登录 Flux 账号"))
+    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
+    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+
+    with pytest.raises(AuthenticationError):
+        asyncio.run(service.remove(item["id"]))
+
+    assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
+
+
+def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
+    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+    cloud.connections[item["id"]] = {"connector_id": item["id"], "status": "connected"}
+
+    result = asyncio.run(service.remove(item["id"]))
+
+    assert result["removed"] is True
+    assert result["cloud_removed"] is True
+    assert cloud.deleted == [item["id"]]
+    assert item["id"] not in cloud.connections
+    assert service.list_custom() == []
+
+
+def test_remove_custom_connector_allows_cloud_not_found(tmp_path: Path) -> None:
+    cloud = _FakeCloud(delete_error=McpCloudNotFound("云端没有该连接"))
+    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
+    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+
+    result = asyncio.run(service.remove(item["id"]))
+
+    assert result["removed"] is True
+    assert result["cloud_removed"] is False
+    assert service.list_custom() == []
 
 
 # ---------------------------------------------------------------- 统一回调（免 Bearer）
