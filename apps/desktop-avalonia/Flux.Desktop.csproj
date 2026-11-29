@@ -13,6 +13,16 @@
     <ApplicationIcon Condition="'$(IsWindowsTarget)' == 'true'">Assets/flux-app.ico</ApplicationIcon>
     <!-- 同一套 Avalonia 代码按平台发布：Linux 先行，macOS 预留 -->
     <RuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</RuntimeIdentifiers>
+
+    <!-- 版本号单一来源：CI / 打包脚本从 apps/mobile-controller/app/build.gradle.kts
+         的 versionName 读取后，通过 FLUX_APP_VERSION 环境变量或 -p: 传入。
+         这里只做兜底，保证设置过环境变量时裸 dotnet build 也不会落到 SDK 默认 1.0.0。 -->
+    <Version Condition="'$(Version)' == '' and '$(FLUX_APP_VERSION)' != ''">$(FLUX_APP_VERSION)</Version>
+    <FileVersion Condition="'$(FileVersion)' == '' and '$(Version)' != ''">$(Version).0</FileVersion>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == '' and '$(Version)' != ''">$(Version).0</AssemblyVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == '' and '$(Version)' != ''">$(Version)</InformationalVersion>
+    <!-- ProductVersion 不追加 +commit，便于打包脚本断言基线版本。 -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

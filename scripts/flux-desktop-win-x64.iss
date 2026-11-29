@@ -14,6 +14,9 @@
 #define MyOutputDir GetEnv("FLUX_IS_OUTPUT")
 #define MyOutputName GetEnv("FLUX_IS_NAME")
 #define MyAppVersion GetEnv("FLUX_APP_VERSION")
+; Windows 文件版本资源是四段数字：0.9.20 -> 0.9.20.0。
+; 打包脚本已保证 MyAppVersion 是三段数字并拒绝 1.0.0 占位。
+#define MyFileVersion (MyAppVersion + ".0")
 
 #ifndef MyMessagesFile
   #define MyMessagesFile AddBackslash(SourcePath) + "inno-languages\ChineseSimplified.isl"
@@ -23,6 +26,8 @@
 AppId={{8F3C1E7A-5B2D-4A91-9C6E-2D7B4F0A1C35}
 AppName=Flux
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyFileVersion}
+VersionInfoProductVersion={#MyAppVersion}
 AppPublisher=Flux
 AppPublisherURL=https://flux.qiuli55.top
 DefaultDirName={localappdata}\Programs\Flux

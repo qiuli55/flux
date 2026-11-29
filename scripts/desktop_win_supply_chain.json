@@ -1,0 +1,40 @@
+{
+  "comment": [
+    "Windows win-x64 桌面端打包的供应链钉死清单。",
+    "所有 sha256 均由调用方于 2026-11-30（Asia/Shanghai）从官方源核实，",
+    "打包脚本在下载与缓存复用时都必须校验，不匹配即失败退出。",
+    "不要编造或改写任何一位哈希；升级版本时请重新核实并同步更新。"
+  ],
+  "python": {
+    "version": "3.11.9",
+    "arch": "amd64",
+    "url": "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip",
+    "sha256": "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b",
+    "verified_by": [
+      "python.org 发布页 MD5 = 6d9aa08531d48fcc261ba667e2df17c4",
+      "官方 .sigstore / Rekor hashedrekord logIndex=82841364 的 sha256",
+      "本机下载文件 sha256"
+    ]
+  },
+  "get_pip": {
+    "tag": "26.3",
+    "commit": "03f582d4710047617da50bd36a871b596e651363",
+    "url": "https://raw.githubusercontent.com/pypa/get-pip/03f582d4710047617da50bd36a871b596e651363/public/get-pip.py",
+    "sha256": "f7654c5589318e1d0789575b2586ce76937eb9943602adda8b15b3be3aa0dac3",
+    "verified_by": [
+      "pypa/get-pip tag 26.3 的固定 commit",
+      "调用方从该 commit 的 raw 文件核实 sha256"
+    ]
+  },
+  "runtime_lock": {
+    "file": "backend/requirements-win-lock.txt",
+    "target": "CPython 3.11 / win_amd64",
+    "source": "https://pypi.org/pypi/<name>/<version>/json 的 urls[].digests.sha256",
+    "notes": [
+      "只收录 Windows 实际会安装的 wheel：cp311-cp311-win_amd64、cp3xx-abi3-win_amd64 或 py3-none-any/py3-none-win_amd64。",
+      "uvloop 在 Windows 上不可用，未写入。",
+      "zstandard 由 requirements.txt 的 >=0.23 钉死为 0.25.0。",
+      "async-timeout 仅 redis 在 python_full_version < 3.11.3 时需要，3.11.9 不写入。"
+    ]
+  }
+}

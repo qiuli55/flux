@@ -254,11 +254,13 @@ public partial class MainWindowViewModel : ViewModelBase
                 _isCloudDirect = true;
                 _serverUrl = NormalizeServerUrl(rawCloudUrl)
                     ?? throw new InvalidOperationException(
-                        $"FLUX_SERVER_URL 不是有效的 http(s) 地址：{rawCloudUrl}");
+                        "FLUX_SERVER_URL 不是有效的地址：非回环主机必须使用 https://，" +
+                        $"且不能包含用户名密码（{RedactUrlForDisplay(rawCloudUrl)}）。");
                 BackendText = "直连云端后端";
                 StatusMessage = $"正在连接云端后端（{_serverUrl}）…";
                 _backend.Dispose();
 
+                // 直连云端：本机会话令牌不适用于云端后端，不带 Authorization。
                 _api = new FluxApiClient(_serverUrl);
                 _auth = new CloudAuthService(_api, _listener);
                 SyncAccount();
@@ -275,7 +277,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
             await _backend.StartAsync(_listener.CallbackUrl).ConfigureAwait(true);
             _serverUrl = _backend.BaseUrl;
-            _api = new FluxApiClient(_serverUrl);
+            // 本机后端关闭了回环免鉴权：客户端必须带本次会话令牌。
+            _api = new FluxApiClient(_serverUrl, _backend.AuthToken);
             _auth = new CloudAuthService(_api, _listener);
 
             SyncAccount();
@@ -302,8 +305,11 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        IdeLauncher.Launch(out _, _serverUrl, ResolveWorkspace());
+        IdeLauncher.Launch(out _, _serverUrl, ResolveWorkspace(), IdeAuthToken());
     }
+
+    /// <summary>IDE 子进程该用的后端令牌：直连云端时没有本机会话令牌。</summary>
+    private string? IdeAuthToken() => _isCloudDirect ? null : _backend.AuthToken;
 
     /// <summary>启动失败时的中文诊断提示，不暴露密钥，只给数据目录与日志位置。</summary>
     private string BuildDiagnosticsHint()
@@ -329,7 +335,11 @@ public partial class MainWindowViewModel : ViewModelBase
         return string.IsNullOrWhiteSpace(env) ? Path.Combine(AppPaths.DataDir, "workspace") : env!;
     }
 
-    /// <summary>云端地址归一化：允许省略协议（默认 https），只接受 http/https。</summary>
+    /// <summary>
+    /// 云端地址归一化：允许省略协议（默认 https），只接受 http/https。
+    /// 只有明确回环主机（127.0.0.1 / localhost / ::1）允许明文 http；
+    /// 非回环主机必须 https，且拒绝任何带 userinfo 的地址。
+    /// </summary>
     internal static string? NormalizeServerUrl(string? raw)
     {
         var value = (raw ?? "").Trim();
@@ -354,7 +364,49 @@ public partial class MainWindowViewModel : ViewModelBase
             return null;
         }
 
+        // 带 userinfo 的地址一律拒绝：既可能泄露凭据，也容易被误当作可信主机。
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return null;
+        }
+
+        // 非回环主机不允许明文 http（不做自动升级，避免把用户配置悄悄改到别的地址）。
+        if (uri.Scheme == Uri.UriSchemeHttp && !IsLoopbackHost(uri.Host))
+        {
+            return null;
+        }
+
         return value.TrimEnd('/');
+    }
+
+    /// <summary>明确回环主机判定；兼容 IPv6 括号形式。</summary>
+    internal static bool IsLoopbackHost(string? host)
+    {
+        var normalized = (host ?? "").Trim().Trim('[', ']').ToLowerInvariant();
+        return normalized is "127.0.0.1" or "localhost" or "::1";
+    }
+
+    /// <summary>
+    /// 展示用地址脱敏：只保留 scheme://host:port，去掉 userinfo，
+    /// 避免错误提示把用户名密码回显到界面 / 日志。
+    /// </summary>
+    internal static string RedactUrlForDisplay(string? raw)
+    {
+        var value = (raw ?? "").Trim();
+        if (value.Length == 0)
+        {
+            return "";
+        }
+
+        var candidate = value.Contains("://", StringComparison.Ordinal) ? value : "https://" + value;
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+            !string.IsNullOrWhiteSpace(uri.Host))
+        {
+            var builder = new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty };
+            return builder.Uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+        }
+
+        return "（无法解析的地址）";
     }
 
     private async Task RefreshSessionAsync()
@@ -582,7 +634,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private void OpenIdeWindow()
     {
         AppLog.Info($"打开 IDE · available={IdeLauncher.IsAvailable} · state={State}");
-        var ok = IdeLauncher.Launch(out var message, _serverUrl, ResolveWorkspace());
+        var ok = IdeLauncher.Launch(out var message, _serverUrl, ResolveWorkspace(), IdeAuthToken());
         StatusMessage = message;
         ShowToast(message);
         if (!ok)

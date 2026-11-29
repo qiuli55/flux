@@ -17,6 +17,20 @@ public sealed class LoopbackCodeListener : IDisposable
 {
     private const string CallbackPath = "/auth/callback";
 
+    /// <summary>请求行上限：正常登录回跳远小于此值。</summary>
+    internal const int MaxRequestLineLength = 4096;
+
+    /// <summary>单条 header 上限与 header 条数上限，防止超大请求占用内存。</summary>
+    internal const int MaxHeaderLineLength = 8192;
+
+    internal const int MaxHeaderCount = 100;
+
+    /// <summary>超长行被拒绝后最多再丢弃多少字节，避免关闭时残留未读数据触发 RST。</summary>
+    private const int MaxDrainBytes = 64 * 1024;
+
+    /// <summary>单个连接的读取超时：慢速连接（如只发一个字节就不动）不能拖住整个登录等待。</summary>
+    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
     private readonly TcpListener _listener;
 
     public LoopbackCodeListener()
@@ -71,11 +85,43 @@ public sealed class LoopbackCodeListener : IDisposable
                     using var stream = client.GetStream();
                     using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
 
-                    var requestLine = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
-                    string? header;
-                    while (!string.IsNullOrEmpty(header = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false)))
+                    // 每个连接的读取都用独立超时；慢速 / 半开连接不能拖住整个登录等待。
+                    using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                    readCts.CancelAfter(ReadTimeout);
+
+                    var (requestLine, requestLineTooLong) =
+                        await ReadLineWithLimitAsync(reader, MaxRequestLineLength, readCts.Token)
+                            .ConfigureAwait(false);
+                    if (requestLineTooLong)
                     {
-                        // 只需读空请求头，丢弃即可
+                        await WriteResponseAsync(stream, 431, "Request Header Fields Too Large", TooLargeHtml)
+                            .ConfigureAwait(false);
+                        continue;
+                    }
+
+                    var headersTooLarge = false;
+                    for (var count = 0; ; count++)
+                    {
+                        var (header, headerTooLong) =
+                            await ReadLineWithLimitAsync(reader, MaxHeaderLineLength, readCts.Token)
+                                .ConfigureAwait(false);
+                        if (headerTooLong || count >= MaxHeaderCount)
+                        {
+                            headersTooLarge = true;
+                            break;
+                        }
+
+                        if (string.IsNullOrEmpty(header))
+                        {
+                            break;
+                        }
+                    }
+
+                    if (headersTooLarge)
+                    {
+                        await WriteResponseAsync(stream, 431, "Request Header Fields Too Large", TooLargeHtml)
+                            .ConfigureAwait(false);
+                        continue;
                     }
 
                     var callback = ParseCallback(requestLine);
@@ -104,7 +150,11 @@ public sealed class LoopbackCodeListener : IDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    return null;
+                    // 整个登录等待超时 / 用户取消：结束。单个连接读取超时：丢弃它继续等。
+                    if (cts.IsCancellationRequested)
+                    {
+                        return null;
+                    }
                 }
                 catch (IOException)
                 {
@@ -185,6 +235,55 @@ public sealed class LoopbackCodeListener : IDisposable
         }
     }
 
+    /// <summary>
+    /// 读取一行并限制最大长度。返回 (Line, TooLong)：
+    /// 超长时 Line 为 null、TooLong 为 true；对端关闭且没读到内容时 Line 为 null。
+    /// </summary>
+    private static async Task<(string? Line, bool TooLong)> ReadLineWithLimitAsync(
+        StreamReader reader,
+        int maxLength,
+        CancellationToken ct)
+    {
+        var buffer = new char[1];
+        var line = new StringBuilder();
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return (line.Length == 0 ? null : line.ToString(), false);
+            }
+
+            var ch = buffer[0];
+            if (ch == '\n')
+            {
+                if (line.Length > 0 && line[^1] == '\r')
+                {
+                    line.Length--;
+                }
+
+                return (line.ToString(), false);
+            }
+
+            if (line.Length >= maxLength)
+            {
+                // 丢弃到行尾（有上限）：直接关闭会让未读数据触发 RST，客户端可能收不到 431。
+                for (var drained = 0; drained < MaxDrainBytes; drained++)
+                {
+                    var extra = await reader.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+                    if (extra == 0 || buffer[0] == '\n')
+                    {
+                        break;
+                    }
+                }
+
+                return (null, true);
+            }
+
+            line.Append(ch);
+        }
+    }
+
     private static async Task WriteResponseAsync(NetworkStream stream, int status, string reason, string html)
     {
         var body = Encoding.UTF8.GetBytes(html);
@@ -236,6 +335,20 @@ public sealed class LoopbackCodeListener : IDisposable
           <div style="text-align:center">
             <div style="font-size:20px;font-weight:600;margin-bottom:8px">登录回调缺少参数</div>
             <div style="color:#8b93a7;font-size:13px">请返回 Flux 桌面端重新发起登录，本页面可以关闭。</div>
+          </div>
+        </body>
+        </html>
+        """;
+
+    internal const string TooLargeHtml = """
+        <!doctype html>
+        <html lang="zh-CN">
+        <head><meta charset="utf-8"><title>Flux 登录</title></head>
+        <body style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#0b0d12;color:#e6e9f0;
+                     display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+          <div style="text-align:center">
+            <div style="font-size:20px;font-weight:600;margin-bottom:8px">请求过大</div>
+            <div style="color:#8b93a7;font-size:13px">这是 Flux 的本地登录回调服务，已拒绝该请求，请返回桌面端继续操作。</div>
           </div>
         </body>
         </html>

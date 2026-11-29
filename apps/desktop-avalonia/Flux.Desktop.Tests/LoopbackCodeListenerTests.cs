@@ -1,7 +1,10 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Flux.Desktop.Services;
@@ -102,6 +105,40 @@ public class LoopbackCodeListenerTests
 
         Assert.Contains("登录已取消", html);
         Assert.Null(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task OverlongRequestLineIsRejectedAndListenerKeepsWaiting()
+    {
+        using var listener = new LoopbackCodeListener();
+        var wait = listener.WaitForCodeAsync(TimeSpan.FromSeconds(10));
+
+        // 发一条超过上限的请求行并半关闭发送端：服务端应回 431，而不是挂死。
+        using (var tcp = new TcpClient())
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, listener.Port)
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = tcp.GetStream();
+            var requestLine = "GET /" +
+                new string('a', LoopbackCodeListener.MaxRequestLineLength + 200) +
+                " HTTP/1.1\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(requestLine))
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            tcp.Client.Shutdown(SocketShutdown.Send);
+
+            using var reader = new StreamReader(stream, Encoding.ASCII);
+            var statusLine = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(statusLine);
+            Assert.Contains("431", statusLine!);
+        }
+
+        // 监听器没有被超长请求弄挂：后续合法的登录回跳仍能收到。
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        using var response = await http.GetAsync(listener.CallbackUrl + "?code=after-too-long")
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("after-too-long", await wait.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

@@ -35,8 +35,14 @@ public static class IdeLauncher
     /// <paramref name="serverUrl"/> 会以 FLUX_SERVER_URL 传给 IDE 里的 Flux 扩展——
     /// 桌面端后端起在随机端口，不传的话扩展会退回 8000/用户设置里的地址，连不到本进程拉起的后端。
     /// <paramref name="workspaceDir"/> 作为位置参数交给 IDE，直接打开当前工作区。
+    /// <paramref name="authToken"/> 由调用方传入本会话后端令牌，只写入 IDE 子进程环境，
+    /// 不从桌面进程自身的环境变量读取（避免泄漏给不相干的子进程）。
     /// </summary>
-    public static bool Launch(out string message, string? serverUrl = null, string? workspaceDir = null)
+    public static bool Launch(
+        out string message,
+        string? serverUrl = null,
+        string? workspaceDir = null,
+        string? authToken = null)
     {
         AppLog.Info($"IDE 启动请求 · exe={Executable ?? "null"} · active={(IsProcessAlive() ? _process!.Id.ToString() : "none")}");
 
@@ -71,10 +77,9 @@ public static class IdeLauncher
 
         try
         {
-            var token = Environment.GetEnvironmentVariable("FLUX_AUTH_TOKEN");
             // Chromium 内核以 root 运行会因沙箱拒绝启动，这里补上开关
             var addNoSandbox = !OperatingSystem.IsWindows() && Environment.UserName == "root";
-            var psi = BuildLaunchStartInfo(Executable, serverUrl, token, workspaceDir, addNoSandbox);
+            var psi = BuildLaunchStartInfo(Executable, serverUrl, authToken, workspaceDir, addNoSandbox);
 
             _process = Process.Start(psi);
             if (_process is null)

@@ -5,7 +5,9 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +34,13 @@ public sealed class BackendHost : IDisposable
 
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
+    /// <summary>
+    /// 本次会话的后端访问令牌（32 字节随机数的 64 位小写 hex）。
+    /// 只经 <see cref="ProcessStartInfo.Environment"/> 交给 uvicorn 子进程，
+    /// 不进命令行、不写日志；桌面端 HTTP 客户端与 IDE 子进程也复用它。
+    /// </summary>
+    public string AuthToken { get; private set; } = "";
+
     public string LogTail
     {
         get
@@ -45,6 +54,11 @@ public sealed class BackendHost : IDisposable
 
     public async Task StartAsync(string? cloudReturnUrl, CancellationToken ct = default)
     {
+        // 上次启动若在健康检查 / 迁移阶段失败，可能留下仍在监听的 uvicorn。
+        // 先清掉旧引用，避免这次直接覆盖 _process 把旧进程变成无人管理的残留。
+        Dispose();
+        AuthToken = string.Empty;
+
         if (!File.Exists(AppPaths.PythonExecutable))
         {
             throw new FileNotFoundException(
@@ -63,23 +77,39 @@ public sealed class BackendHost : IDisposable
         // 全新机器上库文件可能是空的；后端不会自己建表，必须先迁移到 head
         await RunMigrationsAsync(dataDir, ct).ConfigureAwait(false);
         Port = GetFreePort();
+        AuthToken = GenerateAuthToken();
 
         var psi = CreateUvicornStartInfo(
             AppPaths.PythonExecutable,
             AppPaths.BackendDir,
             dataDir,
             Port,
-            cloudReturnUrl);
+            cloudReturnUrl,
+            AuthToken);
 
         _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         _process.OutputDataReceived += (_, e) => AppendLog(e.Data);
         _process.ErrorDataReceived += (_, e) => AppendLog(e.Data);
-        _process.Start();
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
 
-        await WaitForHealthAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _process.Start();
+            _process.BeginOutputReadLine();
+            _process.BeginErrorReadLine();
+
+            await WaitForHealthAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 健康检查失败时先杀掉已经拉起的进程，避免它在随机端口上继续监听。
+            Dispose();
+            throw;
+        }
     }
+
+    /// <summary>每次拉起后端生成一颗新的会话令牌（32 字节 → 64 位小写 hex）。</summary>
+    internal static string GenerateAuthToken()
+        => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
     /// <summary>
     /// 构造 uvicorn 启动信息（不启动进程，便于单测检查参数与环境变量）。
@@ -90,6 +120,7 @@ public sealed class BackendHost : IDisposable
         string dataDir,
         int port,
         string? cloudReturnUrl,
+        string authToken,
         Func<string, string?>? envReader = null)
     {
         var psi = new ProcessStartInfo
@@ -116,7 +147,7 @@ public sealed class BackendHost : IDisposable
             psi.ArgumentList.Add(arg);
         }
 
-        ApplyBackendEnvironment(psi, backendDir, dataDir, port, envReader);
+        ApplyBackendEnvironment(psi, backendDir, dataDir, port, authToken, envReader);
 
         if (!string.IsNullOrWhiteSpace(cloudReturnUrl))
         {
@@ -135,6 +166,7 @@ public sealed class BackendHost : IDisposable
         string backendDir,
         string dataDir,
         int port,
+        string authToken,
         Func<string, string?>? envReader = null)
     {
         var env = psi.Environment;
@@ -143,6 +175,10 @@ public sealed class BackendHost : IDisposable
         env["PYTHONPATH"] = backendDir;
         env["PYTHONUTF8"] = "1";
         env["PYTHONIOENCODING"] = "utf-8";
+        // 令牌只走子进程环境：每个桌面会话一颗，重启即换。
+        // 同时关掉后端的回环免鉴权例外，强制同机请求也带 Bearer。
+        env["FLUX_AUTH_TOKEN"] = authToken;
+        env["FLUX_ALLOW_LOOPBACK_NO_AUTH"] = "false";
         env["FLUX_DATA_DIR"] = dataDir;
         env["FLUX_DATABASE_URL"] = BuildDatabaseUrl(dataDir);
         env["FLUX_WORKSPACE_ROOT"] = Env(envReader, "FLUX_WORKSPACE_ROOT") ?? Path.Combine(dataDir, "workspace");
@@ -259,6 +295,9 @@ public sealed class BackendHost : IDisposable
         // 且不会自动绕过 127.0.0.1，机器上失效的代理会让探活恒失败。
         using var handler = new HttpClientHandler { UseProxy = false };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+        // 桌面分发版关闭了回环免鉴权，探活也必须带本会话令牌。
+        http.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", AuthToken);
 
         while (DateTime.UtcNow < deadline)
         {
@@ -352,24 +391,20 @@ public sealed class BackendHost : IDisposable
         {
             if (!process.HasExited)
             {
-                if (OperatingSystem.IsWindows())
-                {
-                    var killInfo = new ProcessStartInfo("taskkill")
-                    {
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                    };
-                    foreach (var arg in new[] { "/PID", process.Id.ToString(CultureInfo.InvariantCulture), "/T", "/F" })
-                    {
-                        killInfo.ArgumentList.Add(arg);
-                    }
-
-                    using var killer = Process.Start(killInfo);
-                    killer?.WaitForExit(5000);
-                }
-                else
+                // 优先用 .NET 自带的整棵树终止，Windows 上也适用。
+                try
                 {
                     process.Kill(entireProcessTree: true);
+                    process.WaitForExit(5000);
+                }
+                catch
+                {
+                    // 极少数情况下整树终止失败（句柄权限 / 进程树已变化），
+                    // 再退回 taskkill；必须用 SystemDirectory 拼绝对路径，禁止裸文件名。
+                    if (OperatingSystem.IsWindows())
+                    {
+                        KillWithTaskkill(process.Id);
+                    }
                 }
             }
         }
@@ -380,6 +415,41 @@ public sealed class BackendHost : IDisposable
         finally
         {
             process.Dispose();
+        }
+    }
+
+    private static void KillWithTaskkill(int processId)
+    {
+        var systemDir = Environment.SystemDirectory;
+        if (string.IsNullOrWhiteSpace(systemDir))
+        {
+            return;
+        }
+
+        var taskkill = Path.Combine(systemDir, "taskkill.exe");
+        if (!File.Exists(taskkill))
+        {
+            return;
+        }
+
+        try
+        {
+            var killInfo = new ProcessStartInfo(taskkill)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var arg in new[] { "/PID", processId.ToString(CultureInfo.InvariantCulture), "/T", "/F" })
+            {
+                killInfo.ArgumentList.Add(arg);
+            }
+
+            using var killer = Process.Start(killInfo);
+            killer?.WaitForExit(5000);
+        }
+        catch
+        {
+            // 兜底清理失败不影响关闭流程
         }
     }
 }

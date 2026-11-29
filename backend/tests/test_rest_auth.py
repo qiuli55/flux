@@ -141,6 +141,32 @@ def test_loopback_with_forward_headers_must_authenticate(
         )
 
 
+def test_loopback_without_token_requires_auth_when_loopback_exception_disabled(
+    secured_app_settings: Settings, db_schema: None
+) -> None:
+    """桌面分发版：auth_token 已配置且关闭回环例外时，同机请求也必须带令牌。
+
+    这是 BackendHost 注入 FLUX_ALLOW_LOOPBACK_NO_AUTH=false 后的服务端行为，
+    用来堵住"同机其它进程能扫到随机端口就直接拿到 /api/v1"的缺口。
+    """
+    settings = secured_app_settings.model_copy(update={"allow_loopback_no_auth": False})
+    app = create_app(settings)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        assert test_client.get("/api/v1/health").status_code == 401
+        assert test_client.get("/api/v1/health", headers=_auth("wrong-token")).status_code == 401
+        assert test_client.get("/api/v1/health", headers=_auth(TOKEN)).status_code == 200
+
+
+def test_loopback_exception_stays_on_by_default(
+    secured_app_settings: Settings, db_schema: None
+) -> None:
+    """默认 allow_loopback_no_auth=True：保持既有本地开发 / 本机浏览器行为。"""
+    assert secured_app_settings.allow_loopback_no_auth is True
+    app = create_app(secured_app_settings)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        assert test_client.get("/api/v1/health").status_code == 200
+
+
 def test_docs_stay_public(secured_client: TestClient) -> None:
     """/docs 与 /openapi.json 在 /api/v1 之外：不泄密但也不该被令牌挡住（要留 Authorize 按钮）。"""
     assert secured_client.get("/openapi.json").status_code == 200

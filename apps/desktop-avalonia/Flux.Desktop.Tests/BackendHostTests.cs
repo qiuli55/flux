@@ -22,6 +22,7 @@ public class BackendHostTests
             dataDir,
             43210,
             "http://127.0.0.1:5555/auth/callback",
+            "session-token-abc",
             EmptyEnv);
 
         Assert.Equal(python, psi.FileName);
@@ -46,6 +47,24 @@ public class BackendHostTests
         Assert.Equal(
             "sqlite+aiosqlite:///C:/Users/张三/Desktop/Flux 桌面/.flux/flux.db",
             psi.Environment["FLUX_DATABASE_URL"]);
+
+        // 本机会话令牌只经环境变量传给后端，同时关闭回环免鉴权。
+        Assert.Equal("session-token-abc", psi.Environment["FLUX_AUTH_TOKEN"]);
+        Assert.Equal("false", psi.Environment["FLUX_ALLOW_LOOPBACK_NO_AUTH"]);
+        // 令牌绝不能出现在命令行参数里（进程列表可见）。
+        Assert.DoesNotContain(
+            psi.ArgumentList,
+            arg => arg.Contains("session-token-abc", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GeneratedAuthTokenIs64LowercaseHexCharsAndChangesPerSession()
+    {
+        var first = BackendHost.GenerateAuthToken();
+        var second = BackendHost.GenerateAuthToken();
+
+        Assert.Matches("^[0-9a-f]{64}$", first);
+        Assert.NotEqual(first, second);
     }
 
     [Fact]

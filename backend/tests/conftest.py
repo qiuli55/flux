@@ -79,6 +79,9 @@ def settings(tmp_path) -> Settings:
         key_vault_key_file=str(tmp_path / "key-vault.key"),
         # 同样显式钉死：开发机仓库根 .env 的鉴权令牌/工作区会让整批 REST 用例 401 或走错目录
         auth_token=None,
+        # 显式钉死回环例外，避免开发机设置 FLUX_ALLOW_LOOPBACK_NO_AUTH=false 时
+        # 让本机直连相关用例随环境漂移（桌面分发版才关闭它）。
+        allow_loopback_no_auth=True,
         desktop_control_token=None,
         workspace_root=None,
         # 不读开发机 ~/.flux 里的自定义套餐，避免扩展套餐影响内置断言
