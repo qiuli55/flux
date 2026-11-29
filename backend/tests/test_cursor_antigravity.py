@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -207,6 +208,16 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _wait_until(predicate, *, timeout: float = 2.0) -> bool:
+    """轮询等待（仅用于跨线程的后台任务，例如 TestClient 的应用事件循环）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
 @pytest.mark.parametrize(
     ("service_cls", "url", "domains"),
     [
@@ -252,6 +263,92 @@ def test_start_login_returns_official_url_and_polls_to_success(
     # 标记文件只说明「曾在 Flux 完成官方登录」，不含任何令牌。
     marker = json.loads(service.marker_path.read_text(encoding="utf-8"))
     assert set(marker) == {"runtime", "at"}
+
+
+@pytest.mark.parametrize(
+    ("service_cls", "expected_runtime_id"),
+    [
+        (CursorAccountService, "cursor"),
+        (AntigravityAccountService, "antigravity"),
+    ],
+)
+def test_login_success_activates_installation_with_runtime_id(
+    tmp_path: Path,
+    fake_cli: Path,
+    service_cls,
+    expected_runtime_id: str,
+) -> None:
+    """登录 success 后必须调用激活回调，并带上本 runtime 的 id。"""
+    service = service_cls(_settings(tmp_path))
+    activated: list[str] = []
+
+    async def activate(runtime_id: str) -> None:
+        activated.append(runtime_id)
+
+    service.set_activation(activate)
+
+    async def scenario():
+        session = await service.start_login()
+        state = None
+        for _ in range(80):
+            state = service.login_state(session["login_id"])
+            if state["status"] not in ("starting", "pending"):
+                break
+            await asyncio.sleep(0.02)
+        assert state is not None and state["status"] == "success"
+        # 直接 await 激活 task，不靠固定 sleep。
+        task = service._activation_task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=2.0)
+        return state
+
+    _run(scenario())
+    assert activated == [expected_runtime_id]
+
+
+def test_concurrent_login_requests_share_one_official_process(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    """并发 POST /login 只允许拉起一个官方登录进程，后到者复用 pending 会话。"""
+    service = CursorAccountService(_settings(tmp_path))
+
+    async def scenario():
+        first, second = await asyncio.gather(service.start_login(), service.start_login())
+        assert first["login_id"] == second["login_id"]
+        assert len(service._logins) == 1
+        for _ in range(80):
+            state = service.login_state(first["login_id"])
+            if state["status"] not in ("starting", "pending"):
+                return state
+            await asyncio.sleep(0.02)
+        raise AssertionError("登录没有收敛到终态")
+
+    state = _run(scenario())
+    assert state["status"] == "success"
+
+
+def test_finished_login_can_be_restarted(tmp_path: Path, fake_cli: Path) -> None:
+    """锁不能让已结束的会话挡住下一次登录。"""
+    service = CursorAccountService(_settings(tmp_path))
+
+    async def finish(session):
+        for _ in range(80):
+            state = service.login_state(session["login_id"])
+            if state["status"] not in ("starting", "pending"):
+                return state
+            await asyncio.sleep(0.02)
+        raise AssertionError("登录没有收敛到终态")
+
+    async def scenario():
+        first = await service.start_login()
+        first_state = await finish(first)
+        assert first_state["status"] == "success"
+        second = await service.start_login()
+        assert second["login_id"] != first["login_id"]
+        return await finish(second)
+
+    state = _run(scenario())
+    assert state["status"] == "success"
 
 
 def test_login_failure_is_readable_and_not_marked_connected(
@@ -361,6 +458,114 @@ def test_stale_marker_is_surfaced_as_relogin_not_logged_in(tmp_path: Path, fake_
     payload = service.status()
     assert payload["logged_in"] is False
     assert payload["stale_login"] is True
+
+
+# ---------------------------------------------------------------- 标记匹配 / 退出
+
+
+def test_login_url_with_error_parameter_is_not_treated_as_failure(
+    tmp_path: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """授权链接里的 `error=` 只是查询参数，不能把成功登录误判为失败。"""
+    monkeypatch.setenv("FAKE_CLI_URL", "https://cursor.com/login?error=0&challenge=abc")
+    service = CursorAccountService(_settings(tmp_path))
+
+    async def scenario():
+        session = await service.start_login()
+        for _ in range(80):
+            state = service.login_state(session["login_id"])
+            if state["status"] not in ("starting", "pending"):
+                return state
+            await asyncio.sleep(0.02)
+        raise AssertionError("登录没有收敛到终态")
+
+    state = _run(scenario())
+    assert state["status"] == "success"
+    assert service.status()["logged_in"] is True
+
+
+def test_settle_accepts_success_output_containing_error_substring(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    """成功输出里出现 "errors" 之类的子串不应触发失败标记。"""
+    service = CursorAccountService(_settings(tmp_path))
+    service._probe = lambda argv, *, timeout=10.0: (0, "Logged in as user@example.com")  # noqa: ARG005
+    session = browser_cli_account._LoginSession(login_id="unit", process=SimpleNamespace())
+    session.output = "login success: no errors reported"
+    service._settle(session, 0)
+    assert session.status == "success"
+    assert service.marker_path.is_file()
+
+
+def test_probe_auth_requires_whole_word_success(tmp_path: Path, fake_cli: Path) -> None:
+    """裸 "success" 标记需整词匹配，不能被 "successfully" 命中。"""
+    service = CursorAccountService(_settings(tmp_path))
+    service._probe = lambda argv, *, timeout=10.0: (0, "task completed successfully")  # noqa: ARG005
+    assert service._probe_auth() == "unknown"
+
+    service._probe = lambda argv, *, timeout=10.0: (0, "login successful")  # noqa: ARG005
+    assert service._probe_auth() == "ok"
+
+
+def test_logout_keeps_marker_when_official_logout_fails_and_status_unknown(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    """官方 logout 失败且 status 为 unknown：标记兜底仍有效，不能删。"""
+    service = CursorAccountService(_settings(tmp_path))
+    service.home.mkdir(parents=True, exist_ok=True)
+    service.marker_path.write_text('{"runtime": "cursor"}\n', encoding="utf-8")
+    service._probe = _probe_table(  # type: ignore[assignment]
+        {
+            ("logout",): (1, "logout failed"),
+            ("status",): (0, "unrecognized account payload"),
+        }
+    )
+
+    result = _run(service.logout())
+    assert result["removed"] is False
+    assert service.marker_path.is_file()
+    assert result["status"]["logged_in"] is True
+    assert result["status"]["official_status"] == "unknown"
+
+
+def test_logout_keeps_marker_when_official_status_still_logged_in(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    service = CursorAccountService(_settings(tmp_path))
+    service.home.mkdir(parents=True, exist_ok=True)
+    service.marker_path.write_text('{"runtime": "cursor"}\n', encoding="utf-8")
+    service._probe = _probe_table(  # type: ignore[assignment]
+        {
+            ("logout",): (1, "logout failed"),
+            ("status",): (0, "Logged in as user@example.com"),
+        }
+    )
+
+    result = _run(service.logout())
+    assert result["removed"] is False
+    assert service.marker_path.is_file()
+    assert result["status"]["logged_in"] is True
+    assert result["status"]["official_status"] == "ok"
+
+
+def test_logout_clears_marker_when_status_reports_logged_out(
+    tmp_path: Path, fake_cli: Path
+) -> None:
+    """官方 logout 失败但 status 明确已退出：标记该删。"""
+    service = CursorAccountService(_settings(tmp_path))
+    service.home.mkdir(parents=True, exist_ok=True)
+    service.marker_path.write_text('{"runtime": "cursor"}\n', encoding="utf-8")
+    service._probe = _probe_table(  # type: ignore[assignment]
+        {
+            ("logout",): (1, "logout failed"),
+            ("status",): (0, "Not logged in"),
+        }
+    )
+
+    result = _run(service.logout())
+    assert result["removed"] is True
+    assert not service.marker_path.exists()
+    assert result["status"]["logged_in"] is False
 
 
 # ---------------------------------------------------------------- 事件映射
@@ -604,8 +809,6 @@ def test_cursor_account_api_login_flow_and_no_secrets(client: TestClient, fake_c
     assert session["url"].startswith("https://cursor.com/")
     assert "access_token" not in json.dumps(session)
 
-    import time
-
     state = None
     for _ in range(50):
         state = client.get(f"/api/v1/cursor-account/login/{session['login_id']}")
@@ -615,6 +818,8 @@ def test_cursor_account_api_login_flow_and_no_secrets(client: TestClient, fake_c
         time.sleep(0.05)
     assert state is not None
     assert state.json()["data"]["status"] == "success"
+    # 登录 success 后必须真正触发「扫描 + 接入」回调，且 runtime_id 是 cursor。
+    assert _wait_until(lambda: activated == ["cursor"]), activated
 
     status = client.get("/api/v1/cursor-account").json()["data"]
     assert status["logged_in"] is True

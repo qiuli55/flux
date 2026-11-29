@@ -81,6 +81,11 @@ _SUCCESS_MARKERS = (
     "已登录",
     "登录成功",
 )
+#: 需要整词匹配的短标记：裸 "success" 不能命中 "successfully"，否则普通进度输出
+#: （例如 "completed successfully"）会被当成本机已登录。
+_WORD_MARKERS = frozenset({"success"})
+#: 明确的失败措辞。这里**不放裸 "error"**：授权链接里的 `error=` 查询参数、
+#: 路径片段或 "no errors" 之类的成功输出都可能含该子串，误判会把成功登录打成失败。
 _FAILURE_MARKERS = (
     "not logged in",
     "failed",
@@ -88,7 +93,10 @@ _FAILURE_MARKERS = (
     "cancelled",
     "canceled",
     "denied",
-    "error",
+    "error:",
+    "error -",
+    "error occurred",
+    "an error occurred",
     "未登录",
     "失败",
     "取消",
@@ -126,6 +134,17 @@ def strip_ansi(text: str) -> str:
     cleaned = _ESCAPE_RE.sub("", text or "")
     cleaned = _CONTROL_RE.sub("", cleaned)
     return cleaned.replace("\r", "\n")
+
+
+def _has_marker(text: str, markers: tuple[str, ...]) -> bool:
+    """按标记表匹配输出；短的英文标记要求整词，避免命中更长的单词。"""
+    for marker in markers:
+        if marker in _WORD_MARKERS:
+            if re.search(rf"\b{re.escape(marker)}\b", text):
+                return True
+        elif marker in text:
+            return True
+    return False
 
 
 def parse_login_url(text: str, domains: tuple[str, ...]) -> str:
@@ -201,6 +220,11 @@ class BrowserCliAccountService:
         self._status_cache: tuple[float, dict[str, Any]] | None = None
         #: 登录成功后的回调（容器注入：刷新 installation 到 READY，让它进入可选 Agent 列表）
         self._activation: Any = None
+        #: 串行化「检查 pending → 启动官方登录进程 → 登记会话」，避免并发 POST /login
+        #: 同时拉起两个官方登录进程。
+        self._login_lock = asyncio.Lock()
+        #: 最近一次登录成功后的激活任务，测试可等待它收敛。
+        self._activation_task: asyncio.Task[None] | None = None
 
     def set_activation(self, callback: Any) -> None:
         self._activation = callback
@@ -255,9 +279,9 @@ class BrowserCliAccountService:
         except (OSError, TimeoutError):
             return "unknown"
         text = strip_ansi(output).lower()
-        if any(marker in text for marker in self._config.missing_markers):
+        if _has_marker(text, self._config.missing_markers):
             return "missing"
-        if any(marker in text for marker in self._config.ok_markers):
+        if _has_marker(text, self._config.ok_markers):
             return "ok"
         if not text.strip():
             return "unknown"
@@ -328,7 +352,6 @@ class BrowserCliAccountService:
     async def start_login(self) -> dict[str, Any]:
         """在电脑上拉起官方 CLI 登录，等到授权链接出现或进程提前退出。"""
         self._reap()
-        self._status_cache = None
         binary = self.binary_path()
         if shutil.which(binary) is None:
             raise ConfigurationError(
@@ -340,41 +363,47 @@ class BrowserCliAccountService:
                     "runtime": self._config.runtime_id,
                 },
             )
-        existing = self._latest_pending()
-        if existing is not None:
-            return existing
 
-        home = self.home
-        home.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(home, 0o700)
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *executable_argv((binary, *self._login_args())),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=self._login_env(),
-                cwd=str(home),
-                **popen_kwargs(),
+        # 从「查 pending」到「登记新会话」必须互斥：两个并发请求若都看不到对方，
+        # 会各自拉起一个官方登录进程。已存在的 pending 会话直接复用。
+        async with self._login_lock:
+            self._status_cache = None
+            existing = self._latest_pending()
+            if existing is not None:
+                return existing
+
+            home = self.home
+            home.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                os.chmod(home, 0o700)
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *executable_argv((binary, *self._login_args())),
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=self._login_env(),
+                    cwd=str(home),
+                    **popen_kwargs(),
+                )
+            except OSError as exc:
+                raise ConfigurationError(
+                    f"{self._config.display_name} 登录进程启动失败：{exc}",
+                    details={"binary": binary, "runtime": self._config.runtime_id},
+                ) from exc
+
+            session = _LoginSession(login_id=uuid.uuid4().hex[:12], process=process)
+            self._logins[session.login_id] = session
+            logger.info(
+                "%s 账号登录开始 login=%s home=%s pid=%s",
+                self._config.runtime_id,
+                session.login_id,
+                home,
+                getattr(process, "pid", None),
             )
-        except OSError as exc:
-            raise ConfigurationError(
-                f"{self._config.display_name} 登录进程启动失败：{exc}",
-                details={"binary": binary, "runtime": self._config.runtime_id},
-            ) from exc
+            session.pump = asyncio.create_task(self._pump(session))
+            session.watchdog = asyncio.create_task(self._enforce_deadline(session))
 
-        session = _LoginSession(login_id=uuid.uuid4().hex[:12], process=process)
-        self._logins[session.login_id] = session
-        logger.info(
-            "%s 账号登录开始 login=%s home=%s pid=%s",
-            self._config.runtime_id,
-            session.login_id,
-            home,
-            getattr(process, "pid", None),
-        )
-        session.pump = asyncio.create_task(self._pump(session))
-        session.watchdog = asyncio.create_task(self._enforce_deadline(session))
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(session.ready.wait(), timeout=_PROMPT_TIMEOUT_SECONDS)
         if session.status in _PENDING_STATUSES and not session.url and not session.message:
@@ -481,7 +510,10 @@ class BrowserCliAccountService:
             session.status = "failed"
             return
         text = strip_ansi(session.output).lower()
-        if returncode == 0 and not any(marker in text for marker in _FAILURE_MARKERS):
+        # 授权链接本身可能带 `error=` 之类参数，先把 URL 去掉再做失败匹配，
+        # 避免把成功输出里的链接误判为失败。
+        matchable = _URL_RE.sub(" ", text)
+        if returncode == 0 and not _has_marker(matchable, _FAILURE_MARKERS):
             auth = self._probe_auth()
             if auth == "missing":
                 session.status = "failed"
@@ -514,15 +546,19 @@ class BrowserCliAccountService:
             _redact(session.output),
         )
 
-    def _schedule_activation(self) -> None:
-        """登录成功 → 让 installation 前进到 READY，使该 runtime 立刻可选。"""
+    def _schedule_activation(self) -> asyncio.Task[None] | None:
+        """登录成功 → 让 installation 前进到 READY，使该 runtime 立刻可选。
+
+        回调收到本服务的 `runtime_id`：容器注入的 `_activate_cli_runtime` 需要它来
+        connect 正确的 CLI。返回激活 task，便于测试可靠地等待其完成。
+        """
         callback = self._activation
         if callback is None:
-            return
+            return None
 
         async def activate() -> None:
             try:
-                result = callback()
+                result = callback(self._config.runtime_id)
                 if asyncio.iscoroutine(result):
                     await result
             except Exception:  # noqa: BLE001 - 激活失败不影响登录本身
@@ -536,8 +572,10 @@ class BrowserCliAccountService:
             logger.warning(
                 "没有事件循环，跳过 %s 登录后的 installation 激活", self._config.runtime_id
             )
-            return
+            return None
+        self._activation_task = task
         task.add_done_callback(lambda _: None)
+        return task
 
     async def _enforce_deadline(self, session: _LoginSession) -> None:
         with contextlib.suppress(asyncio.CancelledError):
@@ -571,7 +609,12 @@ class BrowserCliAccountService:
     # --- 退出 ---
 
     async def logout(self) -> dict[str, Any]:
-        """调官方 CLI 退出，并清掉 Flux 自己的非机密标记；绝不碰官方凭据文件。"""
+        """调官方 CLI 退出，确认已退出后再清 Flux 自己的非机密标记；绝不碰官方凭据文件。
+
+        标记是官方 `status` 不可用时的兜底（`auth == "unknown" and marker` 仍算已登录）。
+        因此官方退出失败、且状态探测仍为 unknown / 已登录时保留标记，避免把仍然有效的
+        登录态显示成未登录；只有官方退出确实成功，或官方状态明确为已退出时才删除。
+        """
         for session in list(self._logins.values()):
             if session.status in _PENDING_STATUSES:
                 with contextlib.suppress(ProcessLookupError, OSError):
@@ -579,23 +622,29 @@ class BrowserCliAccountService:
                 session.status = "cancelled"
                 session.message = "已退出登录"
         binary = self.binary_path()
+        binary_found = shutil.which(binary) is not None
         cli_ok = False
-        if shutil.which(binary) is not None:
+        if binary_found:
             try:
                 returncode, _ = await asyncio.to_thread(self._probe, (binary, *self._logout_args()))
                 cli_ok = returncode == 0
             except (OSError, TimeoutError):
                 logger.warning("%s 官方 CLI 退出命令执行失败", self._config.runtime_id)
+        auth = self._probe_auth() if binary_found else "missing"
+        # 官方明确退出（rc=0）、明确未登录、或本来就装不上官方 CLI 时才清标记；
+        # 官方退出失败且 status 仍是 unknown / 已登录时，登录态还有效，保留标记。
+        should_remove = not binary_found or cli_ok or auth == "missing"
         removed = False
-        try:
-            if self.marker_path.exists():
-                self.marker_path.unlink()
-                removed = True
-        except OSError as exc:
-            raise ConfigurationError(
-                f"删除 {self._config.display_name} 登录标记失败",
-                details={"path": str(self.marker_path)},
-            ) from exc
+        if should_remove:
+            try:
+                if self.marker_path.exists():
+                    self.marker_path.unlink()
+                    removed = True
+            except OSError as exc:
+                raise ConfigurationError(
+                    f"删除 {self._config.display_name} 登录标记失败",
+                    details={"path": str(self.marker_path)},
+                ) from exc
         self._status_cache = None
         logger.info("%s 账号已退出 removed=%s cli_ok=%s", self._config.runtime_id, removed, cli_ok)
         return {
