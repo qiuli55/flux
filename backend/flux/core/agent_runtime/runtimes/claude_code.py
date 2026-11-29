@@ -136,10 +136,16 @@ def claude_mcp_config(
             continue
         remote_url = str(spec.get("url") or "").strip()
         if remote_url:
-            payload["mcpServers"][str(name)] = {
+            entry: dict[str, Any] = {
                 "type": "http",
                 "url": remote_url,
             }
+            headers = spec.get("headers")
+            if isinstance(headers, Mapping) and headers:
+                # OAuth 连接由 flux-server 在写 0600 隔离配置时注入 Bearer，
+                # 令牌不进入环境变量、界面或日志。
+                entry["headers"] = {str(key): str(value) for key, value in headers.items()}
+            payload["mcpServers"][str(name)] = entry
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 

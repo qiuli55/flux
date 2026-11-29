@@ -1,0 +1,691 @@
+"""MCP OAuth：发现 / DCR / PKCE / 换票 / 刷新、服务编排与统一回调。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from flux.config import Settings
+from flux.core.mcp_connectors import McpConnectorService
+from flux.core.mcp_oauth import (
+    AuthorizationServerMetadata,
+    McpOauthClient,
+    McpOauthError,
+    ProtectedResourceMetadata,
+    RegisteredClient,
+    TokenResult,
+    fallback_resource_metadata_url,
+    parse_www_authenticate,
+)
+from flux.core.mcp_probe import McpProbeResult
+from flux.errors import AuthenticationError, ValidationError
+
+REDIRECT = "https://example.com/api/v1/mcp/oauth/callback"
+
+
+def _settings(tmp_path: Path, **overrides) -> Settings:
+    base = Settings(
+        env="test",
+        log_level="WARNING",
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'oauth.db'}",
+        mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
+        cloud_session_file=str(tmp_path / "cloud.json"),
+        cloud_secret_key=None,
+        mcp_oauth_redirect_uri=REDIRECT,
+        mcp_google_client_id=None,
+        mcp_google_client_secret=None,
+        mcp_slack_client_id=None,
+        mcp_slack_client_secret=None,
+    )
+    return base.model_copy(update=overrides) if overrides else base
+
+
+# ---------------------------------------------------------------- 解析 / 发现
+
+
+def test_parse_www_authenticate_and_fallback_url() -> None:
+    header = (
+        'Bearer resource_metadata="https://api.example.com/'
+        '.well-known/oauth-protected-resource/mcp", error="invalid_token"'
+    )
+    parsed = parse_www_authenticate(header)
+    assert parsed["resource_metadata"].endswith("/.well-known/oauth-protected-resource/mcp")
+    assert parsed["error"] == "invalid_token"
+    assert parse_www_authenticate("") == {}
+    assert (
+        fallback_resource_metadata_url("https://api.example.com/mcp")
+        == "https://api.example.com/.well-known/oauth-protected-resource/mcp"
+    )
+
+
+def test_discovery_uses_rfc8414_path_forms_and_dcr() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url}")
+        if (
+            request.method == "GET"
+            and request.url.path == "/.well-known/oauth-protected-resource/mcp"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "resource": "https://api.example.com/mcp",
+                    "authorization_servers": ["https://auth.example/tenant"],
+                    "scopes_supported": ["read", "offline_access"],
+                },
+            )
+        if request.method == "GET" and request.url.path == (
+            "/.well-known/oauth-authorization-server/tenant"
+        ):
+            # issuer 带路径时，第一种拼接不一定存在
+            return httpx.Response(404)
+        if request.method == "GET" and request.url.path == (
+            "/tenant/.well-known/oauth-authorization-server"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": "https://auth.example/tenant",
+                    "authorization_endpoint": "https://auth.example/authorize",
+                    "token_endpoint": "https://auth.example/token",
+                    "registration_endpoint": "https://auth.example/register",
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["none"],
+                },
+            )
+        if request.method == "POST" and request.url.path == "/register":
+            body = json.loads(request.content)
+            assert body["token_endpoint_auth_method"] == "none"
+            assert body["redirect_uris"] == [REDIRECT]
+            assert body["grant_types"] == ["authorization_code", "refresh_token"]
+            return httpx.Response(201, json={"client_id": "client-1"})
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+
+    async def run():
+        prm = await client.discover_protected_resource(
+            "https://api.example.com/mcp",
+            resource_metadata_url=(
+                "https://api.example.com/.well-known/oauth-protected-resource/mcp"
+            ),
+        )
+        meta = await client.discover_authorization_server(prm.authorization_servers[0])
+        registered = await client.register_client(
+            meta, redirect_uri=REDIRECT, scope="read offline_access"
+        )
+        return prm, meta, registered
+
+    prm, meta, registered = asyncio.run(run())
+    assert prm.authorization_servers == ("https://auth.example/tenant",)
+    assert meta.token_endpoint == "https://auth.example/token"
+    assert registered.client_id == "client-1"
+    # 确认两种 RFC 8414 拼接都尝试过
+    assert any("/.well-known/oauth-authorization-server/tenant" in call for call in calls)
+    assert any("/tenant/.well-known/oauth-authorization-server" in call for call in calls)
+
+
+def test_authorization_url_contains_pkce_and_no_verifier() -> None:
+    url = McpOauthClient.authorization_url(
+        authorization_endpoint="https://auth.example/authorize",
+        client_id="client-1",
+        redirect_uri=REDIRECT,
+        state="state-1",
+        code_challenge="challenge-1",
+        scope="read write",
+    )
+    assert "code_challenge=challenge-1" in url
+    assert "code_challenge_method=S256" in url
+    assert "response_type=code" in url
+    assert "scope=read+write" in url
+    assert "state=state-1" in url
+    assert "verifier" not in url
+
+
+def test_exchange_and_refresh_error_is_readable_and_safe() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/token":
+            body = request.content.decode()
+            if "grant_type=refresh_token" in body:
+                return httpx.Response(
+                    400,
+                    json={"error": "invalid_grant", "error_description": "refresh expired"},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "access-token-value",
+                    "refresh_token": "refresh-token-value",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                    "scope": "read",
+                },
+            )
+        raise AssertionError(request.url)
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+
+    async def run():
+        token = await client.exchange_code(
+            token_endpoint="https://auth.example/token",
+            code="the-code",
+            redirect_uri=REDIRECT,
+            client_id="client-1",
+            code_verifier="verifier-1",
+        )
+        with pytest.raises(McpOauthError) as excinfo:
+            await client.refresh(
+                token_endpoint="https://auth.example/token",
+                refresh_token="refresh-token-value",
+                client_id="client-1",
+            )
+        return token, excinfo.value
+
+    token, error = asyncio.run(run())
+    assert token.access_token == "access-token-value"
+    assert token.refresh_token == "refresh-token-value"
+    assert "invalid_grant" in str(error)
+    assert error.status == 400
+    # 错误消息不能回显 token 明文
+    assert "access-token-value" not in str(error)
+    assert "refresh-token-value" not in str(error)
+
+
+# ---------------------------------------------------------------- 服务编排
+
+
+class _AuthProber:
+    """未授权 401，带 Authorization 时成功。"""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def probe(self, url: str, *, authorization: str = "") -> McpProbeResult:
+        self.calls.append(authorization)
+        if not authorization:
+            return McpProbeResult(
+                ok=False,
+                error="服务器要求认证（HTTP 401）",
+                auth_required=True,
+                status=401,
+                www_authenticate=(
+                    'Bearer resource_metadata="https://api.example.com/'
+                    '.well-known/oauth-protected-resource/mcp"'
+                ),
+                resource_metadata=(
+                    "https://api.example.com/.well-known/oauth-protected-resource/mcp"
+                ),
+            )
+        return McpProbeResult(ok=True, tools=("search", "fetch"), server_name="demo")
+
+
+class _FakeOauth:
+    def __init__(self, *, discovery_ok: bool = True, refresh_ok: bool = True) -> None:
+        self.discovery_ok = discovery_ok
+        self.refresh_ok = refresh_ok
+        self.registered: list[str] = []
+
+    async def discover_protected_resource(self, resource_url, *, resource_metadata_url=""):
+        if not self.discovery_ok:
+            raise McpOauthError("无法获取受保护资源元数据")
+        return ProtectedResourceMetadata(
+            resource=resource_url,
+            authorization_servers=("https://auth.example",),
+            scopes_supported=("default", "offline_access"),
+            resource_metadata_url=resource_metadata_url
+            or "https://api.example.com/.well-known/oauth-protected-resource/mcp",
+        )
+
+    async def discover_authorization_server(self, issuer):
+        if not self.discovery_ok:
+            raise McpOauthError("无法完成授权服务器发现")
+        return AuthorizationServerMetadata(
+            issuer=issuer,
+            authorization_endpoint="https://auth.example/authorize",
+            token_endpoint="https://auth.example/token",
+            registration_endpoint="https://auth.example/register",
+            code_challenge_methods_supported=("S256",),
+        )
+
+    async def register_client(self, metadata, *, redirect_uri, scope=""):
+        self.registered.append(scope)
+        return RegisteredClient(
+            client_id="dcr-client", client_secret="dcr-secret", token_endpoint_auth_method="none"
+        )
+
+    async def exchange_code(self, **kwargs):
+        return TokenResult(
+            access_token="access-from-exchange",
+            refresh_token="refresh-from-exchange",
+            token_type="bearer",
+            scope="default",
+            expires_in=3600,
+        )
+
+    async def refresh(self, **kwargs):
+        if not self.refresh_ok:
+            raise McpOauthError("刷新令牌被拒绝", status=400)
+        return TokenResult(
+            access_token="access-after-refresh",
+            refresh_token="refresh-after-refresh",
+            token_type="bearer",
+            scope="default",
+            expires_in=3600,
+        )
+
+
+@dataclass
+class _FakeCloud:
+    user_id: int = 7
+    states: dict[str, dict] = field(default_factory=dict)
+    connections: dict[str, dict] = field(default_factory=dict)
+    deleted: list[str] = field(default_factory=list)
+
+    async def current_user_id(self) -> int:
+        return self.user_id
+
+    async def register_state(self, payload):
+        self.states[payload["state"]] = payload
+        return {"state": payload["state"], "expires_in": 600}
+
+    async def list_connections(self):
+        return list(self.connections.values())
+
+    async def get_token(self, connector_id):
+        conn = self.connections.get(connector_id)
+        if conn is None:
+            from flux.core.mcp_cloud import McpCloudNotFound
+
+            raise McpCloudNotFound("尚未连接")
+        return {**conn, "user_id": self.user_id}
+
+    async def put_connection(self, payload):
+        self.connections[payload["connector_id"]] = dict(payload)
+        return payload
+
+    async def delete_connection(self, connector_id):
+        removed = self.connections.pop(connector_id, None) is not None
+        self.deleted.append(connector_id)
+        return {"removed": removed}
+
+    async def consume_state(self, state):
+        payload = self.states.pop(state, None)
+        if payload is None:
+            from flux.core.mcp_cloud import McpCloudNotFound
+
+            raise McpCloudNotFound("授权状态不存在或已过期")
+        payload = dict(payload)
+        payload["user_id"] = self.user_id
+        return payload
+
+
+def _service(tmp_path, *, prober=None, oauth=None, cloud=None, settings=None):
+    return McpConnectorService(
+        settings or _settings(tmp_path),
+        prober=prober or _AuthProber(),
+        oauth=oauth or _FakeOauth(),
+        cloud=cloud or _FakeCloud(),
+    )
+
+
+def test_add_auth_required_saves_needs_auth_not_connected(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+    assert item["status"] != "connected"
+    assert item["auth_mode"] == "oauth"
+    assert item["manual_token_allowed"] is False
+    assert service.servers() == {}
+    assert service.path.is_file()
+
+
+def test_add_discovery_failure_allows_manual_token_only(tmp_path: Path) -> None:
+    service = _service(tmp_path, oauth=_FakeOauth(discovery_ok=False))
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+    assert item["manual_token_allowed"] is True
+    assert "手动" in item["error"]
+
+
+def test_oauth_start_dcr_returns_authorization_url_without_verifier(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    result = asyncio.run(service.oauth_start(connector_id="notion", client_kind="mobile"))
+    url = result["authorization_url"]
+    assert result["status"] == "needs_auth"
+    assert "https://auth.example/authorize" in url
+    assert "code_challenge_method=S256" in url
+    assert "client_id=dcr-client" in url
+    assert "verifier" not in url
+    registered = next(iter(cloud.states.values()))
+    assert registered["connector_kind"] == "builtin"
+    assert registered["client_kind"] == "mobile"
+    assert registered["client_id"] == "dcr-client"
+    assert registered["code_verifier"]
+    assert registered["code_verifier"] not in url
+
+
+def test_oauth_start_figma_is_rejected_with_reason(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.oauth_start(connector_id="figma"))
+    assert "尚未获准" in str(excinfo.value)
+    assert cloud.states == {}
+
+
+def test_oauth_start_google_without_credentials_is_rejected(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.oauth_start(connector_id="gmail"))
+    assert "应用凭据" in str(excinfo.value)
+    assert cloud.states == {}
+
+
+def test_oauth_start_requires_flux_login(tmp_path: Path) -> None:
+    class _NoLoginCloud(_FakeCloud):
+        async def register_state(self, payload):
+            from flux.core.mcp_cloud import McpCloudLoginRequired
+
+            raise McpCloudLoginRequired("请先登录 Flux 账号，再连接需要授权的 MCP 服务。")
+
+    service = _service(tmp_path, cloud=_NoLoginCloud())
+    with pytest.raises(AuthenticationError) as excinfo:
+        asyncio.run(service.oauth_start(connector_id="notion"))
+    assert "请先登录 Flux 账号" in str(excinfo.value)
+
+
+def test_complete_oauth_writes_connected_connection(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    asyncio.run(service.oauth_start(connector_id="notion", client_kind="web"))
+    state = next(iter(cloud.states))
+
+    result = asyncio.run(service.complete_oauth(state, "the-code"))
+    assert result["status"] == "connected"
+    assert result["tools"] == ["search", "fetch"]
+    conn = cloud.connections["notion"]
+    assert conn["status"] == "connected"
+    assert conn["access_token"] == "access-from-exchange"
+    assert conn["refresh_token"] == "refresh-from-exchange"
+    assert conn["client_id"] == "dcr-client"
+    # state 一次性
+    with pytest.raises(McpOauthError):
+        asyncio.run(service.complete_oauth(state, "the-code"))
+    assert cloud.connections["notion"]["status"] == "connected"
+
+
+def test_complete_oauth_probe_failure_is_not_connected(tmp_path: Path) -> None:
+    class _StillUnauthorized(_AuthProber):
+        async def probe(self, url, *, authorization=""):
+            if not authorization:
+                return await super().probe(url, authorization=authorization)
+            return McpProbeResult(
+                ok=False, error="tools/list 返回 401", auth_required=True, status=401
+            )
+
+    cloud = _FakeCloud()
+    service = _service(tmp_path, prober=_StillUnauthorized(), cloud=cloud)
+    asyncio.run(service.oauth_start(connector_id="notion"))
+    state = next(iter(cloud.states))
+    result = asyncio.run(service.complete_oauth(state, "the-code"))
+    assert result["status"] != "connected"
+    assert cloud.connections["notion"]["status"] == "error"
+
+
+def test_probe_refreshes_expired_token_and_recovers(tmp_path: Path) -> None:
+    class _RefreshProber(_AuthProber):
+        def __init__(self) -> None:
+            super().__init__()
+            self.authorized_calls = 0
+
+        async def probe(self, url, *, authorization=""):
+            if authorization:
+                self.authorized_calls += 1
+                if self.authorized_calls == 1:
+                    return McpProbeResult(
+                        ok=False, error="令牌过期", auth_required=True, status=401
+                    )
+                return McpProbeResult(ok=True, tools=("search",))
+            return await super().probe(url, authorization=authorization)
+
+    cloud = _FakeCloud()
+    cloud.connections["notion"] = {
+        "connector_id": "notion",
+        "name": "Notion",
+        "url": "https://mcp.notion.com/mcp",
+        "access_token": "expired-access",
+        "refresh_token": "old-refresh",
+        "client_id": "dcr-client",
+        "client_secret": "dcr-secret",
+        "token_endpoint": "https://auth.example/token",
+        "status": "connected",
+        "tools": [],
+    }
+    service = _service(tmp_path, prober=_RefreshProber(), cloud=cloud)
+    item = asyncio.run(service.probe("notion"))
+    assert item["status"] == "connected"
+    assert item["tools"] == ["search"]
+    assert cloud.connections["notion"]["access_token"] == "access-after-refresh"
+    assert cloud.connections["notion"]["status"] == "connected"
+
+
+def test_probe_refresh_failure_marks_needs_reauth(tmp_path: Path) -> None:
+    class _ExpiredProber(_AuthProber):
+        async def probe(self, url, *, authorization=""):
+            if authorization:
+                return McpProbeResult(ok=False, error="令牌过期", auth_required=True, status=401)
+            return await super().probe(url, authorization=authorization)
+
+    cloud = _FakeCloud()
+    cloud.connections["notion"] = {
+        "connector_id": "notion",
+        "name": "Notion",
+        "url": "https://mcp.notion.com/mcp",
+        "access_token": "expired-access",
+        "refresh_token": "old-refresh",
+        "client_id": "dcr-client",
+        "client_secret": "dcr-secret",
+        "token_endpoint": "https://auth.example/token",
+        "status": "connected",
+        "tools": [],
+    }
+    service = _service(
+        tmp_path, prober=_ExpiredProber(), oauth=_FakeOauth(refresh_ok=False), cloud=cloud
+    )
+    item = asyncio.run(service.probe("notion"))
+    assert item["status"] == "needs_reauth"
+    assert "刷新" in (item["error"] or "")
+    assert cloud.connections["notion"]["status"] == "needs_reauth"
+
+
+def test_manual_token_requires_discovery_failure_and_stays_out_of_list(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, oauth=_FakeOauth(discovery_ok=False), cloud=cloud)
+    item = asyncio.run(
+        service.add(
+            "手动 MCP",
+            "https://api.example.com/mcp",
+            access_token="manual-token-value",
+            auth_mode="manual",
+        )
+    )
+    assert item["status"] == "connected"
+    assert item["auth_mode"] == "manual"
+    assert "manual-token-value" not in json.dumps(service.list_custom(), ensure_ascii=False)
+    stored = cloud.connections[item["id"]]
+    assert stored["access_token"] == "manual-token-value"
+
+
+def test_manual_token_rejected_when_oauth_discovery_works(tmp_path: Path) -> None:
+    service = _service(tmp_path, oauth=_FakeOauth(discovery_ok=True))
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.add(
+                "手动 MCP",
+                "https://api.example.com/mcp",
+                access_token="manual-token-value",
+                auth_mode="manual",
+            )
+        )
+    assert "标准 OAuth" in str(excinfo.value)
+    assert service.list_custom() == []
+
+
+def test_servers_with_tokens_injects_authorization_only_for_oauth(tmp_path: Path) -> None:
+    class _PublicOnlyProber:
+        async def probe(self, url, *, authorization=""):
+            return McpProbeResult(ok=True, tools=("search",))
+
+    cloud = _FakeCloud()
+    service = _service(tmp_path, prober=_PublicOnlyProber(), cloud=cloud)
+    public = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+    assert public["status"] == "connected"
+
+    cloud.connections["notion"] = {
+        "connector_id": "notion",
+        "name": "Notion",
+        "url": "https://mcp.notion.com/mcp",
+        "access_token": "cloud-access-token",
+        "status": "connected",
+        "tools": ["search"],
+    }
+    view = asyncio.run(service.servers_with_tokens())
+    assert view["公开 MCP"] == {"url": "https://public.example.com/mcp"}
+    assert view["Notion"]["url"] == "https://mcp.notion.com/mcp"
+    assert view["Notion"]["headers"]["Authorization"].startswith("Bearer ")
+    # 同步视图不注入 OAuth token
+    assert service.servers() == {"公开 MCP": {"url": "https://public.example.com/mcp"}}
+
+
+def test_runtime_injection_refreshes_expired_token(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    cloud.connections["notion"] = {
+        "connector_id": "notion",
+        "name": "Notion",
+        "url": "https://mcp.notion.com/mcp",
+        "access_token": "expired-access",
+        "refresh_token": "old-refresh",
+        "client_id": "dcr-client",
+        "client_secret": "dcr-secret",
+        "token_endpoint": "https://auth.example/token",
+        "status": "connected",
+        "tools": ["search"],
+        "expires_at": "2000-01-01T00:00:00+00:00",
+    }
+    service = _service(tmp_path, cloud=cloud)
+    view = asyncio.run(service.servers_with_tokens())
+    assert view["Notion"]["headers"]["Authorization"].endswith("access-after-refresh")
+    assert cloud.connections["notion"]["access_token"] == "access-after-refresh"
+    assert cloud.connections["notion"]["status"] == "connected"
+
+
+def test_runtime_injection_refresh_failure_marks_needs_reauth(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    cloud.connections["notion"] = {
+        "connector_id": "notion",
+        "name": "Notion",
+        "url": "https://mcp.notion.com/mcp",
+        "access_token": "expired-access",
+        "refresh_token": "old-refresh",
+        "client_id": "dcr-client",
+        "client_secret": "dcr-secret",
+        "token_endpoint": "https://auth.example/token",
+        "status": "connected",
+        "tools": ["search"],
+        "expires_at": "2000-01-01T00:00:00+00:00",
+    }
+    service = _service(tmp_path, oauth=_FakeOauth(refresh_ok=False), cloud=cloud)
+    view = asyncio.run(service.servers_with_tokens())
+    assert "Notion" not in view
+    assert cloud.connections["notion"]["status"] == "needs_reauth"
+
+
+def test_remove_catalog_disconnects_without_removing_entry(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    cloud.connections["notion"] = {"connector_id": "notion", "status": "connected"}
+    service = _service(tmp_path, cloud=cloud)
+    result = asyncio.run(service.remove("notion"))
+    assert result["removed"] is True
+    assert cloud.deleted == ["notion"]
+    items = service.list_all(None, connections=[])["items"]
+    assert any(item["id"] == "notion" for item in items)
+
+
+# ---------------------------------------------------------------- 统一回调（免 Bearer）
+
+
+def test_callback_is_mounted_without_rest_auth_and_renders_chinese(client: TestClient) -> None:
+    container = client.app.state.container  # type: ignore[attr-defined]
+    container.settings.auth_token = "test-token"  # type: ignore[assignment]  # 证明回调不走 REST 鉴权
+
+    async def _complete(state: str, code: str) -> dict:
+        assert code == "the-code"
+        return {
+            "status": "connected",
+            "connector_id": "notion",
+            "name": "Notion",
+            "tools": ["search", "fetch"],
+            "error": "",
+        }
+
+    container.mcp_connectors.complete_oauth = _complete  # type: ignore[assignment]
+
+    response = client.get("/api/v1/mcp/oauth/callback?code=the-code&state=state-ok")
+    assert response.status_code == 200
+    assert "已连接" in response.text
+    assert "flux://mcp-link" in response.text
+    assert "the-code" not in response.text
+    # REST 业务接口仍然要求鉴权
+    assert client.get("/api/v1/mcp-connectors").status_code == 401
+
+
+def test_callback_cancel_and_invalid_state_render_failure(client: TestClient) -> None:
+    from flux.core.mcp_oauth import McpOauthError
+
+    container = client.app.state.container  # type: ignore[attr-defined]
+
+    async def _fail(state: str, code: str) -> dict:
+        raise McpOauthError("授权状态无效、已过期或已被使用，请重新发起连接。")
+
+    container.mcp_connectors.complete_oauth = _fail  # type: ignore[assignment]
+
+    cancelled = client.get("/api/v1/mcp/oauth/callback?error=access_denied&state=x")
+    assert cancelled.status_code == 400
+    assert "已取消授权" in cancelled.text
+
+    invalid = client.get("/api/v1/mcp/oauth/callback?code=c&state=bad")
+    assert invalid.status_code == 400
+    assert "连接失败" in invalid.text
+    assert "授权状态无效" in invalid.text
+
+    missing = client.get("/api/v1/mcp/oauth/callback")
+    assert missing.status_code == 400
+    assert "授权链接不完整" in missing.text
+
+
+def test_callback_probe_failure_is_not_reported_as_success(client: TestClient) -> None:
+    container = client.app.state.container  # type: ignore[attr-defined]
+
+    async def _not_connected(state: str, code: str) -> dict:
+        return {
+            "status": "error",
+            "connector_id": "notion",
+            "name": "Notion",
+            "tools": [],
+            "error": "授权成功，但无法连接该 MCP 服务。",
+        }
+
+    container.mcp_connectors.complete_oauth = _not_connected  # type: ignore[assignment]
+    response = client.get("/api/v1/mcp/oauth/callback?code=c&state=s")
+    assert response.status_code == 400
+    assert "连接未完成" in response.text
+    assert "flux://mcp-link" not in response.text

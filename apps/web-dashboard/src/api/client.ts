@@ -19,7 +19,8 @@ import type {
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
   DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, McpConnector, McpConnectorList, McpOauthStart,
+  Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
@@ -378,5 +379,27 @@ export const api = {
       "POST",
       `/supervisor/tickets/${encodeURIComponent(ticketId)}/stop`,
       { note },
+    ),
+
+  // ---------------------------------------------------------- 连接器（MCP）
+  listMcpConnectors: () => getData<McpConnectorList>("GET", "/mcp-connectors"),
+  addMcpConnector: (body: {
+    name: string;
+    url: string;
+    auth_mode?: string;
+    access_token?: string;
+    client_kind?: string;
+  }) => getData<McpConnector>("POST", "/mcp-connectors", { client_kind: "web", ...body }),
+  startMcpOauth: (connectorId: string, clientKind = "web") =>
+    getData<McpOauthStart>("POST", "/mcp-connectors/oauth/start", {
+      connector_id: connectorId,
+      client_kind: clientKind,
+    }),
+  probeMcpConnector: (connectorId: string) =>
+    getData<McpConnector>("POST", `/mcp-connectors/${encodeURIComponent(connectorId)}/probe`),
+  deleteMcpConnector: (connectorId: string) =>
+    getData<{ removed: boolean; id?: string }>(
+      "DELETE",
+      `/mcp-connectors/${encodeURIComponent(connectorId)}`,
     ),
 };

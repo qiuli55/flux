@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
+import top.qiuli55.flux.mobile.data.McpLinkBus
 import top.qiuli55.flux.mobile.data.HandoffSummary
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.UploadedAttachment
@@ -168,6 +169,14 @@ fun FluxV2Root() {
             if (current is V2Route.Browser) route = current.origin
         }
     }
+    // MCP 授权回跳（flux://mcp-link）：授权已在服务端统一回调完成，这里只刷新连接器。
+    LaunchedEffect(Unit) {
+        McpLinkBus.events.collect { _ ->
+            vm.refreshAfterMcpLink()
+            val current = route
+            if (current is V2Route.Browser) route = current.origin
+        }
+    }
     var settingsOpen by remember { mutableStateOf(false) }
     var keyVaultOpen by remember { mutableStateOf(false) }
     var memoryOpen by remember { mutableStateOf(false) }
@@ -186,6 +195,14 @@ fun FluxV2Root() {
         settingsOpen = false
         openInternalBrowser(url)
         vm.clearGitHubAuthorizeUrl()
+    }
+
+    // MCP 授权页优先用内置浏览器；回跳由 flux://mcp-link 或轮询处理。
+    LaunchedEffect(app.mcpAuthorizeUrl) {
+        val url = app.mcpAuthorizeUrl ?: return@LaunchedEffect
+        customConnectorOpen = false
+        openInternalBrowser(url)
+        vm.clearMcpAuthorizeUrl()
     }
 
     // 画布有未保存改动时，返回先问一句：保存并退出 / 放弃 / 继续编辑
@@ -464,10 +481,11 @@ fun FluxV2Root() {
         settingsOpen || keyVaultOpen || newChatOpen ||
         agentPickerOpen || manualConnectOpen || route != V2Route.Home ||
         designExitOpen || memoryOpen || customConnectorOpen || githubSheetOpen ||
-        connectorDetail != null
+        app.mcpManualTarget != null || connectorDetail != null
 
     BackHandler(enabled = hasBack) {
         when {
+            app.mcpManualTarget != null -> vm.dismissMcpManualTarget()
             designExitOpen -> designExitOpen = false
             update.kind != UpdateKind.HIDDEN -> UpdateCenter.dismiss()
             deleteConversationId != null -> {
@@ -733,15 +751,22 @@ fun FluxV2Root() {
                             onAdd = { customConnectorOpen = true },
                             onGitHub = { githubSheetOpen = true },
                             onReconnect = { item ->
-                                if (item.id == "github") {
-                                    githubSheetOpen = false
-                                    vm.startGitHubLogin()
-                                } else {
-                                    vm.probeConnector(item.id) { failure ->
-                                        if (failure != null) {
-                                            Toast.makeText(context, failure, Toast.LENGTH_LONG).show()
-                                        }
+                                val notify: (String?) -> Unit = { failure ->
+                                    if (failure != null) {
+                                        Toast.makeText(context, failure, Toast.LENGTH_LONG).show()
                                     }
+                                }
+                                when {
+                                    item.id == "github" -> {
+                                        githubSheetOpen = false
+                                        vm.startGitHubLogin()
+                                    }
+                                    item.authMode == "manual" ||
+                                        connectorManualEntryAllowed(item) ->
+                                        vm.openManualTokenEntry(item)
+                                    connectorRequiresOAuth(item) ->
+                                        vm.startConnectorOAuth(item.id, notify)
+                                    else -> vm.probeConnector(item.id, notify)
                                 }
                             },
                             onOpenCustom = { connectorDetail = it },
@@ -1207,6 +1232,19 @@ fun FluxV2Root() {
                             onSubmit = { name, url, onResult ->
                                 vm.addConnector(name, url) { failure ->
                                     if (failure == null) customConnectorOpen = false
+                                    onResult(failure)
+                                }
+                            },
+                        )
+                    }
+
+                    app.mcpManualTarget?.let { target ->
+                        ManualTokenSheet(
+                            item = target,
+                            onDismiss = { vm.dismissMcpManualTarget() },
+                            onSubmit = { name, url, token, onResult ->
+                                vm.addConnectorManual(name, url, token) { failure ->
+                                    if (failure == null) vm.dismissMcpManualTarget()
                                     onResult(failure)
                                 }
                             },
