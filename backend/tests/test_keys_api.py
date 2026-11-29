@@ -293,7 +293,12 @@ def test_probe_disabled_key_is_skipped(client: TestClient) -> None:
     ("status", "message", "expected"),
     [
         (401, "Invalid API key", REASON_INVALID_KEY),
-        (403, "permission denied", REASON_INVALID_KEY),
+        # 裸 403 不再一律算密钥无效：没有鉴权证据的权限/地域/组织限制归 other
+        (403, "permission denied", REASON_OTHER),
+        (403, "organization not allowed in this region", REASON_OTHER),
+        # 带密钥无效证据的 403 仍按鉴权失败处理
+        (403, "invalid api key", REASON_INVALID_KEY),
+        (403, "Model not found: gpt-nope", REASON_MODEL_UNAVAILABLE),
         (402, "payment required", REASON_QUOTA_EXHAUSTED),
         (429, "insufficient_quota: you exceeded your current quota", REASON_QUOTA_EXHAUSTED),
         (400, "Model not found: gpt-nope", REASON_MODEL_UNAVAILABLE),
@@ -361,6 +366,62 @@ async def test_probe_vault_key_checks_every_registered_model(container: Containe
     assert reloaded.models == ["good-model", "bad-model"]
     assert reloaded.model_connectivity["good-model"]["status"] == "available"
     assert reloaded.model_connectivity["bad-model"]["reason_code"] == REASON_MODEL_UNAVAILABLE
+
+
+async def test_record_connectivity_merges_without_erasing_unprobed_models(
+    container: Container,
+) -> None:
+    row = await container.key_vault.create(
+        name="合并状态 key",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        api_key="sk-test-12345678",
+        models=["good-model", "bad-model", "later-model"],
+    )
+    await container.key_vault.record_connectivity(
+        str(row.id),
+        [
+            {"model": "good-model", "ok": True, "latency_ms": 5},
+            {
+                "model": "bad-model",
+                "ok": False,
+                "reason_code": REASON_MODEL_UNAVAILABLE,
+                "reason": "模型名不存在或不可用",
+            },
+            {"model": "later-model", "ok": True, "latency_ms": 7},
+        ],
+    )
+
+    # 第二次只探测 good-model：另外两条没检查过的旧状态必须保留
+    await container.key_vault.record_connectivity(
+        str(row.id),
+        [
+            {
+                "model": "good-model",
+                "ok": False,
+                "reason_code": REASON_NETWORK_UNREACHABLE,
+                "reason": "网络或服务不可达",
+            }
+        ],
+    )
+
+    reloaded = await container.key_vault.get(row.id)
+    connectivity = reloaded.model_connectivity
+    assert set(connectivity) == {"good-model", "bad-model", "later-model"}
+    assert connectivity["good-model"]["status"] == "unreachable"
+    assert connectivity["good-model"]["reason_code"] == REASON_NETWORK_UNREACHABLE
+    assert connectivity["bad-model"]["reason_code"] == REASON_MODEL_UNAVAILABLE
+    assert connectivity["later-model"]["status"] == "available"
+
+    # 模型从登记列表移除后，下一次合并会丢掉它的旧记录，避免脏数据
+    await container.key_vault.update(row.id, models=["good-model", "bad-model"])
+    await container.key_vault.record_connectivity(
+        str(row.id),
+        [{"model": "good-model", "ok": True}, {"model": "later-model", "ok": True}],
+    )
+    reloaded = await container.key_vault.get(row.id)
+    assert set(reloaded.model_connectivity) == {"good-model", "bad-model"}
+    assert "later-model" not in reloaded.model_connectivity
 
 
 async def test_invalid_key_marks_all_models_and_keeps_config(container: Container) -> None:
@@ -463,6 +524,49 @@ def test_probe_persists_status_and_exposes_it_in_catalog(
     assert again.status_code == 200, again.text
     listed = {item["id"]: item for item in client.get(f"{PREFIX}/keys").json()["data"]}
     assert listed[created["id"]]["model_connectivity"]["bad-model"]["status"] == "available"
+
+
+def test_probe_persist_failure_still_returns_completed_results(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client, models=["model-a", "model-b"])
+
+    async def fake_probe_channel(
+        channel: ModelChannel, model: str, *, timeout: float = 0.0, client: object = None
+    ) -> dict[str, object]:
+        return {
+            "ok": True,
+            "status": "available",
+            "skipped": False,
+            "provider": channel.provider,
+            "model": model,
+            "base_url": channel.base_url,
+            "latency_ms": 5,
+            "reply": "可用",
+            "error": "",
+            "error_code": "",
+            "reason_code": "",
+            "reason": "",
+            "detail": "",
+            "checked_at": "2026-11-28T00:00:00+00:00",
+        }
+
+    async def failing_record(self: object, key_id: object, results: object) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("flux.core.key_vault.probe.probe_channel", fake_probe_channel)
+    monkeypatch.setattr(
+        "flux.core.key_vault.probe.KeyVaultService.record_connectivity", failing_record
+    )
+
+    probe = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+
+    # 写状态失败不能把已经完成的探测结果变成 500
+    assert probe.status_code == 200, probe.text
+    data = probe.json()["data"]
+    assert [item["model"] for item in data["models"]] == ["model-a", "model-b"]
+    assert all(item["ok"] for item in data["models"])
+    assert data["ok"] is True
 
 
 def test_probe_failure_does_not_block_editing_the_saved_key(

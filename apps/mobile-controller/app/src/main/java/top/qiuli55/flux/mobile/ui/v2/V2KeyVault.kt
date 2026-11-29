@@ -75,6 +75,7 @@ fun KeyVaultSheet(
     ) -> Unit,
     onToggle: (ApiKeyEntry, Boolean, (String) -> Unit) -> Unit,
     onDelete: (ApiKeyEntry, (String) -> Unit) -> Unit,
+    onCancelSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var formOpen by remember { mutableStateOf(false) }
@@ -116,6 +117,8 @@ fun KeyVaultSheet(
     }
 
     fun startForm(entry: ApiKeyEntry?) {
+        // 切到新建 / 另一条编辑：作废仍在途的保存与探测，旧回调不得写进这张表单。
+        onCancelSave()
         editing = entry
         formOpen = true
         name = entry?.name.orEmpty()
@@ -128,11 +131,17 @@ fun KeyVaultSheet(
         error = ""
         notice = ""
         deleteTarget = null
+        saving = false
         probeResult = null
         probeError = ""
     }
 
-    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .93f) {
+    fun dismiss() {
+        onCancelSave()
+        onDismiss()
+    }
+
+    SheetFrame(onDismiss = ::dismiss, maxHeightFraction = .93f) {
         Column(
             Modifier
                 .weight(1f)
@@ -155,7 +164,7 @@ fun KeyVaultSheet(
                 Spacer(Modifier.width(12.dp))
                 RoundIconButton(
                     icon = Icons.Outlined.Close,
-                    onClick = onDismiss,
+                    onClick = ::dismiss,
                     size = 30.dp,
                     iconSize = 14.dp,
                     background = V2Colors.ink(.05f),
@@ -389,17 +398,21 @@ fun KeyVaultSheet(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (editing != null) {
                                 SmallPill("删除", danger = true) {
+                                    onCancelSave()
                                     deleteTarget = keys.firstOrNull { it.id == editing?.id }
                                     formOpen = false
                                     editing = null
+                                    saving = false
                                     probeResult = null
                                     probeError = ""
                                 }
                             }
                             Spacer(Modifier.weight(1f))
                             SmallPill("取消") {
+                                onCancelSave()
                                 formOpen = false
                                 editing = null
+                                saving = false
                                 error = ""
                                 probeResult = null
                                 probeError = ""

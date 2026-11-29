@@ -3,7 +3,7 @@
  *
  * 列表只展示掩码与元数据；明文只在新建/换 key 的请求体里出现，后端落库即加密。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, ApiError } from "../api/client";
 import type {
@@ -78,6 +78,13 @@ export function KeyVaultPanel() {
   const [deleteTarget, setDeleteTarget] = useState<ApiKeyEntry | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeState>({ kind: "idle" });
+  /**
+   * 在途探测的代号：切表单 / 关弹层 / 再次保存时递增，让过期回调无法写进新表单。
+   * `api.probeApiKey` 暂不支持 AbortSignal，这里用代数丢弃结果。
+   */
+  const probeGeneration = useRef(0);
+  /** 表单代号：切表单 / 关弹层时递增，让尚未返回的保存结果不再接管新表单。 */
+  const formGeneration = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -93,18 +100,28 @@ export function KeyVaultPanel() {
 
   useEffect(() => { void load(); }, [load]);
 
+  /** 作废在途探测并清空展示；所有切表单 / 关弹层的入口都走这里。 */
+  const invalidateProbe = useCallback(() => {
+    probeGeneration.current += 1;
+    setProbe({ kind: "idle" });
+  }, []);
+
   const openCreate = () => {
+    invalidateProbe();
+    formGeneration.current += 1;
+    setSaving(false);
     setEditing(null);
     setForm(EMPTY_FORM);
     setSavedId(null);
-    setProbe({ kind: "idle" });
     setFormOpen(true);
   };
 
   const openEdit = (entry: ApiKeyEntry) => {
+    invalidateProbe();
+    formGeneration.current += 1;
+    setSaving(false);
     setEditing(entry);
     setSavedId(entry.id);
-    setProbe({ kind: "idle" });
     setForm({
       name: entry.name,
       provider: entry.provider as Provider,
@@ -117,13 +134,26 @@ export function KeyVaultPanel() {
     setFormOpen(true);
   };
 
+  /** 关闭弹层的统一入口：作废在途探测，避免旧结果写回下一次打开的表单。 */
+  const closeForm = useCallback(() => {
+    invalidateProbe();
+    formGeneration.current += 1;
+    setSaving(false);
+    setFormOpen(false);
+  }, [invalidateProbe]);
+
   /** 保存成功后按模型做一次轻量连通检查；检查失败不推翻已保存的配置。 */
   const runProbe = useCallback(async (keyId: string) => {
+    const generation = probeGeneration.current + 1;
+    probeGeneration.current = generation;
     setProbe({ kind: "checking" });
     try {
       const result = await api.probeApiKey(keyId);
+      // 用户已经切到别的表单 / 关掉弹层 / 重新保存：旧结果不得写回。
+      if (generation !== probeGeneration.current) return;
       setProbe({ kind: "done", result });
     } catch (err) {
+      if (generation !== probeGeneration.current) return;
       setProbe({
         kind: "error",
         message: err instanceof ApiError ? err.message : "后端无响应",
@@ -142,6 +172,9 @@ export function KeyVaultPanel() {
     if (!name) { toast("请填写密钥名称"); return; }
     if (models.length === 0) { toast("至少填写一个模型 id"); return; }
     if (!editing && !form.api_key.trim()) { toast("请填写 API Key"); return; }
+    // 再点保存时先作废上一次仍在途的探测，避免旧结果落到这次保存后的表单。
+    invalidateProbe();
+    const saveForm = formGeneration.current;
     setSaving(true);
     try {
       let saved: ApiKeyEntry;
@@ -170,6 +203,8 @@ export function KeyVaultPanel() {
         saved = await api.createApiKey(body);
         toast("已保存密钥，正在检查连通性…");
       }
+      // 保存期间用户已切表单 / 关掉弹层：旧保存不得接管新表单，也不再发起探测。
+      if (saveForm !== formGeneration.current) return;
       // 保持在现有编辑表单里：下面列出各模型结果，可直接「去修改」再保存。
       setEditing(saved);
       setSavedId(saved.id);
@@ -178,9 +213,11 @@ export function KeyVaultPanel() {
       notifyModelCatalogChanged();
       await runProbe(saved.id);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : "保存失败");
+      if (saveForm === formGeneration.current) {
+        toast(err instanceof ApiError ? err.message : "保存失败");
+      }
     } finally {
-      setSaving(false);
+      if (saveForm === formGeneration.current) setSaving(false);
     }
   };
 
@@ -188,6 +225,8 @@ export function KeyVaultPanel() {
     try {
       await api.updateApiKey(entry.id, { enabled });
       setKeys((prev) => prev.map((item) => (item.id === entry.id ? { ...item, enabled } : item)));
+      // 停用/启用会改变模型目录里可选项，通知仍挂载的选择器重新拉取。
+      notifyModelCatalogChanged();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "更新失败");
     }
@@ -200,6 +239,8 @@ export function KeyVaultPanel() {
       toast("已删除密钥");
       setDeleteTarget(null);
       await load();
+      // 删除后模型选择器里的旧项要立刻消失。
+      notifyModelCatalogChanged();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "删除失败");
     }
@@ -292,11 +333,11 @@ export function KeyVaultPanel() {
       <Modal
         open={formOpen}
         title={editing ? "编辑密钥" : "添加密钥"}
-        onClose={() => setFormOpen(false)}
+        onClose={closeForm}
         large
         footer={
           <>
-            <Button onClick={() => setFormOpen(false)}>{editing ? "关闭" : "取消"}</Button>
+            <Button onClick={closeForm}>{editing ? "关闭" : "取消"}</Button>
             {savedId ? (
               <Button
                 variant="ghost"

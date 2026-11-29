@@ -25,6 +25,18 @@ public sealed partial class SettingsViewModel : ViewModelBase
         _api = api;
         _shell = shell;
         _shell.PropertyChanged += OnShellPropertyChanged;
+        KeysBusy.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(KeyBusyTracker.IsBusy))
+            {
+                OnPropertyChanged(nameof(IsKeysBusy));
+            }
+
+            if (e.PropertyName == nameof(KeyBusyTracker.IsSaveBusy))
+            {
+                OnPropertyChanged(nameof(IsKeySaveBusy));
+            }
+        };
     }
 
     /// <summary>外壳上的外观偏好变化（顶栏按钮、导航等）要同步到设置页开关。</summary>
@@ -79,8 +91,15 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public string[] WireApiOptions { get; } = new[] { "", "chat", "responses" };
 
-    [ObservableProperty]
-    private bool _isKeysBusy;
+    /// <summary>列表读取与保存/探测分开计数的 busy（见 KeyBusyTracker）。</summary>
+    public KeyBusyTracker KeysBusy { get; } = new();
+
+    public bool IsKeysBusy => KeysBusy.IsBusy;
+
+    /// <summary>仅保存+探测期间为 true；列表刷新结束不会误清它。</summary>
+    public bool IsKeySaveBusy => KeysBusy.IsSaveBusy;
+
+    private readonly KeyProbeGuard _probeGuard = new();
 
     [ObservableProperty]
     private string _keyStatus = "";
@@ -209,28 +228,28 @@ public sealed partial class SettingsViewModel : ViewModelBase
         }
     }
 
-    private async Task LoadKeysAsync()
+    /// <summary>
+    /// 读取密钥列表。列表 busy 与保存/探测 busy 分开计数，结束时只释放列表这一份；
+    /// `updateStatus=false` 用于保存流程里收尾刷新，避免覆盖探测汇总或用户当前表单提示。
+    /// </summary>
+    private async Task LoadKeysAsync(bool updateStatus = true)
     {
         var api = _api();
         if (api is null)
         {
-            KeyStatus = "后端未连接";
+            if (updateStatus) KeyStatus = "后端未连接";
             return;
         }
-        IsKeysBusy = true;
-        try
+        using var busy = KeysBusy.BeginList();
+        var res = await api.ListApiKeysAsync().ConfigureAwait(true);
+        Keys.Clear();
+        foreach (var entry in res?.Data ?? new List<ApiKeyEntry>())
         {
-            var res = await api.ListApiKeysAsync().ConfigureAwait(true);
-            Keys.Clear();
-            foreach (var entry in res?.Data ?? new List<ApiKeyEntry>())
-            {
-                Keys.Add(entry);
-            }
-            KeyStatus = res is null ? "读取失败：后端未响应 /keys" : $"共 {Keys.Count} 条密钥";
+            Keys.Add(entry);
         }
-        finally
+        if (updateStatus)
         {
-            IsKeysBusy = false;
+            KeyStatus = res is null ? "读取失败：后端未响应 /keys" : $"共 {Keys.Count} 条密钥";
         }
     }
 
@@ -293,6 +312,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private void StartCreateKey()
     {
+        // 切到新建：作废仍在途的探测，旧结果不得画到空表单上。
+        _probeGuard.SetTarget(null);
+        _probeGuard.InvalidateInFlight();
         EditingKeyId = null;
         KeyName = "";
         KeyProvider = "deepseek";
@@ -310,6 +332,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private void StartEditKey(ApiKeyEntry? entry)
     {
         if (entry is null) return;
+        // 同一条 key 的保存后编辑不算切走（SetTarget 目标未变时不换代）。
+        _probeGuard.SetTarget(entry.Id);
         EditingKeyId = entry.Id;
         KeyProbeRows.Clear();
         KeyName = entry.Name;
@@ -326,6 +350,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [RelayCommand]
     private void CancelKeyEdit()
     {
+        // 取消 / 关闭表单：作废在途探测。
+        _probeGuard.SetTarget(null);
+        _probeGuard.InvalidateInFlight();
         EditingKeyId = null;
         DeleteKeyId = null;
         KeyStatus = "";
@@ -372,77 +399,97 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
         var baseUrl = (KeyBaseUrl ?? "").Trim().TrimEnd('/');
         var wireApi = IsCompatProvider ? (KeyWireApi ?? "") : "";
-        IsKeysBusy = true;
-        try
+        // 再次保存时作废上一次仍在途的探测回调。
+        var saveToken = _probeGuard.InvalidateInFlight();
+        using var saveBusy = KeysBusy.BeginSave();
+        ApiEnvelope<ApiKeyEntry>? res;
+        if (string.IsNullOrEmpty(EditingKeyId))
         {
-            ApiEnvelope<ApiKeyEntry>? res;
-            if (string.IsNullOrEmpty(EditingKeyId))
-            {
-                res = await api.CreateApiKeyAsync(
-                    name, KeyProvider, baseUrl, KeyApiKey.Trim(), models, wireApi, KeyEnabled)
-                    .ConfigureAwait(true);
-            }
-            else
-            {
-                object body = string.IsNullOrWhiteSpace(KeyApiKey)
-                    ? new
-                    {
-                        name,
-                        provider = KeyProvider,
-                        base_url = baseUrl,
-                        models,
-                        wire_api = wireApi,
-                        enabled = KeyEnabled,
-                    }
-                    : new
-                    {
-                        name,
-                        provider = KeyProvider,
-                        base_url = baseUrl,
-                        api_key = KeyApiKey.Trim(),
-                        models,
-                        wire_api = wireApi,
-                        enabled = KeyEnabled,
-                    };
-                res = await api.UpdateApiKeyAsync(EditingKeyId, body).ConfigureAwait(true);
-            }
-            if (res?.Success == true)
-            {
-                var saved = res.Data;
-                // 保存后留在该条目的编辑态：探测失败时「去修改」改的是同一条配置，
-                // 再点保存走 update，而不是又新建一条同名密钥。
-                if (saved is not null) StartEditKey(saved);
-                else StartCreateKey();
-                await LoadKeysAsync().ConfigureAwait(true);
-                KeyStatus = "已保存，正在逐个模型校验连通性…";
-                var probeStatus = await DescribeProbeAsync(api, saved?.Id).ConfigureAwait(true);
-                // 探测结果已持久化，重新读列表让状态徽标与原因可见
-                await LoadKeysAsync().ConfigureAwait(true);
-                KeyStatus = probeStatus;
-            }
-            else
-            {
-                KeyStatus = res?.Message ?? "保存失败";
-            }
+            res = await api.CreateApiKeyAsync(
+                name, KeyProvider, baseUrl, KeyApiKey.Trim(), models, wireApi, KeyEnabled)
+                .ConfigureAwait(true);
         }
-        finally
+        else
         {
-            IsKeysBusy = false;
+            object body = string.IsNullOrWhiteSpace(KeyApiKey)
+                ? new
+                {
+                    name,
+                    provider = KeyProvider,
+                    base_url = baseUrl,
+                    models,
+                    wire_api = wireApi,
+                    enabled = KeyEnabled,
+                }
+                : new
+                {
+                    name,
+                    provider = KeyProvider,
+                    base_url = baseUrl,
+                    api_key = KeyApiKey.Trim(),
+                    models,
+                    wire_api = wireApi,
+                    enabled = KeyEnabled,
+                };
+            res = await api.UpdateApiKeyAsync(EditingKeyId, body).ConfigureAwait(true);
+        }
+        if (res?.Success == true)
+        {
+            var saved = res.Data;
+            // 保存期间用户已切到别的表单：只刷新列表，不抢回编辑态、不写旧状态。
+            if (!_probeGuard.IsCurrent(saveToken))
+            {
+                await LoadKeysAsync(updateStatus: false).ConfigureAwait(true);
+                return;
+            }
+
+            // 保存后留在该条目的编辑态：探测失败时「去修改」改的是同一条配置，
+            // 再点保存走 update，而不是又新建一条同名密钥。同一 key 的进入编辑不算切走。
+            if (saved is not null) StartEditKey(saved);
+            else StartCreateKey();
+            // 表单已就位，从这里开始由新的代号保护；用户在探测途中切走/取消即过期。
+            var formToken = _probeGuard.InvalidateInFlight();
+            await LoadKeysAsync().ConfigureAwait(true);
+            if (!_probeGuard.IsCurrent(formToken)) return;
+
+            KeyStatus = "已保存，正在逐个模型校验连通性…";
+            await DescribeProbeAsync(api, saved?.Id).ConfigureAwait(true);
+            // 探测结果已持久化，重新读列表让状态徽标与原因可见；不覆盖探测汇总/表单提示。
+            await LoadKeysAsync(updateStatus: false).ConfigureAwait(true);
+        }
+        else if (_probeGuard.IsCurrent(saveToken))
+        {
+            KeyStatus = res?.Message ?? "保存失败";
         }
     }
 
-    /// <summary>保存后按模型真实请求一次端点；结果填进 KeyProbeRows，并返回一句汇总。</summary>
-    private async Task<string> DescribeProbeAsync(FluxApiClient api, string? keyId)
+    /// <summary>
+    /// 保存后按模型真实请求一次端点；结果填进 KeyProbeRows。
+    /// 返回前校验代号：用户已切走 / 取消时不得再写共用结果或覆盖 KeyStatus。
+    /// </summary>
+    private async Task DescribeProbeAsync(FluxApiClient api, string? keyId)
     {
+        var token = _probeGuard.BeginProbe();
         KeyProbeRows.Clear();
-        if (string.IsNullOrEmpty(keyId)) return "已保存（未能校验连通性）";
+        if (string.IsNullOrEmpty(keyId))
+        {
+            if (_probeGuard.IsCurrent(token)) KeyStatus = "已保存（未能校验连通性）";
+            return;
+        }
         var probe = await api.ProbeApiKeyAsync(keyId).ConfigureAwait(true);
+        if (!_probeGuard.IsCurrent(token, keyId)) return;
+
         var result = probe?.Data;
         if (result is null)
         {
-            return $"已保存，但未能完成连通性检查：{probe?.Message ?? "后端无响应"}";
+            KeyStatus = $"已保存，但未能完成连通性检查：{probe?.Message ?? "后端无响应"}";
+            return;
         }
-        if (result.Skipped) return $"已保存 · {result.Error}";
+        if (result.Skipped)
+        {
+            KeyStatus = $"已保存 · {result.Error}";
+            return;
+        }
 
         var models = result.Models ?? Array.Empty<KeyProbeModel>();
         foreach (var item in models)
@@ -454,9 +501,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
                 item.Reason,
                 item.LatencyMs));
         }
-        if (models.Length == 0) return "已保存，但未返回模型检查结果";
+        if (models.Length == 0)
+        {
+            KeyStatus = "已保存，但未返回模型检查结果";
+            return;
+        }
         var failed = models.Count(item => !item.Ok);
-        return failed == 0
+        KeyStatus = failed == 0
             ? $"已保存 · 全部 {models.Length} 个模型连通正常"
             : $"已保存 · {models.Length} 个模型中 {failed} 个不通";
     }

@@ -31,6 +31,9 @@ from flux.core.model_gateway.providers.deepseek import DeepSeekProvider
 from flux.core.model_gateway.providers.openai import OpenAIProvider
 from flux.core.model_gateway.providers.openai_compatible import OpenAICompatibleProvider
 from flux.errors import AIOSError
+from flux.logging import get_logger
+
+logger = get_logger(__name__)
 
 #: 探测用输出上限（原因见模块说明，不能小）
 PROBE_MAX_TOKENS = 512
@@ -108,16 +111,13 @@ _NETWORK_MARKERS = (
     "service unavailable",
 )
 
-#: 上游错误体里指向"鉴权 / 权限"的标记
+#: 上游错误体里指向"鉴权 / 密钥无效"的标记（权限范围类不算密钥无效）
 _AUTH_MARKERS = (
     "invalid api key",
     "invalid_api_key",
     "incorrect api key",
     "authentication",
     "unauthorized",
-    "permission denied",
-    "permission_denied",
-    "forbidden",
 )
 
 #: 领域错误码 → 给人看的一句话（保留兼容；新分类见 `classify_probe_failure`）
@@ -230,14 +230,17 @@ def classify_probe_failure(
 ) -> tuple[str, str]:
     """把上游失败归到五类原因，返回 `(reason_code, 中文原因)`。
 
-    分类只看 HTTP 状态与错误摘要，不读取或回显密钥。限流（429）在错误体
-    没有额度字样时归入 `other`，不会被误标成密钥无效或模型不存在。
+    分类只看 HTTP 状态与错误摘要，不读取或回显密钥。401 与带密钥无效证据的
+    错误归 `invalid_key`；裸 403 不再一律当成密钥无效——模型不可用走
+    `model_unavailable`，其余无鉴权证据的权限/地域/组织限制归 `other`。
+    限流（429）在错误体没有额度字样时归入 `other`，不会被误标成密钥无效或
+    模型不存在。
     """
     text = (message or "").lower()
 
     if (
         error_code in ("provider_auth_error", "provider_not_configured")
-        or status in (401, 403)
+        or status == 401
         or any(marker in text for marker in _AUTH_MARKERS)
     ):
         return REASON_INVALID_KEY, REASON_TEXTS[REASON_INVALID_KEY]
@@ -452,7 +455,13 @@ async def probe_vault_key(
         summary["error_code"] = first_failure["error_code"]
         summary["detail"] = first_failure["detail"]
     if persist:
-        await vault.record_connectivity(str(row.id), model_results)
+        try:
+            await vault.record_connectivity(str(row.id), model_results)
+        except AIOSError:
+            # 密钥不存在等业务错误保持原语义（接口该 404 就 404）。
+            raise
+        except Exception as exc:  # noqa: BLE001 - 状态落库失败不能吞掉已完成的探测结果
+            logger.warning("key_vault.probe.persist_failed key_id=%s error=%s", row.id, exc)
     return summary
 
 

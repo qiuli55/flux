@@ -136,6 +136,9 @@ class V2AppViewModel : FluxViewModel() {
     private var billingJob: Job? = null
     private var foreground = true
 
+    /** 密钥保存 + 保存后探测的代数守卫；切表单 / 关闭 / 再次保存时作废在途请求。 */
+    private val keySave = KeySaveCoordinator()
+
     private val _state = MutableStateFlow(V2AppState())
     val state = _state.asStateFlow()
 
@@ -565,6 +568,11 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
+    /** 切表单 / 关闭密钥表单 / 再次保存时，作废仍在途的保存与探测回调。 */
+    fun cancelSaveKey() {
+        keySave.cancel()
+    }
+
     /** 新建/修改密钥；onResult 的 error 为空串表示成功，probe 是保存后按模型的探测结果。 */
     fun saveKey(
         keyId: String?,
@@ -577,31 +585,32 @@ class V2AppViewModel : FluxViewModel() {
         enabled: Boolean,
         onResult: (error: String, saved: ApiKeyEntry?, probe: KeyProbeResult?) -> Unit,
     ) {
-        viewModelScope.launch {
-            try {
-                val api = api()
-                val saved = if (keyId.isNullOrBlank()) {
+        keySave.start(viewModelScope) { isCurrent ->
+            val api = api()
+            performKeySave(
+                keyId = keyId,
+                create = {
                     api.createKey(name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled)
-                } else {
-                    api.updateKey(keyId, name, provider, baseUrl, apiKey, models, wireApi, enabled)
-                }
-                refresh(quiet = true)
-                val keys = api.listKeys()
-                _state.value = _state.value.copy(keys = keys, error = null)
-                val probe = runCatching { api.probeKey(saved.id) }.getOrNull()
-                // 探测结果已持久化，再读一次列表让密钥库里的状态标记同步更新。
-                runCatching { api.listKeys() }.getOrNull()?.let {
-                    _state.value = _state.value.copy(keys = it)
-                }
-                // 上面的 refresh 发生在探测之前，选择器仍拿旧目录。探测前那次静默
-                // 刷新可能还没结束（refresh 会直接 return），先等它收尾，再刷新一次
-                // Agent/模型目录，让已挂载的模型菜单拿到最新通/不通和原因。
-                refreshJob?.join()
-                refresh(quiet = true)
-                onResult("", saved, probe)
-            } catch (e: Exception) {
-                onResult(readable(e), null, null)
-            }
+                },
+                update = {
+                    api.updateKey(
+                        keyId.orEmpty(), name, provider, baseUrl, apiKey, models, wireApi, enabled,
+                    )
+                },
+                onSaved = { refresh(quiet = true) },
+                listKeys = { api.listKeys() },
+                probe = { id -> api.probeKey(id) },
+                onProbePersisted = {
+                    // 探测前那次静默刷新可能还没结束（refresh 会直接 return），先等它
+                    // 收尾，再刷新一次 Agent/模型目录，让已挂载的模型菜单拿到最新状态。
+                    refreshJob?.join()
+                    refresh(quiet = true)
+                },
+                onKeys = { keys -> _state.value = _state.value.copy(keys = keys, error = null) },
+                isCurrent = isCurrent,
+                readable = ::readable,
+                onResult = onResult,
+            )
         }
     }
 

@@ -13,18 +13,19 @@ export type ConnectivityLike =
   | null
   | undefined;
 
-/** 只有确认过的失败才算「不通」。 */
+/**
+ * 只有确认过的失败才算「不通」。
+ *
+ * 与桌面 / Android 口径一致：只认 `status === "unreachable"`；
+ * `unchecked`、缺 status 或只有 `ok` 字段的记录都不能伪造状态。
+ */
 export function isUnreachable(record: ConnectivityLike): boolean {
-  if (!record) return false;
-  if (record.status === "unreachable") return true;
-  return record.status !== "available" && record.ok === false;
+  return record?.status === "unreachable";
 }
 
-/** 只有确认过的成功才算「可用」。 */
+/** 只有确认过的成功才算「可用」；未检查的记录不伪造可用。 */
 export function isAvailable(record: ConnectivityLike): boolean {
-  if (!record) return false;
-  if (record.status === "available") return true;
-  return record.status !== "unreachable" && record.ok === true;
+  return record?.status === "available";
 }
 
 /** 短标记：可用 / 不通；尚未检查过的模型返回空串（不显示任何标记）。 */

@@ -20,6 +20,18 @@ describe("modelConnectivity", () => {
     expect(modelStatusLabel({ status: "unchecked" })).toBe("");
   });
 
+  it("only trusts status, never a bare ok flag (same as desktop / Android)", () => {
+    // 未检查的模型即使带了 ok=false / ok=true，也不能伪造不通或可用
+    expect(isUnreachable({ status: "unchecked", ok: false })).toBe(false);
+    expect(isAvailable({ status: "unchecked", ok: true })).toBe(false);
+    expect(isUnreachable({ ok: false })).toBe(false);
+    expect(isAvailable({ ok: true })).toBe(false);
+    expect(modelStatusLabel({ status: "unchecked", ok: false })).toBe("");
+    expect(modelStatusLabel({ ok: true })).toBe("");
+    expect(isUnreachable({ status: "unreachable", ok: false })).toBe(true);
+    expect(isAvailable({ status: "available", ok: true })).toBe(true);
+  });
+
   it("maps confirmed results to short labels and reasons", () => {
     expect(modelStatusLabel({ status: "available", ok: true })).toBe("可用");
     expect(modelStatusLabel({ status: "unreachable", ok: false })).toBe("不通");

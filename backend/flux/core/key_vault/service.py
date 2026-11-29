@@ -248,9 +248,10 @@ class KeyVaultService:
         key_id: str | uuid.UUID,
         results: Iterable[dict[str, Any]],
     ) -> ApiKey:
-        """把一次按模型探测的结果写回 `model_connectivity`。
+        """把一次按模型探测的结果合并进 `model_connectivity`。
 
-        只覆盖本次真正探测过的模型；未检查过的模型不写入（不假装可用/不可用）。
+        只覆盖本次真正探测过的模型；未检查过的模型保留原有记录（不假装可用/不可用）。
+        若某个模型已从该密钥的 models 列表移除，它的旧记录会被一并丢弃，避免脏数据。
         写状态失败不应影响探测响应，但仍尽量落库，方便选择器持续显示。
         """
         key_uuid = _parse_uuid(key_id)
@@ -271,7 +272,18 @@ class KeyVaultService:
             row = await session.get(ApiKey, key_uuid)
             if row is None:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
-            row.model_connectivity = snapshot
+            # 只保留仍登记在该密钥上的模型的旧状态，再合并本次探测结果。
+            registered = {str(item) for item in (row.models or [])}
+            merged = {
+                model: value
+                for model, value in dict(row.model_connectivity or {}).items()
+                if model in registered
+            }
+            # 探测期间模型列表可能被并发修改；本次结果里已移除的模型也不写回。
+            merged.update(
+                {model: value for model, value in snapshot.items() if model in registered}
+            )
+            row.model_connectivity = merged
             await session.commit()
             await session.refresh(row)
             return row

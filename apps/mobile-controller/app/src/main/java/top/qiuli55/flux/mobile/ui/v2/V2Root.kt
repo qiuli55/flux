@@ -1266,6 +1266,7 @@ fun FluxV2Root() {
                                 vm.setKeyEnabled(entry.id, value, onResult)
                             },
                             onDelete = { entry, onResult -> vm.deleteKey(entry.id, onResult) },
+                            onCancelSave = { vm.cancelSaveKey() },
                             onDismiss = { keyVaultOpen = false },
                         )
                     }
