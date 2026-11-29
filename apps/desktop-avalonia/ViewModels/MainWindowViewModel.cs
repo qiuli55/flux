@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,6 +39,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private DispatcherTimer? _healthTimer;
     private NavItem? _accountNavItem;
     private string? _loginUrl;
+    private CancellationTokenSource? _githubPollCts;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBooting))]
@@ -155,6 +157,8 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             LoginCommand = LoginCommand,
             LogoutCommand = LogoutCommand,
+            ConnectGitHubCommand = ConnectGitHubCommand,
+            DisconnectGitHubCommand = DisconnectGitHubCommand,
         };
         _accountNavItem = new NavItem("account", "账户", GroupPlatform, Account, "user")
         {
@@ -240,6 +244,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
             SyncAccount();
             await RefreshSessionAsync().ConfigureAwait(true);
+            await RefreshGitHubStatusAsync().ConfigureAwait(true);
             StartHealthTimer();
 
             // 首屏的 Activate 发生在后端拉起之前，这里补一次拉取，否则落地页会一直停在初始空值
@@ -308,6 +313,172 @@ public partial class MainWindowViewModel : ViewModelBase
         Account.DataDir = AppPaths.DataDir;
         Account.BackendUrl = _backend.BaseUrl;
         Account.CallbackUrl = _listener.CallbackUrl;
+    }
+
+    // --- GitHub 仓库权限（浏览器授权 + 轮询状态）---
+
+    /// <summary>读取 GitHub 状态并刷新账户页；后端不可用时保持原样。</summary>
+    private async Task RefreshGitHubStatusAsync()
+    {
+        if (_api is null)
+        {
+            return;
+        }
+
+        var status = (await _api.GitHubStatusAsync().ConfigureAwait(true))?.Data;
+        if (status is not null)
+        {
+            ApplyGitHubStatus(status);
+        }
+    }
+
+    private void ApplyGitHubStatus(GitHubStatus status)
+    {
+        Account.GitHubConnected = status.LoggedIn;
+        Account.GitHubAccountText = GitHubAccountFormat.Describe(
+            status.LoggedIn,
+            status.Login,
+            status.Name);
+    }
+
+    /// <summary>
+    /// 连接 GitHub：拿授权页 → 系统浏览器打开 → 轮询后端状态直到已连接。
+    /// 统一 HTTPS 回调在浏览器侧完成，桌面端不接触 code。
+    /// </summary>
+    [RelayCommand]
+    private async Task ConnectGitHubAsync()
+    {
+        if (_api is null)
+        {
+            return;
+        }
+
+        Account.GitHubBusy = true;
+        Account.GitHubError = "";
+        try
+        {
+            var start = (await _api.StartGitHubOAuthAsync("desktop").ConfigureAwait(true))?.Data;
+            if (start is null || string.IsNullOrWhiteSpace(start.AuthorizeUrl))
+            {
+                Account.GitHubError = "后端没有返回 GitHub 授权地址，请稍后重试。";
+                return;
+            }
+            if (!start.OAuthReady)
+            {
+                Account.GitHubError = "服务端尚未配置 GitHub OAuth App 的 client_secret。";
+                return;
+            }
+
+            OpenInSystemBrowser(start.AuthorizeUrl);
+            await PollGitHubUntilConnectedAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Account.GitHubError = ex.Message;
+        }
+        finally
+        {
+            Account.GitHubBusy = false;
+        }
+    }
+
+    /// <summary>断开 GitHub：云端账号级解绑 + 本地缓存清理，然后刷新状态。</summary>
+    [RelayCommand]
+    private async Task DisconnectGitHubAsync()
+    {
+        if (_api is null)
+        {
+            return;
+        }
+
+        Account.GitHubBusy = true;
+        Account.GitHubError = "";
+        StopGitHubPolling();
+        try
+        {
+            await _api.LogoutGitHubAsync().ConfigureAwait(true);
+            await RefreshGitHubStatusAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Account.GitHubError = ex.Message;
+        }
+        finally
+        {
+            Account.GitHubBusy = false;
+        }
+    }
+
+    /// <summary>轮询 GitHub 状态，最多约 3 分钟；用户离开或断开时取消。</summary>
+    private async Task PollGitHubUntilConnectedAsync()
+    {
+        if (_api is null)
+        {
+            return;
+        }
+
+        StopGitHubPolling();
+        var cts = new CancellationTokenSource();
+        _githubPollCts = cts;
+        try
+        {
+            for (var attempt = 0; attempt < 90; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cts.Token).ConfigureAwait(true);
+                var status = (await _api.GitHubStatusAsync(cts.Token).ConfigureAwait(true))?.Data;
+                if (status is null)
+                {
+                    continue;
+                }
+                ApplyGitHubStatus(status);
+                if (status.LoggedIn)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户主动断开或窗口关闭：不需要额外提示。
+        }
+        finally
+        {
+            if (ReferenceEquals(_githubPollCts, cts))
+            {
+                _githubPollCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    private void StopGitHubPolling()
+    {
+        var cts = _githubPollCts;
+        _githubPollCts = null;
+        if (cts is null)
+        {
+            return;
+        }
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 轮询已经自然结束并释放；无需处理。
+        }
+    }
+
+    private static void OpenInSystemBrowser(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"无法打开系统浏览器：{ex.Message}", ex);
+        }
     }
 
     private async Task PollHealthAsync()
@@ -698,6 +869,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public void Shutdown()
     {
         _healthTimer?.Stop();
+        StopGitHubPolling();
         _backend.Dispose();
         _listener.Dispose();
         _api?.Dispose();

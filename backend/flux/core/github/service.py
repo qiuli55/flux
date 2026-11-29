@@ -1,9 +1,12 @@
 """GitHub 账号与仓库访问。
 
 主路径是 OAuth App 的 Authorization Code（带 PKCE）：App 打开系统浏览器跳到 GitHub
-授权页，GitHub 回跳 `FLUX_GITHUB_REDIRECT_URI`（默认 `flux://github-link`），服务端
-用 state + verifier + client_secret 换 access_token。历史上还有设备码流程（无需回调
-地址与 client_secret）和手工令牌回退，二者保留以免打断旧脚本，但 App 主 UI 只走授权码。
+授权页，GitHub 回跳 `FLUX_GITHUB_REDIRECT_URI`（默认是 Flux 后端的统一 HTTPS 回调
+`https://flux.qiuli55.top/mobile/api/v1/github/oauth/callback`），服务端用
+state + verifier + client_secret 换 access_token。配置了账号云时，state 与 verifier
+会登记到云端、token 也托管到云端（一端授权，全端生效）；没有云会话则保持本地加密
+落盘。历史上还有设备码流程（无需回调地址与 client_secret）和手工令牌回退，二者
+保留以免打断旧脚本，但 App 主 UI 只走授权码。
 
 令牌用密钥库主密钥（`SecretBox`）信封加密后落盘（0600），`status()` 只回登录名 /
 头像 / scope 这类展示字段，绝不下发令牌本身。仓库读写都走 REST，私有仓库只要
@@ -27,6 +30,8 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
+from flux.cloud.github_connector import CloudConnectorError, GitHubConnectorCloud
+from flux.cloud.session import CloudClient, CloudError, load_session, save_session, verify_hs256
 from flux.config import Settings
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.key_vault.service import KeyVaultService
@@ -51,6 +56,10 @@ _OAUTH_STATE_SECONDS = 10 * 60.0
 _MAX_PER_PAGE = 100
 #: 令牌密文文件上限：正常只有几百字节
 _MAX_ACCOUNT_BYTES = 1 << 20
+#: 从账号云读取的 GitHub token 在本机缓存多久（秒）；logout 会立即失效。
+_CLOUD_TOKEN_TTL_SECONDS = 60.0
+#: 授权来源端；未知值一律按桌面端处理（只影响结果页文案）。
+_CLIENT_KINDS = frozenset({"mobile", "desktop", "web"})
 
 _PENDING = "pending"
 
@@ -64,6 +73,7 @@ class _OAuthFlow:
     redirect_uri: str
     created_at: float
     expires_at: float
+    client_kind: str = "desktop"
 
 
 @dataclass
@@ -99,6 +109,8 @@ class GitHubService:
         self._logins: dict[str, _DeviceLogin] = {}
         self._oauth_flows: dict[str, _OAuthFlow] = {}
         self._client: httpx.AsyncClient | None = None
+        self._cloud = GitHubConnectorCloud(settings)
+        self._cloud_token_cache: tuple[float, str, str] | None = None
         self._account: dict[str, Any] | None = None
         self._loaded = False
 
@@ -125,6 +137,7 @@ class GitHubService:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+        await self._cloud.aclose()
 
     # --- 登录态落盘 ---
 
@@ -189,7 +202,11 @@ class GitHubService:
         self._loaded = True
         logger.info("GitHub 账号已保存 login=%s kind=%s", record.get("login"), kind)
 
-    def _token(self) -> str:
+    async def _token(self) -> str:
+        """优先使用账号云托管的 token；未连接或无云会话时回退本地加密文件。"""
+        cloud_token = await self._cloud_github_token()
+        if cloud_token:
+            return cloud_token
         account = self._load()
         if account is None:
             raise ConfigurationError(
@@ -197,6 +214,29 @@ class GitHubService:
                 details={"hint": "先在 App 里登录 GitHub，或粘贴 Personal Access Token"},
             )
         return str(account.get("secret") or "")
+
+    async def _cloud_github_token(self) -> str | None:
+        if not self._cloud_configured():
+            return None
+        now = time.monotonic()
+        user_token = await self._cloud_user_token()
+        if not user_token:
+            return None
+        cached = self._cloud_token_cache
+        if cached is not None and now < cached[0] and cached[1] == user_token:
+            return cached[2]
+        try:
+            data = await self._cloud.get_token(user_token)
+        except CloudConnectorError as exc:
+            logger.warning("账号云 GitHub 令牌读取失败，回退本地：%s", exc)
+            return None
+        if data is None:
+            return None
+        token = str(data.get("access_token") or "")
+        if not token:
+            return None
+        self._cloud_token_cache = (now + _CLOUD_TOKEN_TTL_SECONDS, user_token, token)
+        return token
 
     # --- 状态 ---
 
@@ -230,6 +270,68 @@ class GitHubService:
             "pending_login": self._latest_pending(),
         }
 
+    async def current_status(self) -> dict[str, Any]:
+        """优先返回账号云上的 GitHub 状态；无云会话时回退本地加密登录态。"""
+        if self._cloud_configured():
+            user_token = await self._cloud_user_token()
+            if user_token:
+                try:
+                    data = await self._cloud.get_status(user_token)
+                except CloudConnectorError as exc:
+                    logger.warning("账号云 GitHub 状态读取失败，回退本地：%s", exc)
+                    data = None
+                if data is not None:
+                    return self._status_from_cloud(data)
+        return self.status()
+
+    def _status_from_cloud(self, data: dict[str, Any]) -> dict[str, Any]:
+        """把账号云的状态字段映射成前端现有的 status 形状；永不下发 token。"""
+        connected = bool(data.get("connected"))
+        return {
+            "logged_in": connected,
+            "login": data.get("github_login") if connected else None,
+            "name": data.get("github_name") if connected else None,
+            "avatar_url": data.get("github_avatar_url") if connected else None,
+            "token_kind": "oauth" if connected else None,
+            "scopes": data.get("scope") if connected else None,
+            "updated_at": data.get("updated_at"),
+            "device_flow_ready": bool((self._settings.github_client_id or "").strip()),
+            "oauth_ready": self.oauth_ready,
+            "oauth_redirect_uri": self.oauth_redirect_uri,
+            "pending_login": self._latest_pending(),
+        }
+
+    def _cloud_configured(self) -> bool:
+        return self._cloud.configured()
+
+    def _is_cloud_token(self, token: str) -> bool:
+        secret = (self._settings.cloud_secret_key or "").strip()
+        if not secret or not token:
+            return False
+        payload = verify_hs256(token, secret)
+        return payload is not None and payload.get("typ") == "access"
+
+    async def _cloud_user_token(self, provided: str | None = None) -> str | None:
+        """取用户云会话的 access token：先用请求里已验证的 JWT，再读本机会话。
+
+        会话过期时用 refresh token 续期；续期失败按"无云会话"处理，让调用方回退本地。
+        """
+        if provided and self._is_cloud_token(provided):
+            return provided
+        session = load_session(self._settings.cloud_session_path)
+        if session is None:
+            return None
+        if session.expired:
+            if not session.refresh_token:
+                return None
+            try:
+                refreshed = await CloudClient(self._cloud.base_url).refresh(session.refresh_token)
+            except (CloudError, httpx.HTTPError):
+                return None
+            save_session(self._settings.cloud_session_path, refreshed)
+            session = refreshed
+        return session.access_token or None
+
     @property
     def oauth_redirect_uri(self) -> str:
         """授权回跳地址；未配置时回落到手机端的自定义 scheme。"""
@@ -245,11 +347,16 @@ class GitHubService:
 
     # --- Authorization Code 登录（浏览器跳转 + PKCE） ---
 
-    async def start_oauth(self) -> dict[str, Any]:
+    async def start_oauth(
+        self,
+        client_kind: str = "desktop",
+        cloud_access_token: str | None = None,
+    ) -> dict[str, Any]:
         """创建 state + PKCE verifier，返回 GitHub 授权页地址。
 
-        verifier 只留在服务端内存；客户端拿到的 state 是一次性凭据，兑换时
-        必须原样带回，回调里再用它找回 verifier 完成换票。
+        verifier 只留在服务端；客户端拿到的 state 是一次性凭据，兑换时
+        必须原样带回。配置了账号云且有云会话时，state + verifier 会登记到
+        账号云，GitHub 回跳后由统一 HTTPS 回调消费（一端授权，全端生效）。
         """
         client_id = (self._settings.github_client_id or "").strip()
         if not client_id:
@@ -258,6 +365,7 @@ class GitHubService:
                 details={"setting": "FLUX_GITHUB_CLIENT_ID"},
             )
         self._reap_oauth()
+        kind = _normalize_client_kind(client_kind)
         verifier = _pkce_verifier()
         state = secrets.token_urlsafe(32)
         redirect_uri = self.oauth_redirect_uri
@@ -268,7 +376,25 @@ class GitHubService:
             redirect_uri=redirect_uri,
             created_at=now,
             expires_at=now + _OAUTH_STATE_SECONDS,
+            client_kind=kind,
         )
+        if self._cloud_configured():
+            user_token = await self._cloud_user_token(cloud_access_token)
+            if user_token:
+                try:
+                    await self._cloud.register_state(
+                        user_token,
+                        state=state,
+                        code_verifier=verifier,
+                        client_kind=kind,
+                    )
+                except CloudConnectorError as exc:
+                    self._oauth_flows.pop(state, None)
+                    raise ConfigurationError(
+                        "GitHub 授权状态登记到账号云失败，请检查账号云登录状态后重试",
+                        details={"reason": str(exc)},
+                    ) from exc
+                logger.info("GitHub 授权状态已登记到账号云 kind=%s", kind)
         params = {
             "client_id": client_id,
             "redirect_uri": redirect_uri,
@@ -288,21 +414,51 @@ class GitHubService:
         }
 
     async def complete_oauth(self, code: str, state: str) -> dict[str, Any]:
-        """用浏览器带回的 code + state 换 access_token，并写入现有加密登录态。
+        """用浏览器带回的 code + state 换 access_token。
 
-        state 一次性消费；缺少 client_secret 时返回明确的配置错误（不伪造成功）。
+        先尝试账号云的 HMAC `consume-state`（一次性）；云端没有该 state 时回退
+        本地内存。state 来自云端则把 token 托管回账号云，成功响应里附
+        `client_kind` 供结果页决定是否拉起 App，但永远不下发 token。
         """
         value = (code or "").strip()
         if not value:
             raise ValidationError("缺少 GitHub 授权码", details={"param": "code"})
-        flow = self._oauth_flows.pop((state or "").strip(), None)
-        if flow is None:
-            raise ValidationError(
-                "授权状态已失效，请重新连接 GitHub",
-                details={"param": "state"},
-            )
-        if time.monotonic() > flow.expires_at:
-            raise ValidationError("授权已过期，请重新连接 GitHub", details={"param": "state"})
+        clean_state = (state or "").strip()
+        flow: _OAuthFlow | None = None
+        cloud_context: dict[str, Any] | None = None
+        cloud_failure: CloudConnectorError | None = None
+        if self._cloud_configured():
+            try:
+                cloud_context = await self._cloud.consume_state(clean_state)
+            except CloudConnectorError as exc:
+                cloud_failure = exc
+        if cloud_context is not None:
+            verifier = str(cloud_context.get("code_verifier") or "")
+            if not verifier:
+                raise ProviderError("账号云未返回 GitHub PKCE verifier，请重新连接 GitHub")
+            user_id = str(cloud_context.get("user_id") or "")
+            if not user_id:
+                raise ProviderError("账号云授权状态缺少用户标识，请重新连接 GitHub")
+            client_kind = _normalize_client_kind(str(cloud_context.get("client_kind") or ""))
+            redirect_uri = self.oauth_redirect_uri
+        else:
+            flow = self._oauth_flows.pop(clean_state, None)
+            if flow is None:
+                if cloud_failure is not None:
+                    raise ConfigurationError(
+                        "无法从账号云读取 GitHub 授权状态，请稍后重试",
+                        details={"reason": str(cloud_failure)},
+                    ) from cloud_failure
+                raise ValidationError(
+                    "授权状态已失效，请重新连接 GitHub",
+                    details={"param": "state"},
+                )
+            if time.monotonic() > flow.expires_at:
+                raise ValidationError("授权已过期，请重新连接 GitHub", details={"param": "state"})
+            verifier = flow.code_verifier
+            redirect_uri = flow.redirect_uri
+            client_kind = flow.client_kind
+            user_id = ""
         client_id = (self._settings.github_client_id or "").strip()
         client_secret = (self._settings.github_client_secret or "").strip()
         if not client_secret:
@@ -316,9 +472,9 @@ class GitHubService:
                 "client_id": client_id,
                 "client_secret": client_secret,
                 "code": value,
-                "redirect_uri": flow.redirect_uri,
+                "redirect_uri": redirect_uri,
                 "grant_type": _AUTHORIZATION_GRANT,
-                "code_verifier": flow.code_verifier,
+                "code_verifier": verifier,
             },
         )
         error = str(data.get("error") or "")
@@ -331,9 +487,41 @@ class GitHubService:
         if not token:
             raise ProviderError("GitHub 未返回 access_token", details={"response": data})
         profile, scopes = await self._fetch_user(token)
-        self._persist(token, profile, kind="oauth", scopes=scopes or str(data.get("scope") or ""))
-        logger.info("GitHub 授权码登录成功 login=%s", profile.get("login"))
-        return self.status()
+        scope_value = scopes or str(data.get("scope") or "")
+        if cloud_context is not None:
+            await self._cloud.put_connection(
+                user_id=user_id,
+                github_token=token,
+                token_type=str(data.get("token_type") or "bearer"),
+                scope=scope_value,
+                github_login=str(profile.get("login") or ""),
+                github_name=str(profile.get("name") or ""),
+                github_avatar_url=str(profile.get("avatar_url") or ""),
+            )
+            self._cloud_token_cache = None
+            try:
+                self._persist(token, profile, kind="oauth", scopes=scope_value)
+            except ConfigurationError:
+                logger.warning("GitHub 云端授权成功，但本地缓存写入失败；继续以云端为准")
+            result = self._status_from_cloud(
+                {
+                    "connected": True,
+                    "github_login": profile.get("login"),
+                    "github_name": profile.get("name"),
+                    "github_avatar_url": profile.get("avatar_url"),
+                    "scope": scope_value,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        else:
+            self._persist(token, profile, kind="oauth", scopes=scope_value)
+            result = self.status()
+        logger.info(
+            "GitHub 授权码登录成功 login=%s cloud=%s",
+            profile.get("login"),
+            cloud_context is not None,
+        )
+        return {**result, "client_kind": client_kind}
 
     def _reap_oauth(self) -> None:
         now = time.monotonic()
@@ -465,7 +653,17 @@ class GitHubService:
         self._persist(value, profile, kind=kind, scopes=scopes)
         return self.status()
 
-    def logout(self) -> dict[str, Any]:
+    async def logout(self) -> dict[str, Any]:
+        """断开 GitHub：有云会话时先删云端托管凭据，再清本地缓存。"""
+        cloud_removed = False
+        if self._cloud_configured():
+            user_token = await self._cloud_user_token()
+            if user_token:
+                try:
+                    await self._cloud.delete_connection(user_token)
+                    cloud_removed = True
+                except CloudConnectorError as exc:
+                    logger.warning("账号云 GitHub 解绑失败，继续清理本地：%s", exc)
         removed = False
         path = self.account_path
         try:
@@ -479,12 +677,13 @@ class GitHubService:
             ) from exc
         self._account = None
         self._loaded = True
+        self._cloud_token_cache = None
         for login in self._logins.values():
             if login.status == _PENDING:
                 login.status = "cancelled"
                 login.message = "已退出登录"
-        logger.info("GitHub 账号已退出 removed=%s", removed)
-        return {"removed": removed, "status": self.status()}
+        logger.info("GitHub 账号已退出 removed=%s cloud=%s", removed, cloud_removed)
+        return {"removed": removed or cloud_removed, "status": self.status()}
 
     # --- 仓库 ---
 
@@ -680,7 +879,7 @@ class GitHubService:
         return payload if isinstance(payload, dict) else {}
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        token = self._token()
+        token = await self._token()
         try:
             response = await self._http().request(
                 method,
@@ -786,6 +985,11 @@ def _clean_path(path: str) -> str:
     if ".." in value.split("/"):
         raise ValidationError("文件路径不能包含 ..", details={"param": "path"})
     return value
+
+
+def _normalize_client_kind(value: str) -> str:
+    kind = (value or "").strip().lower()
+    return kind if kind in _CLIENT_KINDS else "desktop"
 
 
 def _pkce_verifier() -> str:

@@ -159,10 +159,15 @@ fun FluxV2Root() {
     // 全局触感控制器：设置里的开关只改 enabled，不重建振动器
     val hapticsController = remember(context) { createV2Haptics(context) }
 
-    // GitHub 授权码回跳（flux://github-link）：交给后端换票，成功后刷新账号与仓库。
+    // GitHub 回跳（flux://github-link）：统一 HTTPS 回调已换好票时只刷新状态；
+    // 仍带 code + state 的老路径才交给后端换票。
     LaunchedEffect(Unit) {
         GitHubLinkBus.events.collect { event ->
-            vm.completeGitHubLogin(event.code, event.state)
+            if (event.requiresTokenExchange) {
+                vm.completeGitHubLogin(event.code, event.state)
+            } else if (event.isRefreshOnly) {
+                vm.onGitHubLinkSuccess()
+            }
             // 内置浏览器完成回跳后回到来源页，不要让用户停在授权页。
             val current = route
             if (current is V2Route.Browser) route = current.origin

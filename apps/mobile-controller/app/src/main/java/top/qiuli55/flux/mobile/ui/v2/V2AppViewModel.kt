@@ -1072,6 +1072,15 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
+    /**
+     * 统一 HTTPS 回调已完成换票（`flux://github-link?status=success`）：
+     * 只刷新账号态，绝不把已消费的 code 再 POST 回后端。
+     */
+    fun onGitHubLinkSuccess() {
+        _state.value = _state.value.copy(notice = "GitHub 账号已连接", error = null)
+        loadGitHubAccount()
+    }
+
     fun logoutGitHubAccount() {
         viewModelScope.launch {
             _state.value = _state.value.copy(githubLoading = true, error = null)
