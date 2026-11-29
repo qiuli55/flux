@@ -1195,3 +1195,29 @@ export interface SupervisorDispatchThreadResult {
   outcomes: SupervisorDispatchOutcome[];
 }
 
+
+/** GET /api/v1/github/status 的 data；后端永不下发令牌。 */
+export interface GitHubStatus {
+  logged_in: boolean;
+  login: string | null;
+  name: string | null;
+  avatar_url: string | null;
+  scopes: string | null;
+  token_kind: string | null;
+  updated_at: string | null;
+}
+
+/** POST /api/v1/github/oauth/start 的 data。 */
+export interface GitHubOAuthStart {
+  state: string;
+  authorize_url: string;
+  redirect_uri: string;
+  expires_in: number;
+  oauth_ready: boolean;
+}
+
+/** POST /api/v1/github/logout 的 data。 */
+export interface GitHubLogoutResult {
+  removed: boolean;
+  status: GitHubStatus;
+}

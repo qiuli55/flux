@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,10 +35,15 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly BackendHost _backend = new();
 
     private FluxApiClient? _api;
+    private IGitHubApi? _githubApi;
+    private readonly Action<string> _openBrowser;
+    private readonly Func<CancellationToken, Task> _githubPollDelay;
     private CloudAuthService? _auth;
     private DispatcherTimer? _healthTimer;
     private NavItem? _accountNavItem;
     private string? _loginUrl;
+    private CancellationTokenSource? _githubPollCts;
+    private bool _githubWaitCancelledByUser;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsBooting))]
@@ -142,7 +148,23 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _hasPaletteResults;
 
     public MainWindowViewModel()
+        : this(null, null, null)
     {
+    }
+
+    /// <summary>
+    /// 可测缝：注入 GitHub API、浏览器打开方式与轮询等待函数。
+    /// 生产参数全部为 null，使用真实实现；测试用它把 90×2 秒压缩成立即完成。
+    /// </summary>
+    internal MainWindowViewModel(
+        IGitHubApi? githubApi,
+        Action<string>? openBrowser,
+        Func<CancellationToken, Task>? pollDelay)
+    {
+        _githubApi = githubApi;
+        _openBrowser = openBrowser ?? OpenInSystemBrowser;
+        _githubPollDelay = pollDelay ?? (ct => Task.Delay(TimeSpan.FromSeconds(2), ct));
+
         // 界面偏好先读盘再建导航，避免首帧闪一下再切换
         var prefs = UiPrefs.Load();
         _isRailWide = prefs.RailWide;
@@ -155,6 +177,9 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             LoginCommand = LoginCommand,
             LogoutCommand = LogoutCommand,
+            ConnectGitHubCommand = ConnectGitHubCommand,
+            DisconnectGitHubCommand = DisconnectGitHubCommand,
+            CancelGitHubWaitCommand = CancelGitHubWaitCommand,
         };
         _accountNavItem = new NavItem("account", "账户", GroupPlatform, Account, "user")
         {
@@ -198,9 +223,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public Geometry RailToggleIconGeometry => IconPaths.GetGeometry(IsRailWide ? "chevron" : "grid");
 
-    public Geometry SearchIconGeometry { get; } = IconPaths.GetGeometry("search");
+    // 延迟解析图标：构造 ViewModel 时不依赖 Avalonia 渲染平台（便于单测）。
+    public Geometry SearchIconGeometry => IconPaths.GetGeometry("search");
 
-    public Geometry IdeIconGeometry { get; } = IconPaths.GetGeometry("code");
+    public Geometry IdeIconGeometry => IconPaths.GetGeometry("code");
 
     /// <summary>本机是否装了独立的 Flux IDE，顶栏按钮据此给出提示。</summary>
     public bool IsIdeAvailable => IdeLauncher.IsAvailable;
@@ -229,6 +255,7 @@ public partial class MainWindowViewModel : ViewModelBase
             await _backend.StartAsync(_listener.CallbackUrl).ConfigureAwait(true);
 
             _api = new FluxApiClient(_backend.BaseUrl);
+            _githubApi ??= _api;
             _auth = new CloudAuthService(_api, _listener);
 
             // 后端就绪后再拉起独立 IDE 窗口：端口是随机的，需要把地址下发给 IDE 里的扩展。
@@ -240,6 +267,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
             SyncAccount();
             await RefreshSessionAsync().ConfigureAwait(true);
+            await RefreshGitHubStatusAsync().ConfigureAwait(true);
             StartHealthTimer();
 
             // 首屏的 Activate 发生在后端拉起之前，这里补一次拉取，否则落地页会一直停在初始空值
@@ -308,6 +336,197 @@ public partial class MainWindowViewModel : ViewModelBase
         Account.DataDir = AppPaths.DataDir;
         Account.BackendUrl = _backend.BaseUrl;
         Account.CallbackUrl = _listener.CallbackUrl;
+    }
+
+    // --- GitHub 仓库权限（浏览器授权 + 轮询状态）---
+
+    /// <summary>读取 GitHub 状态并刷新账户页；后端不可用时保持原样。</summary>
+    private async Task RefreshGitHubStatusAsync()
+    {
+        if (_githubApi is null)
+        {
+            return;
+        }
+
+        var status = (await _githubApi.GitHubStatusAsync().ConfigureAwait(true))?.Data;
+        if (status is not null)
+        {
+            ApplyGitHubStatus(status);
+        }
+    }
+
+    private void ApplyGitHubStatus(GitHubStatus status)
+    {
+        Account.GitHubConnected = status.LoggedIn;
+        Account.GitHubAccountText = GitHubAccountFormat.Describe(
+            status.LoggedIn,
+            status.Login,
+            status.Name);
+    }
+
+    /// <summary>
+    /// 连接 GitHub：拿授权页 → 系统浏览器打开 → 轮询后端状态直到已连接。
+    /// 统一 HTTPS 回调在浏览器侧完成，桌面端不接触 code。
+    /// </summary>
+    [RelayCommand]
+    private async Task ConnectGitHubAsync()
+    {
+        if (_githubApi is null)
+        {
+            return;
+        }
+
+        Account.GitHubBusy = true;
+        Account.GitHubWaiting = false;
+        Account.GitHubError = "";
+        _githubWaitCancelledByUser = false;
+        try
+        {
+            var start = (await _githubApi.StartGitHubOAuthAsync("desktop").ConfigureAwait(true))?.Data;
+            if (start is null || string.IsNullOrWhiteSpace(start.AuthorizeUrl))
+            {
+                Account.GitHubError = "后端没有返回 GitHub 授权地址，请稍后重试。";
+                return;
+            }
+            if (!start.OAuthReady)
+            {
+                Account.GitHubError = "服务端尚未配置 GitHub OAuth App 的 client_secret。";
+                return;
+            }
+
+            _openBrowser(start.AuthorizeUrl);
+            Account.GitHubWaiting = true;
+            await PollGitHubUntilConnectedAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Account.GitHubError = ex.Message;
+        }
+        finally
+        {
+            Account.GitHubWaiting = false;
+            Account.GitHubBusy = false;
+        }
+    }
+
+    /// <summary>用户主动取消等待浏览器授权：停轮询并给出可感知的提示。</summary>
+    [RelayCommand]
+    private void CancelGitHubWait()
+    {
+        if (!Account.GitHubWaiting)
+        {
+            return;
+        }
+
+        _githubWaitCancelledByUser = true;
+        StopGitHubPolling();
+    }
+
+    /// <summary>断开 GitHub：云端账号级解绑 + 本地缓存清理，然后刷新状态。</summary>
+    [RelayCommand]
+    private async Task DisconnectGitHubAsync()
+    {
+        if (_githubApi is null)
+        {
+            return;
+        }
+
+        Account.GitHubBusy = true;
+        Account.GitHubWaiting = false;
+        Account.GitHubError = "";
+        StopGitHubPolling();
+        try
+        {
+            await _githubApi.LogoutGitHubAsync().ConfigureAwait(true);
+            await RefreshGitHubStatusAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            Account.GitHubError = ex.Message;
+        }
+        finally
+        {
+            Account.GitHubBusy = false;
+        }
+    }
+
+    /// <summary>轮询 GitHub 状态，最多约 3 分钟；用户离开或断开时取消。</summary>
+    private async Task PollGitHubUntilConnectedAsync()
+    {
+        if (_githubApi is null)
+        {
+            return;
+        }
+
+        StopGitHubPolling();
+        var cts = new CancellationTokenSource();
+        _githubPollCts = cts;
+        try
+        {
+            for (var attempt = 0; attempt < 90; attempt++)
+            {
+                await _githubPollDelay(cts.Token).ConfigureAwait(true);
+                var status = (await _githubApi.GitHubStatusAsync(cts.Token).ConfigureAwait(true))?.Data;
+                if (status is null)
+                {
+                    continue;
+                }
+                ApplyGitHubStatus(status);
+                if (status.LoggedIn)
+                {
+                    return;
+                }
+            }
+
+            Account.GitHubError = GitHubAccountFormat.TimeoutMessage;
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户主动取消才提示；断开或窗口关闭导致的取消不弹已经看不见的文案。
+            if (_githubWaitCancelledByUser)
+            {
+                Account.GitHubError = GitHubAccountFormat.CancelledMessage;
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_githubPollCts, cts))
+            {
+                _githubPollCts = null;
+            }
+            cts.Dispose();
+            _githubWaitCancelledByUser = false;
+        }
+    }
+
+    private void StopGitHubPolling()
+    {
+        var cts = _githubPollCts;
+        _githubPollCts = null;
+        if (cts is null)
+        {
+            return;
+        }
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 轮询已经自然结束并释放；无需处理。
+        }
+    }
+
+    private static void OpenInSystemBrowser(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"无法打开系统浏览器：{ex.Message}", ex);
+        }
     }
 
     private async Task PollHealthAsync()
@@ -698,6 +917,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public void Shutdown()
     {
         _healthTimer?.Stop();
+        StopGitHubPolling();
         _backend.Dispose();
         _listener.Dispose();
         _api?.Dispose();

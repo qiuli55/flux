@@ -23,7 +23,7 @@ public sealed record ApiEnvelope<T>(
     JsonObject? Metadata = null);
 
 /// <summary>本机后端 HTTP 客户端（/api/v1）。</summary>
-public sealed class FluxApiClient : IDisposable
+public sealed class FluxApiClient : IDisposable, IGitHubApi
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -811,6 +811,22 @@ public sealed class FluxApiClient : IDisposable
             // 诊断日志失败不影响到主流程
         }
     }
+
+    // --- GitHub 仓库权限（统一 HTTPS 回调 + 账号云托管）---
+
+    public Task<ApiEnvelope<GitHubStatus>?> GitHubStatusAsync(CancellationToken ct = default)
+        => GetAsync<GitHubStatus>("/api/v1/github/status", ct);
+
+    public Task<ApiEnvelope<GitHubOAuthStart>?> StartGitHubOAuthAsync(
+        string clientKind = "desktop",
+        CancellationToken ct = default)
+        => PostAsync<GitHubOAuthStart>(
+            "/api/v1/github/oauth/start",
+            new { client_kind = clientKind },
+            ct);
+
+    public Task<ApiEnvelope<GitHubLogoutResult>?> LogoutGitHubAsync(CancellationToken ct = default)
+        => PostAsync<GitHubLogoutResult>("/api/v1/github/logout", new { }, ct);
 
     public void Dispose()
     {

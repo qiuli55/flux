@@ -43,7 +43,32 @@ public partial class AccountViewModel : ViewModelBase
     [ObservableProperty]
     private string _callbackUrl = "";
 
+    [ObservableProperty]
+    private bool _gitHubConnected;
+
+    [ObservableProperty]
+    private string _gitHubAccountText = "未连接";
+
+    [ObservableProperty]
+    private bool _gitHubBusy;
+
+    /// <summary>正在等待浏览器里的 GitHub 授权（可取消）。</summary>
+    [ObservableProperty]
+    private bool _gitHubWaiting;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasGitHubError))]
+    private string _gitHubError = "";
+
+    public bool HasGitHubError => !string.IsNullOrWhiteSpace(GitHubError);
+
     public IRelayCommand? LoginCommand { get; init; }
 
     public IRelayCommand? LogoutCommand { get; init; }
+
+    public IAsyncRelayCommand? ConnectGitHubCommand { get; init; }
+
+    public IAsyncRelayCommand? DisconnectGitHubCommand { get; init; }
+
+    public IRelayCommand? CancelGitHubWaitCommand { get; init; }
 }

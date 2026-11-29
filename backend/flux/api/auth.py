@@ -74,6 +74,19 @@ def is_cloud_access_token(settings: Settings, token: str | None) -> bool:
     return payload is not None and payload.get("typ") == _CLOUD_ACCESS_TYP
 
 
+def request_cloud_access_token(request: Request, settings: Settings) -> str | None:
+    """请求头里带的是账号云 JWT 时返回它；其它令牌（本机 REST 令牌）返回 None。
+
+    账号级同步要求把「本次请求已验签的云 JWT」贯穿到服务层：带 JWT 的请求严格以该
+    账号的云端为准，不读取 / 不写入本机全局登录态。
+    """
+    header = (request.headers.get("authorization") or "").strip()
+    if not header.lower().startswith("bearer "):
+        return None
+    token = header[7:].strip()
+    return token if is_cloud_access_token(settings, token) else None
+
+
 def require_rest_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),

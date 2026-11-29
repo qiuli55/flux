@@ -86,6 +86,34 @@
                 </StackPanel>
             </Border>
 
+            <!-- GitHub 仓库权限 -->
+            <Border Classes="card pad" Margin="0,0,0,16">
+                <StackPanel Spacing="12">
+                    <TextBlock Classes="section-title" Text="GitHub" />
+                    <TextBlock Text="{Binding GitHubAccountText}" FontSize="13"
+                               Foreground="{DynamicResource TnText2}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding GitHubError}" FontSize="12"
+                               Foreground="#e11d48" TextWrapping="Wrap"
+                               IsVisible="{Binding HasGitHubError}" />
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Button Content="连接 GitHub"
+                                Classes="btn primary"
+                                Command="{Binding ConnectGitHubCommand}"
+                                IsVisible="{Binding !GitHubConnected}"
+                                IsEnabled="{Binding !GitHubBusy}" />
+                        <Button Content="断开 GitHub"
+                                Classes="btn danger"
+                                Command="{Binding DisconnectGitHubCommand}"
+                                IsVisible="{Binding GitHubConnected}"
+                                IsEnabled="{Binding !GitHubBusy}" />
+                        <Button Content="取消等待"
+                                Classes="btn"
+                                Command="{Binding CancelGitHubWaitCommand}"
+                                IsVisible="{Binding GitHubWaiting}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- 工作区 -->
             <Border Classes="card pad" Margin="0,0,0,16">
                 <StackPanel Spacing="16">

@@ -444,6 +444,12 @@ class GitHubOAuthCallbackRequest(BaseModel):
     state: str = Field(min_length=1, max_length=256)
 
 
+class GitHubOAuthStartRequest(BaseModel):
+    """发起授权时的来源端；只影响回调结果页（mobile 会尝试拉起 App）。"""
+
+    client_kind: str = Field(default="desktop", max_length=16)
+
+
 class GitHubFileWrite(BaseModel):
     """一次提交里的单个文件。"""
 

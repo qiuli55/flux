@@ -17,7 +17,8 @@ import type {
   CapabilityImportOutcome, CapabilityKind,
   CapabilityScanReport, Change,
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
-  DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
+  DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus,
+  GitHubLogoutResult, GitHubOAuthStart, GitHubStatus, HealthData,
   IdeCatalog, IdeInstallResult, IdeSession,
   ImportedCapability, Installation, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
@@ -379,4 +380,11 @@ export const api = {
       `/supervisor/tickets/${encodeURIComponent(ticketId)}/stop`,
       { note },
     ),
+  /** GitHub 连接状态（不含令牌）；登录账号云时由后端优先返回云端状态。 */
+  githubStatus: () => getData<GitHubStatus>("GET", "/github/status"),
+  /** 发起 GitHub 授权：返回官方授权页地址，前端用新窗口打开并轮询状态。 */
+  startGitHubOAuth: (clientKind: "mobile" | "desktop" | "web" = "web") =>
+    getData<GitHubOAuthStart>("POST", "/github/oauth/start", { client_kind: clientKind }),
+  /** 断开 GitHub：有云会话时后端会同时删除账号云上的托管凭据。 */
+  logoutGitHub: () => getData<GitHubLogoutResult>("POST", "/github/logout", {}),
 };

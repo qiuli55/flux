@@ -708,7 +708,10 @@ class FluxApi(
 
     /** 授权码登录第一步：拿 GitHub 授权页地址，App 用系统浏览器打开。 */
     suspend fun startGitHubLogin(): GitHubOAuthStart =
-        post("api/v1/github/oauth/start", buildJsonObject {})
+        post(
+            "api/v1/github/oauth/start",
+            buildJsonObject { put("client_kind", "mobile") },
+        )
 
     /** 浏览器回跳后，把 code + state 交给服务端换票并写入加密登录态。 */
     suspend fun completeGitHubLogin(code: String, state: String): GitHubAccountStatus =
