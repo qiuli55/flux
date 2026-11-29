@@ -228,6 +228,18 @@ def _record_of(raw: Any) -> _StoredConnector | None:
     )
 
 
+def _is_local_only_record(record: _StoredConnector) -> bool:
+    """纯本地记录：从未把访问令牌写入账号云，删除时无需先删云。
+
+    公开 MCP（``auth_mode == "none"``）和尚未完成授权的 ``needs_auth`` 记录都只有本地
+    数据，账号云没有对应令牌；``needs_reauth`` 表示曾经连上过，云端可能仍有令牌，不能
+    当成纯本地记录。
+    """
+    if record.auth_mode == _AUTH_MODE_NONE:
+        return True
+    return record.status == _STATUS_NEEDS_AUTH
+
+
 @dataclass
 class _OAuthFlow:
     authorization_endpoint: str
@@ -1116,9 +1128,14 @@ class McpConnectorService:
             logger.info("官方 MCP 连接器已断开 connector=%s", connector_id)
             return {"removed": True, "id": connector_id}
 
-        records, _record = self._find_record(connector_id)
-        # 先删云：失败直接抛错，本地记录必须保留，避免一端断开却全端失效。
-        removed_cloud = await self._delete_custom_cloud(connector_id)
+        records, record = self._find_record(connector_id)
+        if _is_local_only_record(record):
+            # 纯本地记录没有云端令牌：清理云端残留只是尽力而为，登录失效或云端不可用都
+            # 不能阻断本地删除，否则未登录用户会「能加不能删」。
+            removed_cloud = await self._delete_optional_cloud(connector_id)
+        else:
+            # 已托管云端：先删云，失败直接抛错，本地记录必须保留，避免一端断开却全端失效。
+            removed_cloud = await self._delete_custom_cloud(connector_id)
         kept = [item for item in records if item.id != connector_id]
         self._save(kept)
         logger.info("自定义 MCP 连接器已移除 connector=%s cloud=%s", connector_id, removed_cloud)
@@ -1134,6 +1151,14 @@ class McpConnectorService:
             return False
         except McpCloudError as exc:
             raise ValidationError(f"删除账号云 MCP 连接失败：{exc}") from None
+        return bool(payload.get("removed"))
+
+    async def _delete_optional_cloud(self, connector_id: str) -> bool:
+        """纯本地记录尽力清理云端残留：任何云端错误都不阻断本地删除。"""
+        try:
+            payload = await self._cloud_client().delete_connection(connector_id)
+        except McpCloudError:
+            return False
         return bool(payload.get("removed"))
 
     async def _delete_cloud(self, connector_id: str) -> bool:

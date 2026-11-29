@@ -346,6 +346,26 @@ def _service(tmp_path, *, prober=None, oauth=None, cloud=None, settings=None):
     )
 
 
+def _add_managed_oauth(service, cloud):
+    """添加 OAuth 自定义连接器，并模拟「已完成授权、令牌在账号云」。"""
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+    records = service._load()  # type: ignore[attr-defined]
+    record = next(entry for entry in records if entry.id == item["id"])
+    record.status = "connected"
+    record.tools = ["search"]
+    service._save(records)  # type: ignore[attr-defined]
+    cloud.connections[item["id"]] = {
+        "connector_id": item["id"],
+        "name": item["name"],
+        "url": item["url"],
+        "access_token": "fictional-cloud-token",
+        "status": "connected",
+        "tools": ["search"],
+    }
+    return item
+
+
 def test_add_auth_required_saves_needs_auth_not_connected(tmp_path: Path) -> None:
     service = _service(tmp_path)
     item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
@@ -633,8 +653,8 @@ def test_remove_catalog_disconnects_without_removing_entry(tmp_path: Path) -> No
 
 def test_remove_custom_connector_keeps_local_when_cloud_delete_fails(tmp_path: Path) -> None:
     cloud = _FakeCloud(delete_error=McpCloudError("账号云不可用"))
-    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
-    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+    service = _service(tmp_path, cloud=cloud)
+    item = _add_managed_oauth(service, cloud)
 
     with pytest.raises(ValidationError) as excinfo:
         asyncio.run(service.remove(item["id"]))
@@ -644,12 +664,22 @@ def test_remove_custom_connector_keeps_local_when_cloud_delete_fails(tmp_path: P
     saved = json.loads(service.path.read_text(encoding="utf-8"))
     assert [entry["id"] for entry in saved["connectors"]] == [item["id"]]
     assert cloud.deleted == [item["id"]]
+    assert item["id"] in cloud.connections
 
 
 def test_remove_custom_connector_requires_login_for_cloud_delete(tmp_path: Path) -> None:
     cloud = _FakeCloud(delete_error=McpCloudLoginRequired("请先登录 Flux 账号"))
-    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
-    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+    service = _service(tmp_path, oauth=_FakeOauth(discovery_ok=False), cloud=cloud)
+    item = asyncio.run(
+        service.add(
+            "手动 MCP",
+            "https://api.example.com/mcp",
+            access_token="fictional-manual-token",
+            auth_mode="manual",
+        )
+    )
+    assert item["auth_mode"] == "manual"
+    assert item["id"] in cloud.connections
 
     with pytest.raises(AuthenticationError):
         asyncio.run(service.remove(item["id"]))
@@ -657,11 +687,36 @@ def test_remove_custom_connector_requires_login_for_cloud_delete(tmp_path: Path)
     assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
 
 
-def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> None:
-    cloud = _FakeCloud()
+def test_remove_public_custom_connector_without_login(tmp_path: Path) -> None:
+    cloud = _FakeCloud(delete_error=McpCloudLoginRequired("请先登录 Flux 账号"))
     service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
     item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
-    cloud.connections[item["id"]] = {"connector_id": item["id"], "status": "connected"}
+    assert item["auth_mode"] == "none"
+
+    result = asyncio.run(service.remove(item["id"]))
+
+    assert result["removed"] is True
+    assert service.list_custom() == []
+
+
+def test_remove_unfinished_oauth_connector_without_login(tmp_path: Path) -> None:
+    cloud = _FakeCloud(delete_error=McpCloudLoginRequired("请先登录 Flux 账号"))
+    service = _service(tmp_path, cloud=cloud)
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+    assert item["auth_mode"] == "oauth"
+
+    result = asyncio.run(service.remove(item["id"]))
+
+    assert result["removed"] is True
+    assert service.list_custom() == []
+    assert cloud.connections == {}
+
+
+def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _add_managed_oauth(service, cloud)
 
     result = asyncio.run(service.remove(item["id"]))
 
@@ -674,8 +729,8 @@ def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> N
 
 def test_remove_custom_connector_allows_cloud_not_found(tmp_path: Path) -> None:
     cloud = _FakeCloud(delete_error=McpCloudNotFound("云端没有该连接"))
-    service = _service(tmp_path, prober=_PublicProber(), cloud=cloud)
-    item = asyncio.run(service.add("公开 MCP", "https://public.example.com/mcp"))
+    service = _service(tmp_path, cloud=cloud)
+    item = _add_managed_oauth(service, cloud)
 
     result = asyncio.run(service.remove(item["id"]))
 
