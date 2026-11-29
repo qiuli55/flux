@@ -162,9 +162,7 @@ class McpCloudClient:
         return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
     async def get_connection(self, connector_id: str) -> dict[str, Any]:
-        return await self._user_request(
-            "GET", f"{_PREFIX}/connections/{_quote(connector_id)}"
-        )
+        return await self._user_request("GET", f"{_PREFIX}/connections/{_quote(connector_id)}")
 
     async def get_token(self, connector_id: str) -> dict[str, Any]:
         return await self._user_request(
@@ -172,9 +170,7 @@ class McpCloudClient:
         )
 
     async def delete_connection(self, connector_id: str) -> dict[str, Any]:
-        return await self._user_request(
-            "DELETE", f"{_PREFIX}/connections/{_quote(connector_id)}"
-        )
+        return await self._user_request("DELETE", f"{_PREFIX}/connections/{_quote(connector_id)}")
 
     # ---------------------------------------------------------------- 内部 HMAC
 
@@ -252,8 +248,12 @@ class McpCloudClient:
         if response.status_code >= 400:
             detail = _detail(response)
             # 只记录路径与状态码；不记录响应全文（可能被上游塞入敏感信息）
-            logger.warning("账号云 MCP 请求失败 method=%s path=%s status=%s", method, path,
-                           response.status_code)
+            logger.warning(
+                "账号云 MCP 请求失败 method=%s path=%s status=%s",
+                method,
+                path,
+                response.status_code,
+            )
             raise McpCloudError(detail or f"账号云返回 HTTP {response.status_code}。")
         try:
             payload = response.json()

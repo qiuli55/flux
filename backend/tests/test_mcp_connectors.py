@@ -327,9 +327,7 @@ def test_async_runtime_loader_uses_token_view() -> None:
                 },
             }
 
-    view = asyncio.run(
-        _custom_mcp_servers_async(SimpleNamespace(mcp_connectors=_TokenService()))
-    )
+    view = asyncio.run(_custom_mcp_servers_async(SimpleNamespace(mcp_connectors=_TokenService())))
     assert view["public"] == {"url": "https://public.example.com/mcp"}
     assert view["Notion"]["headers"]["Authorization"].startswith("Bearer ")
 

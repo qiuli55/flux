@@ -48,6 +48,7 @@ def _settings(tmp_path: Path, **overrides) -> Settings:
 
 # ---------------------------------------------------------------- 解析 / 发现
 
+
 def test_parse_www_authenticate_and_fallback_url() -> None:
     header = (
         'Bearer resource_metadata="https://api.example.com/'
@@ -198,6 +199,7 @@ def test_exchange_and_refresh_error_is_readable_and_safe() -> None:
 
 
 # ---------------------------------------------------------------- 服务编排
+
 
 class _AuthProber:
     """未授权 401，带 Authorization 时成功。"""
@@ -355,9 +357,7 @@ def test_add_discovery_failure_allows_manual_token_only(tmp_path: Path) -> None:
 def test_oauth_start_dcr_returns_authorization_url_without_verifier(tmp_path: Path) -> None:
     cloud = _FakeCloud()
     service = _service(tmp_path, cloud=cloud)
-    result = asyncio.run(
-        service.oauth_start(connector_id="notion", client_kind="mobile")
-    )
+    result = asyncio.run(service.oauth_start(connector_id="notion", client_kind="mobile"))
     url = result["authorization_url"]
     assert result["status"] == "needs_auth"
     assert "https://auth.example/authorize" in url
@@ -482,9 +482,7 @@ def test_probe_refresh_failure_marks_needs_reauth(tmp_path: Path) -> None:
     class _ExpiredProber(_AuthProber):
         async def probe(self, url, *, authorization=""):
             if authorization:
-                return McpProbeResult(
-                    ok=False, error="令牌过期", auth_required=True, status=401
-                )
+                return McpProbeResult(ok=False, error="令牌过期", auth_required=True, status=401)
             return await super().probe(url, authorization=authorization)
 
     cloud = _FakeCloud()
@@ -623,6 +621,7 @@ def test_remove_catalog_disconnects_without_removing_entry(tmp_path: Path) -> No
 
 
 # ---------------------------------------------------------------- 统一回调（免 Bearer）
+
 
 def test_callback_is_mounted_without_rest_auth_and_renders_chinese(client: TestClient) -> None:
     container = client.app.state.container  # type: ignore[attr-defined]

@@ -361,9 +361,7 @@ class Settings(BaseSettings):
     # --- MCP 远程连接 OAuth（自定义 MCP + 第一批官方目录）---
     # 统一 HTTPS 回调：公网 -> nginx -> flux-server 的 /api/v1/mcp/oauth/callback。
     # 该 GET 免 Bearer，靠账号云签发、一次性消费的 state 验权。
-    mcp_oauth_redirect_uri: str = (
-        "https://flux.qiuli55.top/mobile/api/v1/mcp/oauth/callback"
-    )
+    mcp_oauth_redirect_uri: str = "https://flux.qiuli55.top/mobile/api/v1/mcp/oauth/callback"
     # 预注册应用凭据：留空时对应目录项（Google 三项 / Slack）显示不可用，
     # 不会发起注定失败的 OAuth。只存在 flux-server 环境，不按用户下发。
     mcp_google_client_id: str | None = None

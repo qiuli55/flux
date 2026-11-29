@@ -32,9 +32,7 @@ RESPONSE_TYPE_CODE = "code"
 PKCE_METHOD = "S256"
 
 #: WWW-Authenticate 里的 key=value 对（quoted 或 bare）
-_AUTH_PARAM_RE = re.compile(
-    r'([A-Za-z0-9_\-]+)\s*=\s*"([^"]*)"|([A-Za-z0-9_\-]+)\s*=\s*([^,\s]+)'
-)
+_AUTH_PARAM_RE = re.compile(r'([A-Za-z0-9_\-]+)\s*=\s*"([^"]*)"|([A-Za-z0-9_\-]+)\s*=\s*([^,\s]+)')
 
 
 class McpOauthError(RuntimeError):
@@ -83,6 +81,7 @@ class TokenResult:
 
 
 # ---------------------------------------------------------------- WWW-Authenticate
+
 
 def parse_www_authenticate(value: str) -> dict[str, str]:
     """解析 `Bearer key="value", key2=value2`，返回小写键的参数字典。
@@ -135,6 +134,7 @@ def _authorization_server_candidates(issuer: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- PKCE
+
 
 def generate_pkce() -> tuple[str, str]:
     """返回 (code_verifier, code_challenge)，S256。"""
@@ -208,17 +208,25 @@ class McpOauthClient:
                 if not isinstance(payload, dict):
                     continue
                 servers = payload.get("authorization_servers")
-                authorization_servers = tuple(
-                    str(item).strip()
-                    for item in servers
-                    if isinstance(item, str) and item.strip()
-                ) if isinstance(servers, list) else ()
+                authorization_servers = (
+                    tuple(
+                        str(item).strip()
+                        for item in servers
+                        if isinstance(item, str) and item.strip()
+                    )
+                    if isinstance(servers, list)
+                    else ()
+                )
                 scopes = payload.get("scopes_supported")
-                scopes_supported = tuple(
-                    str(item).strip()
-                    for item in scopes
-                    if isinstance(item, str) and item.strip()
-                ) if isinstance(scopes, list) else ()
+                scopes_supported = (
+                    tuple(
+                        str(item).strip()
+                        for item in scopes
+                        if isinstance(item, str) and item.strip()
+                    )
+                    if isinstance(scopes, list)
+                    else ()
+                )
                 return ProtectedResourceMetadata(
                     resource=str(payload.get("resource") or resource_url),
                     authorization_servers=authorization_servers,
@@ -268,9 +276,7 @@ class McpOauthClient:
             if not isinstance(value, list):
                 return ()
             return tuple(
-                str(item).strip()
-                for item in value
-                if isinstance(item, str) and item.strip()
+                str(item).strip() for item in value if isinstance(item, str) and item.strip()
             )
 
         return AuthorizationServerMetadata(
@@ -280,9 +286,7 @@ class McpOauthClient:
             registration_endpoint=str(payload.get("registration_endpoint") or "").strip(),
             scopes_supported=_list("scopes_supported"),
             code_challenge_methods_supported=_list("code_challenge_methods_supported"),
-            token_endpoint_auth_methods_supported=_list(
-                "token_endpoint_auth_methods_supported"
-            ),
+            token_endpoint_auth_methods_supported=_list("token_endpoint_auth_methods_supported"),
             raw=payload,
         )
 
@@ -336,9 +340,7 @@ class McpOauthClient:
         return RegisteredClient(
             client_id=client_id,
             client_secret=str(payload.get("client_secret") or ""),
-            token_endpoint_auth_method=str(
-                payload.get("token_endpoint_auth_method") or "none"
-            ),
+            token_endpoint_auth_method=str(payload.get("token_endpoint_auth_method") or "none"),
         )
 
     @staticmethod

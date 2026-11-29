@@ -687,9 +687,7 @@ class CliRuntime:
                     task_id=task_key if pool_key else "",
                     # OAuth MCP 的令牌要先从账号云取；取不到就退回公开连接器，
                     # 绝不因为一个连接器失败而阻断整个 Run。
-                    custom_mcp=await _custom_mcp_servers_async(
-                        getattr(self, "_container", None)
-                    ),
+                    custom_mcp=await _custom_mcp_servers_async(getattr(self, "_container", None)),
                 )
             else:
                 # 复用命中：令牌与配置都还挂在常驻进程上，本轮既不签发也不重写

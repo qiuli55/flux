@@ -167,9 +167,7 @@ async def oauth_callback(
 
     name = str(result.get("name") or "MCP 服务")
     tools = result.get("tools") or []
-    deep_link = (
-        "flux://mcp-link?status=success&connector_id=" + quote(connector_id, safe="")
-    )
+    deep_link = "flux://mcp-link?status=success&connector_id=" + quote(connector_id, safe="")
     return _html(
         ok=True,
         title="已连接",

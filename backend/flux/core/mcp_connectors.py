@@ -363,9 +363,7 @@ class McpConnectorService:
             items.append(self._custom_item(record, merged.get(record.id)))
         return {"items": items}
 
-    def _custom_item(
-        self, record: _StoredConnector, conn: dict[str, Any] | None
-    ) -> dict[str, Any]:
+    def _custom_item(self, record: _StoredConnector, conn: dict[str, Any] | None) -> dict[str, Any]:
         item = record.public()
         if conn is None:
             return item
@@ -398,9 +396,7 @@ class McpConnectorService:
 
         return CATALOG
 
-    def _catalog_item(
-        self, entry: McpCatalogEntry, conn: dict[str, Any] | None
-    ) -> dict[str, Any]:
+    def _catalog_item(self, entry: McpCatalogEntry, conn: dict[str, Any] | None) -> dict[str, Any]:
         available, reason = availability(self._settings, entry)
         item: dict[str, Any] = {
             **entry.public(),
@@ -432,8 +428,7 @@ class McpConnectorService:
                         "status": _STATUS_NEEDS_REAUTH,
                         "tools": list(conn.get("tools") or []),
                         "account": conn.get("account_label"),
-                        "error": conn.get("error")
-                        or "授权已失效，请重新连接以继续使用。",
+                        "error": conn.get("error") or "授权已失效，请重新连接以继续使用。",
                     }
                 )
             else:
@@ -730,9 +725,7 @@ class McpConnectorService:
         }
         return self._catalog_item(entry, conn)
 
-    async def _refresh(
-        self, token_info: dict[str, Any]
-    ) -> tuple[dict[str, Any] | None, str]:
+    async def _refresh(self, token_info: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         refresh_token = str(token_info.get("refresh_token") or "").strip()
         token_endpoint = str(token_info.get("token_endpoint") or "").strip()
         client_id = str(token_info.get("client_id") or "").strip()
@@ -764,8 +757,7 @@ class McpConnectorService:
                 "refresh_token": result.refresh_token or refresh_token,
                 "token_type": result.token_type,
                 "scope": result.scope or token_info.get("scope") or "",
-                "expires_at": _expires_at_iso(result.expires_in)
-                or token_info.get("expires_at"),
+                "expires_at": _expires_at_iso(result.expires_in) or token_info.get("expires_at"),
             },
             "",
         )
@@ -880,9 +872,7 @@ class McpConnectorService:
             "expires_in": _STATE_TTL_SECONDS,
         }
 
-    async def _oauth_target(
-        self, connector_id: str, name: str, url: str
-    ) -> dict[str, Any]:
+    async def _oauth_target(self, connector_id: str, name: str, url: str) -> dict[str, Any]:
         connector_id = (connector_id or "").strip()
         entry = get_entry(connector_id) if connector_id else None
         if entry is not None:
@@ -934,9 +924,7 @@ class McpConnectorService:
             "record": record,
         }
 
-    async def _discovery_available(
-        self, url: str, resource_metadata: str
-    ) -> tuple[bool, str]:
+    async def _discovery_available(self, url: str, resource_metadata: str) -> tuple[bool, str]:
         try:
             prm = await self._oauth.discover_protected_resource(
                 url, resource_metadata_url=resource_metadata
