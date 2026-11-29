@@ -331,27 +331,31 @@ public static class IdeLauncher
     {
         foreach (var relative in RelativeCandidates(isWindows))
         {
-            yield return Path.Combine(baseDir, relative);
-            yield return Path.Combine(dataDir, "ide", relative);
+            // 相对候选本身已经用 Path.Combine 分段拼好；再规范一次，确保 baseDir
+            // 里夹带的混合分隔符（如 "C:/app"）在 Windows 上也统一成 '\'。
+            yield return Path.GetFullPath(Path.Combine(baseDir, relative));
+            yield return Path.GetFullPath(Path.Combine(dataDir, "ide", relative));
         }
     }
 
+    // 相对候选一律用 Path.Combine 的分段参数拼接，绝不在字符串里写字面 '/' 或 '\'，
+    // 这样 Windows 与 Linux 都会得到各自原生的 Path.DirectorySeparatorChar。
     internal static string[] RelativeCandidates(bool isWindows) =>
         isWindows
             ? new[]
             {
-                "flux-ide/VSCodium.exe",
-                "flux-ide/Flux.exe",
-                "flux-ide/flux-ide.exe",
-                "flux-ide/bin/VSCodium.exe",
-                "flux-ide/bin/Flux.exe",
-                "flux-ide/bin/flux-ide.exe",
+                Path.Combine("flux-ide", "VSCodium.exe"),
+                Path.Combine("flux-ide", "Flux.exe"),
+                Path.Combine("flux-ide", "flux-ide.exe"),
+                Path.Combine("flux-ide", "bin", "VSCodium.exe"),
+                Path.Combine("flux-ide", "bin", "Flux.exe"),
+                Path.Combine("flux-ide", "bin", "flux-ide.exe"),
             }
             : new[]
             {
-                "flux-ide/bin/flux-ide",
-                "flux-ide/bin/codium",
-                "flux-ide/flux-ide",
+                Path.Combine("flux-ide", "bin", "flux-ide"),
+                Path.Combine("flux-ide", "bin", "codium"),
+                Path.Combine("flux-ide", "flux-ide"),
             };
 
     internal static string[] ExecutableNames(bool isWindows) =>

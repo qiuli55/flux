@@ -14,6 +14,10 @@ public class IdeLauncherTests
 
     private static readonly Func<string, string?> EmptyEnv = _ => null;
 
+    /// <summary>当前 OS 上「非原生」的分隔符：Windows 为 '/'，其他平台为 '\'。</summary>
+    private static char ForeignSeparator =>
+        Path.DirectorySeparatorChar == '\\' ? '/' : '\\';
+
     [Fact]
     public void ApplicationDirectoryIdeWinsOverDataDirectoryEnvironmentAndPath()
     {
@@ -121,7 +125,42 @@ public class IdeLauncherTests
         Assert.Contains(candidates, c => c.EndsWith("VSCodium.exe", StringComparison.Ordinal));
         Assert.Contains(candidates, c => c.EndsWith("Flux.exe", StringComparison.Ordinal));
         Assert.Contains(candidates, c => c.EndsWith("flux-ide.exe", StringComparison.Ordinal));
-        Assert.Contains(candidates, c => c.Contains("bin/", StringComparison.Ordinal));
+        // 用 Path.Combine 表达子目录，避免在 Windows 上写死的 "bin/" 断言失败。
+        Assert.Contains(candidates, c => c.EndsWith(Path.Combine("bin", "VSCodium.exe"), StringComparison.Ordinal));
+    }
+
+    // 回归：候选路径只能用当前 OS 的原生分隔符，防止相对路径里嵌入 '/' 导致 Windows 混用。
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CandidatesUseNativeDirectorySeparatorOnly(bool isWindows)
+    {
+        using var temp = new TempDirectory();
+        var appDir = temp.Dir("app");
+        var dataDir = temp.Dir("data");
+
+        var candidates = IdeLauncher.Candidates(appDir, dataDir, isWindows).ToArray();
+
+        Assert.NotEmpty(candidates);
+        foreach (var candidate in candidates)
+        {
+            Assert.DoesNotContain(ForeignSeparator, candidate);
+        }
+    }
+
+    [Fact]
+    public void ResolvedPathUsesNativeDirectorySeparatorOnly()
+    {
+        using var temp = new TempDirectory();
+        var appDir = temp.Dir("app");
+        var dataDir = temp.Dir("data");
+        var expected = temp.File("app", "flux-ide", "bin", "flux-ide");
+
+        var actual = IdeLauncher.Resolve(appDir, dataDir, EmptyEnv, isWindows: false);
+
+        Assert.Equal(expected, actual);
+        Assert.NotNull(actual);
+        Assert.DoesNotContain(ForeignSeparator, actual!);
     }
 
     [Fact]
