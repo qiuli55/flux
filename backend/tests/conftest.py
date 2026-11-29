@@ -94,6 +94,13 @@ def settings(tmp_path) -> Settings:
         uploads_dir=str(tmp_path / "uploads"),
         cloud_secret_key=None,
         cloud_login_required=False,
+        # 绝不读开发机真实账号云会话 / 发真实 OAuth 请求
+        cloud_session_file=str(tmp_path / "cloud.json"),
+        mcp_oauth_redirect_uri="https://example.com/api/v1/mcp/oauth/callback",
+        mcp_google_client_id=None,
+        mcp_google_client_secret=None,
+        mcp_slack_client_id=None,
+        mcp_slack_client_secret=None,
     )
 
 

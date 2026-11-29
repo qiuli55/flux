@@ -90,6 +90,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.delay
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
+import top.qiuli55.flux.mobile.data.McpLinkBus
 
 /** 网页 JS 对话框的类型；三种都必须在 App 内应答，否则页面会卡住。 */
 private enum class V2JsDialogKind { ALERT, CONFIRM, PROMPT }
@@ -415,6 +416,14 @@ fun V2BrowserScreen(
                     GitHubLinkBus.publish(
                         code = target.getQueryParameter("code").orEmpty(),
                         state = target.getQueryParameter("state").orEmpty(),
+                    )
+                    return true
+                }
+                if (scheme == "flux" && target.host == "mcp-link") {
+                    // MCP 授权已在统一 HTTPS 回调里完成；这里只通知刷新，不再回传 code。
+                    McpLinkBus.publish(
+                        status = target.getQueryParameter("status").orEmpty(),
+                        connectorId = target.getQueryParameter("connector_id").orEmpty(),
                     )
                     return true
                 }

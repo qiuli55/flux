@@ -27,6 +27,7 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckConnectorRules();
 
         if (_failed == 0)
         {
@@ -306,6 +307,39 @@ internal static class Program
         Equal("直连文案", "直连 · 不使用代理", BrowserProxy.Describe(direct));
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
+    }
+
+    private static void CheckConnectorRules()
+    {
+        // 不可用项（Figma / 缺应用凭据）不能假装可连接
+        True("Figma 不可用", ConnectorRules.IsUnavailable("unavailable", false));
+        Equal(
+            "不可用项没有动作",
+            "",
+            ConnectorRules.ActionText("unavailable", false, false, false, "unavailable", false));
+        // OAuth 目录 / 自定义连接器走浏览器授权
+        True("dcr 需要 OAuth", ConnectorRules.RequiresOAuth("dcr"));
+        True("preregistered 需要 OAuth", ConnectorRules.RequiresOAuth("preregistered"));
+        True("公开 MCP 不需要 OAuth", !ConnectorRules.RequiresOAuth("none"));
+        Equal(
+            "目录项按钮是连接",
+            "连接",
+            ConnectorRules.ActionText("disconnected", true, false, false, "dcr", false));
+        // 手动令牌只在发现不可用时出现
+        True(
+            "手动入口仅在允许时出现",
+            ConnectorRules.ManualEntryAllowed("needs_auth", true));
+        True(
+            "已连接不显示手动入口",
+            !ConnectorRules.ManualEntryAllowed("connected", true));
+        True(
+            "未允许不显示手动入口",
+            !ConnectorRules.ManualEntryAllowed("needs_auth", false));
+        // GitHub 保持既有非 MCP 入口
+        Equal(
+            "GitHub 提示手机端连接",
+            "请在手机端连接",
+            ConnectorRules.ActionText("disconnected", true, true, false, "", false));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

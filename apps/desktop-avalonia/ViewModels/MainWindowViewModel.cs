@@ -360,6 +360,12 @@ public partial class MainWindowViewModel : ViewModelBase
         NavItems.Add(new NavItem("tasks", "任务", GroupPlatform, new TasksViewModel(() => _api, NavigateTo), "layers") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("assistant", "助理", GroupPlatform, new AssistantViewModel(() => _api), "bot") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("skills", "Skills", GroupPlatform, new SkillsViewModel(() => _api), "puzzle") { ActivateCommand = ActivateCommand });
+        NavItems.Add(new NavItem(
+            "connectors",
+            "连接器",
+            GroupPlatform,
+            new ConnectorsViewModel(() => _api, OpenMcpAuthorization),
+            "plug") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("designs", "设计", GroupPlatform, new DesignsViewModel(() => _api), "design") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("browser", "浏览器", GroupPlatform, new BrowserViewModel(), "globe") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("billing", "成本中心", GroupPlatform, new BillingViewModel(() => _api), "credit") { ActivateCommand = ActivateCommand });
@@ -433,6 +439,9 @@ public partial class MainWindowViewModel : ViewModelBase
             case SkillsViewModel skills:
                 _ = skills.RefreshAsync();
                 break;
+            case ConnectorsViewModel connectors:
+                _ = connectors.RefreshAsync();
+                break;
             case DesignsViewModel designs:
                 _ = designs.RefreshAsync();
                 break;
@@ -467,6 +476,35 @@ public partial class MainWindowViewModel : ViewModelBase
         if (target is not null)
         {
             Activate(target);
+        }
+    }
+
+    /// <summary>
+    /// 连接器 OAuth：优先在现有内置浏览器（NativeWebView）打开授权页；
+    /// 浏览器不可用或导航失败时退回系统默认浏览器。
+    /// </summary>
+    private void OpenMcpAuthorization(string url)
+    {
+        var browserNav = NavItems.FirstOrDefault(n => n.Key == "browser");
+        if (browserNav?.Page is BrowserViewModel browser)
+        {
+            browser.OpenExternal(url);
+            Activate(browserNav);
+            return;
+        }
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"打开 MCP 授权页失败 · {ex.Message}");
+            ShowToast("无法打开授权页，请复制链接到浏览器");
         }
     }
 

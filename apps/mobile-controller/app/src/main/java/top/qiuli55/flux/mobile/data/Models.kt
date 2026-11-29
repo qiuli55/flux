@@ -947,8 +947,23 @@ data class McpConnector(
     val error: String? = null,
     val featured: Boolean = false,
     val action: String = "",
+    /** none / oauth / manual / dcr / preregistered / unavailable */
+    @SerialName("auth_mode") val authMode: String = "none",
+    /** 仅当 OAuth 发现不可用时为 true：展示「手动填写访问令牌（不推荐）」。 */
+    @SerialName("manual_token_allowed") val manualTokenAllowed: Boolean = false,
+    @SerialName("unavailable_reason") val unavailableReason: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("last_checked_at") val lastCheckedAt: String? = null,
+)
+
+/** `POST /api/v1/mcp-connectors/oauth/start` 的返回：授权 URL，不含 verifier。 */
+@Serializable
+data class McpOauthStart(
+    val status: String = "needs_auth",
+    @SerialName("connector_id") val connectorId: String = "",
+    @SerialName("connector_kind") val connectorKind: String = "custom",
+    @SerialName("authorization_url") val authorizationUrl: String = "",
+    @SerialName("expires_in") val expiresIn: Int = 600,
 )
 
 @Serializable

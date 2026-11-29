@@ -91,8 +91,33 @@ def test_probe_reports_auth_required_without_pretending_connected() -> None:
 
     result = asyncio.run(_client(handler).probe("https://example.com/mcp"))
     assert result.ok is False
-    assert "认证" in result.error
+    assert result.auth_required is True
+    assert result.status == 401
+    assert "OAuth" in result.error
+    # 不再声称「只支持无需额外鉴权」
+    assert "只支持无需额外鉴权" not in result.error
     assert result.tools == ()
+
+
+def test_probe_treats_oauth_challenge_as_auth_required() -> None:
+    """HTTP 200 但带 resource_metadata 挑战：不能当作公开可用。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}},
+            headers={
+                "WWW-Authenticate": (
+                    'Bearer resource_metadata="https://example.com/'
+                    '.well-known/oauth-protected-resource/mcp"'
+                )
+            },
+        )
+
+    result = asyncio.run(_client(handler).probe("https://example.com/mcp"))
+    assert result.ok is False
+    assert result.auth_required is True
+    assert result.resource_metadata.endswith("/.well-known/oauth-protected-resource/mcp")
 
 
 def test_probe_reports_non_mcp_response() -> None:

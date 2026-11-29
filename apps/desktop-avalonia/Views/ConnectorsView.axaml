@@ -1,0 +1,131 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Flux.Desktop.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1200" d:DesignHeight="900"
+             x:Class="Flux.Desktop.Views.ConnectorsView"
+             x:DataType="vm:ConnectorsViewModel">
+
+    <UserControl.Resources>
+        <DataTemplate x:Key="ConnectorRowTemplate" DataType="vm:ConnectorItemView">
+            <Border Classes="card pad" Margin="0,0,0,10">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                    <StackPanel Grid.Column="0" Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" />
+                            <Border Classes="badge">
+                                <TextBlock Text="{Binding KindLabel}" FontSize="10.5"
+                                           Foreground="{DynamicResource TnText4}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding StatusText}" FontSize="11.5"
+                                   Foreground="{DynamicResource TnText3}" TextWrapping="Wrap"
+                                   MaxWidth="720" HorizontalAlignment="Left" />
+                        <TextBlock Text="{Binding Description}" FontSize="10.5"
+                                   Foreground="{DynamicResource TnText4}" TextTrimming="CharacterEllipsis"
+                                   IsVisible="{Binding !IsConnected}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="请在手机端连接 GitHub" FontSize="11"
+                               Foreground="{DynamicResource TnText4}" VerticalAlignment="Center"
+                               IsVisible="{Binding ShowGitHubHint}" Margin="8,0" />
+                    <Button Grid.Column="1" Classes="btn subtle" Content="{Binding ActionText}"
+                            Command="{Binding ConnectCommand}" CommandParameter="{Binding}"
+                            IsVisible="{Binding ShowAction}" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" Classes="btn subtle" Content="断开"
+                            Command="{Binding DisconnectCommand}" CommandParameter="{Binding}"
+                            IsVisible="{Binding CanDisconnect}" Margin="8,0,0,0"
+                            VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <ScrollViewer>
+        <StackPanel Margin="32,32,40,32">
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,16">
+                <StackPanel Grid.Column="0">
+                    <TextBlock Classes="page-title" Text="连接器" Margin="0,0,0,5" />
+                    <TextBlock Classes="page-desc" MaxWidth="760" HorizontalAlignment="Left"
+                               Text="把外部 MCP 服务接入 Flux。OAuth 凭据加密托管在你的 Flux 账号，一端连接、多端可用。" />
+                </StackPanel>
+                <Button Grid.Column="1" Classes="btn subtle" Content="刷新"
+                        VerticalAlignment="Bottom" Command="{Binding RefreshCommand}"
+                        IsEnabled="{Binding !IsBusy}" />
+            </Grid>
+
+            <Border Classes="card pad" Margin="0,0,0,12" IsVisible="{Binding HasError}">
+                <TextBlock Text="{Binding ErrorMessage}" FontSize="12" Foreground="#FF7A6E"
+                           TextWrapping="Wrap" />
+            </Border>
+            <Border Classes="card pad" Margin="0,0,0,12" IsVisible="{Binding HasStatus}">
+                <TextBlock Text="{Binding StatusMessage}" FontSize="12"
+                           Foreground="{DynamicResource TnText3}" TextWrapping="Wrap" />
+            </Border>
+
+            <!-- 授权页兜底：内置 WebView 打不开时交给系统浏览器 -->
+            <Border Classes="card pad" Margin="0,0,0,12" IsVisible="{Binding HasAuthorizationUrl}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="如果没有自动打开授权页，可以复制链接或改用系统浏览器："
+                               FontSize="11.5" Foreground="{DynamicResource TnText3}" TextWrapping="Wrap" />
+                    <SelectableTextBlock Text="{Binding AuthorizationUrl}" Classes="mono" FontSize="11"
+                                         TextWrapping="Wrap" Foreground="{DynamicResource TnText4}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="btn" Content="在系统浏览器打开"
+                                Command="{Binding OpenAuthorizationInSystemBrowserCommand}" />
+                        <Button Classes="btn subtle" Content="知道了"
+                                Command="{Binding DismissAuthorizationUrlCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 添加自定义连接器 -->
+            <Border Classes="card pad" Margin="0,0,0,12">
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="section-title" Text="添加自定义 MCP 连接器" />
+                    <Grid ColumnDefinitions="220,*" ColumnSpacing="8">
+                        <TextBox Grid.Column="0" Text="{Binding NewName}" Watermark="名称" />
+                        <TextBox Grid.Column="1" Text="{Binding NewUrl}"
+                                 Watermark="https://example.com/mcp" />
+                    </Grid>
+                    <TextBlock FontSize="10.5" Foreground="{DynamicResource TnText4}" TextWrapping="Wrap"
+                               Text="会先做 MCP 握手与 tools/list；需要认证时自动进入标准 OAuth 授权，失败不会标记为已连接。" />
+                    <Button Classes="btn" Content="添加并连接" HorizontalAlignment="Left"
+                            Command="{Binding AddCommand}" IsEnabled="{Binding !IsBusy}" />
+                </StackPanel>
+            </Border>
+
+            <!-- 手动令牌（仅 OAuth 发现不可用时出现，非推荐） -->
+            <Border Classes="card pad" Margin="0,0,0,12" IsVisible="{Binding IsManualOpen}">
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="section-title" Text="手动填写访问令牌（不推荐）" />
+                    <TextBlock FontSize="11" Foreground="{DynamicResource TnText3}" TextWrapping="Wrap"
+                               Text="该服务无法自动完成 OAuth 发现。手动令牌不是推荐路径；令牌会加密保存到你的 Flux 账号，不会出现在列表或日志里。" />
+                    <TextBlock Text="{Binding ManualName}" FontSize="12" />
+                    <TextBlock Text="{Binding ManualUrl}" Classes="mono" FontSize="11"
+                               Foreground="{DynamicResource TnText4}" TextTrimming="CharacterEllipsis" />
+                    <TextBox Text="{Binding ManualToken}" PasswordChar="•" Watermark="访问令牌" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="btn" Content="保存令牌并连接" Command="{Binding SaveManualCommand}"
+                                IsEnabled="{Binding !IsBusy}" />
+                        <Button Classes="btn subtle" Content="取消" Command="{Binding CancelManualCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <ItemsControl ItemsSource="{Binding Items}"
+                          ItemTemplate="{StaticResource ConnectorRowTemplate}" />
+
+            <TextBlock Text="正在读取连接器…" FontSize="12" Foreground="{DynamicResource TnText4}"
+                       IsVisible="{Binding IsLoading}" Margin="0,8,0,0" />
+            <TextBlock Text="还没有连接器：添加一个自定义 MCP，或从上方目录开始。"
+                       FontSize="12" Foreground="{DynamicResource TnText4}"
+                       IsVisible="{Binding IsEmpty}" Margin="0,8,0,0" />
+            <TextBlock FontSize="10.5" Foreground="{DynamicResource TnText4}" TextWrapping="Wrap"
+                       Margin="0,10,0,16"
+                       Text="第三方名称仅用于标识所连接的服务，不代表 Flux 与其存在隶属或背书关系。" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

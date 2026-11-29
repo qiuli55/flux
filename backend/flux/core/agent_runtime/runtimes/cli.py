@@ -685,6 +685,11 @@ class CliRuntime:
                     channel=channel,
                     mode=mode,
                     task_id=task_key if pool_key else "",
+                    # OAuth MCP 的令牌要先从账号云取；取不到就退回公开连接器，
+                    # 绝不因为一个连接器失败而阻断整个 Run。
+                    custom_mcp=await _custom_mcp_servers_async(
+                        getattr(self, "_container", None)
+                    ),
                 )
             else:
                 # 复用命中：令牌与配置都还挂在常驻进程上，本轮既不签发也不重写
@@ -1090,12 +1095,15 @@ class CliRuntime:
         channel: Any = None,
         mode: str = "normal",
         task_id: str = "",
+        custom_mcp: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, str]:
         url = self._settings.dsh_mcp_url.strip()
         if token_raw is not None and not url.startswith(("http://", "https://")):
             raise ConfigurationError(f"MCP 端点必须是 http(s) URL：{url!r}", details={"url": url})
-        # 用户自定义 MCP 连接器（设置页添加、探测通过）注入所有 CLI runtime 的隔离配置。
-        custom_mcp = _custom_mcp_servers(getattr(self, "_container", None))
+        # 用户自定义 / OAuth MCP 连接器注入所有 CLI runtime 的隔离配置。
+        # 异步调用方会先取好含 Authorization 的视图；直接调用（单测）用同步视图兜底。
+        if custom_mcp is None:
+            custom_mcp = _custom_mcp_servers(getattr(self, "_container", None))
         if self.runtime_id == RUNTIME_CLAUDE_CODE:
             # 只有 MCP 配置落盘（0600）；模型通道的密钥只进子进程环境，绝不写文件。
             # 先校验通道再写文件：校验失败时不在 run 目录留下含令牌的半成品。
@@ -2389,6 +2397,24 @@ def _custom_mcp_servers(container: Any) -> dict[str, dict[str, Any]]:
         return {}
 
 
+async def _custom_mcp_servers_async(container: Any) -> dict[str, dict[str, Any]]:
+    """运行时注入视图：OAuth 连接器在此刻从账号云取 token，补 Authorization 头。
+
+    取不到云端凭据时退回同步视图（公开 MCP 仍可用），不让账号云抖动阻断 Run。
+    """
+    service = getattr(container, "mcp_connectors", None)
+    if service is None:
+        return {}
+    loader = getattr(service, "servers_with_tokens", None)
+    if loader is None:
+        return _custom_mcp_servers(container)
+    try:
+        return await loader()
+    except Exception:  # noqa: BLE001
+        logger.warning("MCP 连接器令牌读取失败，本次 Run 退回公开连接器", exc_info=True)
+        return _custom_mcp_servers(container)
+
+
 def _read_user_mcp_servers(config_path: Path) -> dict[str, Any]:
     """只取用户 config.toml 里的 `[mcp_servers.*]`，其余键（model / profile 等）不带。
 
@@ -2463,7 +2489,11 @@ def _user_mcp_lines(servers: Mapping[str, Any]) -> list[str]:
         if name == "flux" or not isinstance(spec, dict):
             continue
         table = f"mcp_servers.{_toml_key(str(name))}"
-        body = _toml_table_lines(table, spec)
+        # Flux 的运行时视图统一用 `headers`；codex 的字段名是 `http_headers`。
+        rendered = dict(spec)
+        if "headers" in rendered and "http_headers" not in rendered:
+            rendered["http_headers"] = rendered.pop("headers")
+        body = _toml_table_lines(table, rendered)
         if body is None:
             logger.warning("用户 codex MCP 配置含不支持的字段类型，跳过 server=%s", name)
             continue
@@ -2725,11 +2755,15 @@ def _opencode_config(
             continue
         remote_url = str(spec.get("url") or "").strip()
         if remote_url:
-            mcp[str(name)] = {
+            entry: dict[str, Any] = {
                 "type": "remote",
                 "url": remote_url,
                 "enabled": True,
             }
+            headers = spec.get("headers")
+            if isinstance(headers, Mapping) and headers:
+                entry["headers"] = {str(key): str(value) for key, value in headers.items()}
+            mcp[str(name)] = entry
     if mcp:
         payload["mcp"] = mcp
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
