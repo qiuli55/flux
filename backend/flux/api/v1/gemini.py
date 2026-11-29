@@ -59,9 +59,7 @@ async def login_state(
     """轮询企业登录结果：pending / success / failed。"""
     state = container.gemini_subscription.login_state(login_id)
     if state is None:
-        raise NotFoundError(
-            f"登录会话不存在或已过期：{login_id}", details={"login_id": login_id}
-        )
+        raise NotFoundError(f"登录会话不存在或已过期：{login_id}", details={"login_id": login_id})
     return ok(state)
 
 
@@ -115,9 +113,7 @@ async def save_project(
     payload: GeminiProjectIn, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     """保存 / 更新 Google Cloud 项目与 location；保存后状态才可能变成 connected。"""
-    return ok(
-        await container.gemini_subscription.set_project(payload.project_id, payload.location)
-    )
+    return ok(await container.gemini_subscription.set_project(payload.project_id, payload.location))
 
 
 @router.post("/logout")

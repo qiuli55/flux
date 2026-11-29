@@ -77,9 +77,7 @@ def _fake_google_handler(request: httpx.Request) -> httpx.Response:
         )
     if path.endswith("/userinfo"):
         if request.headers.get("authorization") == f"Bearer {ACCESS_TOKEN}":
-            return httpx.Response(
-                200, json={"email": "dev@example.com", "name": "Flux Dev"}
-            )
+            return httpx.Response(200, json={"email": "dev@example.com", "name": "Flux Dev"})
         return httpx.Response(401, json={"error": "invalid_token"})
     if path.endswith("/revoke"):
         return httpx.Response(200, text="")
@@ -174,9 +172,7 @@ def test_callback_success_requires_project_then_connects(gemini_client: TestClie
     assert "fake-" not in saved.text
 
     # 登录态密文落盘 0600，且磁盘上没有明文 token
-    account = (
-        gemini_client.app.state.container.settings.gemini_subscription_path / "account.json"
-    )
+    account = gemini_client.app.state.container.settings.gemini_subscription_path / "account.json"
     assert account.is_file()
     assert (account.stat().st_mode & 0o777) == 0o600
     raw = account.read_text(encoding="utf-8")
@@ -248,9 +244,7 @@ def test_logout_removes_credentials_everywhere(gemini_client: TestClient) -> Non
     second = gemini_client.get(f"{PREFIX}/gemini").json()["data"]
     assert first["logged_in"] is False and second["logged_in"] is False
     assert first["status"] in {"disconnected", "needs_reauth"}
-    account = (
-        gemini_client.app.state.container.settings.gemini_subscription_path / "account.json"
-    )
+    account = gemini_client.app.state.container.settings.gemini_subscription_path / "account.json"
     assert not account.exists()
 
 

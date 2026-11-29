@@ -423,12 +423,14 @@ class GeminiSubscriptionService:
             flow.message = "登录已过期，请重新发起企业 Google Cloud 登录"
         record = self._load()
         payload = flow.public()
-        payload["logged_in"] = bool(record) and not self._reauth_required and bool(
-            str((record or {}).get("project_id") or "").strip()
+        payload["logged_in"] = (
+            bool(record)
+            and not self._reauth_required
+            and bool(str((record or {}).get("project_id") or "").strip())
         )
-        payload["needs_project"] = bool(record) and not str(
-            (record or {}).get("project_id") or ""
-        ).strip()
+        payload["needs_project"] = (
+            bool(record) and not str((record or {}).get("project_id") or "").strip()
+        )
         payload["project_id"] = str((record or {}).get("project_id") or "").strip() or None
         return payload
 

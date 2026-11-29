@@ -385,14 +385,10 @@ class Settings(BaseSettings):
     gemini_oauth_client_secret: str | None = None
     # 浏览器回调：nginx 会剥掉 /mobile 前缀，flux-server 实际路由是
     # /api/v1/gemini/oauth/callback。必须与 Google Cloud 控制台登记的回调完全一致。
-    gemini_oauth_redirect_uri: str = (
-        "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback"
-    )
+    gemini_oauth_redirect_uri: str = "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback"
     # 仅企业云通道：openid/email/profile 用于展示账号，cloud-platform 供 Vertex /
     # Gemini Enterprise；绝不加 gmail / calendar / drive 等 Workspace 范围。
-    gemini_oauth_scopes: str = (
-        "openid email profile https://www.googleapis.com/auth/cloud-platform"
-    )
+    gemini_oauth_scopes: str = "openid email profile https://www.googleapis.com/auth/cloud-platform"
     # 官方端点（只用于 OAuth；测试可指向假端点，生产不要改）
     gemini_oauth_authorize_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     gemini_oauth_token_url: str = "https://oauth2.googleapis.com/token"

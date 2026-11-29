@@ -70,10 +70,7 @@ class GeminiCloudStore:
     @property
     def enabled(self) -> bool:
         return bool(
-            self._settings.gemini_cloud_sync
-            and self.base_url
-            and self.secret
-            and self.user_id
+            self._settings.gemini_cloud_sync and self.base_url and self.secret and self.user_id
         )
 
     def unavailable_reason(self) -> str:
