@@ -210,8 +210,11 @@ class ProjectAssistantService:
                     # 创建源要带上该分组全部来源 id（与 conversation_count 一致）：
                     # 只截前 5 条会让用户按建议创建后丢掉第 6 条及以后的来源。
                     "conversation_ids": [str(task.id) for task in tasks],
+                    # 标题是用户可见文案：先按配置清单打码再截断，避免跨截断点漏残片。
                     "titles": [
-                        (task.bot_name or task.description or "未命名对话").strip()[:40]
+                        redact_text(
+                            container, (task.bot_name or task.description or "未命名对话").strip()
+                        )[:40]
                         for task in tasks[:_SUGGESTION_PREVIEW]
                     ],
                 }
@@ -236,14 +239,17 @@ class ProjectAssistantService:
             messages, _ = await container.task_repo.list_messages(
                 task_uuid, limit=_SOURCE_MESSAGE_LIMIT
             )
-            lines = [f"## 对话：{(task.bot_name or task.description or '未命名')[:60]}"]
+            title = redact_text(container, (task.bot_name or task.description or "未命名").strip())[
+                :60
+            ]
+            lines = [f"## 对话：{title}"]
             for message in messages:
                 if message.role not in {"user", "assistant"}:
                     continue
                 if message.kind in _SECURE_MESSAGE_KINDS:
                     continue  # 密钥内容绝不进汇总上下文
-                # 与投影 / 下发同口径：完整密钥字面量先打码，再拼进上下文。
-                text = redact_text(container, " ".join((message.content or "").split()))
+                # 先打码再折叠空白：反序可能把跨换行的字面量拆开，折叠后正则就认不出。
+                text = " ".join(redact_text(container, message.content or "").split())
                 if not text:
                     continue
                 speaker = "用户" if message.role == "user" else "助理/Agent"
@@ -367,15 +373,16 @@ class ProjectAssistantService:
                 ),
                 None,
             )
-            excerpt = redact_text(
-                container, _excerpt(visible.content if visible is not None else "")
+            # 先打码再折叠空白 / 截断：反序截断会把跨边界的密钥切成残片漏出。
+            excerpt = _excerpt(
+                redact_text(container, visible.content if visible is not None else "")
             )
             if visible is None and last_message is not None:
                 excerpt = _SECURE_EXCERPT
             items.append(
                 {
                     "task_id": str(task.id),
-                    "title": _task_title(task),
+                    "title": _task_title(container, task),
                     "status": task.status,
                     "status_label": _task_status_label(task.status),
                     "bucket": bucket,
@@ -484,7 +491,7 @@ class ProjectAssistantService:
             )
         )[0]
         await container.task_stream.publish(
-            task.id, "user_message", {"message": user_message.to_dict()}
+            task.id, "user_message", {"message": redacted_message(container, user_message)}
         )
         if files:
             attachment_message = (
@@ -501,7 +508,9 @@ class ProjectAssistantService:
                 )
             )[0]
             await container.task_stream.publish(
-                task.id, "user_message", {"message": attachment_message.to_dict()}
+                task.id,
+                "user_message",
+                {"message": redacted_message(container, attachment_message)},
             )
         followup = text or (
             "请看我随消息附上的文件："
@@ -545,9 +554,9 @@ class ProjectAssistantService:
                 "这段对话还没有可以带过去的内容，先在原对话里聊几句再开副本",
                 details={"source_task_id": source_task_id},
             )
-        clean_name = (name or "").strip() or f"{_task_title(source)}（副本）"
-        clean_name = clean_name[:64]
         container = self._container
+        clean_name = (name or "").strip() or f"{_task_title(container, source)}（副本）"
+        clean_name = clean_name[:64]
         fork = await container.task_repo.create(
             task_id=uuid.uuid4(),
             description=clean_name,
@@ -634,14 +643,15 @@ class ProjectAssistantService:
         messages, _ = await self._container.task_repo.list_messages(
             source.id, limit=_FORK_SOURCE_MESSAGES
         )
-        lines = [f"来自已有对话「{_task_title(source)}」的前情摘要："]
+        lines = [f"来自已有对话「{_task_title(self._container, source)}」的前情摘要："]
         used = 0
         for message in messages:
             if message.role not in {"user", "assistant"}:
                 continue
             if message.kind in {*_SECURE_MESSAGE_KINDS, "attachments"}:
                 continue
-            text = redact_text(self._container, " ".join((message.content or "").split()))
+            # 先打码再折叠空白：反序可能把跨换行的字面量拆开而漏打码。
+            text = " ".join(redact_text(self._container, message.content or "").split())
             if not text:
                 continue
             speaker = "用户" if message.role == "user" else "助理/Agent"
@@ -656,8 +666,9 @@ class ProjectAssistantService:
         return "\n".join(lines)
 
 
-def _task_title(task: Task) -> str:
-    return (task.bot_name or task.description or "未命名对话").strip()[:60]
+def _task_title(container: Any, task: Task) -> str:
+    """对话标题投影：先打码再截断（60 字），避免跨边界留下密钥残片。"""
+    return redact_text(container, (task.bot_name or task.description or "未命名对话").strip())[:60]
 
 
 def _task_status_label(status: str) -> str:

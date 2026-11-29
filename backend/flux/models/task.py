@@ -50,6 +50,10 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     decisions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # 该任务触发的 DSH Run（P0-05）。Run 结束时靠它把终态回写到任务上。
     run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # 停止失败时未能确认停掉的 Run（2026-11-30）：此时任务状态已是 failed，但 Agent
+    # 进程可能仍在改工作区。后续取消 / 删除父对话必须继续用这个 run_id 补停，绝不能
+    # 因为 status=failed 就当成已安全终结。确认停干净后清空。
+    unstopped_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 任务级模型覆盖（移动端对话页切换 Agent 的模型）；None = 用该 Agent runtime 的默认模型。
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # 任务级模型来自哪条 key 库条目；None = 原生模型（不需要 key 库凭据）。

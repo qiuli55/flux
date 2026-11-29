@@ -59,27 +59,38 @@ async def _cancel_run(container: Any, run_id: str) -> DshRunStatus | None:
 
 
 async def stop_task(container: Any, task: Task) -> StopOutcome:
-    """按统一口径停止一个任务：摘调度队列 → 停 Run → 按 Run 终态映射任务状态。"""
+    """按统一口径停止一个任务：摘调度队列 → 停 Run → 按 Run 终态映射任务状态。
+
+    停止失败时任务记 ``failed``，同时把未能确认停掉的 run_id 记进
+    ``unstopped_run_id``：状态虽是终态，但 Agent 可能仍在改工作区，后续取消 / 删除
+    父对话必须继续补停它，不能因为 ``failed`` 就直接放行。
+    """
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
-    if not task.run_id:
-        await container.task_repo.set_status(task.id, TaskStatus.CANCELLED)
+    # 上一轮停止失败留下的 run_id 也要继续补停（此时 task.run_id 可能已不指向它）。
+    run_id = getattr(task, "unstopped_run_id", None) or task.run_id
+    if not run_id:
+        await container.task_repo.record_stop_result(task.id, TaskStatus.CANCELLED)
         return StopOutcome.CANCELLED
     try:
-        run_status = await _cancel_run(container, task.run_id)
+        run_status = await _cancel_run(container, run_id)
     except Exception:  # noqa: BLE001 - 清理失败必须如实反映，不能假装取消
-        logger.exception("停止任务时取消 Run 失败 task=%s run=%s", task.id, task.run_id)
-        await container.task_repo.set_status(task.id, TaskStatus.FAILED)
+        logger.exception("停止任务时取消 Run 失败 task=%s run=%s", task.id, run_id)
+        await container.task_repo.record_stop_result(
+            task.id, TaskStatus.FAILED, unstopped_run_id=run_id
+        )
         return StopOutcome.FAILED
     if run_status is DshRunStatus.COMPLETED:
         # 取消来晚了：Run 已成功结束。任务按真实结局收尾，不改判成失败。
-        await container.task_repo.set_status(task.id, TaskStatus.COMPLETED)
+        await container.task_repo.record_stop_result(task.id, TaskStatus.COMPLETED)
         return StopOutcome.COMPLETED
     if run_status is not None and run_status is not DshRunStatus.CANCELLED:
-        # 进程树没清干净 / 超时：Agent 可能仍在改文件，如实记失败。
-        await container.task_repo.set_status(task.id, TaskStatus.FAILED)
+        # 进程树没清干净 / 超时：Agent 可能仍在改文件，如实记失败并记住待补停的 Run。
+        await container.task_repo.record_stop_result(
+            task.id, TaskStatus.FAILED, unstopped_run_id=run_id
+        )
         return StopOutcome.FAILED
-    await container.task_repo.set_status(task.id, TaskStatus.CANCELLED)
+    await container.task_repo.record_stop_result(task.id, TaskStatus.CANCELLED)
     return StopOutcome.CANCELLED
 
 
@@ -89,10 +100,25 @@ async def active_children(container: Any, parent_id: Any) -> list[Task]:
     return [child for child in children if child.status in ACTIVE_STATUSES]
 
 
+async def children_needing_stop(container: Any, parent_id: Any) -> list[Task]:
+    """取消 / 删除父对话前必须处理掉的子任务。
+
+    除未终态子任务外，还包括「停止失败、run 可能仍活着」的：那类任务状态已是
+    ``failed``，但 ``unstopped_run_id`` 还在。跳过它们会把仍有 Agent 在改工作区的
+    子任务当成已安全终结。
+    """
+    children = await container.task_repo.list_children(parent_id)
+    return [
+        child
+        for child in children
+        if child.status in ACTIVE_STATUSES or getattr(child, "unstopped_run_id", None)
+    ]
+
+
 async def stop_active_children(container: Any, parent_id: Any) -> list[tuple[Task, StopOutcome]]:
-    """逐个停止某父对话下所有未终态子任务，返回每一条的真实停止结果。"""
+    """逐个停止某父对话下所有需要停的子任务（含上次停止失败的），返回真实结果。"""
     results: list[tuple[Task, StopOutcome]] = []
-    for child in await active_children(container, parent_id):
+    for child in await children_needing_stop(container, parent_id):
         results.append((child, await stop_task(container, child)))
     return results
 
@@ -102,6 +128,7 @@ __all__ = [
     "TERMINAL_STATUSES",
     "StopOutcome",
     "active_children",
+    "children_needing_stop",
     "stop_active_children",
     "stop_task",
 ]

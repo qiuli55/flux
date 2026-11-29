@@ -13,13 +13,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 import uuid
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from flux.container import Container
+from flux.core.task_engine.subtask_dispatcher import MAX_ACTIVE_SUBTASKS
 from flux.enums import DshRunStatus, TaskStatus
 from flux.errors import ConflictError
 
@@ -468,9 +472,10 @@ def test_chat_cancel_without_active_subtask_is_honest(client: TestClient) -> Non
 
 
 def test_startup_failure_explains_specific_reason_without_leaking_internals(
-    client: TestClient,
+    client: TestClient, caplog: pytest.LogCaptureFixture
 ) -> None:
     """非「电脑不可用」的启动失败要给简短原因，不把内部路径/堆栈甩给用户。"""
+    caplog.set_level(logging.WARNING)
     _patch_start_error(client, RuntimeError("模型通道返回 400：/srv/private/secret-path"))
     task = _assistant_task(client)
     child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
@@ -482,6 +487,73 @@ def test_startup_failure_explains_specific_reason_without_leaking_internals(
     child_messages = _messages(client, child_id)
     assert any("这件事没能启动" in m["content"] for m in child_messages)
     assert all("/srv/private" not in m["content"] for m in child_messages)
+    # payload 也是用户可见（GET 消息原样读回）：原始异常不能藏在这里。
+    assert all(
+        "/srv/private" not in json.dumps(m.get("payload"), ensure_ascii=False)
+        for m in child_messages
+    )
+    # 但完整原因必须留在 warning 日志里，便于排查。
+    assert "/srv/private/secret-path" in caplog.text
+
+
+def test_parent_delete_and_cancel_keep_conflicting_while_run_stop_unconfirmed(
+    client: TestClient,
+) -> None:
+    """停止失败的子任务不能因为 status=failed 就被当成已安全终结。
+
+    第一次删除 409；马上再删 / 再取消仍要补停同一个 run_id 并继续 409，
+    直到补停成功才允许删除父对话。
+    """
+    _patch_slow_start(client, seconds=2.0)
+    task = _assistant_task(client)
+    child_id = _send(client, task["id"], "帮我写代码")["data"]["subtask"]["subtask_id"]
+    _set_subtask_running(client, child_id, "run-still-alive")
+
+    failed_once = _patch_dsh_cancel(client, error=RuntimeError("进程树清理失败"))
+    first = client.delete(f"{PREFIX}/tasks/{task['id']}")
+    assert first.status_code == 409, first.text
+    assert failed_once == ["run-still-alive"]
+
+    # 子任务状态已是 failed，但 run 可能仍在跑：再删除必须继续补停，而不是裸删。
+    failed_again = _patch_dsh_cancel(client, error=RuntimeError("进程树清理失败"))
+    second = client.delete(f"{PREFIX}/tasks/{task['id']}")
+    assert second.status_code == 409, second.text
+    assert failed_again == ["run-still-alive"]
+    assert client.get(f"{PREFIX}/tasks/{task['id']}").status_code == 200
+    assert client.get(f"{PREFIX}/tasks/{child_id}").status_code == 200
+
+    # 再取消父对话同样不能被 failed 状态放行。
+    failed_cancel = _patch_dsh_cancel(client, error=RuntimeError("进程树清理失败"))
+    cancelled = client.post(f"{PREFIX}/tasks/{task['id']}/cancel")
+    assert cancelled.status_code == 409, cancelled.text
+    assert failed_cancel == ["run-still-alive"]
+    parent = client.get(f"{PREFIX}/tasks/{task['id']}").json()["data"]
+    assert parent["status"] != "cancelled"
+
+    # 补停成功后，删除才被允许，且确实用同一个 run_id 停掉。
+    calls = _patch_dsh_cancel(client)
+    deleted = client.delete(f"{PREFIX}/tasks/{task['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert calls == ["run-still-alive"]
+    assert client.get(f"{PREFIX}/tasks/{task['id']}").status_code == 404
+    time.sleep(2.2)
+
+
+def test_concurrent_subtasks_are_capped_with_chinese_conflict(client: TestClient) -> None:
+    """同一父对话并发子任务超过保守上限时，给出明确中文冲突提示。"""
+    _patch_slow_start(client, seconds=0.5)
+    task = _assistant_task(client)
+    for index in range(MAX_ACTIVE_SUBTASKS):
+        body = _send(client, task["id"], f"帮我做页面 {index}")
+        assert body["metadata"]["route"] == "dispatch"
+
+    response = client.post(
+        f"{PREFIX}/tasks/{task['id']}/messages", json={"content": "再开一个页面"}
+    )
+    assert response.status_code == 409, response.text
+    assert "上限" in response.json()["message"]
+    assert len(_subtasks(client, task["id"])) == MAX_ACTIVE_SUBTASKS
+    time.sleep(0.6)
 
 
 # --- 项目助理 ---

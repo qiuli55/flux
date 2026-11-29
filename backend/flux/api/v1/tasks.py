@@ -192,6 +192,20 @@ class _StreamingDeltaRedactor:
         return safe_cut(self._raw[:suspicious], self._literals)
 
 
+def _redacted_error_text(container: Container, exc: BaseException) -> str:
+    """把异常转成可下发的错误文案：先整体打码，再退到安全切点并截断 500 字。
+
+    反序（先 `str(exc)[:500]` 再打码）会把跨截断边界的密钥切成两半：前半截留在
+    响应里，后半截被丢掉，两半都命中不了完整字面量规则。这里先对原文打码，
+    再只在确实停在未完成密钥前缀时退到安全切点，最后才截 500 字。
+    """
+    redacted = redact_text(container, str(exc))
+    literals = tuple(getattr(container.settings, "redaction_literal_list", ()) or ())
+    suspicious = incomplete_secret_start(redacted, literals)
+    cut = len(redacted) if suspicious is None else safe_cut(redacted[:suspicious], literals)
+    return redacted[: min(cut, 500)]
+
+
 def _is_subtask(task: Task) -> bool:
     return task.parent_task_id is not None or task.origin == TaskOrigin.SUBTASK.value
 
@@ -449,7 +463,7 @@ async def list_task_subtasks(
     children = await container.task_repo.list_children(task_uuid)
     summaries = [
         {
-            **subtask_payload(child),
+            **subtask_payload(child, source=container),
             "created_at": child.created_at.isoformat() if child.created_at else None,
         }
         for child in children
@@ -704,11 +718,11 @@ async def _chat_reply(
     except Exception as exc:  # noqa: BLE001 - 先通知正在看的客户端，再按原样抛给调用方
         # 本轮异常结束只放已确认安全的前缀；未完成的前缀残片不能当正文补发。
         await _flush_delta(abort=True)
-        # 先对完整异常文本打码，再截断：反序会把跨边界的字面量切成片段漏出。
+        # 先对完整异常文本打码，再退到安全切点并截断：反序会把跨边界的字面量切成片段漏出。
         await container.task_stream.publish(
             task_uuid,
             "assistant_error",
-            {"error": redact_text(container, str(exc))[:500]},
+            {"error": _redacted_error_text(container, exc)},
         )
         raise
     # 正常结束：先补发暂缓的增量，再发最终整条消息（最终消息会整体打码）。
@@ -798,10 +812,20 @@ async def _assistant_reply(
         context = (
             await container.brain.context(task.project_id) if task.project_id is not None else None
         )
+        # 与普通对话同一套跨帧打码：主助理的流式增量不能只单帧打码，否则被拆到
+        # 相邻两帧的配置字面量/令牌会在客户端拼接后还原明文。
+        stream_redactor = _StreamingDeltaRedactor(container)
         await container.task_stream.publish(task_uuid, "assistant_start", {})
 
+        async def _publish_delta(text: str) -> None:
+            if text:
+                await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
+
         async def _on_delta(text: str) -> None:
-            await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
+            await _publish_delta(stream_redactor.feed(text))
+
+        async def _flush_delta(*, abort: bool = False) -> None:
+            await _publish_delta(stream_redactor.flush(abort=abort))
 
         try:
             turn = await container.assistant.respond(
@@ -816,11 +840,19 @@ async def _assistant_reply(
                 on_delta=_on_delta,
                 persona="dispatcher",
             )
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                await _flush_delta(abort=True)
+            raise
         except Exception as exc:  # noqa: BLE001
+            # 异常结束只放已确认安全的前缀；错误文案先打码再安全截断。
+            await _flush_delta(abort=True)
             await container.task_stream.publish(
-                task_uuid, "assistant_error", {"error": str(exc)[:500]}
+                task_uuid, "assistant_error", {"error": _redacted_error_text(container, exc)}
             )
             raise
+        # 正常结束必须 flush，否则被暂缓的安全尾巴发不出去。
+        await _flush_delta()
         reply = (
             await container.task_repo.add_messages(
                 task_uuid,
@@ -877,7 +909,7 @@ async def _assistant_reply(
                 redacted_message(container, user_message),
                 *[redacted_message(container, m) for m in messages],
             ],
-            "subtask": subtask_payload(child),
+            "subtask": subtask_payload(child, source=container),
         },
         metadata={
             "route": decision.action.value,
@@ -905,23 +937,42 @@ async def _project_assistant_reply(
         progress = await container.project_assistant_service.progress(assistant)
         summary_text = progress_text(progress)
     history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
+    # 项目助理的流式增量同样走跨帧打码器：单帧打码挡不住被拆分到相邻两帧的密钥。
+    stream_redactor = _StreamingDeltaRedactor(container)
     await container.task_stream.publish(task_uuid, "assistant_start", {})
 
-    async def _on_delta(text: str) -> None:
-        await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
+    async def _publish_delta(text: str) -> None:
+        if text:
+            await container.task_stream.publish(task_uuid, "assistant_delta", {"text": text})
 
-    turn = await container.assistant.respond(
-        description=assistant.name if assistant is not None else task.description,
-        message=prompt_text,
-        history=[
-            ChatMessage(role=m.role, content=m.content)
-            for m in history
-            if m.kind in CONTEXT_MESSAGE_KINDS and m.id != user_message.id
-        ],
-        context=context,
-        on_delta=_on_delta,
-        persona="project_assistant",
-    )
+    async def _on_delta(text: str) -> None:
+        await _publish_delta(stream_redactor.feed(text))
+
+    async def _flush_delta(*, abort: bool = False) -> None:
+        await _publish_delta(stream_redactor.flush(abort=abort))
+
+    try:
+        turn = await container.assistant.respond(
+            description=assistant.name if assistant is not None else task.description,
+            message=prompt_text,
+            history=[
+                ChatMessage(role=m.role, content=m.content)
+                for m in history
+                if m.kind in CONTEXT_MESSAGE_KINDS and m.id != user_message.id
+            ],
+            context=context,
+            on_delta=_on_delta,
+            persona="project_assistant",
+        )
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await _flush_delta(abort=True)
+        raise
+    except Exception:
+        # 中途失败只放已确认安全的前缀，未完成的字面量/令牌残片直接丢弃。
+        await _flush_delta(abort=True)
+        raise
+    await _flush_delta()
     reply_text = f"{summary_text}\n\n{turn.reply}" if summary_text else turn.reply
     payload = turn.payload()
     if summary_text:
@@ -1370,7 +1421,7 @@ async def start_task(
                 "task": task_projection(container, task),
                 "run": {},
                 "message": redacted_message(container, messages[0]),
-                "subtask": subtask_payload(child),
+                "subtask": subtask_payload(child, source=container),
             }
         )
     if task.run_id:

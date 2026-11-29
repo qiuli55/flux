@@ -15,11 +15,15 @@ import uuid
 from typing import Any
 
 from flux.core.agent_runtime.runtimes.service import TaskStartAborted
-from flux.core.context.projection import redacted_message, task_projection
+from flux.core.context.projection import (
+    redact_text,
+    redacted_message,
+    task_projection,
+)
 from flux.core.task_engine.cancellation import (
     TERMINAL_STATUSES,
     StopOutcome,
-    active_children,
+    children_needing_stop,
     stop_task,
 )
 from flux.core.task_engine.repository import MessageDraft
@@ -37,6 +41,10 @@ logger = get_logger(__name__)
 
 #: 电脑 / runtime 不可用时给用户的中文说明（子任务与父对话都要说清）。
 UNAVAILABLE_MESSAGE = "电脑现在不可用，这件事暂时办不了；等电脑回来我再继续，你先跟我聊别的。"
+
+#: 同一父对话下同时进行中的子任务上限（保守常量，不做复杂配额）。
+#: 超过时拒绝再派：Agent 太多会抢同一工作区，用户也难以逐个看住进度。
+MAX_ACTIVE_SUBTASKS = 10
 
 #: 这些异常 / 文案说明问题出在电脑或 runtime 本身，而不是这一次需求。
 _UNAVAILABLE_ERRORS = (ConflictError, ConfigurationError, ConnectionError, TimeoutError)
@@ -57,7 +65,7 @@ def _start_failure_text(exc: Exception) -> str:
 
     电脑 / runtime 不可用仍用 ``UNAVAILABLE_MESSAGE``；其它失败（例如模型通道拒绝、
     参数不合法）给出简短原因——我们自己抛的 ``AIOSError`` 文案本来就是写给用户看的，
-    可以截短后展示；未知异常只给通用说明，完整 ``str(exc)`` 留在 payload / 日志里。
+    可以截短后展示；未知异常只给通用说明，完整 ``str(exc)`` 只留在 warning 日志里。
     """
     message = str(exc).strip()
     if isinstance(exc, _UNAVAILABLE_ERRORS) or any(
@@ -80,8 +88,17 @@ def status_label(status: str) -> str:
     }.get(status, status)
 
 
-def subtask_payload(task: Task, *, result: str | None = None) -> dict[str, Any]:
-    """卡片 / 结果消息的统一 payload：客户端据此渲染状态与跳转入口。"""
+def subtask_payload(task: Task, *, result: str | None = None, source: Any = None) -> dict[str, Any]:
+    """卡片 / 结果消息的统一 payload：客户端据此渲染状态与跳转入口。
+
+    ``title`` 会随 POST /messages、POST /start、GET /subtasks 三个 HTTP 出口下发，
+    也可能作为子任务消息 payload 落库。这里统一按来源字面量**先打码再截断**：
+    反序会把跨边界的密钥切成残片留在标题里。``source`` 传 Container / Settings
+    （见 ``flux.core.context.projection.projection_literals``）。
+    """
+    title = (task.bot_name or task.description or "临时子任务").strip()
+    if source is not None:
+        title = redact_text(source, title)
     payload: dict[str, Any] = {
         "subtask_id": str(task.id),
         "parent_task_id": str(task.parent_task_id) if task.parent_task_id else None,
@@ -92,10 +109,10 @@ def subtask_payload(task: Task, *, result: str | None = None) -> dict[str, Any]:
         # 同一 kind 命名空间里复用一个键会让三端解析歧义。
         "model_name": task.model,
         "api_key_id": str(task.api_key_id) if task.api_key_id else None,
-        "title": (task.bot_name or task.description or "临时子任务").strip()[:120],
+        "title": title[:120],
     }
     if result is not None:
-        payload["result"] = result[:2000]
+        payload["result"] = (redact_text(source, result) if source is not None else result)[:2000]
     return payload
 
 
@@ -125,12 +142,27 @@ class SubtaskDispatcher:
         cancelled: list[Task] = []
         if replace:
             cancelled = await self.cancel_active(parent)
+        # 同一父对话的并发子任务设保守上限：超过时明确拒绝，不静默排队/无限并行。
+        # 更换会先停掉最近一个，净数量不变，因此按停止后的活跃数判断。
+        active = await children_needing_stop(container, parent.id)
+        if len(active) >= MAX_ACTIVE_SUBTASKS:
+            raise ConflictError(
+                f"同时进行的子任务已达 {MAX_ACTIVE_SUBTASKS} 个上限；"
+                "先等其中一些结束或停掉几个，再派新的",
+                details={
+                    "parent_task_id": str(parent.id),
+                    "active_subtasks": len(active),
+                    "limit": MAX_ACTIVE_SUBTASKS,
+                },
+            )
         # 更换是「接着做同一需求」：新子任务沿用被替换任务的原始需求，
         # 而不是把「换用某某做」这句指令本身当成需求。
         requirement = text.strip()
         if replace and cancelled:
             requirement = (cancelled[-1].description or requirement).strip()
 
+        # 子任务标题同样是用户可见文案：先按配置清单打码再截断，避免截断留下密钥残片。
+        bot_name = redact_text(container, requirement or "临时子任务")[:40]
         child = await container.task_repo.create(
             task_id=uuid.uuid4(),
             description=requirement or (parent.description or "临时子任务"),
@@ -143,7 +175,7 @@ class SubtaskDispatcher:
             model=model if model is not None else parent.model,
             api_key_id=api_key_id if api_key_id is not None else parent.api_key_id,
             origin=TaskOrigin.SUBTASK,
-            bot_name=(requirement or "临时子任务")[:40],
+            bot_name=bot_name,
             parent_task_id=parent.id,
         )
 
@@ -159,7 +191,7 @@ class SubtaskDispatcher:
                 role=TaskMessageRole.ASSISTANT.value,
                 kind="subtask",
                 content=headline,
-                payload=subtask_payload(child),
+                payload=subtask_payload(child, source=container),
             )
         ]
         for old in cancelled:
@@ -168,7 +200,7 @@ class SubtaskDispatcher:
                     role=TaskMessageRole.ASSISTANT.value,
                     kind="subtask_result",
                     content=f"已停止上一个子任务（{status_label(old.status)}）。",
-                    payload=subtask_payload(old, result="已被更换"),
+                    payload=subtask_payload(old, result="已被更换", source=container),
                 )
             )
         messages = await container.task_repo.add_messages(parent.id, drafts)
@@ -213,7 +245,9 @@ class SubtaskDispatcher:
         不会派出新子任务——避免旧 Agent 仍在改工作区时又起一个。
         """
         container = self._container
-        active = await active_children(container, parent.id)
+        # 除了未终态子任务，还要带上「停止失败、run 可能仍活着」的：那类任务状态是
+        # failed，但绝不能当成已安全终结而跳过补停。
+        active = await children_needing_stop(container, parent.id)
         if not active:
             return []
         child = active[-1]
@@ -301,7 +335,9 @@ class SubtaskDispatcher:
         if child.status in TERMINAL_STATUSES:
             # 用户已经更换/停掉/删掉它：不要用「启动失败」覆盖任何终态。
             return
-        reason = str(exc)[:300]
+        # 完整内部异常只进 warning 日志；用户可见文案走 _start_failure_text 的收敛版本，
+        # 不把堆栈、内部路径等原始异常直接写进消息 payload（GET 消息会原样读回）。
+        reason = str(exc)
         text = _start_failure_text(exc)
         logger.warning("子任务启动失败 child=%s error=%s", child_id, reason)
         with contextlib.suppress(Exception):
@@ -316,7 +352,8 @@ class SubtaskDispatcher:
                         content=text,
                         payload={
                             "status": str(TaskStatus.FAILED),
-                            "error": reason,
+                            # 只放用户可见的收敛文案；原始异常在 warning 日志里。
+                            "error": text,
                             "unavailable": text == UNAVAILABLE_MESSAGE,
                         },
                     )
@@ -342,7 +379,7 @@ class SubtaskDispatcher:
         except NotFoundError:
             return
         text = _terminal_text(status, result)
-        payload = subtask_payload(child, result=text)
+        payload = subtask_payload(child, result=text, source=container)
         payload["status"] = str(status)
         payload["status_label"] = status_label(str(status))
         message = (
@@ -409,4 +446,10 @@ def _terminal_text(status: TaskStatus, result: str) -> str:
     return f"子任务失败：{body[:400]}" if body else UNAVAILABLE_MESSAGE
 
 
-__all__ = ["SubtaskDispatcher", "UNAVAILABLE_MESSAGE", "status_label", "subtask_payload"]
+__all__ = [
+    "MAX_ACTIVE_SUBTASKS",
+    "SubtaskDispatcher",
+    "UNAVAILABLE_MESSAGE",
+    "status_label",
+    "subtask_payload",
+]

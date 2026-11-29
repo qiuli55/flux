@@ -308,6 +308,22 @@ class TaskRepository:
             await self._commit(session)
             return task
 
+    async def record_stop_result(
+        self, task_id: uuid.UUID, status: TaskStatus, *, unstopped_run_id: str | None = None
+    ) -> Task:
+        """把一次停止动作的真实结果落库（状态 + 是否还有未确认停掉的 Run）。
+
+        ``unstopped_run_id`` 非空表示取消 Run 失败 / 未拿到取消确认：任务虽然记
+        ``failed``，但对应 Run 可能仍活着。后续取消 / 删除父对话必须据此继续补停，
+        不能把 ``failed`` 当成已安全终结。
+        """
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.status = status.value
+            task.unstopped_run_id = unstopped_run_id
+            await self._commit(session)
+            return task
+
     async def mark_running(self, task_id: uuid.UUID, run_id: str) -> Task | None:
         """原子地把「非终态任务」转入 running 并登记本次 run_id。
 
@@ -324,7 +340,12 @@ class TaskRepository:
                     Task.id == task_id,
                     Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
                 )
-                .values(run_id=run_id, status=TaskStatus.RUNNING.value)
+                .values(
+                    run_id=run_id,
+                    status=TaskStatus.RUNNING.value,
+                    # 新一轮拿到干净登记：上一轮未确认停掉的标记不再适用。
+                    unstopped_run_id=None,
+                )
                 .execution_options(synchronize_session=False)
             )
             if not int(result.rowcount or 0):
@@ -470,6 +491,7 @@ class TaskRepository:
             task = await self._require(session, task_id)
             task.status = TaskStatus.PENDING.value
             task.run_id = None
+            task.unstopped_run_id = None
             await self._commit(session)
             return task
 
