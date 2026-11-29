@@ -402,10 +402,37 @@ def check_upstream_lock() -> None:
             pass
         else:
             raise CheckFailed(f"不应允许非官方重定向主机：{bad}")
-    try:
-        upstream.validate_redirect_url("https://open-vsx.org/x", frozenset({"open-vsx.org"}))
-    except upstream.UpstreamError as exc:
-        raise CheckFailed("语言包重定向应允许 open-vsx.org") from exc
+    # 语言包：初始 URL 仍只允许 open-vsx.org，重定向额外允许官方内容 CDN。
+    langpack_redirects = upstream.ALLOWED_LANGPACK_REDIRECT_HOSTS
+    if "open-vsx.org" not in langpack_redirects:
+        raise CheckFailed("语言包重定向应允许 open-vsx.org")
+    if "openvsx.eclipsecontent.org" not in langpack_redirects:
+        raise CheckFailed("语言包重定向应允许 openvsx.eclipsecontent.org")
+    if "openvsx.eclipsecontent.org" in upstream.ALLOWED_REDIRECT_HOSTS:
+        raise CheckFailed("Eclipse CDN 不应混入 VSCodium 的 GitHub 重定向 allowlist")
+    for allowed in (
+        "https://open-vsx.org/x",
+        "https://open-vsx.org/api/MS-CEINTL/vscode-language-pack-zh-hans/1.131.0/file/"
+        "MS-CEINTL.vscode-language-pack-zh-hans-1.131.0.vsix",
+        "https://openvsx.eclipsecontent.org/MS-CEINTL/vscode-language-pack-zh-hans/1.131.0/"
+        "MS-CEINTL.vscode-language-pack-zh-hans-1.131.0.vsix",
+    ):
+        try:
+            upstream.validate_redirect_url(allowed, langpack_redirects)
+        except upstream.UpstreamError as exc:
+            raise CheckFailed(f"语言包重定向应允许官方主机：{allowed}") from exc
+    for bad in (
+        "https://evil.example/x",
+        "https://openvsx.eclipsecontent.org.evil.example/x",
+        "http://openvsx.eclipsecontent.org/x",
+        "http://open-vsx.org/x",
+    ):
+        try:
+            upstream.validate_redirect_url(bad, langpack_redirects)
+        except upstream.UpstreamError:
+            pass
+        else:
+            raise CheckFailed(f"语言包重定向不应允许非官方主机 / http：{bad}")
 
 
 def check_supply_chain_scripts() -> None:

@@ -21,10 +21,14 @@ Flux IDE 以 [VSCodium](https://github.com/VSCodium/vscodium) 发行版为底座
 
 - 从 lock 解析 RID 对应的下载 URL 与 SHA-256；
 - 初始 URL 必须是 HTTPS：VSCodium 只允许 `github.com` 且路径为
-  `/VSCodium/vscodium/releases/download/...`，语言包只允许 `open-vsx.org`；
+  `/VSCodium/vscodium/releases/download/...`，语言包只允许 `open-vsx.org`
+  （如官方返回 302，仅允许跳到下文列出的官方内容主机）；
 - 允许跟随 GitHub release 的官方 302（`objects.githubusercontent.com` /
   `release-assets.githubusercontent.com` / `github-releases.githubusercontent.com`），
   其它主机会立即失败；
+- 中文语言包的初始 URL 仍然只允许 `open-vsx.org`；下载时允许它 302 到 Open VSX /
+  Eclipse Foundation 的官方内容 CDN `openvsx.eclipsecontent.org`（HTTPS），除这两个
+  主机外的重定向一律失败；
 - 下载后以及 `VSCODIUM_ARCHIVE` / `VSCODIUM_TARBALL` /
   `VSCODE_LANGUAGE_PACK_VSIX` 指向的本地包都会强制校验 SHA-256，不匹配立即退出并
   打印期望值与实际值（只打印哈希，不涉及任何密钥）。

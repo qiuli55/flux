@@ -28,6 +28,8 @@ bash 与 PowerShell 构建脚本共用这一个助手，避免两套校验逻辑
 - lock 是唯一可信来源；URL 的 scheme 必须是 https，主机与路径必须匹配官方发布地址。
 - GitHub release 允许 302 到 objects.githubusercontent.com / release-assets.githubusercontent.com /
   github-releases.githubusercontent.com，其它主机一律拒绝。
+- 语言包的初始 URL 仍然只允许 open-vsx.org；下载时允许它 302 到 Open VSX / Eclipse
+  官方内容 CDN openvsx.eclipsecontent.org（HTTPS），其它主机一律拒绝。
 - 下载 / 本地包都会核对 SHA-256；不匹配时打印期望值与实际值（只打印哈希，不涉及任何密钥）。
 - 不打印、不读取任何证书或密钥。
 """
@@ -64,6 +66,17 @@ ALLOWED_REDIRECT_HOSTS = frozenset(
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
+    }
+)
+
+# 语言包的初始 URL 仍然只允许 open-vsx.org（见 validate_source_url）；
+# open-vsx.org 会 302 到 Open VSX / Eclipse Foundation 的官方内容 CDN，
+# 因此重定向只额外放行 openvsx.eclipsecontent.org（仍必须是 HTTPS）。
+# 不要把它混进上面的 GitHub 主机集合。
+ALLOWED_LANGPACK_REDIRECT_HOSTS = frozenset(
+    {
+        LANGPACK_HOST,
+        "openvsx.eclipsecontent.org",
     }
 )
 
@@ -237,7 +250,7 @@ def download(kind: str, rid: str | None, out: Path | str, lock: dict[str, Any] |
         temporary.unlink()
     print(f"下载 {asset['url']}")
     allowed_hosts = (
-        ALLOWED_REDIRECT_HOSTS if kind == "vscodium" else frozenset({LANGPACK_HOST})
+        ALLOWED_REDIRECT_HOSTS if kind == "vscodium" else ALLOWED_LANGPACK_REDIRECT_HOSTS
     )
     _download_once(asset["url"], temporary, allowed_hosts)
     label = f"VSCodium {asset['version']} ({rid})" if kind == "vscodium" else f"中文语言包 {asset['version']}"
