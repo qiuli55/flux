@@ -3,16 +3,6 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace Flux.Desktop.ViewModels;
 
-/// <summary>左上「概览」等 M1 尚未实现的页面占位。</summary>
-public partial class PlaceholderPageViewModel(string title, string subtitle) : ViewModelBase
-{
-    [ObservableProperty]
-    private string _title = title;
-
-    [ObservableProperty]
-    private string _subtitle = subtitle;
-}
-
 /// <summary>账户页：展示云账号与本地运行信息，提供登录/登出。</summary>
 public partial class AccountViewModel : ViewModelBase
 {

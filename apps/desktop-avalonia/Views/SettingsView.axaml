@@ -317,7 +317,7 @@
                             <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="界面" FontSize="12"
                                            Foreground="{DynamicResource TnText3}" Margin="0,0,0,12" />
-                                <TextBlock Grid.Row="0" Grid.Column="1" Text="Flux Console v2"
+                                <TextBlock Grid.Row="0" Grid.Column="1" Text="Flux 控制台 v2"
                                            Classes="mono" FontSize="12" Margin="0,0,0,12" />
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="客户端" FontSize="12"
                                            Foreground="{DynamicResource TnText3}" Margin="0,0,0,12" />
@@ -326,7 +326,7 @@
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="默认视图" FontSize="12"
                                            Foreground="{DynamicResource TnText3}" />
                                 <TextBlock Grid.Row="2" Grid.Column="1"
-                                           Text="概览 / Solo 执行 / 任务 / Skills / 系统诊断"
+                                           Text="概览 / 对话 / 任务 / 技能 / 系统诊断"
                                            Classes="mono" FontSize="12" TextWrapping="Wrap" />
                             </Grid>
 
