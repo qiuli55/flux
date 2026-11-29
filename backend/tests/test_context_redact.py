@@ -292,6 +292,46 @@ def test_entropy_redacts_narrow_relative_path_secret_segment() -> None:
     assert result.matches[0].original == secret
 
 
+def test_entropy_redacts_secret_in_short_unrecognized_relative_path() -> None:
+    """认不出路径前缀的窄口径相对路径 `zz/x/<24 位密钥>` 也要打码密钥段。
+
+    `zz` 只有 2 个字母、`x` 只有 1 个，都进不了词形判定，旧口径没有"真正路径分量"，
+    于是整串 29 位（< 全局 32 位下限）既不判路径也不判密钥，24 位段原文漏出。
+    """
+    secret = "Zx9Qm2Lp7Rw4Tn8Vc3Bk6Hj1"
+    result = redact(f"见 zz/x/{secret}")
+    assert result.text == "见 zz/x/[REDACTED:key]"
+    assert result.matches[0].kind == RedactionKind.KEY
+    assert result.matches[0].original == secret
+
+
+def test_entropy_redacts_short_secret_in_multi_short_prefix_relative_path() -> None:
+    """多段短无词形前缀的相对路径 `a/b/<20 位密钥>` 同样按段打码密钥段。"""
+    secret = "Zx9Qm2Lp7Rw4Tn8Vc3Bk"
+    result = redact(f"见 a/b/{secret}")
+    assert result.text == "见 a/b/[REDACTED:key]"
+    assert result.matches[0].kind == RedactionKind.KEY
+    assert result.matches[0].original == secret
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "见 zz/x/readme.txt",
+        "见 a/b/c/d",
+        "见 src/x/main.py",
+        "见 foo/bar/baz",
+        "见 somedir/subdir/readme2.txt",
+        "bearer tokenization",
+    ],
+)
+def test_short_relative_paths_without_secret_are_not_redacted(text: str) -> None:
+    """放宽窄口径相对路径识别不能误伤普通短路径 / 普通文本。"""
+    result = redact(text)
+    assert result.text == text
+    assert result.matches == ()
+
+
 def test_entropy_redacts_secret_segment_inside_absolute_path() -> None:
     """绝对路径中间的无前缀高熵密钥段要打码，路径前缀保留。"""
     secret = "Zx9Qm2Lp7Rw4Tn8Vc3Bk6Hj1Ds5Fg0Ae"

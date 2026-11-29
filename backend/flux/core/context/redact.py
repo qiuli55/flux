@@ -88,6 +88,10 @@ _SEGMENT_RE = re.compile(r"[A-Za-z0-9+/=_\-]+")
 #: 连字符 / 下划线连接的词形目录名切分（`project-2024-backup`、`node_modules`）。
 #: 标准 base64 字母表不含 `-` / `_`，故这种段出现在含 `/` 的候选里本身就是强路径信号。
 _COMPONENT_SPLIT_RE = re.compile(r"[-_]+")
+#: 认不出路径前缀的窄口径相对路径里的普通段：短小写标识符（小写字母 / 数字 / `_` / `-`）。
+#: 刻意不收大写与 `+` / `=`：前者可能只是 base64 碎片，后者是标准 base64 的强形态。
+#: **只用于路径形态判定**，不参与 Bearer / 密钥判定。
+_SHORT_PATH_SEGMENT_RE = re.compile(r"[a-z0-9_-]{1,15}")
 #: 常见短目录名：`tmp` / `src` / `sys` 这类可能没有元音，词形启发式认不出。
 #: 仅用于**路径分量**判定，不参与 Bearer / 密钥判定（避免误伤 `bearer tokenization`）。
 _COMMON_PATH_COMPONENTS = frozenset(
@@ -593,7 +597,42 @@ def _looks_like_filesystem_path(token: str) -> bool:
     # `bnak` / `uzs` 这类 base64 碎片也可能被当成词形态分量，含这种形态的多斜杠
     # base64 会一并走到这里；`_redact_path_segments` 的整串回退会把它整段打码，
     # 因此不会把标准 base64 切碎漏出。
-    return components >= 1 and any(_looks_like_secret_segment(part) for part in segments)
+    if components >= 1 and any(_looks_like_secret_segment(part) for part in segments):
+        return True
+    # 再收口：连一个词形态分量都没有的窄口径相对路径（`zz/x/<24 位>`、`a/b/<20 位>`）。
+    # 前缀是 `zz` / `x` 这类短小写标识符，进不了 `_looks_like_path_component`，旧口径
+    # 因此完全不判路径，密钥段原文漏出。
+    return _looks_like_short_relative_path_with_secret(token, segments)
+
+
+def _looks_like_short_relative_path_with_secret(token: str, segments: Sequence[str]) -> bool:
+    """认不出路径前缀的窄口径相对路径：`zz/x/<24 位密钥>`、`a/b/<20 位密钥>`。
+
+    旧口径要求至少一个"真正路径分量"（词形态 / 已知短目录名）才判路径；`zz`（2 个
+    字母）与 `x`（1 个字符）都不满足，整串又只有 29 / 25 位（< 全局 32 位下限），
+    于是密钥段原文漏出。这里补一条**窄**口径，只收同时满足下列条件的候选：
+
+    - 整串短于全局 `_MIN_SECRET_CHARS`：32+ 位候选仍走整串熵检测 / 整串回退，
+      P1 与验收遗留 A/B 的整段打码不受影响；
+    - 不是标准 base64 令牌（`_looks_like_bare_base64_secret` 为假）；
+    - 至少一个密钥形段（`_looks_like_secret_segment`）；
+    - 其余段都是短小写标识符（`_SHORT_PATH_SEGMENT_RE`），即不含大小写混杂的
+      base64 碎片，也不含 `+` / `=`。
+
+    普通短相对路径没有密钥形段，自然不命中；`a/b/c/d`、`zz/x/readme.txt` 等原样保留。
+    """
+    if len(token) >= _MIN_SECRET_CHARS:
+        return False
+    if _looks_like_bare_base64_secret(token):
+        return False
+    has_secret = False
+    for segment in segments:
+        if _looks_like_secret_segment(segment):
+            has_secret = True
+            continue
+        if _SHORT_PATH_SEGMENT_RE.fullmatch(segment) is None:
+            return False
+    return has_secret
 
 
 def _looks_like_path_component(segment: str) -> bool:
