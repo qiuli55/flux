@@ -26,11 +26,12 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from flux.core.im.assistant import ImAssistant
-from flux.core.im.store import ImConnectorStore
+from flux.core.im.store import ImConnectorStore, WechatCredentials
 from flux.core.supervisor.channels import MAX_TEXT_CHARS
 from flux.logging import get_logger
 
@@ -51,6 +52,19 @@ _MESSAGE_TYPE_USER = 1
 _MESSAGE_TYPE_BOT = 2
 _ITEM_TYPE_TEXT = 1
 _ITEM_TYPE_VOICE = 3
+
+#: 同一条毒消息最多尝试处理的次数；超限后跳过并推进游标，避免堵住后续消息。
+_MAX_MESSAGE_ATTEMPTS = 3
+_MESSAGE_RETRY_BASE_SECONDS = 2.0
+_MESSAGE_RETRY_MAX_SECONDS = 30.0
+_SKIPPED_MESSAGE_TEXT = "这条消息暂时处理不了，已跳过，请重新发送。"
+#: 已结束的扫码会话在内存里保留多久，供客户端最后一次查询状态。
+_LOGIN_RETENTION_SECONDS = 60.0
+
+#: 状态 API 只暴露固定中文文案，内部异常类型 / errcode 只写日志。
+WECHAT_CONNECTION_ERROR_TEXT = "微信连接异常，正在自动重试"
+WECHAT_REAUTH_TEXT = "登录已过期，请重新扫码"
+_BINDING_ERROR_TEXT = "微信绑定服务暂时不可用，正在重试"
 
 
 class WechatApiError(RuntimeError):
@@ -245,14 +259,35 @@ class WechatIlinkClient:
 
 def _ensure_outbound_https(base: str) -> None:
     """iLink 只走出站 HTTPS；本机回环调试除外，其余 http 一律拒绝。"""
-    from urllib.parse import urlparse
-
     parsed = urlparse(base)
     if parsed.scheme == "https":
         return
     if parsed.scheme == "http" and (parsed.hostname or "") in {"127.0.0.1", "localhost", "::1"}:
         return
     raise WechatApiError("微信 iLink 只允许 HTTPS 出站；请检查 wechat_im_api_base / baseurl 配置")
+
+
+def _weixin_https_base(value: str) -> str | None:
+    """只接受官方微信域名的 HTTPS 基址，返回规范化 URL；否则返回 None。
+
+    官方扫码/绑定流程可能返回 `redirect_host` 或 `baseurl`。这些值会被用于
+    后续请求（且可能携带 bot token），因此主机必须是 `weixin.qq.com` 或其
+    子域，例如 `ilinkai.weixin.qq.com`。`weixin.qq.com.evil.com`、非 HTTPS、
+    带 userinfo 的地址一律拒绝。
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    candidate = raw if "://" in raw else f"https://{raw}"
+    parsed = urlparse(candidate)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    host = parsed.hostname.lower().rstrip(".")
+    if host != "weixin.qq.com" and not host.endswith(".weixin.qq.com"):
+        return None
+    return candidate.rstrip("/")
 
 
 def _client_version(version: str) -> int:
@@ -311,6 +346,8 @@ class _Login:
     poll_base: str | None = None
     refresh_count: int = 0
     error: str = ""
+    #: 会话结束时间；用于定期清理 `_logins`，避免字典无限增长。
+    ended_at: float | None = None
     code_event: asyncio.Event = field(default_factory=asyncio.Event)
 
     def public(self) -> dict[str, Any]:
@@ -360,13 +397,21 @@ class WechatLoginManager:
         self._lock = asyncio.Lock()
 
     async def start_login(self) -> dict[str, Any]:
-        data = await self.client.get_bot_qrcode()
+        try:
+            data = await self.client.get_bot_qrcode()
+        except WechatSessionExpired:
+            raise
+        except WechatApiError as exc:
+            # API 层只给固定中文，不把内部 HTTP / errcode 细节抛给客户端。
+            logger.warning("获取微信绑定二维码失败：%s", type(exc).__name__)
+            raise WechatApiError("获取微信绑定二维码失败，请稍后重试。") from exc
         qrcode = str(data.get("qrcode") or "").strip()
         image = str(data.get("qrcode_img_content") or "").strip()
         if not qrcode or not image:
             raise WechatApiError("官方没有返回二维码，请稍后再试")
         # 新扫码会话开始前，结束上一次仍活跃的扫码；已 confirmed 的登录态不受影响。
         await self._cancel_active_logins()
+        self._prune_logins()
         login = _Login(
             login_id=uuid.uuid4().hex,
             qrcode=qrcode,
@@ -418,12 +463,32 @@ class WechatLoginManager:
                     login.state = "cancelled"
                     login.message = "已开始新的扫码，这次扫码已取消；请使用最新二维码。"
                     login.pending_code = None
+                    login.ended_at = time.time()
         pending = [task for _, task in tasks if task is not None]
         for task in pending:
             task.cancel()
         for task in pending:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+    def _prune_logins(self) -> None:
+        """清理已过期/已结束的扫码会话（保留短暂窗口供最后一次状态查询）。
+
+        同一时刻仍只允许一个活跃扫码（`_cancel_active_logins` 保证）；这里额外
+        防止 `_logins` 随反复扫码无限增长。
+        """
+        now = time.time()
+        stale = [
+            login_id
+            for login_id, login in self._logins.items()
+            if (login.ended_at is not None and now - login.ended_at > _LOGIN_RETENTION_SECONDS)
+            or (not login.active and login.expires_at < now)
+        ]
+        for login_id in stale:
+            self._logins.pop(login_id, None)
+            task = self._tasks.pop(login_id, None)
+            if task is not None and not task.done():
+                task.cancel()
 
     async def cancel_all(self) -> None:
         tasks = list(self._tasks.values())
@@ -470,11 +535,13 @@ class WechatLoginManager:
                 verify_code=login.pending_code,
                 base_url=login.poll_base,
             )
-        except WechatSessionExpired as exc:
-            self._fail(login, str(exc))
+        except WechatSessionExpired:
+            logger.warning("微信绑定状态查询返回登录过期")
+            self._fail(login, "登录已过期，请重新扫码连接微信。")
             return login.public()
         except WechatApiError as exc:
-            login.error = str(exc)
+            logger.debug("微信绑定状态查询失败：%s", type(exc).__name__)
+            login.error = _BINDING_ERROR_TEXT
             login.message = "暂时连不上微信后端，正在重试…"
             return login.public()
 
@@ -494,7 +561,15 @@ class WechatLoginManager:
         if status == "scaned_but_redirect":
             host = str(data.get("redirect_host") or "").strip()
             if host:
-                login.poll_base = f"https://{host}"
+                base = _weixin_https_base(host)
+                if base is None:
+                    logger.warning("微信 iLink 跳转地址非官方微信域名，已停止绑定")
+                    self._fail(
+                        login,
+                        "绑定服务返回了非官方微信跳转地址，已停止绑定；请重新扫码。",
+                    )
+                    return login.public()
+                login.poll_base = base
             login.state = "scaned"
             login.message = "已扫码，正在切换到绑定服务…"
             return login.public()
@@ -528,7 +603,8 @@ class WechatLoginManager:
             if not qrcode or not image:
                 raise WechatApiError("官方没有返回新的二维码")
         except WechatApiError as exc:
-            self._fail(login, f"刷新二维码失败：{exc}")
+            logger.warning("刷新微信绑定二维码失败：%s", type(exc).__name__)
+            self._fail(login, "刷新二维码失败，请稍后重新开始连接。")
             return
         login.qrcode = qrcode
         login.qrcode_image = image
@@ -542,7 +618,19 @@ class WechatLoginManager:
         bot_token = str(data.get("bot_token") or "").strip()
         ilink_bot_id = str(data.get("ilink_bot_id") or "").strip()
         ilink_user_id = str(data.get("ilink_user_id") or "").strip()
-        baseurl = str(data.get("baseurl") or "").strip() or self.client.api_base
+        raw_baseurl = str(data.get("baseurl") or "").strip()
+        if raw_baseurl:
+            baseurl = _weixin_https_base(raw_baseurl)
+            if baseurl is None:
+                # 后续请求会带 bot token 发往这个地址，非官方域名一律不采用。
+                logger.warning("微信 iLink 绑定的 baseurl 非官方微信域名，已拒绝")
+                self._fail(
+                    login,
+                    "绑定服务返回了非官方微信地址，已停止绑定；请重新扫码。",
+                )
+                return
+        else:
+            baseurl = self.client.api_base
         if not bot_token or not ilink_bot_id or not ilink_user_id:
             self._fail(login, "微信确认绑定但缺少必要凭证，请重新扫码。")
             return
@@ -564,6 +652,7 @@ class WechatLoginManager:
             "否则 Flux 拿不到 context_token，回复发不出去。"
         )
         login.pending_code = None
+        login.ended_at = time.time()
         logger.info("微信 ClawBot 绑定成功 ilink_bot_id=%s", ilink_bot_id)
         if self.on_connected is not None:
             try:
@@ -571,11 +660,11 @@ class WechatLoginManager:
             except Exception as exc:  # noqa: BLE001 - 轮询启动失败不能回滚已完成绑定
                 logger.warning("微信绑定成功后启动轮询失败：%s", type(exc).__name__)
 
-    @staticmethod
-    def _fail(login: _Login, message: str) -> None:
+    def _fail(self, login: _Login, message: str) -> None:
         login.state = "failed"
         login.message = message
         login.error = message
+        login.ended_at = time.time()
 
 
 def _qr_matrix(content: str) -> list[str]:
@@ -620,6 +709,10 @@ class WechatPoller:
         self.connected = False
         self.last_error = ""
         self.last_poll_at: float | None = None
+        #: 按稳定 message_id 记录处理失败次数；超限跳过，避免毒消息堵住游标。
+        self._failures: dict[str, int] = {}
+        #: 下一次 retry 前等待多久；随同一消息的连续失败指数退避。
+        self.retry_delay = _MESSAGE_RETRY_BASE_SECONDS
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -654,7 +747,7 @@ class WechatPoller:
                 if outcome in {"reauth", "stopped"}:
                     return
                 if outcome == "retry":
-                    await self._sleep(2.0)
+                    await self._sleep(self.retry_delay)
         finally:
             self.running = False
             self.connected = False
@@ -678,7 +771,7 @@ class WechatPoller:
                 base_url=credentials.baseurl,
             )
         except WechatSessionExpired:
-            self._mark_reauth("登录已过期（-14），请重新扫码连接微信。")
+            self._mark_reauth("登录已过期，请重新扫码连接微信。")
             return "reauth"
         except Exception as exc:  # noqa: BLE001
             self.connected = False
@@ -689,7 +782,7 @@ class WechatPoller:
         ret = data.get("ret")
         errcode = data.get("errcode")
         if errcode == STALE_TOKEN_ERRCODE or ret == STALE_TOKEN_ERRCODE:
-            self._mark_reauth("登录已过期（-14），请重新扫码连接微信。")
+            self._mark_reauth("登录已过期，请重新扫码连接微信。")
             return "reauth"
         if (ret not in (None, 0)) or (errcode not in (None, 0)):
             self.connected = False
@@ -700,20 +793,47 @@ class WechatPoller:
         self.last_error = ""
         messages = data.get("msgs")
         messages = messages if isinstance(messages, list) else []
-        try:
-            for message in messages:
-                if isinstance(message, dict):
-                    await self._process_message(
-                        message, credentials.ilink_user_id, credentials.bot_token
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            message_key = _stable_message_id(message)
+            try:
+                await self._process_message(
+                    message, credentials.ilink_user_id, credentials.bot_token
+                )
+            except WechatSessionExpired:
+                self._mark_reauth("登录已过期，请重新扫码连接微信。")
+                return "reauth"
+            except Exception as exc:  # noqa: BLE001 - 毒消息要限次，不能永远堵游标
+                self.last_error = type(exc).__name__
+                if not message_key:
+                    # 没有稳定 id 的消息 `_process_message` 本就跳过；这里只记录
+                    # 类型并重试，不生成恒定占位键。
+                    logger.warning("微信 IM 单条消息处理失败，将重试：%s", type(exc).__name__)
+                    return "retry"
+                attempts = self._failures.get(message_key, 0) + 1
+                self._failures[message_key] = attempts
+                self.retry_delay = min(
+                    _MESSAGE_RETRY_BASE_SECONDS * (2 ** (attempts - 1)),
+                    _MESSAGE_RETRY_MAX_SECONDS,
+                )
+                if attempts < _MAX_MESSAGE_ATTEMPTS:
+                    logger.warning(
+                        "微信 IM 单条消息处理失败，将重试（第 %s 次）：%s",
+                        attempts,
+                        type(exc).__name__,
                     )
-        except WechatSessionExpired:
-            self._mark_reauth("登录已过期（-14），请重新扫码连接微信。")
-            return "reauth"
-        except Exception as exc:  # noqa: BLE001 - 不推进游标，让服务端重投
-            self.last_error = type(exc).__name__
-            logger.warning("微信 IM 单条消息处理失败，将重试：%s", type(exc).__name__)
-            return "retry"
+                    return "retry"
+                # 达到上限：跳过该条并继续处理同批后续消息，游标照常推进。
+                logger.warning("微信 IM 单条消息重试次数已达上限，已跳过：%s", type(exc).__name__)
+                self._failures.pop(message_key, None)
+                self.retry_delay = _MESSAGE_RETRY_BASE_SECONDS
+                await self._notify_skipped(message, credentials)
+            else:
+                self._failures.pop(message_key, None)
+                self.retry_delay = _MESSAGE_RETRY_BASE_SECONDS
 
+        self.last_error = ""
         next_cursor = str(data.get("get_updates_buf") or "")
         if next_cursor and next_cursor != self._cursor:
             self._cursor = next_cursor
@@ -774,6 +894,28 @@ class WechatPoller:
             )
         await self._flush_pending(from_user_id, context_token, token)
 
+    async def _notify_skipped(
+        self, message: dict[str, Any], credentials: WechatCredentials
+    ) -> None:
+        """毒消息被跳过时给用户一句固定提示；没有出站条件就静默跳过。"""
+        if message.get("group_id"):
+            return
+        from_user_id = str(message.get("from_user_id") or "").strip()
+        if not from_user_id or from_user_id != credentials.ilink_user_id:
+            return
+        context_token = str(message.get("context_token") or "").strip()
+        if not context_token:
+            return
+        try:
+            await self.client.send_text(
+                token=credentials.bot_token,
+                to_user_id=from_user_id,
+                text=_SKIPPED_MESSAGE_TEXT,
+                context_token=context_token,
+            )
+        except Exception as exc:  # noqa: BLE001 - 提示发不出去也不能影响游标推进
+            logger.warning("微信 IM 跳过提示发送失败：%s", type(exc).__name__)
+
     async def _flush_pending(self, to_user_id: str, context_token: str, token: str) -> None:
         # 成功发出一条才从落盘移除一条；失败就停下并保留剩余（含本条），
         # 进程中途被杀时未成功发送的提醒仍在文件里。已成功但还未来得及移除的
@@ -797,6 +939,9 @@ class WechatPoller:
         if self.on_reauth is not None:
             self.on_reauth(message)
         logger.warning("微信 IM 需要重新扫码：%s", message)
+        # 重新扫码前清掉毒消息计数，避免旧状态影响下一次绑定。
+        self._failures.clear()
+        self.retry_delay = _MESSAGE_RETRY_BASE_SECONDS
 
 
 def _stable_message_id(message: dict[str, Any]) -> str:
@@ -959,10 +1104,17 @@ class WechatImService:
         needs_reauth = bool(state.get("needs_reauth"))
         connected = bool(credentials) and not needs_reauth
         pending_login = self.login_manager.latest()
+        # API 只给固定中文；内部异常类型 / ret/errcode 细节只留在日志与落盘状态里。
+        if needs_reauth:
+            error_text = WECHAT_REAUTH_TEXT
+        elif str(state.get("last_error") or "").strip():
+            error_text = WECHAT_CONNECTION_ERROR_TEXT
+        else:
+            error_text = ""
         if not self._enabled:
             message = "个人微信连接已在服务端关闭。"
         elif needs_reauth:
-            message = str(state.get("last_error") or "微信登录已过期，请重新扫码。")
+            message = "微信登录已过期，请重新扫码。"
         elif pending_login is not None:
             message = str(pending_login.get("message") or "等待扫码确认…")
         elif connected:
@@ -982,7 +1134,7 @@ class WechatImService:
             "has_context_token": bool(str(state.get("last_context_token") or "").strip()),
             "pending_notices": len(state.get("pending_notices") or []),
             "pending_login": pending_login,
-            "error": str(state.get("last_error") or "") or None,
+            "error": error_text or None,
             "message": message,
             "capabilities": {
                 "chat": True,

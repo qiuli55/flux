@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import stat
+import time
 import uuid
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from flux.config import Settings
 from flux.container import Container
+from flux.core.agent_runtime import platforms
 from flux.core.event.bus import EventBus, Events
 from flux.core.im.assistant import ImReply
 from flux.core.im.feishu import (
@@ -109,6 +111,7 @@ def _feishu_payload(
     text: str = "帮我看看进度",
     event_id: str = "evt-1",
     chat_id: str = "oc_chat_1",
+    open_id: str = "ou_user_1",
 ) -> dict:
     return {
         "schema": "2.0",
@@ -119,7 +122,7 @@ def _feishu_payload(
             "app_id": "cli_test",
         },
         "event": {
-            "sender": {"sender_id": {"open_id": "ou_user_1"}},
+            "sender": {"sender_id": {"open_id": open_id}},
             "message": {
                 "message_id": f"om_{event_id}",
                 "chat_id": chat_id,
@@ -170,6 +173,7 @@ class FakeWechatClient:
         self.sent: list[dict] = []
         self.cursors: list[str] = []
         self.status_calls: list[str | None] = []
+        self.base_urls: list[str | None] = []
         self.notify_started = 0
         self.notify_stopped = 0
 
@@ -178,6 +182,7 @@ class FakeWechatClient:
 
     async def get_qrcode_status(self, qrcode, *, verify_code=None, base_url=None):  # noqa: ANN001
         self.status_calls.append(verify_code)
+        self.base_urls.append(base_url)
         if not self.statuses:
             return {"status": "wait"}
         return self.statuses.pop(0)
@@ -539,21 +544,24 @@ async def test_feishu_handler_failure_does_not_kill_receive_loop() -> None:
 
 async def test_feishu_notifications_stay_with_first_bound_chat(tmp_path: Path) -> None:
     client = FakeFeishuClient()
+    assistant = FakeAssistant()
     store = ImConnectorStore(tmp_path / "im.json")
     service = FeishuImService(
         app_id="cli_test",
         app_secret="secret",
         api_base="https://open.feishu.example",
         enabled=True,
-        assistant=FakeAssistant(),
+        assistant=assistant,
         store=store,
         client=client,
         connection=FakeConnection(),
     )
     await service.handle_event(_feishu_payload(event_id="evt-a", chat_id="oc_chat_a"))
     await service.handle_event(_feishu_payload(event_id="evt-b", chat_id="oc_chat_b"))
-    # 后一个用户开口不抢走通知目标。
+    # 同一发送者从另一个 chat 继续说话仍会处理，但通知目标不能被他抢走。
+    assert len(assistant.calls) == 2
     assert store.feishu()["chat_id"] == "oc_chat_a"
+    assert store.feishu()["sender_open_id"] == "ou_user_1"
     assert await service.notify("任务已完成：示例") is True
     assert client.sent == [("oc_chat_a", "任务已完成：示例")]
 
@@ -561,6 +569,126 @@ async def test_feishu_notifications_stay_with_first_bound_chat(tmp_path: Path) -
     store.clear_feishu()
     await service.handle_event(_feishu_payload(event_id="evt-c", chat_id="oc_chat_c"))
     assert store.feishu()["chat_id"] == "oc_chat_c"
+    assert store.feishu()["sender_open_id"] == "ou_user_1"
+
+
+async def test_feishu_rejects_second_sender_without_whitelist(tmp_path: Path) -> None:
+    client = FakeFeishuClient()
+    assistant = FakeAssistant()
+    store = ImConnectorStore(tmp_path / "im.json")
+    service = FeishuImService(
+        app_id="cli_test",
+        app_secret="secret",
+        api_base="https://open.feishu.example",
+        enabled=True,
+        assistant=assistant,
+        store=store,
+        client=client,
+        connection=FakeConnection(),
+    )
+    await service.handle_event(
+        _feishu_payload(event_id="evt-a", chat_id="oc_chat_a", open_id="ou_user_a", text="我是 A")
+    )
+    await service.handle_event(
+        _feishu_payload(event_id="evt-b", chat_id="oc_chat_b", open_id="ou_user_b", text="我是 B")
+    )
+    # B 被拒绝：不调模型、不回复、不改写绑定。
+    assert len(assistant.calls) == 1
+    assert assistant.calls[0]["sender_id"] == "ou_user_a"
+    assert client.replies == [("om_evt-a", "好的，收到。")]
+    state = store.feishu()
+    assert state["chat_id"] == "oc_chat_a"
+    assert state["sender_open_id"] == "ou_user_a"
+
+    # 通知只发给已锁定的 A 的单聊，B 收不到。
+    assert await service.notify("任务已完成：示例") is True
+    assert client.sent == [("oc_chat_a", "任务已完成：示例")]
+
+    # 显式断开后才允许新的首位发送者重新绑定。
+    await service.disconnect()
+    await service.handle_event(
+        _feishu_payload(event_id="evt-c", chat_id="oc_chat_c", open_id="ou_user_c", text="我是 C")
+    )
+    assert store.feishu()["chat_id"] == "oc_chat_c"
+    assert store.feishu()["sender_open_id"] == "ou_user_c"
+    assert len(assistant.calls) == 2
+
+
+async def test_feishu_whitelist_rejects_outsider_and_first_binder_wins(tmp_path: Path) -> None:
+    client = FakeFeishuClient()
+    assistant = FakeAssistant()
+    store = ImConnectorStore(tmp_path / "im.json")
+    service = FeishuImService(
+        app_id="cli_test",
+        app_secret="secret",
+        api_base="https://open.feishu.example",
+        enabled=True,
+        assistant=assistant,
+        store=store,
+        client=client,
+        connection=FakeConnection(),
+        allow_open_ids={"ou_user_a", "ou_user_b"},
+    )
+    # 白名单外的发送者即使第一条开口，也不能绑定或触发模型。
+    await service.handle_event(
+        _feishu_payload(event_id="evt-x", chat_id="oc_chat_x", open_id="ou_user_x", text="我是 X")
+    )
+    assert store.feishu() == {}
+    assert assistant.calls == []
+    assert client.replies == []
+
+    await service.handle_event(
+        _feishu_payload(event_id="evt-a", chat_id="oc_chat_a", open_id="ou_user_a", text="我是 A")
+    )
+    # 同为白名单用户也不能覆盖首位绑定，更不能调模型。
+    await service.handle_event(
+        _feishu_payload(event_id="evt-b", chat_id="oc_chat_b", open_id="ou_user_b", text="我是 B")
+    )
+    assert len(assistant.calls) == 1
+    assert assistant.calls[0]["sender_id"] == "ou_user_a"
+    assert client.replies == [("om_evt-a", "好的，收到。")]
+    state = store.feishu()
+    assert state["chat_id"] == "oc_chat_a"
+    assert state["sender_open_id"] == "ou_user_a"
+
+
+def test_feishu_allow_open_ids_parses_separators(settings: Settings) -> None:
+    configured = settings.model_copy(
+        update={"feishu_im_allow_open_ids": " ou_a, ou_b;ou_c\n ou_d , "}
+    )
+    assert configured.feishu_allow_open_ids == {"ou_a", "ou_b", "ou_c", "ou_d"}
+    assert settings.feishu_allow_open_ids == set()
+
+
+def test_feishu_chunk_sum_has_upper_bound() -> None:
+    connection = FeishuLongConnection(app_id="cli_test", app_secret="secret")
+    frame = Frame(
+        method=1,
+        headers={"type": "event", "message_id": "m-huge", "sum": "100000", "seq": "0"},
+        payload=b"{}",
+    )
+    # 异常 sum 不分配巨大缓冲，也不当作合法分片合并。
+    assert connection._combined_payload(frame) is None
+    assert connection._chunks == {}
+
+
+def test_feishu_status_hides_internal_error(tmp_path: Path) -> None:
+    connection = FakeConnection()
+    connection.last_error = "RuntimeError: https://open.feishu.example secret=fake-app-secret"
+    service = FeishuImService(
+        app_id="cli_test",
+        app_secret="secret",
+        api_base="https://open.feishu.example",
+        enabled=True,
+        assistant=FakeAssistant(),
+        store=ImConnectorStore(tmp_path / "im.json"),
+        client=FakeFeishuClient(),
+        connection=connection,
+    )
+    status = service.status()
+    assert status["error"] == "飞书长连接异常，正在自动重试"
+    assert "RuntimeError" not in json.dumps(status, ensure_ascii=False)
+    assert "fake-app-secret" not in json.dumps(status, ensure_ascii=False)
 
 
 def test_feishu_parse_event_requires_stable_ids() -> None:
@@ -617,7 +745,7 @@ async def test_wechat_qr_login_and_confirm(tmp_path: Path) -> None:
                 "status": "confirmed",
                 "bot_token": "fake-bot-token",
                 "ilink_bot_id": "fake-bot-id",
-                "baseurl": "https://ilink.example",
+                "baseurl": "https://ilinkai.weixin.qq.com",
                 "ilink_user_id": "wxid_owner",
             },
         ],
@@ -638,6 +766,7 @@ async def test_wechat_qr_login_and_confirm(tmp_path: Path) -> None:
     assert credentials is not None
     assert credentials.bot_token == "fake-bot-token"
     assert credentials.ilink_user_id == "wxid_owner"
+    assert credentials.baseurl == "https://ilinkai.weixin.qq.com"
     # 公开状态不包含 bot_token。
     assert "fake-bot-token" not in json.dumps(confirmed, ensure_ascii=False)
 
@@ -722,6 +851,109 @@ async def test_wechat_second_login_cancels_previous(tmp_path: Path) -> None:
     state = await manager.poll_once(second["login_id"])
     assert state["state"] == "scaned"
     await manager.cancel_all()
+
+
+async def test_wechat_login_allows_only_one_active_and_prunes_ended(
+    tmp_path: Path,
+) -> None:
+    client = FakeWechatClient()
+    manager = WechatLoginManager(
+        client=client,  # type: ignore[arg-type]
+        store=ImConnectorStore(tmp_path / "im.json"),
+        auto_poll=False,
+        qr_ttl_seconds=300,
+    )
+    login_ids: list[str] = []
+    for _ in range(4):
+        login_ids.append((await manager.start_login())["login_id"])
+    # 同时只有一个活跃扫码；旧会话被取消但短暂保留供状态查询。
+    assert sum(1 for login in manager._logins.values() if login.active) == 1
+    assert manager.latest()["login_id"] == login_ids[-1]
+    for old in login_ids[:-1]:
+        state = manager.status(old)
+        assert state is not None and state["state"] == "cancelled"
+
+    # 已结束超过保留窗口的会话会在下一次 start 时被清理，避免字典无限增长。
+    old_login = manager._logins[login_ids[-2]]
+    old_login.ended_at = time.time() - 3600
+    await manager.start_login()
+    assert login_ids[-2] not in manager._logins
+    assert login_ids[-1] in manager._logins
+    await manager.cancel_all()
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "weixin.qq.com.evil.com",
+        "evil.com",
+        "http://ilinkai.weixin.qq.com",
+        "https://weixin.qq.com.evil.com",
+    ],
+)
+async def test_wechat_redirect_host_rejects_non_official_domains(tmp_path: Path, host: str) -> None:
+    client = FakeWechatClient(
+        qr=[
+            {
+                "qrcode": "raw-secret-qr-value",
+                "qrcode_img_content": "https://weixin.example/qr-1",
+            }
+        ],
+        statuses=[{"status": "scaned_but_redirect", "redirect_host": host}],
+    )
+    manager = _login_manager(tmp_path, client)
+    started = await manager.start_login()
+    failed = await manager.poll_once(started["login_id"])
+    assert failed["state"] == "failed"
+    assert "官方微信" in failed["message"]
+    assert "raw-secret-qr-value" not in json.dumps(failed, ensure_ascii=False)
+
+
+async def test_wechat_redirect_host_accepts_official_subdomain(tmp_path: Path) -> None:
+    client = FakeWechatClient(
+        qr=[{"qrcode": "qr-1", "qrcode_img_content": "https://weixin.example/qr-1"}],
+        statuses=[
+            {"status": "scaned_but_redirect", "redirect_host": "ilinkai.weixin.qq.com"},
+            {"status": "scaned"},
+        ],
+    )
+    manager = _login_manager(tmp_path, client)
+    started = await manager.start_login()
+    state = await manager.poll_once(started["login_id"])
+    assert state["state"] == "scaned"
+    await manager.poll_once(started["login_id"])
+    assert client.base_urls[-1] == "https://ilinkai.weixin.qq.com"
+
+
+@pytest.mark.parametrize(
+    "baseurl",
+    [
+        "https://weixin.qq.com.evil.com",
+        "https://evil.example",
+        "http://ilinkai.weixin.qq.com",
+    ],
+)
+async def test_wechat_confirm_rejects_non_official_baseurl(tmp_path: Path, baseurl: str) -> None:
+    secret = "fake-bot-token-must-not-leak"
+    client = FakeWechatClient(
+        qr=[{"qrcode": "qr-1", "qrcode_img_content": "https://weixin.example/qr-1"}],
+        statuses=[
+            {
+                "status": "confirmed",
+                "bot_token": secret,
+                "ilink_bot_id": "fake-bot-id",
+                "baseurl": baseurl,
+                "ilink_user_id": "wxid_owner",
+            }
+        ],
+    )
+    manager = _login_manager(tmp_path, client)
+    started = await manager.start_login()
+    failed = await manager.poll_once(started["login_id"])
+    assert failed["state"] == "failed"
+    assert "官方微信" in failed["message"]
+    assert manager.store.wechat_credentials() is None
+    assert secret not in json.dumps(failed, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 微信收发
@@ -817,6 +1049,53 @@ async def test_wechat_poller_skips_messages_without_stable_id(tmp_path: Path) ->
     # 两条同样残缺的消息都被跳过，而不是第二条被恒定占位键吞掉。
     assert assistant.calls == []
     assert client.sent == []
+
+
+async def test_wechat_poller_skips_poison_message_after_retry_limit(
+    tmp_path: Path,
+) -> None:
+    store = ImConnectorStore(tmp_path / "im.json")
+    _seed_wechat(store)
+    poison = _wechat_message(message_id="poison-1", text="毒消息", context_token="ctx-p")
+    good = _wechat_message(message_id="good-1", text="正常消息", context_token="ctx-g")
+    responses = [
+        {"ret": 0, "get_updates_buf": "cursor-1", "msgs": [poison, good]},
+        {"ret": 0, "get_updates_buf": "cursor-2", "msgs": [poison, good]},
+        {"ret": 0, "get_updates_buf": "cursor-3", "msgs": [poison, good]},
+    ]
+    client = FakeWechatClient(updates=list(responses))
+
+    class PoisonAssistant(FakeAssistant):
+        async def respond(self, *, session_key, sender_id, message_id, text):  # noqa: ANN001
+            if text == "毒消息":
+                raise RuntimeError("模型调用失败")
+            return await super().respond(
+                session_key=session_key,
+                sender_id=sender_id,
+                message_id=message_id,
+                text=text,
+            )
+
+    assistant = PoisonAssistant()
+    poller = WechatPoller(client=client, store=store, assistant=assistant)  # type: ignore[arg-type]
+
+    # 未超限：返回 retry、暂停推进游标、退避时间递增，且不发送任何消息。
+    assert await poller.poll_once() == "retry"
+    assert poller.retry_delay == 2.0
+    assert await poller.poll_once() == "retry"
+    assert poller.retry_delay == 4.0
+    assert store.wechat().get("get_updates_buf") in (None, "")
+    assert client.sent == []
+
+    # 达到上限：跳过毒消息、提示用户、处理后续正常消息并推进游标。
+    assert await poller.poll_once() == "ok"
+    assert store.wechat()["get_updates_buf"] == "cursor-3"
+    assert [call["text"] for call in assistant.calls] == ["正常消息"]
+    texts = [item["text"] for item in client.sent]
+    assert any("已跳过" in text for text in texts)
+    assert "好的，收到。" in texts
+    assert poller.retry_delay == 2.0
+    assert "poison-1" not in poller._failures
 
 
 async def test_wechat_poller_uses_seq_and_create_time_when_ids_missing(
@@ -1042,8 +1321,44 @@ def test_im_api_never_returns_wechat_token(
         ids = {item["id"] for item in listing.json()["data"]["items"]}
         assert {"feishu", "wechat"} <= ids
 
-    mode = stat.S_IMODE(os.stat(settings.im_connectors_path).st_mode)
-    assert mode == 0o600
+    # POSIX 用 st_mode；Windows 的 stat 不反映 chmod（实测 0666），改为校验
+    # 平台原语 secure_file（icacls）确实收权成功，而不是删掉权限断言。
+    if platforms.IS_WINDOWS:
+        assert platforms.secure_file(settings.im_connectors_path) is True
+    else:
+        assert stat.S_IMODE(os.stat(settings.im_connectors_path).st_mode) == 0o600
+
+
+@pytest.mark.skipif(platforms.IS_WINDOWS, reason="POSIX 目录权限位")
+def test_im_store_tightens_existing_parent_directory(tmp_path: Path) -> None:
+    parent = tmp_path / "im-state"
+    parent.mkdir()
+    os.chmod(parent, 0o755)
+    store = ImConnectorStore(parent / "im.json")
+    store.save({"feishu": {"chat_id": "oc_chat_1"}})
+    assert stat.S_IMODE(os.stat(parent).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(parent / "im.json").st_mode) == 0o600
+
+
+def test_im_api_hides_internal_im_errors(settings: Settings, db_schema: None) -> None:
+    store = ImConnectorStore(settings.im_connectors_path)
+    store.update_wechat(
+        bot_token="fake-bot-token",
+        ilink_bot_id="fake-bot-id",
+        baseurl="https://ilink.example",
+        ilink_user_id="wxid_owner",
+        last_error="WechatApiError: ret/errcode=500",
+    )
+    configured = settings.model_copy(update={"wechat_im_enabled": False})
+    app = create_app(configured)
+    with TestClient(app) as client:
+        response = client.get("/api/v1/im-connectors")
+        assert response.status_code == 200
+        body = response.text
+        assert "微信连接异常，正在自动重试" in body
+        assert "WechatApiError" not in body
+        assert "errcode" not in body
+        assert "Traceback" not in body
 
 
 def test_im_api_connect_feishu_without_config_explains(settings: Settings, db_schema: None) -> None:

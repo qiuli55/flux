@@ -355,6 +355,10 @@ class Settings(BaseSettings):
     feishu_im_app_id: str | None = None
     feishu_im_app_secret: str | None = None
     feishu_im_api_base: str = "https://open.feishu.cn"
+    # 允许与 Flux 单聊的飞书发送者 open_id，逗号/分号/空白分隔。
+    # 留空 = 绑定第一位成功发消息的发送者，之后只处理该发送者；非空 = 只有
+    # 白名单内的发送者能触发绑定与模型调用，名单外的人一律拒绝。
+    feishu_im_allow_open_ids: str = ""
     # 关闭后不建立飞书长连接（本地测试 / 只想用微信时用）。
     feishu_im_enabled: bool = True
 
@@ -500,6 +504,12 @@ class Settings(BaseSettings):
     def wechat_allow_from(self) -> set[str]:
         """微信白名单集合：把逗号 / 分号 / 空白分隔的配置拆成 senderId 集合。"""
         raw = self.supervisor_wechat_allow_from or ""
+        return {part for part in re.split(r"[,;\s]+", raw.strip()) if part}
+
+    @property
+    def feishu_allow_open_ids(self) -> set[str]:
+        """飞书单聊白名单：把逗号 / 分号 / 空白分隔的配置拆成 open_id 集合。"""
+        raw = self.feishu_im_allow_open_ids or ""
         return {part for part in re.split(r"[,;\s]+", raw.strip()) if part}
 
     @property

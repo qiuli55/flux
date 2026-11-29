@@ -80,6 +80,7 @@ class ImConnectorService:
             store=self.store,
             client=feishu_client,
             connection=feishu_connection,
+            allow_open_ids=settings.feishu_allow_open_ids,
         )
         self.wechat = WechatImService(
             enabled=settings.wechat_im_enabled,

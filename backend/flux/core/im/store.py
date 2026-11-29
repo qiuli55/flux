@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from flux.core.agent_runtime.platforms import secure_file
+from flux.core.agent_runtime.platforms import IS_WINDOWS, secure_file
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -88,15 +89,28 @@ class ImConnectorStore:
         with self._lock:
             path = self._path
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not IS_WINDOWS:
+                # 已存在的父目录不会被 mkdir 的 mode 收紧；POSIX 上显式补设，
+                # 且权限位设置失败不阻断保存（例如受限文件系统）。
+                with contextlib.suppress(OSError):
+                    os.chmod(path.parent, 0o700)
             tmp = path.parent / f".{path.name}.tmp"
             payload = {
                 "version": 1,
                 "feishu": data.get("feishu") or {},
                 "wechat": data.get("wechat") or {},
             }
-            tmp.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+            text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            # 直接以 0600 创建临时文件，避免 write_text 先按 umask 建成 0644
+            # 再收权之间的短暂窗口。Windows 不支持 POSIX 权限位，继续由
+            # secure_file（icacls）收权。
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            if not IS_WINDOWS:
+                # 上一次崩溃可能留下旧的 0644 临时文件（O_CREAT 不会改已有模式）。
+                with contextlib.suppress(OSError):
+                    os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
             secure_file(tmp)
             os.replace(tmp, path)
             secure_file(path)

@@ -346,10 +346,32 @@ public sealed partial class ImConnectorView : ObservableObject
         return rows[y][x] == '1';
     }
 
+    /// <summary>
+    /// 备份链接只允许 https 的微信官方域名（weixin.qq.com 或其子域）。
+    /// 展示层仍保留服务端返回的原值，只有点击打开时做这项校验。
+    /// </summary>
+    public static bool IsAllowedBackupUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var host = uri.Host.TrimEnd('.').ToLowerInvariant();
+        return host == "weixin.qq.com" || host.EndsWith(".weixin.qq.com", StringComparison.Ordinal);
+    }
+
     private void OpenUrl()
     {
         if (string.IsNullOrWhiteSpace(BackupUrl))
         {
+            return;
+        }
+        if (!IsAllowedBackupUrl(BackupUrl))
+        {
+            _owner.StatusText = "备份链接不是微信官方地址，已拒绝打开；请复制链接到微信里打开。";
             return;
         }
         try

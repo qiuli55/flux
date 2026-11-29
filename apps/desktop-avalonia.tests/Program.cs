@@ -230,6 +230,14 @@ internal static class Program
         True("二维码矩阵被渲染成半块字符", wechat.QrText.Contains('█') || wechat.QrText.Contains('▀') || wechat.QrText.Contains('▄'));
         Equal("备份链接保留", "https://weixin.example/qr", wechat.BackupUrl);
 
+        // 打开前校验：只允许 https 的微信官方域名；展示值不受影响。
+        True("官方微信子域允许", Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("https://ilinkai.weixin.qq.com/ilink/bot/qr"));
+        True("微信主域允许", Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("https://weixin.qq.com/qr"));
+        True("http 拒绝", !Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("http://ilinkai.weixin.qq.com/qr"));
+        True("javascript 拒绝", !Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("javascript:alert(1)"));
+        True("相似域名拒绝", !Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("https://weixin.qq.com.evil.com/qr"));
+        True("其它域名拒绝", !Flux.Desktop.ViewModels.ImConnectorView.IsAllowedBackupUrl("https://weixin.example/qr"));
+
         wechat.Apply(new WechatLoginSession(
             "login-1", "confirmed", "已连接", "", Array.Empty<string>(), null, 0, false, null));
         True("确认后不再显示二维码", !wechat.HasQr);

@@ -54,6 +54,13 @@ _HEADER_BIZ_RT = "biz_rt"
 _FRAME_CONTROL = 0
 _FRAME_DATA = 1
 
+#: 单个分片事件允许的最大帧数。官方正常事件远小于此；上限用于避免恶意/异常
+#: `sum` 头让服务端分配巨大列表，也避免把这种帧当合法分片合并。
+_MAX_FRAME_CHUNKS = 64
+
+#: 状态 API 对外只暴露固定文案，异常细节只写日志。
+CONNECTION_ERROR_TEXT = "飞书长连接异常，正在自动重试"
+
 
 class FeishuApiError(RuntimeError):
     """飞书 API 返回了非零业务码 / 非 2xx。消息已脱敏。"""
@@ -696,10 +703,15 @@ class FeishuLongConnection:
             return frame.payload
         if total <= 1:
             return frame.payload
+        if total > _MAX_FRAME_CHUNKS:
+            # 异常 sum：不分配缓冲、不参与合并；后续同 message_id 的分片也不会
+            # 被当作完整事件处理。
+            logger.warning("飞书 IM 分片帧 sum 超出上限，已忽略 sum=%s", total)
+            return None
         message_id = frame.header(_HEADER_MESSAGE_ID)
         if not message_id or seq < 0 or seq >= total:
             return frame.payload
-        if len(self._chunks) > 64:
+        if len(self._chunks) > _MAX_FRAME_CHUNKS:
             self._chunks.pop(next(iter(self._chunks)), None)
         buffer = self._chunks.setdefault(message_id, [None] * total)
         if len(buffer) != total:
@@ -745,11 +757,15 @@ class FeishuImService:
         store: ImConnectorStore,
         client: FeishuClient | None = None,
         connection: FeishuLongConnection | None = None,
+        allow_open_ids: set[str] | frozenset[str] | None = None,
     ) -> None:
         self._app_id = (app_id or "").strip()
         self._app_secret = (app_secret or "").strip()
         self._api_base = api_base
         self._enabled = enabled
+        self._allow_open_ids = {
+            str(item).strip() for item in (allow_open_ids or set()) if str(item).strip()
+        }
         self.assistant = assistant
         self.store = store
         self.client = client
@@ -819,12 +835,35 @@ class FeishuImService:
         if not inbound.is_text:
             logger.info("飞书 IM 忽略非文本单聊消息 message_type=%s", inbound.message_type)
             return
-        # 任务通知固定发给首次成功绑定的单聊，避免后一个用户开口后抢走通知；
-        # 断开（clear_feishu）后可以重新绑定新的首个单聊。
-        if not str(self.store.feishu().get("chat_id") or "").strip():
+        sender_id = inbound.sender_id.strip()
+        if not sender_id:
+            # 没有发送者标识就无法做访问控制，宁可不处理也不默认放行。
+            logger.info("飞书 IM 忽略缺少发送者标识的单聊消息")
+            return
+        if self._allow_open_ids and sender_id not in self._allow_open_ids:
+            # 白名单存在时，即使是第一条消息也不能触发绑定或模型调用。
+            logger.warning("飞书 IM 拒绝非白名单发送者")
+            return
+        # 只有断开（disconnect / clear_feishu）后才清除锁定，允许重新绑定。
+        # 锁定后其它发送者不能调模型，也不能覆盖通知目标 chat_id。
+        state = self.store.feishu()
+        locked_open_id = str(state.get("sender_open_id") or "").strip()
+        locked_chat_id = str(state.get("chat_id") or "").strip()
+        if locked_open_id:
+            if sender_id != locked_open_id:
+                logger.warning("飞书 IM 拒绝非首位绑定发送者")
+                return
+        elif locked_chat_id:
+            # 兼容旧状态：只有 chat_id、没有发送者标识。同一单聊继续并补记发送者，
+            # 但绝不用后来者覆盖已锁定的 chat_id。
+            if inbound.chat_id != locked_chat_id:
+                logger.warning("飞书 IM 拒绝非已绑定单聊的发送者")
+                return
+            self.store.update_feishu(sender_open_id=sender_id)
+        else:
             self.store.update_feishu(
                 chat_id=inbound.chat_id,
-                sender_open_id=inbound.sender_id,
+                sender_open_id=sender_id,
                 bound_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             )
         reply = await self.assistant.respond(
@@ -876,7 +915,8 @@ class FeishuImService:
             "bound": bound,
             "connected": bool(bound and running),
             "waiting_for_message": bool(running and not bound),
-            "error": last_error or None,
+            # API 只给固定中文文案；异常类型/URL 片段只留在服务端日志里。
+            "error": CONNECTION_ERROR_TEXT if last_error else None,
             "message": message,
             "capabilities": {
                 "chat": True,
