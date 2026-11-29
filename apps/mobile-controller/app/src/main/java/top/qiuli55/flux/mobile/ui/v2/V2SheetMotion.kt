@@ -26,6 +26,15 @@ internal const val V2_SHEET_REDUCE_MOTION_MS = 120
 /** 向上拖过上限后的橡胶带系数：起始增益 0.55，越拉越紧。 */
 internal const val V2_SHEET_RUBBER_BAND_COEFFICIENT = .55f
 
+/**
+ * 弹层位移的静止阈值（px）。
+ *
+ * 内容到顶时，手指抖动或一次 overscroll 的残余可能只有 1–3px。这点位移肉眼不可见，
+ * 却会让弹层误以为自己「已被拖出」，从而在后续向上滚动时抢走内容的位移和松手速度。
+ * 因此小于等于该阈值的位移一律按「弹层仍在原位」处理；与松手判定里的 settle 阈值一致。
+ */
+internal const val V2_SHEET_REST_EPSILON_PX = 4f
+
 /** 松手后弹层要做什么。保留原有的两段式状态机语义。 */
 internal enum class V2SheetRelease {
     /** 展开态下滑：收回到半高。 */
@@ -105,6 +114,9 @@ internal data class V2SheetNestedResult(
  * - availableDownPx < 0 且弹层已被向下拖出：先把弹层 1:1 推回原位，
  *   只消费掉这部分，剩余位移再还给内容；
  * - 其它情况不消费，交给内容自己滚动。
+ *
+ * 小于 [V2_SHEET_REST_EPSILON_PX] 的正向残余视为「弹层仍在原位」：
+ * 不参与回位消费，也不把这点肉眼不可见的位移继续累加进 drag。
  */
 internal fun v2SheetNestedDrag(
     availableDownPx: Float,
@@ -112,32 +124,36 @@ internal fun v2SheetNestedDrag(
     heightPx: Float,
     expanded: Boolean,
 ): V2SheetNestedResult {
+    val current =
+        if (currentOffsetPx > 0f && currentOffsetPx <= V2_SHEET_REST_EPSILON_PX) 0f
+        else currentOffsetPx
     if (availableDownPx > 0f) {
-        val next = v2SheetDragOffset(currentOffsetPx + availableDownPx, heightPx, expanded)
-        return V2SheetNestedResult(next, next - currentOffsetPx)
+        val next = v2SheetDragOffset(current + availableDownPx, heightPx, expanded)
+        return V2SheetNestedResult(next, next - current)
     }
-    if (availableDownPx < 0f && currentOffsetPx > 0f) {
+    if (availableDownPx < 0f && current > 0f) {
         val next = v2SheetDragOffset(
-            (currentOffsetPx + availableDownPx).coerceAtLeast(0f),
+            (current + availableDownPx).coerceAtLeast(0f),
             heightPx,
             expanded,
         )
-        return V2SheetNestedResult(next, next - currentOffsetPx)
+        return V2SheetNestedResult(next, next - current)
     }
-    return V2SheetNestedResult(currentOffsetPx, 0f)
+    return V2SheetNestedResult(current, 0f)
 }
 
 /**
  * 松手后必须由弹层吃掉的速度（px/s，向下为正）。
  *
- * 只要弹层这次手势被拖出过（offset > 0），松手速度就全部由弹层消化：
- * 向下用于关闭、向上用于回位，都不能再交给内容或父页面。
- * 弹层没被拖出时（内容自己在滚）不抢内容的 fling。
+ * 只要弹层这次手势真的被拖出过（offset 超过 [V2_SHEET_REST_EPSILON_PX]），
+ * 松手速度就全部由弹层消化：向下用于关闭、向上用于回位，都不能再交给内容或父页面。
+ * 弹层没被拖出时（内容自己在滚）不抢内容的 fling——包括只有几像素的 overscroll 残余。
  */
 internal fun v2SheetConsumedVelocityY(
     availableVelocityY: Float,
     currentOffsetPx: Float,
-): Float = if (currentOffsetPx > 0f) availableVelocityY else 0f
+): Float =
+    if (currentOffsetPx > V2_SHEET_REST_EPSILON_PX) availableVelocityY else 0f
 
 /**
  * 松手判定：沿用原来的方向 + 距离 + 速度阈值，不改变交互语义。
