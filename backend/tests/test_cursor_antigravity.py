@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,11 +92,31 @@ elif args and args[0] == "logout":
 
 
 def _fake_cli(tmp_path: Path) -> Path:
+    """造一个两平台都能被直接启动的假 CLI。
+
+    POSIX 靠 shebang + 可执行位；Windows 上无扩展名脚本不是有效可执行文件
+    （CreateProcess 报 WinError 193），因此写一份 `.py` 脚本 + 一份 `.cmd` 包装，返回
+    `.cmd` 路径——被测代码会经 `platforms.executable_argv` 用 `cmd.exe /c` 启动它。
+    """
     path = tmp_path / "fake-agent"
-    path.write_text(_FAKE_CLI, encoding="utf-8")
-    path.chmod(0o755)
+    if os.name == "nt":
+        script = path.with_suffix(".py")
+        script.write_text(_FAKE_CLI, encoding="utf-8", newline="\n")
+        wrapper = path.with_suffix(".cmd")
+        # 与 test_cli_runtime 的 _write_script 同一模式：显式钉 UTF-8，避免 Windows 下
+        # 子进程按 locale 读 stdin（含中文指令）时 UnicodeDecodeError。
+        wrapper.write_text(
+            f'@echo off\r\nset PYTHONUTF8=1\r\n"{sys.executable}" "{script}" %*\r\n',
+            encoding="utf-8",
+            newline="",
+        )
+        binary = wrapper
+    else:
+        path.write_text(_FAKE_CLI, encoding="utf-8")
+        path.chmod(0o755)
+        binary = path
     (tmp_path / "state").write_text("no", encoding="utf-8")
-    return path
+    return binary
 
 
 def _settings(tmp_path: Path) -> Settings:
