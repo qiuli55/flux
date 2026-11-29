@@ -365,7 +365,8 @@ public partial class MainWindowViewModel : ViewModelBase
         var subscriptions = new SubscriptionsViewModel(
             () => _api is null ? null : new SubscriptionsApiClient(_backend.BaseUrl),
             OpenInternalBrowser,
-            OpenKeyVaultFromSubscriptions);
+            OpenKeyVaultFromSubscriptions,
+            () => ReturnToSubscriptionsFromGemini(browser));
         // 企业 Google Cloud 的公网回调由订阅页截获并 POST 回本机 flux-server。
         browser.TryInterceptNavigation = subscriptions.TryHandleGeminiCallback;
 
@@ -500,6 +501,21 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             browser.OpenUrl(uri);
         }
+    }
+
+    /// <summary>
+    /// 企业 Google Cloud 回调被内置浏览器截获后：切回「订阅与账号」，
+    /// 让用户立刻看到成功 / 失败文案与项目表单；并复位浏览器页态。
+    /// </summary>
+    private void ReturnToSubscriptionsFromGemini(BrowserViewModel browser)
+    {
+        // 此刻仍在 WebView 的导航事件回调里（e.Cancel 尚未置位）。推迟到事件
+        // 结束后再复位浏览器并切页，避免嵌套导航 / 在事件分发中拆掉 WebView。
+        Dispatcher.UIThread.Post(() =>
+        {
+            browser.ResetToHome();
+            NavigateTo("subscriptions");
+        });
     }
 
     /// <summary>从订阅页进入设置里的密钥库，并预选 Gemini 供应商。</summary>

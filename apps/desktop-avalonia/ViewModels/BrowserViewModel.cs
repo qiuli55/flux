@@ -36,6 +36,39 @@ public sealed partial class BrowserViewModel : ViewModelBase
         Navigate(uri);
     }
 
+    /// <summary>
+    /// 处理一条即将导航（当前视图或新窗口）的地址：先走 OAuth 回调拦截钩子，
+    /// 命中即视为已消费；否则再做本地 / 内网地址拦截。
+    /// 返回 true 表示视图不应继续导航。抽成可测方法，供
+    /// <c>OnNavigationStarted</c> / <c>OnNewWindowRequested</c> 复用。
+    /// </summary>
+    public bool TryHandleIncomingUri(Uri? uri)
+    {
+        // 企业 Google Cloud OAuth 回调先于内网拦截判断：命中则由订阅页
+        // 把 code + state POST 回本机 flux-server。
+        var decision = BrowserNavigationPolicy.Decide(uri, TryInterceptNavigation);
+        if (decision == BrowserNavigationDecision.Blocked && uri is not null)
+        {
+            ReportBlocked(uri);
+        }
+
+        return decision != BrowserNavigationDecision.Continue;
+    }
+
+    /// <summary>
+    /// 企业 OAuth 回调被截获后复位浏览器：丢掉待打开地址并回到首页，
+    /// 避免下次进入内置浏览器时还停在半截 Google 授权页。
+    /// </summary>
+    public void ResetToHome()
+    {
+        _pendingUri = null;
+        Address = HomeUrl;
+        IsLoading = false;
+        StatusText = "";
+        Notice = "";
+        ActionRequested?.Invoke(BrowserAction.Home);
+    }
+
     /// <summary>视图创建 WebView 时取走待打开地址（没有则回到首页）。</summary>
     public Uri? TakePendingUri()
     {

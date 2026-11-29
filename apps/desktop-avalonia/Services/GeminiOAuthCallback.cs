@@ -28,6 +28,57 @@ public sealed record GeminiOAuthCallbackResult(string Code, string State, string
 ///
 /// 该类型不碰 UI 与原生句柄，便于 <c>apps/desktop-avalonia.tests</c> 直接自测。
 /// </summary>
+/// <summary>
+/// 消费 Gemini OAuth 回调后订阅页应执行的 UI 动作。
+/// 抽成纯结果，便于 <c>apps/desktop-avalonia.tests</c> 直接断言
+/// 「是否切回订阅页 / 是否停止轮询 / 展示哪条中文文案」，不必启动 WebView。
+/// </summary>
+public sealed record GeminiCallbackOutcome(
+    bool ReturnToSubscriptions,
+    bool CancelPolling,
+    bool LoginVisible,
+    string LoginMessage);
+
+/// <summary>
+/// 企业 Google Cloud OAuth 回调的展示策略：只要内置浏览器消费了回调，
+/// 就切回「订阅与账号」并停止「等待授权」轮询，让用户立刻看到中文结果。
+/// </summary>
+public static class GeminiCallbackPolicy
+{
+    public const string CancelledMessage = "已取消企业 Google Cloud 授权，请重试";
+    public const string FailedMessage = "企业 Google Cloud 授权失败，请重试";
+    public const string MissingCodeMessage = "企业 Google Cloud 授权回调缺少授权码，请重试";
+    public const string CompletingMessage = "正在完成企业 Google Cloud 授权…";
+
+    /// <summary>根据解析结果决定登录区文案与页面 / 轮询动作。</summary>
+    public static GeminiCallbackOutcome Decide(GeminiOAuthCallbackResult callback)
+    {
+        if (callback.HasError)
+        {
+            return new GeminiCallbackOutcome(
+                ReturnToSubscriptions: true,
+                CancelPolling: true,
+                LoginVisible: true,
+                LoginMessage: callback.Error == "access_denied" ? CancelledMessage : FailedMessage);
+        }
+
+        if (!callback.HasCode || callback.State.Length == 0)
+        {
+            return new GeminiCallbackOutcome(
+                ReturnToSubscriptions: true,
+                CancelPolling: true,
+                LoginVisible: true,
+                LoginMessage: MissingCodeMessage);
+        }
+
+        return new GeminiCallbackOutcome(
+            ReturnToSubscriptions: true,
+            CancelPolling: true,
+            LoginVisible: true,
+            LoginMessage: CompletingMessage);
+    }
+}
+
 public static class GeminiOAuthCallback
 {
     /// <summary>flux-server 实际路由（nginx 会剥掉 /mobile 前缀）。</summary>

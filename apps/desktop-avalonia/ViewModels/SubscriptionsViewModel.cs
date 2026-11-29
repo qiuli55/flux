@@ -20,6 +20,7 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
     private readonly Func<SubscriptionsApiClient?> _api;
     private readonly Action<string> _openBrowser;
     private readonly Action _openKeyVault;
+    private readonly Action _returnToSubscriptions;
     private CancellationTokenSource? _pollCts;
 
     // 内置浏览器截获企业 OAuth 回调时用：本次登录登记的回调地址 + 简单防重。
@@ -27,14 +28,20 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
     private string _geminiLastCallbackState = "";
     private bool _geminiCallbackInFlight;
 
+    // 刚消费过回调：RefreshAsync 不得覆盖本次登录文案，也不得重新拉起等待轮询。
+    // 用户再次主动发起企业登录时清掉。
+    private bool _geminiCallbackHandled;
+
     public SubscriptionsViewModel(
         Func<SubscriptionsApiClient?> api,
         Action<string> openBrowser,
-        Action openKeyVault)
+        Action openKeyVault,
+        Action? returnToSubscriptions = null)
     {
         _api = api;
         _openBrowser = openBrowser;
         _openKeyVault = openKeyVault;
+        _returnToSubscriptions = returnToSubscriptions ?? (() => { });
     }
 
     [ObservableProperty]
@@ -199,14 +206,17 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             try
             {
                 var gemini = await api.GeminiStatusAsync().ConfigureAwait(true);
-                ApplyGemini(gemini);
+                // 刚消费回调时（POST 未完成 / 刚展示失败文案），本轮刷新只更新连接状态，
+                // 不改写登录文案，也不把刚取消的等待轮询重新拉起来。
+                var keepCallbackUi = _geminiCallbackInFlight || _geminiCallbackHandled;
+                ApplyGemini(gemini, keepLoginMessage: keepCallbackUi);
                 if (gemini.OauthRedirectUri.Length > 0)
                 {
                     // 页面重进 / 重启后仍能按登记回调 host 收紧匹配。
                     _geminiExpectedRedirectUri = gemini.OauthRedirectUri;
                 }
 
-                if (!gemini.LoggedIn && gemini.PendingLogin is { IsPending: true } geminiPending)
+                if (!keepCallbackUi && !gemini.LoggedIn && gemini.PendingLogin is { IsPending: true } geminiPending)
                 {
                     GeminiLoginVisible = true;
                     GeminiLoginMessage = "等待浏览器完成企业 Google Cloud 授权…";
@@ -485,6 +495,8 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             // 先记下本次登记回调与一次性 state 基线，再打开浏览器，保证截获能命中。
             _geminiExpectedRedirectUri = session.RedirectUri;
             _geminiLastCallbackState = "";
+            // 新一轮主动登录：恢复刷新页面的正常行为（展示等待文案并轮询）。
+            _geminiCallbackHandled = false;
             GeminiLoginVisible = true;
             GeminiAuthorizeUrl = session.AuthorizeUrl;
             GeminiLoginMessage = "请用企业 Google Cloud 账号登录；个人 Antigravity 订阅不能在这里登录。";
@@ -613,31 +625,49 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             return false;
         }
 
-        if (callback.HasError)
-        {
-            GeminiLoginVisible = true;
-            GeminiLoginMessage = callback.Error == "access_denied"
-                ? "已取消企业 Google Cloud 授权，请重试"
-                : "企业 Google Cloud 授权失败，请重试";
-            return true;
-        }
+        var isSuccess = !callback.HasError && callback.HasCode && callback.State.Length > 0;
 
-        if (!callback.HasCode || callback.State.Length == 0)
-        {
-            GeminiLoginVisible = true;
-            GeminiLoginMessage = "企业 Google Cloud 授权回调缺少授权码，请重试";
-            return true;
-        }
-
-        // state 是一次性的：同一份回调只回传一次（重复导航 / 刷新页面直接忽略）。
-        if (_geminiCallbackInFlight || callback.State == _geminiLastCallbackState)
+        // state 是一次性的：同一份成功回调只回传一次（重复导航 / 刷新页面直接忽略）。
+        if (isSuccess && (_geminiCallbackInFlight || callback.State == _geminiLastCallbackState))
         {
             return true;
         }
 
-        _geminiCallbackInFlight = true;
-        _geminiLastCallbackState = callback.State;
-        _ = CompleteGeminiCallbackAsync(callback.Code, callback.State);
+        if (isSuccess)
+        {
+            // 先置位再切页：随后的 RefreshAsync 会据此保留本次登录文案。
+            _geminiCallbackInFlight = true;
+            _geminiLastCallbackState = callback.State;
+        }
+
+        // 只要消费了回调（成功 / error / 缺 code），都抑制刷新覆盖本轮登录文案。
+        _geminiCallbackHandled = true;
+
+        var outcome = GeminiCallbackPolicy.Decide(callback);
+        if (outcome.CancelPolling)
+        {
+            // 停止「等待授权」轮询：error / 缺码时服务端会话仍是 pending，
+            // 不取消会一直转到超时；成功时也避免轮询与 POST 抢写状态。
+            _pollCts?.Cancel();
+        }
+
+        GeminiLoginVisible = outcome.LoginVisible;
+        if (outcome.LoginMessage.Length > 0)
+        {
+            GeminiLoginMessage = outcome.LoginMessage;
+        }
+
+        // 取消公网跳转后立刻切回「订阅与账号」，别把用户留在被取消的 Google 页面。
+        if (outcome.ReturnToSubscriptions)
+        {
+            _returnToSubscriptions();
+        }
+
+        if (isSuccess)
+        {
+            _ = CompleteGeminiCallbackAsync(callback.Code, callback.State);
+        }
+
         return true;
     }
 
@@ -677,6 +707,9 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
                 GeminiLoggedIn = session.LoggedIn;
                 GeminiNeedsProject = session.NeedsProject;
                 GeminiStatusText = session.NeedsProject ? "待填写项目" : "已连接";
+                GeminiLoginMessage = session.NeedsProject
+                    ? "企业账号已授权，请填写 Google Cloud 项目 ID 与 location"
+                    : "企业 Google Cloud 账号已连接";
             }
 
             if (session.NeedsProject || GeminiNeedsProject)
@@ -715,7 +748,7 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             : pending ? "等待浏览器授权…" : "未连接 · 登录后使用 Claude 订阅额度";
     }
 
-    private void ApplyGemini(GeminiAccountStatus status)
+    private void ApplyGemini(GeminiAccountStatus status, bool keepLoginMessage = false)
     {
         GeminiLoggedIn = status.LoggedIn;
         GeminiOauthReady = status.OauthReady;
@@ -727,7 +760,10 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
         GeminiLocation = string.IsNullOrWhiteSpace(status.Location)
             ? status.DefaultLocation
             : status.Location!;
-        GeminiLoginMessage = status.Message;
+        if (!keepLoginMessage)
+        {
+            GeminiLoginMessage = status.Message;
+        }
         GeminiQuotaText = status.Quota?.Message ?? "尚未接入官方额度接口，不显示任何估算数字。";
         if (status.PersonalPath is { } personal)
         {

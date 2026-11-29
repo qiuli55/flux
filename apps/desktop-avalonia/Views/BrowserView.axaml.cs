@@ -207,18 +207,19 @@ public partial class BrowserView : UserControl
             return;
         }
 
-        // 企业 Google Cloud OAuth 回调先于内网拦截判断：命中则取消公网跳转，
+        // 回调截获与内网拦截统一走视图模型：命中则取消公网跳转，
         // 由订阅页把 code + state POST 回本机 flux-server。
-        if (_viewModel?.TryInterceptNavigation?.Invoke(request) == true)
+        if (_viewModel is not null)
         {
-            e.Cancel = true;
-            return;
+            if (_viewModel.TryHandleIncomingUri(request))
+            {
+                e.Cancel = true;
+                return;
+            }
         }
-
-        if (BrowserProxy.IsBlocked(request))
+        else if (BrowserProxy.IsBlocked(request))
         {
             e.Cancel = true;
-            _viewModel?.ReportBlocked(request);
             return;
         }
 
@@ -253,9 +254,17 @@ public partial class BrowserView : UserControl
             return;
         }
 
-        if (BrowserProxy.IsBlocked(request))
+        // 新窗口路径复用同一套截获逻辑：Google 若用新窗口跳到回调 URL，
+        // 同样不能再导航到公网回调（也不能误报「已阻止访问本地地址」）。
+        if (_viewModel is not null)
         {
-            _viewModel?.ReportBlocked(request);
+            if (_viewModel.TryHandleIncomingUri(request))
+            {
+                return;
+            }
+        }
+        else if (BrowserProxy.IsBlocked(request))
+        {
             return;
         }
 
