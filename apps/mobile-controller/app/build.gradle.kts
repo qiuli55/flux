@@ -19,9 +19,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
-        // 已发布 0.9.18（vc1003），本次提到 0.9.19 / vc1004，保证同签名可直接覆盖升级。
-        versionCode = 1004
-        versionName = "0.9.19"
+        // 已发布 0.9.19（vc1004），本次提到 0.9.20 / vc1005，保证同签名可直接覆盖升级。
+        versionCode = 1005
+        versionName = "0.9.20"
     }
 
     buildFeatures {
