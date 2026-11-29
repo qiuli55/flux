@@ -14,7 +14,7 @@
 
   产物：
     apps/desktop-avalonia/release/Flux-Desktop-win-x64.zip   （始终生成）
-    apps/desktop-avalonia/release/Flux-Setup-win-x64.exe     （构建机装了 Inno Setup 时）
+    apps/desktop-avalonia/release/Flux-Setup-win-x64.exe     （可选；有 iscc 且编译成功时；失败只警告）
 
   用法（在仓库根执行）：
     pwsh scripts/build_desktop_avalonia_win.ps1
@@ -271,18 +271,35 @@ if (-not (Test-Path -LiteralPath $Zip)) {
 # ---------------------------------------------------------------------------
 # 6. Inno Setup 安装包（有 iscc 才生成，没有则跳过）
 # ---------------------------------------------------------------------------
+# 安装包是可选的：Inno Setup 缺失或编译失败都只警告，不能让已经生成好的
+# 免安装压缩包连带失败（zip 才是主要交付物）。
+$Setup = Join-Path $Pkg "Flux-Setup-win-x64.exe"
 if ($Rid -eq "win-x64") {
     $Iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
     if (-not $Iscc) {
         $Iscc = Get-Command iscc -ErrorAction SilentlyContinue
     }
 
-    if ($Iscc) {
-        if (-not (Test-Path -LiteralPath $IsccScript)) {
-            throw "缺少 Inno Setup 脚本：$IsccScript"
+    if (-not $Iscc) {
+        Write-Host "未检测到 Inno Setup（iscc），跳过安装包生成；免安装压缩包不受影响。"
+    }
+    elseif (-not (Test-Path -LiteralPath $IsccScript)) {
+        Write-Warning "缺少 Inno Setup 脚本：$IsccScript；跳过安装包生成，免安装压缩包不受影响。"
+    }
+    else {
+        # 语言包随仓库携带；缺失时 .iss 会自动回退英文，这里只提示。
+        $IslFile = Join-Path $Root "scripts/inno-languages/ChineseSimplified.isl"
+        if (-not (Test-Path -LiteralPath $IslFile)) {
+            Write-Warning "未找到简体中文语言包：$IslFile；安装包界面将回退为英文。"
         }
 
-        Write-Step "调用 Inno Setup 生成安装包"
+        # .iss 里用 FileExists 判断图标，缺失时省略 SetupIconFile；这里同样提示。
+        $SetupIcon = Join-Path $Out "Assets/flux-app.ico"
+        if (-not (Test-Path -LiteralPath $SetupIcon)) {
+            Write-Warning "输出目录缺少安装包图标：$SetupIcon；安装包将使用默认图标。"
+        }
+
+        Write-Step "调用 Inno Setup 生成安装包（失败不影响免安装压缩包）"
         $env:FLUX_IS_SOURCE = $Out
         $env:FLUX_IS_OUTPUT = $Pkg
         $env:FLUX_IS_NAME = "Flux-Setup-win-x64"
@@ -290,20 +307,30 @@ if ($Rid -eq "win-x64") {
             $env:FLUX_APP_VERSION = "1.0.0"
         }
 
-        & $Iscc.Source $IsccScript /Qp
-        if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup 编译失败（退出码 $LASTEXITCODE）"
+        # 先删旧产物，避免编译失败时把上一次遗留的 exe 误当成这次的成功产物。
+        Remove-PathIfExists $Setup
+
+        $IsccExit = $null
+        try {
+            & $Iscc.Source $IsccScript /Qp
+            $IsccExit = $LASTEXITCODE
+        }
+        catch {
+            Write-Warning "调用 Inno Setup 时出错：$($_.Exception.Message)"
         }
 
-        $Setup = Join-Path $Pkg "Flux-Setup-win-x64.exe"
-        if (-not (Test-Path -LiteralPath $Setup)) {
-            throw "Inno Setup 未产出安装包：$Setup"
+        if ($null -eq $IsccExit) {
+            Write-Warning "Inno Setup 未能完成编译；跳过安装包，免安装压缩包不受影响。"
         }
-
-        Write-Host "已生成安装包 $Setup"
-    }
-    else {
-        Write-Host "未检测到 Inno Setup（iscc），跳过安装包生成；免安装压缩包不受影响。"
+        elseif ($IsccExit -ne 0) {
+            Write-Warning "Inno Setup 编译失败（退出码 $IsccExit）；跳过安装包，免安装压缩包不受影响。"
+        }
+        elseif (-not (Test-Path -LiteralPath $Setup)) {
+            Write-Warning "Inno Setup 未产出安装包：$Setup；跳过安装包，免安装压缩包不受影响。"
+        }
+        else {
+            Write-Host "已生成安装包 $Setup"
+        }
     }
 }
 else {
@@ -313,5 +340,16 @@ else {
 Write-Host ""
 Write-Host "完成："
 Write-Host "  免安装包：$Zip"
+if ($Rid -eq "win-x64" -and (Test-Path -LiteralPath $Setup)) {
+    Write-Host "  安装包：$Setup"
+}
+else {
+    Write-Host "  安装包：未生成（跳过，不影响免安装包）"
+}
 Write-Host "  解压后双击：$Exe"
 Write-Host "  已内置 runtime/python 与 backend，目标机无需预装 .NET 8 或 Python。"
+
+# GitHub Actions 的 pwsh 包装器会在脚本结束后执行 `exit $LASTEXITCODE`。
+# Inno Setup 编译失败虽已降级为警告，但 $LASTEXITCODE 仍保留非零值；显式复位，
+# 确保只要免安装压缩包生成成功，整个打包步骤就判定成功。
+$global:LASTEXITCODE = 0

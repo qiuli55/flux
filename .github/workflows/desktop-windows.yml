@@ -13,12 +13,14 @@ on:
       - "apps/desktop-avalonia/**"
       - "scripts/build_desktop_avalonia_win.ps1"
       - "scripts/flux-desktop-win-x64.iss"
+      - "scripts/inno-languages/**"
       - ".github/workflows/desktop-windows.yml"
   pull_request:
     paths:
       - "apps/desktop-avalonia/**"
       - "scripts/build_desktop_avalonia_win.ps1"
       - "scripts/flux-desktop-win-x64.iss"
+      - "scripts/inno-languages/**"
       - ".github/workflows/desktop-windows.yml"
 
 jobs:
