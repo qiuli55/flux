@@ -23,7 +23,7 @@ public sealed record ApiEnvelope<T>(
     JsonObject? Metadata = null);
 
 /// <summary>本机后端 HTTP 客户端（/api/v1）。</summary>
-public sealed class FluxApiClient : IDisposable
+public sealed class FluxApiClient : IDisposable, IGitHubApi
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

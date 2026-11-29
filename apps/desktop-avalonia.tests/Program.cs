@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using Flux.Desktop.Models;
 using Flux.Desktop.Services;
+using Flux.Desktop.ViewModels;
 
 namespace Flux.Desktop.Tests;
 
@@ -28,6 +31,7 @@ internal static class Program
         CheckDesignOps();
         CheckBrowserProxy();
         CheckGitHubAccountText();
+        CheckGitHubViewModel();
 
         if (_failed == 0)
         {
@@ -323,6 +327,126 @@ internal static class Program
         Equal("GitHub 取消文案", "已取消等待 GitHub 授权", GitHubAccountFormat.CancelledMessage);
         True("GitHub 超时文案含超时", GitHubAccountFormat.TimeoutMessage.Contains("超时"));
         True("GitHub 取消文案含取消", GitHubAccountFormat.CancelledMessage.Contains("取消"));
+    }
+
+    private static void CheckGitHubViewModel()
+    {
+        CheckGitHubPollTimeout();
+        CheckGitHubWaitCancelled();
+        CheckGitHubDisconnectSuccess();
+        CheckGitHubDisconnectFailure();
+    }
+
+    private static void CheckGitHubPollTimeout()
+    {
+        var api = new FakeGitHubApi
+        {
+            OnStatus = _ => StatusResult(new GitHubStatus { LoggedIn = false }),
+        };
+        var vm = new MainWindowViewModel(api, _ => { }, _ => Task.CompletedTask);
+
+        vm.ConnectGitHubCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+
+        Equal("GitHub 轮询超时文案", GitHubAccountFormat.TimeoutMessage, vm.Account.GitHubError);
+        True("GitHub 超时后 busy 结束", !vm.Account.GitHubBusy);
+        True("GitHub 超时后等待结束", !vm.Account.GitHubWaiting);
+    }
+
+    private static void CheckGitHubWaitCancelled()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var gate = new SemaphoreSlim(0);
+        var api = new FakeGitHubApi
+        {
+            OnStatus = _ => StatusResult(new GitHubStatus { LoggedIn = false }),
+        };
+        Func<CancellationToken, Task> delay = async ct =>
+        {
+            entered.TrySetResult();
+            await gate.WaitAsync(ct);
+        };
+        var vm = new MainWindowViewModel(api, _ => { }, delay);
+
+        var task = vm.ConnectGitHubCommand.ExecuteAsync(null);
+        // 等轮询真正进入等待，再模拟用户点「取消等待」。
+        entered.Task.GetAwaiter().GetResult();
+        vm.CancelGitHubWaitCommand.Execute(null);
+        task.GetAwaiter().GetResult();
+
+        Equal("GitHub 取消文案", GitHubAccountFormat.CancelledMessage, vm.Account.GitHubError);
+        True("GitHub 取消后 busy 结束", !vm.Account.GitHubBusy);
+        True("GitHub 取消后等待结束", !vm.Account.GitHubWaiting);
+    }
+
+    private static void CheckGitHubDisconnectSuccess()
+    {
+        var api = new FakeGitHubApi
+        {
+            OnStatus = _ => StatusResult(new GitHubStatus { LoggedIn = false }),
+        };
+        var vm = new MainWindowViewModel(api, _ => { }, _ => Task.CompletedTask);
+        vm.Account.GitHubConnected = true;
+
+        vm.DisconnectGitHubCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+
+        True("GitHub 断开后未连接", !vm.Account.GitHubConnected);
+        True("GitHub 断开后 busy 结束", !vm.Account.GitHubBusy);
+        Equal("GitHub 断开无错误", "", vm.Account.GitHubError);
+    }
+
+    private static void CheckGitHubDisconnectFailure()
+    {
+        var api = new FakeGitHubApi
+        {
+            OnStatus = _ => StatusResult(new GitHubStatus { LoggedIn = true, Login = "qiuli55" }),
+            OnLogout = _ => throw new InvalidOperationException("云端解绑失败"),
+        };
+        var vm = new MainWindowViewModel(api, _ => { }, _ => Task.CompletedTask);
+        vm.Account.GitHubConnected = true;
+
+        vm.DisconnectGitHubCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+
+        True("GitHub 断开失败不假装已断开", vm.Account.GitHubConnected);
+        True("GitHub 断开失败展示错误", vm.Account.GitHubError.Contains("云端解绑失败"));
+        True("GitHub 断开失败 busy 结束", !vm.Account.GitHubBusy);
+    }
+
+    private static Task<ApiEnvelope<GitHubStatus>?> StatusResult(GitHubStatus status)
+        => Task.FromResult<ApiEnvelope<GitHubStatus>?>(
+            new ApiEnvelope<GitHubStatus>(true, null, null, status));
+
+    /// <summary>GitHub 连接状态机的假 API：按测试需要返回状态或抛错。</summary>
+    private sealed class FakeGitHubApi : IGitHubApi
+    {
+        public Func<CancellationToken, Task<ApiEnvelope<GitHubStatus>?>> OnStatus { get; init; } =
+            _ => StatusResult(new GitHubStatus { LoggedIn = false });
+
+        public Func<CancellationToken, Task<ApiEnvelope<GitHubOAuthStart>?>> OnStart { get; init; } =
+            _ => Task.FromResult<ApiEnvelope<GitHubOAuthStart>?>(
+                new ApiEnvelope<GitHubOAuthStart>(
+                    true, null, null,
+                    new GitHubOAuthStart
+                    {
+                        AuthorizeUrl = "https://example.test/authorize",
+                        OAuthReady = true,
+                    }));
+
+        public Func<CancellationToken, Task<ApiEnvelope<GitHubLogoutResult>?>> OnLogout { get; init; } =
+            _ => Task.FromResult<ApiEnvelope<GitHubLogoutResult>?>(
+                new ApiEnvelope<GitHubLogoutResult>(
+                    true, null, null,
+                    new GitHubLogoutResult { Removed = true, Status = new GitHubStatus() }));
+
+        public Task<ApiEnvelope<GitHubStatus>?> GitHubStatusAsync(CancellationToken ct = default)
+            => OnStatus(ct);
+
+        public Task<ApiEnvelope<GitHubOAuthStart>?> StartGitHubOAuthAsync(
+            string clientKind = "desktop",
+            CancellationToken ct = default)
+            => OnStart(ct);
+
+        public Task<ApiEnvelope<GitHubLogoutResult>?> LogoutGitHubAsync(CancellationToken ct = default)
+            => OnLogout(ct);
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

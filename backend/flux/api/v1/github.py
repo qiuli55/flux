@@ -14,7 +14,7 @@ import html
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 
-from flux.api.auth import is_cloud_access_token
+from flux.api.auth import request_cloud_access_token
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
@@ -33,9 +33,15 @@ public_router = APIRouter(prefix="/github", tags=["github"])
 
 
 @router.get("/status")
-async def github_status(container: Container = Depends(get_container)) -> dict[str, object]:
+async def github_status(
+    request: Request, container: Container = Depends(get_container)
+) -> dict[str, object]:
     """当前 GitHub 登录态（不含令牌）；登录账号云时优先云端状态。"""
-    return ok(await container.github.current_status())
+    return ok(
+        await container.github.current_status(
+            cloud_access_token=_request_cloud_token(request, container)
+        )
+    )
 
 
 @router.post("/device/start")
@@ -113,11 +119,7 @@ async def complete_oauth_browser(
 
 def _request_cloud_token(request: Request, container: Container) -> str | None:
     """请求头里带的是账号云 JWT 时交给服务层；其它令牌（本机 REST 令牌）忽略。"""
-    header = (request.headers.get("authorization") or "").strip()
-    if not header.lower().startswith("bearer "):
-        return None
-    token = header[7:].strip()
-    return token if is_cloud_access_token(container.settings, token) else None
+    return request_cloud_access_token(request, container.settings)
 
 
 def _callback_error_text(error: str, description: str) -> str:
@@ -188,48 +190,88 @@ async def save_token(
 
 
 @router.post("/logout")
-async def logout(container: Container = Depends(get_container)) -> dict[str, object]:
+async def logout(
+    request: Request, container: Container = Depends(get_container)
+) -> dict[str, object]:
     """退出 GitHub 账号：有云会话时删除云端托管凭据，再清本地加密登录态。"""
-    return ok(await container.github.logout())
+    return ok(
+        await container.github.logout(cloud_access_token=_request_cloud_token(request, container))
+    )
 
 
 @router.delete("/logout")
-async def logout_delete(container: Container = Depends(get_container)) -> dict[str, object]:
+async def logout_delete(
+    request: Request, container: Container = Depends(get_container)
+) -> dict[str, object]:
     """退出 GitHub 账号（DELETE 别名，语义与 POST /logout 相同）。"""
-    return ok(await container.github.logout())
+    return ok(
+        await container.github.logout(cloud_access_token=_request_cloud_token(request, container))
+    )
 
 
 @router.get("/repos")
 async def list_repos(
+    request: Request,
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=100),
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """列出当前账号可见的全部仓库（含私有 / 组织仓库）。"""
-    return ok(await container.github.list_repos(page=page, per_page=per_page))
+    return ok(
+        await container.github.list_repos(
+            page=page,
+            per_page=per_page,
+            cloud_access_token=_request_cloud_token(request, container),
+        )
+    )
 
 
 @router.get("/repos/{owner}/{repo}")
-async def get_repo(owner: str, repo: str, container: Container = Depends(get_container)) -> dict:
-    return ok(await container.github.get_repo(owner, repo))
+async def get_repo(
+    owner: str,
+    repo: str,
+    request: Request,
+    container: Container = Depends(get_container),
+) -> dict:
+    return ok(
+        await container.github.get_repo(
+            owner, repo, cloud_access_token=_request_cloud_token(request, container)
+        )
+    )
 
 
 @router.get("/repos/{owner}/{repo}/branches")
 async def list_branches(
-    owner: str, repo: str, container: Container = Depends(get_container)
+    owner: str,
+    repo: str,
+    request: Request,
+    container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    return ok(await container.github.list_branches(owner, repo))
+    return ok(
+        await container.github.list_branches(
+            owner, repo, cloud_access_token=_request_cloud_token(request, container)
+        )
+    )
 
 
 @router.get("/repos/{owner}/{repo}/file")
 async def read_file(
     owner: str,
     repo: str,
+    request: Request,
     path: str = Query(min_length=1),
     ref: str | None = Query(default=None),
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    return ok(await container.github.read_file(owner, repo, path, ref=ref))
+    return ok(
+        await container.github.read_file(
+            owner,
+            repo,
+            path,
+            ref=ref,
+            cloud_access_token=_request_cloud_token(request, container),
+        )
+    )
 
 
 @router.post("/repos/{owner}/{repo}/commit")
@@ -237,6 +279,7 @@ async def commit_files(
     owner: str,
     repo: str,
     payload: GitHubCommitRequest,
+    request: Request,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """把一组文件提交到指定分支（逐个文件走 Contents API）。"""
@@ -248,6 +291,7 @@ async def commit_files(
             branch=payload.branch,
             message=payload.message,
             files=files,
+            cloud_access_token=_request_cloud_token(request, container),
         )
     )
 
@@ -257,6 +301,7 @@ async def create_pull_request(
     owner: str,
     repo: str,
     payload: GitHubPullRequestCreate,
+    request: Request,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     return ok(
@@ -267,6 +312,7 @@ async def create_pull_request(
             head=payload.head,
             base=payload.base,
             body=payload.body,
+            cloud_access_token=_request_cloud_token(request, container),
         )
     )
 
@@ -275,10 +321,18 @@ async def create_pull_request(
 async def list_pull_requests(
     owner: str,
     repo: str,
+    request: Request,
     state: str = Query(default="open"),
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    return ok(await container.github.list_pull_requests(owner, repo, state=state))
+    return ok(
+        await container.github.list_pull_requests(
+            owner,
+            repo,
+            state=state,
+            cloud_access_token=_request_cloud_token(request, container),
+        )
+    )
 
 
 __all__ = ["public_router", "router"]

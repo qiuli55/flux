@@ -17,9 +17,15 @@ data class GitHubLinkCode(
     val requiresTokenExchange: Boolean
         get() = code.isNotBlank() && state.isNotBlank()
 
-    /** 后端已换票成功，只需刷新 `github/status`。 */
+    /**
+     * 后端已换票成功，只需刷新 `github/status`。
+     *
+     * 严格只认 `status=success`（忽略大小写与首尾空白）。`error` / `denied` 等其它
+     * 非空 status 不是刷新信号，否则任意 `flux://github-link?status=xxx` 都会弹出
+     * 「GitHub 账号已连接」。
+     */
     val isRefreshOnly: Boolean
-        get() = !requiresTokenExchange && status.isNotBlank()
+        get() = !requiresTokenExchange && status.trim().equals("success", ignoreCase = true)
 }
 
 /**

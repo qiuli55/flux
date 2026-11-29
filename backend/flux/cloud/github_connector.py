@@ -44,7 +44,22 @@ MAX_CLOCK_SKEW_SECONDS = 300
 
 
 class CloudConnectorError(RuntimeError):
-    """账号云 GitHub 连接器接口调用失败（网络、状态码或响应格式）。"""
+    """账号云 GitHub 连接器接口调用失败（网络、状态码或响应格式）。
+
+    `status_code` 让上层区分「暂时不可用」（网络错误 / 超时 / 5xx，允许短时离线
+    回退）与「权威失败」（401 / 403 / 其它 4xx / 非 JSON / 200 无 token，不得回退）。
+    网络错误与超时没有状态码（`None`），也属于可重试。错误消息里只放状态码，
+    绝不放响应体或 token。
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+    @property
+    def retryable(self) -> bool:
+        """是否属于「暂时不可用」：网络错误 / 超时 / 5xx。"""
+        return self.status_code is None or 500 <= self.status_code < 600
 
 
 def sign_request(*, secret: str, timestamp: str, method: str, path: str, body: bytes) -> str:
@@ -229,13 +244,20 @@ class GitHubConnectorCloud:
             return None
         if response.status_code >= 400:
             # 只记录状态码，不打印响应体——避免把任何凭据带进日志。
-            raise CloudConnectorError(f"账号云返回 {response.status_code}")
+            raise CloudConnectorError(
+                f"账号云返回 {response.status_code}",
+                status_code=response.status_code,
+            )
         if response.status_code == 204 or not response.content:
             return {}
         try:
             data = response.json()
         except ValueError as exc:
-            raise CloudConnectorError("账号云返回了非 JSON 响应") from exc
+            # 2xx 但响应体不是 JSON：属于云端异常，不得当作「暂时不可用」回退。
+            raise CloudConnectorError(
+                "账号云返回了非 JSON 响应",
+                status_code=response.status_code,
+            ) from exc
         return data if isinstance(data, dict) else {}
 
 

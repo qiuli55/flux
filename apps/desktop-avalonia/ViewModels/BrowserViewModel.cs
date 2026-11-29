@@ -36,17 +36,18 @@ public sealed partial class BrowserViewModel : ViewModelBase
 
     public string HomeUrl => BrowserProxy.HomeUrl;
 
-    public Geometry BackIcon { get; } = IconPaths.GetGeometry("back");
+    // 图标延迟解析：构造 ViewModel 不依赖 Avalonia 渲染平台（便于单测）。
+    public Geometry BackIcon => IconPaths.GetGeometry("back");
 
-    public Geometry ForwardIcon { get; } = IconPaths.GetGeometry("forward");
+    public Geometry ForwardIcon => IconPaths.GetGeometry("forward");
 
-    public Geometry RefreshIcon { get; } = IconPaths.GetGeometry("refresh");
+    public Geometry RefreshIcon => IconPaths.GetGeometry("refresh");
 
-    public Geometry HomeIcon { get; } = IconPaths.GetGeometry("home");
+    public Geometry HomeIcon => IconPaths.GetGeometry("home");
 
-    public Geometry GlobeIcon { get; } = IconPaths.GetGeometry("globe");
+    public Geometry GlobeIcon => IconPaths.GetGeometry("globe");
 
-    public Geometry CloseIcon { get; } = IconPaths.GetGeometry("close");
+    public Geometry CloseIcon => IconPaths.GetGeometry("close");
 
     [ObservableProperty]
     private string _address = BrowserProxy.HomeUrl;

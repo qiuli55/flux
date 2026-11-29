@@ -24,8 +24,11 @@ public sealed partial class NavItem(string key, string label, string group, View
     /// <summary>图标名，见 <see cref="IconPaths"/>。</summary>
     public string Icon { get; } = icon;
 
-    /// <summary>图标几何，XAML 直接给 Path.Data 用。</summary>
-    public Geometry IconGeometry { get; } = IconPaths.GetGeometry(icon);
+    /// <summary>
+    /// 图标几何，XAML 直接给 Path.Data 用。
+    /// 延迟到首次访问再解析：构造 ViewModel 时不依赖 Avalonia 渲染平台（便于单测）。
+    /// </summary>
+    public Geometry IconGeometry => IconPaths.GetGeometry(Icon);
 
     /// <summary>点击后交给主视图模型切换（命令由 MainWindowViewModel 注入）。</summary>
     public ICommand? ActivateCommand { get; init; }

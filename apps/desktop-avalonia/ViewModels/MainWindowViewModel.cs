@@ -35,6 +35,9 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly BackendHost _backend = new();
 
     private FluxApiClient? _api;
+    private IGitHubApi? _githubApi;
+    private readonly Action<string> _openBrowser;
+    private readonly Func<CancellationToken, Task> _githubPollDelay;
     private CloudAuthService? _auth;
     private DispatcherTimer? _healthTimer;
     private NavItem? _accountNavItem;
@@ -145,7 +148,23 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _hasPaletteResults;
 
     public MainWindowViewModel()
+        : this(null, null, null)
     {
+    }
+
+    /// <summary>
+    /// 可测缝：注入 GitHub API、浏览器打开方式与轮询等待函数。
+    /// 生产参数全部为 null，使用真实实现；测试用它把 90×2 秒压缩成立即完成。
+    /// </summary>
+    internal MainWindowViewModel(
+        IGitHubApi? githubApi,
+        Action<string>? openBrowser,
+        Func<CancellationToken, Task>? pollDelay)
+    {
+        _githubApi = githubApi;
+        _openBrowser = openBrowser ?? OpenInSystemBrowser;
+        _githubPollDelay = pollDelay ?? (ct => Task.Delay(TimeSpan.FromSeconds(2), ct));
+
         // 界面偏好先读盘再建导航，避免首帧闪一下再切换
         var prefs = UiPrefs.Load();
         _isRailWide = prefs.RailWide;
@@ -204,9 +223,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public Geometry RailToggleIconGeometry => IconPaths.GetGeometry(IsRailWide ? "chevron" : "grid");
 
-    public Geometry SearchIconGeometry { get; } = IconPaths.GetGeometry("search");
+    // 延迟解析图标：构造 ViewModel 时不依赖 Avalonia 渲染平台（便于单测）。
+    public Geometry SearchIconGeometry => IconPaths.GetGeometry("search");
 
-    public Geometry IdeIconGeometry { get; } = IconPaths.GetGeometry("code");
+    public Geometry IdeIconGeometry => IconPaths.GetGeometry("code");
 
     /// <summary>本机是否装了独立的 Flux IDE，顶栏按钮据此给出提示。</summary>
     public bool IsIdeAvailable => IdeLauncher.IsAvailable;
@@ -235,6 +255,7 @@ public partial class MainWindowViewModel : ViewModelBase
             await _backend.StartAsync(_listener.CallbackUrl).ConfigureAwait(true);
 
             _api = new FluxApiClient(_backend.BaseUrl);
+            _githubApi ??= _api;
             _auth = new CloudAuthService(_api, _listener);
 
             // 后端就绪后再拉起独立 IDE 窗口：端口是随机的，需要把地址下发给 IDE 里的扩展。
@@ -322,12 +343,12 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>读取 GitHub 状态并刷新账户页；后端不可用时保持原样。</summary>
     private async Task RefreshGitHubStatusAsync()
     {
-        if (_api is null)
+        if (_githubApi is null)
         {
             return;
         }
 
-        var status = (await _api.GitHubStatusAsync().ConfigureAwait(true))?.Data;
+        var status = (await _githubApi.GitHubStatusAsync().ConfigureAwait(true))?.Data;
         if (status is not null)
         {
             ApplyGitHubStatus(status);
@@ -350,7 +371,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private async Task ConnectGitHubAsync()
     {
-        if (_api is null)
+        if (_githubApi is null)
         {
             return;
         }
@@ -361,7 +382,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _githubWaitCancelledByUser = false;
         try
         {
-            var start = (await _api.StartGitHubOAuthAsync("desktop").ConfigureAwait(true))?.Data;
+            var start = (await _githubApi.StartGitHubOAuthAsync("desktop").ConfigureAwait(true))?.Data;
             if (start is null || string.IsNullOrWhiteSpace(start.AuthorizeUrl))
             {
                 Account.GitHubError = "后端没有返回 GitHub 授权地址，请稍后重试。";
@@ -373,7 +394,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 return;
             }
 
-            OpenInSystemBrowser(start.AuthorizeUrl);
+            _openBrowser(start.AuthorizeUrl);
             Account.GitHubWaiting = true;
             await PollGitHubUntilConnectedAsync().ConfigureAwait(true);
         }
@@ -405,7 +426,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private async Task DisconnectGitHubAsync()
     {
-        if (_api is null)
+        if (_githubApi is null)
         {
             return;
         }
@@ -416,7 +437,7 @@ public partial class MainWindowViewModel : ViewModelBase
         StopGitHubPolling();
         try
         {
-            await _api.LogoutGitHubAsync().ConfigureAwait(true);
+            await _githubApi.LogoutGitHubAsync().ConfigureAwait(true);
             await RefreshGitHubStatusAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
@@ -432,7 +453,7 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>轮询 GitHub 状态，最多约 3 分钟；用户离开或断开时取消。</summary>
     private async Task PollGitHubUntilConnectedAsync()
     {
-        if (_api is null)
+        if (_githubApi is null)
         {
             return;
         }
@@ -444,8 +465,8 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             for (var attempt = 0; attempt < 90; attempt++)
             {
-                await Task.Delay(TimeSpan.FromSeconds(2), cts.Token).ConfigureAwait(true);
-                var status = (await _api.GitHubStatusAsync(cts.Token).ConfigureAwait(true))?.Data;
+                await _githubPollDelay(cts.Token).ConfigureAwait(true);
+                var status = (await _githubApi.GitHubStatusAsync(cts.Token).ConfigureAwait(true))?.Data;
                 if (status is null)
                 {
                     continue;

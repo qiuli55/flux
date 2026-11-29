@@ -30,4 +30,17 @@ class GitHubLinkBusTest {
         assertTrue(event.requiresTokenExchange)
         assertFalse(event.isRefreshOnly)
     }
+
+    @Test
+    fun `only success is refresh only`() {
+        assertTrue(GitHubLinkCode(status = "success").isRefreshOnly)
+        // 大小写与首尾空白可以忽略。
+        assertTrue(GitHubLinkCode(status = "  SUCCESS  ").isRefreshOnly)
+
+        for (value in listOf("error", "denied", "foo", "successful", " ", "")) {
+            val event = GitHubLinkCode(status = value)
+            assertFalse("status=$value should not be refresh only", event.isRefreshOnly)
+            assertFalse(event.requiresTokenExchange)
+        }
+    }
 }
