@@ -343,20 +343,24 @@ def test_oauth_mcp_headers_are_injected_into_isolated_configs(tmp_path: Path) ->
     }
 
     _write_config_with_servers(tmp_path, RUNTIME_CLAUDE_CODE, servers)
-    claude_payload = json.loads((tmp_path / "claude-run" / "claude-mcp.json").read_text())
+    claude_payload = json.loads(
+        (tmp_path / "claude-run" / "claude-mcp.json").read_text(encoding="utf-8")
+    )
     notion = claude_payload["mcpServers"]["Notion"]
     assert notion["url"] == "https://mcp.notion.com/mcp"
     assert notion["headers"]["Authorization"].startswith("Bearer ")
     assert notion["headers"]["Authorization"].endswith(token[-8:])
 
     _write_config_with_servers(tmp_path, RUNTIME_CODEX, servers)
-    codex_text = (tmp_path / "codex-run" / "codex-home" / "config.toml").read_text()
+    codex_text = (tmp_path / "codex-run" / "codex-home" / "config.toml").read_text(encoding="utf-8")
     assert "[mcp_servers.Notion]" in codex_text
     assert "http_headers" in codex_text
     assert "Bearer " in codex_text
 
     _write_config_with_servers(tmp_path, "opencode", servers)
-    opencode_payload = json.loads((tmp_path / "opencode-run" / "opencode.json").read_text())
+    opencode_payload = json.loads(
+        (tmp_path / "opencode-run" / "opencode.json").read_text(encoding="utf-8")
+    )
     assert opencode_payload["mcp"]["Notion"]["headers"]["Authorization"].startswith("Bearer ")
 
 
