@@ -265,13 +265,20 @@ public static class IdeLauncher
         return FromPath();
     }
 
+    /// <summary>
+    /// IDE 安装目录下的相对候选。Windows 只用 VSCodium.exe：打包脚本不再复制
+    /// bin/flux-ide.exe（那是缺少 resources/ 与 ffmpeg.dll 的主程序副本）。
+    /// </summary>
+    public static IReadOnlyList<string> RelativeCandidates(bool windows)
+    {
+        return windows
+            ? new[] { "flux-ide/VSCodium.exe" }
+            : new[] { "flux-ide/bin/flux-ide", "flux-ide/bin/codium" };
+    }
+
     private static IEnumerable<string> Candidates()
     {
-        var relative = OperatingSystem.IsWindows()
-            ? new[] { "flux-ide/VSCodium.exe", "flux-ide/bin/flux-ide.exe" }
-            : new[] { "flux-ide/bin/flux-ide", "flux-ide/bin/codium" };
-
-        foreach (var path in relative)
+        foreach (var path in RelativeCandidates(OperatingSystem.IsWindows()))
         {
             yield return Path.Combine(AppContext.BaseDirectory, path);
             yield return Path.Combine(AppPaths.DataDir, "ide", path);

@@ -16,8 +16,10 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,9 @@ RECOMMENDATION_KEYS = (
     "configBasedExtensionTips",
 )
 
+# 这些键没有 Flux 自己的下载源，直接删除；不要改写成 VSCodium 的地址。
+FORBIDDEN_KEYS = ("downloadUrl", "serverDownloadUrlTemplate")
+
 FORBIDDEN_DOMAINS = (
     "vscodium.com",
     "visualstudio.com",
@@ -58,27 +63,91 @@ FORBIDDEN_DOMAINS = (
     "github.com/microsoft/vscode",
 )
 
+# FLUX_IDE_UPDATE_URL 只接受可信的 HTTPS 发布源；以下域名一律拒绝。
+UPDATE_FORBIDDEN_HOSTS = ("vscodium.com", "visualstudio.com", "microsoft.com")
+
+
+def _contains_forbidden(value: str) -> bool:
+    """大小写不敏感地判断字符串是否仍指向被禁域名。"""
+    lowered = value.lower()
+    return any(domain in lowered for domain in FORBIDDEN_DOMAINS)
+
 
 def _drop_links_containing_forbidden(node: Any, path: tuple[str, ...] = ()) -> Any:
-    """递归删除字符串值仍指向 VSCodium / Visual Studio / VS Code 的键。
+    """递归删除字符串值仍指向 VSCodium / Visual Studio / VS Code 的键或数组元素。
 
-    只删叶子键，不动 extensionsGallery 这类必须保留的对象；如果整个对象因此变空，
-    交给上层决定（这里返回空 dict / list）。
+    - dict：删除值命中的键。
+    - list：删除命中的字符串元素，dict / list 元素继续递归。
+    - 不动 extensionsGallery 这类必须保留的对象（已在上面校正为 Open VSX）。
     """
     if isinstance(node, dict):
         cleaned: dict[str, Any] = {}
         for key, value in node.items():
-            if isinstance(value, str) and any(domain in value for domain in FORBIDDEN_DOMAINS):
+            if key in FORBIDDEN_KEYS:
+                continue
+            if isinstance(value, str) and _contains_forbidden(value):
                 # 指向厂商站点的链接一律删掉；extensionsGallery 已在上面校正为 Open VSX
                 continue
             cleaned[key] = _drop_links_containing_forbidden(value, path + (key,))
         return cleaned
     if isinstance(node, list):
-        return [_drop_links_containing_forbidden(item, path) for item in node]
+        cleaned_items: list[Any] = []
+        for item in node:
+            if isinstance(item, str) and _contains_forbidden(item):
+                continue
+            cleaned_items.append(_drop_links_containing_forbidden(item, path))
+        return cleaned_items
     return node
 
 
-def brand(data: dict[str, Any], platform: str, defaults: dict[str, Any] | None) -> dict[str, Any]:
+def validate_update_url(value: str) -> str:
+    """校验 FLUX_IDE_UPDATE_URL / --update-url，返回可写入 product.json 的地址。
+
+    只接受显式配置的可信 HTTPS 发布源：
+    - scheme 必须是 https，必须有主机名，不能带用户名 / 密码；
+    - 拒绝回环 / 私网 / 链路本地 / 保留地址；
+    - 拒绝 VSCodium / Visual Studio / Microsoft（含 Marketplace）等被禁域名。
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("更新地址为空")
+    raw = value.strip()
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("更新地址必须使用 https")
+    if not parsed.hostname:
+        raise ValueError("更新地址缺少主机名")
+    if parsed.username or parsed.password:
+        raise ValueError("更新地址不能包含用户名或密码")
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError(f"更新地址不能指向本机 / 本地域：{host}")
+
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and (
+        address.is_loopback
+        or address.is_private
+        or address.is_link_local
+        or address.is_unspecified
+        or address.is_reserved
+    ):
+        raise ValueError(f"更新地址不能指向回环 / 私网 / 链路本地地址：{host}")
+
+    for domain in UPDATE_FORBIDDEN_HOSTS:
+        if host == domain or host.endswith("." + domain):
+            raise ValueError(f"更新地址不能指向被禁域名：{host}")
+    return raw
+
+
+def brand(
+    data: dict[str, Any],
+    platform: str,
+    defaults: dict[str, Any] | None,
+    update_url: str | None = None,
+) -> dict[str, Any]:
     # ---- 应用身份 ----
     data["nameShort"] = "Flux IDE"
     data["nameLong"] = "Flux IDE"
@@ -110,6 +179,17 @@ def brand(data: dict[str, Any], platform: str, defaults: dict[str, Any] | None) 
     for key in PROMO_KEYS:
         data.pop(key, None)
 
+    # ---- 下载源 ----
+    # 当前没有 Flux 自己的下载源，直接删除；不要改写成 VSCodium 的下载模板。
+    for key in FORBIDDEN_KEYS:
+        data.pop(key, None)
+
+    # ---- 更新通道 ----
+    # 默认保持手动更新且不写 updateUrl；仅当构建脚本显式传入可信 HTTPS 地址时才写入。
+    data.pop("updateUrl", None)
+    if update_url:
+        data["updateUrl"] = validate_update_url(update_url)
+
     # ---- 推荐扩展列表 ----
     for key in RECOMMENDATION_KEYS:
         if key in data:
@@ -128,7 +208,9 @@ def brand(data: dict[str, Any], platform: str, defaults: dict[str, Any] | None) 
     for key, value in open_vsx.items():
         current = gallery.get(key)
         # 缺失、类型不对或仍指向 Microsoft Marketplace 时，统一落到 Open VSX
-        if not isinstance(current, str) or any(domain in current for domain in FORBIDDEN_DOMAINS):
+        if not isinstance(current, str) or any(
+            domain in current.lower() for domain in FORBIDDEN_DOMAINS
+        ):
             gallery[key] = value
 
     # ---- 默认设置（主题 / 字体 / 中文 / 去欢迎 / 去遥测） ----
@@ -168,6 +250,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--platform", choices=("linux", "win32", "darwin"), default=None,
                         help="目标平台（仅用于日志，所有平台标识都会写入）")
     parser.add_argument("--defaults", default=None, help="默认设置 JSON（configurationDefaults）")
+    parser.add_argument(
+        "--update-url",
+        default=None,
+        help="可选的 Flux 更新源（必须是可信 https:// URL；不传则保持手动更新、不写 updateUrl）",
+    )
     args = parser.parse_args(argv)
 
     product_path = Path(args.product)
@@ -203,7 +290,15 @@ def main(argv: list[str]) -> int:
             return 1
         defaults = loaded
 
-    branded = brand(data, args.platform or "linux", defaults)
+    update_url: str | None = None
+    if args.update_url:
+        try:
+            update_url = validate_update_url(args.update_url)
+        except ValueError as exc:
+            print(f"品牌化失败：FLUX_IDE_UPDATE_URL 不可信：{exc}", file=sys.stderr)
+            return 1
+
+    branded = brand(data, args.platform or "linux", defaults, update_url=update_url)
 
     with product_path.open("w", encoding="utf-8") as fh:
         json.dump(branded, fh, ensure_ascii=False, separators=(",", ":"))

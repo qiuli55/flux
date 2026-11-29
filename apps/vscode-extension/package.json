@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "publisher": "flux",
   "license": "MIT",
+  "icon": "media/icons/flux-ide-128.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -502,7 +503,7 @@
     "build": "esbuild src/extension.ts --bundle --platform=node --target=node18 --external:vscode --external:bufferutil --external:utf-8-validate --format=cjs --outfile=dist/extension.js",
     "watch": "npm run build -- --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/completionCore.test.js .test-dist/tests/desktopCore.test.js",
+    "test": "tsc -p tsconfig.test.json && node scripts/run-tests.js",
     "package": "vsce package --no-dependencies --out flux-vscode-0.1.0.vsix"
   },
   "devDependencies": {

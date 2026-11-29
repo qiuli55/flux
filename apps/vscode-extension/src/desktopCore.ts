@@ -51,10 +51,15 @@ export function desktopCandidates(options: DesktopLookup): string[] {
   }
 
   for (const dir of (options.pathEnv ?? "").split(pathmod.delimiter)) {
-    if (!dir.trim()) {
+    const trimmed = dir.trim();
+    if (!trimmed) {
       continue;
     }
-    candidates.push(pathmod.join(dir.trim(), exe));
+    // PATH 里只接受绝对路径；相对条目（如 "." 或 "bin"）可能被当前工作目录劫持。
+    if (!pathmod.isAbsolute(trimmed)) {
+      continue;
+    }
+    candidates.push(pathmod.join(trimmed, exe));
   }
 
   // Windows 路径大小写不敏感，去重时统一小写比较

@@ -8,6 +8,14 @@
 
 import * as vscode from "vscode";
 
+import {
+  buildCsp,
+  makeNonce,
+  parseWelcomeAction,
+  renderActionButtons,
+  type WelcomeAction,
+} from "./welcomeCore";
+
 export interface WelcomeStatus {
   connected: boolean;
   serverUrl: string;
@@ -30,11 +38,12 @@ export class FluxWelcomeView implements vscode.WebviewViewProvider {
       localResourceRoots: [this.extensionUri],
     };
     view.webview.html = this.html(view.webview);
-    view.webview.onDidReceiveMessage((message: { type?: string; action?: string }) => {
-      if (message?.type !== "action" || typeof message.action !== "string") {
-        return;
+    view.webview.onDidReceiveMessage((message: unknown) => {
+      // 纯逻辑只接受 openFolder / healthCheck / setServer / openDesktop。
+      const action = parseWelcomeAction(message);
+      if (action) {
+        void this.handleAction(action);
       }
-      void this.handleAction(message.action);
     });
     this.post();
   }
@@ -52,7 +61,7 @@ export class FluxWelcomeView implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ type: "status", status: this.status });
   }
 
-  private async handleAction(action: string): Promise<void> {
+  private async handleAction(action: WelcomeAction): Promise<void> {
     switch (action) {
       case "openFolder":
         await vscode.commands.executeCommand("workbench.action.files.openFolder");
@@ -73,11 +82,7 @@ export class FluxWelcomeView implements vscode.WebviewViewProvider {
 
   private html(webview: vscode.Webview): string {
     const nonce = makeNonce();
-    const csp = [
-      "default-src 'none'",
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
-      `script-src 'nonce-${nonce}'`,
-    ].join("; ");
+    const csp = buildCsp(webview.cspSource, nonce);
 
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -234,25 +239,13 @@ export class FluxWelcomeView implements vscode.WebviewViewProvider {
   </div>
 
   <div class="actions">
-    <button class="action primary" data-action="openFolder">
-      <span class="mark">▸</span>
-      <span class="label">打开文件夹 / 项目<small>选择要编辑的代码目录</small></span>
-    </button>
-    <button class="action" data-action="healthCheck">
-      <span class="mark">⟳</span>
-      <span class="label">检查连接<small>重新探测 Flux 后端</small></span>
-    </button>
-    <button class="action" data-action="setServer">
-      <span class="mark">⚙</span>
-      <span class="label">设置服务器地址<small>自定义 Flux 后端地址</small></span>
-    </button>
-    <button class="action" data-action="openDesktop">
-      <span class="mark">⌂</span>
-      <span class="label">回到 Flux 桌面端<small>切回原生桌面客户端</small></span>
-    </button>
+${renderActionButtons()}
   </div>
 
-  <div class="hint">按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> 打开 Flux 快捷菜单</div>
+  <div class="hint">
+    按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> 打开 Flux 快捷菜单<br />
+    当前版本需手动检查 / 更新；CI 构建产物仅供内测验收，不可作为正式发行包外发。
+  </div>
 
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
@@ -289,13 +282,4 @@ export class FluxWelcomeView implements vscode.WebviewViewProvider {
 </body>
 </html>`;
   }
-}
-
-function makeNonce(): string {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  let text = "";
-  for (let i = 0; i < 32; i += 1) {
-    text += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return text;
 }

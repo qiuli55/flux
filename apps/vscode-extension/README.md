@@ -3,6 +3,10 @@
 这是 **Flux IDE** 自带的内置扩展。Flux IDE 以 VSCodium 发行版为底座做深度品牌化，
 开箱即带 Flux Dark 主题、简体中文界面和 Flux 后端连接能力——不是「在官方 VS Code 里装个插件」。
 
+> 构建、供应链钉死、更新通道与签名状态见
+> [`docs/FLUX_IDE.md`](https://github.com/qiuli55/flux/blob/main/docs/FLUX_IDE.md)。当前版本需手动检查 / 更新；
+> CI 构建产物未签名，仅供内测验收，不可作为正式发行包外发。
+
 扩展提供：
 
 - **Flux 欢迎视图**：活动栏侧栏最上方，显示后端连接状态，一键打开文件夹 / 检查连接 /
@@ -55,7 +59,7 @@ pending ──接受──▶ accepted ──应用──▶ applied ──回�
 ```bash
 npm install
 npm run typecheck
-npm test             # 纯逻辑单测（completionCore / desktopCore）
+npm test             # 自动发现并运行 .test-dist/tests 下全部纯逻辑单测
 npm run build        # 产出 dist/extension.js
 npm run package      # 产出 flux-vscode-0.1.0.vsix
 ```

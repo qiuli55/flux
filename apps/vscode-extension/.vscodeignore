@@ -1,5 +1,7 @@
 src/**
+scripts/**
 test/**
+.test-dist/**
 release/**
 .gitkeep
 *.vsix

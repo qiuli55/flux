@@ -68,6 +68,27 @@ test("找不到时返回 null，不抛异常", () => {
   assert.equal(found, null);
 });
 
+test("PATH 中的相对条目被跳过，绝对路径仍保留", () => {
+  const candidates = desktopCandidates({
+    platform: "linux",
+    ideDir: "",
+    pathEnv: ".:bin:relative/dir:/opt/flux/bin:/usr/local/bin",
+    exists: () => false,
+  });
+  assert.deepEqual(candidates, [
+    "/opt/flux/bin/Flux.Desktop",
+    "/usr/local/bin/Flux.Desktop",
+  ]);
+
+  const windows = desktopCandidates({
+    platform: "win32",
+    ideDir: "",
+    pathEnv: "bin;.\\tools;C:\\Flux\\bin",
+    exists: () => false,
+  });
+  assert.deepEqual(windows, ["C:\\Flux\\bin\\Flux.Desktop.exe"]);
+});
+
 test("空 PATH 与空覆盖不会产生空候选", () => {
   const candidates = desktopCandidates({
     platform: "linux",
