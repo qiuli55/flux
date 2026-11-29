@@ -377,6 +377,35 @@ class Settings(BaseSettings):
     # IDE 行内补全埋点（接受率 / 首字延迟）的落盘位置；留空 = ~/.flux/completion-stats.json
     completion_stats_file: str | None = None
 
+    # --- Gemini 订阅（个人 Google AI Studio API Key / 企业 Google Cloud OAuth）---
+    # 个人路径是「密钥库保存 Google AI Studio API Key」，不走 OAuth；这里的企业客户端
+    # 与账号云 GitHub、连接 GitHub、Workspace MCP 的 OAuth 客户端完全隔离，不得复用。
+    # Web application 客户端：client_id 可公开，client_secret 只能由部署环境注入。
+    gemini_oauth_client_id: str = ""
+    gemini_oauth_client_secret: str | None = None
+    # 浏览器回调：nginx 会剥掉 /mobile 前缀，flux-server 实际路由是
+    # /api/v1/gemini/oauth/callback。必须与 Google Cloud 控制台登记的回调完全一致。
+    gemini_oauth_redirect_uri: str = "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback"
+    # 仅企业云通道：openid/email/profile 用于展示账号，cloud-platform 供 Vertex /
+    # Gemini Enterprise；绝不加 gmail / calendar / drive 等 Workspace 范围。
+    gemini_oauth_scopes: str = "openid email profile https://www.googleapis.com/auth/cloud-platform"
+    # 官方端点（只用于 OAuth；测试可指向假端点，生产不要改）
+    gemini_oauth_authorize_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    gemini_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    gemini_oauth_revoke_url: str = "https://oauth2.googleapis.com/revoke"
+    gemini_oauth_userinfo_url: str = "https://www.googleapis.com/oauth2/v3/userinfo"
+    gemini_oauth_timeout_seconds: float = 30.0
+    # 企业登录态落盘目录（SecretBox 信封加密 + 0600）；留空 = ~/.flux/gemini-subscription
+    gemini_subscription_home: str | None = None
+    # Vertex / Gemini Enterprise 的默认 location（用户可在订阅页覆盖）
+    gemini_default_location: str = "global"
+    # 账号云托管（可选，默认关）：开启后企业登录态按 Flux user_id 加密托管到账号云，
+    # 实现一端登录全端继承、一端退出全端失效。未部署账号云接口时保持关闭即可。
+    gemini_cloud_sync: bool = False
+    # 账号云地址与共享密钥；留空分别回落到 cloud_base_url / cloud_secret_key。
+    gemini_cloud_base_url: str | None = None
+    gemini_cloud_secret: str | None = None
+
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
@@ -479,6 +508,15 @@ class Settings(BaseSettings):
             path = Path(raw).expanduser()
             return path if path.is_absolute() else (REPO_ROOT / path)
         return Path.home() / ".flux" / "github" / "account.json"
+
+    @property
+    def gemini_subscription_path(self) -> Path:
+        """Gemini 企业登录态落盘目录；未配置时为 ~/.flux/gemini-subscription。"""
+        raw = (self.gemini_subscription_home or "").strip()
+        if raw:
+            path = Path(raw).expanduser()
+            return path if path.is_absolute() else (REPO_ROOT / path)
+        return Path.home() / ".flux" / "gemini-subscription"
 
     @property
     def mcp_connectors_path(self) -> Path:

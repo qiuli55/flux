@@ -77,7 +77,7 @@ public partial class BrowserView : UserControl
 
         _webView = webView;
         WebHost.Children.Add(webView);
-        webView.Navigate(new Uri(BrowserProxy.HomeUrl));
+        webView.Navigate(vm.TakePendingUri() ?? new Uri(BrowserProxy.HomeUrl));
     }
 
     /// <summary>探测本机浏览器引擎；缺失时不创建 WebView，直接显示安装提示。</summary>
@@ -254,7 +254,12 @@ public partial class BrowserView : UserControl
         _webView.Navigate(request);
     }
 
-    private void OnNavigateRequested(Uri uri) => _webView?.Navigate(uri);
+    private void OnNavigateRequested(Uri uri)
+    {
+        // 已由现存 WebView 消费，清掉待打开地址，避免下次重建时又跳回授权页。
+        _viewModel?.TakePendingUri();
+        _webView?.Navigate(uri);
+    }
 
     private void OnActionRequested(BrowserAction action)
     {

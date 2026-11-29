@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,12 +58,14 @@ private val keyProviders = listOf(
     V2KeyProvider("openai", "OpenAI"),
     V2KeyProvider("openai_compatible", "兼容"),
     V2KeyProvider("anthropic", "Claude"),
+    V2KeyProvider("gemini", "Gemini"),
 )
 
 @Composable
 fun KeyVaultSheet(
     keys: List<ApiKeyEntry>,
     loading: Boolean,
+    initialProvider: String? = null,
     onRefresh: () -> Unit,
     onSave: (V2KeyDraft, (error: String, notice: String) -> Unit) -> Unit,
     onToggle: (ApiKeyEntry, Boolean, (String) -> Unit) -> Unit,
@@ -87,7 +90,9 @@ fun KeyVaultSheet(
         editing = entry
         formOpen = true
         name = entry?.name.orEmpty()
-        provider = entry?.provider?.takeIf { it.isNotBlank() } ?: "deepseek"
+        provider = entry?.provider?.takeIf { it.isNotBlank() }
+            ?: initialProvider?.takeIf { it.isNotBlank() }
+            ?: "deepseek"
         baseUrl = entry?.baseUrl.orEmpty()
         apiKey = ""
         modelsText = entry?.models?.joinToString("\n").orEmpty()
@@ -96,6 +101,11 @@ fun KeyVaultSheet(
         error = ""
         notice = ""
         deleteTarget = null
+    }
+
+    // 从订阅页「保存 Gemini API Key」进来时，直接把新增表单预选到 gemini。
+    LaunchedEffect(initialProvider) {
+        if (initialProvider != null) startForm(null)
     }
 
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .93f) {

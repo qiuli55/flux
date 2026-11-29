@@ -24,7 +24,25 @@ public sealed partial class BrowserViewModel : ViewModelBase
 {
     private BrowserProxyConfig _proxy = new(BrowserProxyMode.System, "");
 
+    private Uri? _pendingUri;
+
     public BrowserViewModel() => RefreshProxy();
+
+    /// <summary>由其他页面（如订阅登录）请求打开外部授权页。</summary>
+    public void OpenUrl(Uri uri)
+    {
+        Address = uri.ToString();
+        _pendingUri = uri;
+        Navigate(uri);
+    }
+
+    /// <summary>视图创建 WebView 时取走待打开地址（没有则回到首页）。</summary>
+    public Uri? TakePendingUri()
+    {
+        var uri = _pendingUri;
+        _pendingUri = null;
+        return uri;
+    }
 
     /// <summary>请求视图导航到目标地址。</summary>
     public event Action<Uri>? NavigateRequested;

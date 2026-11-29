@@ -11,7 +11,7 @@ import { toast } from "../app/toast";
 import { Modal } from "../shell/Overlay";
 import { Badge, Button, Card, Field, Input, SectionTitle, Switch, Textarea } from "../shell/ui";
 
-type Provider = "deepseek" | "openai" | "openai_compatible" | "anthropic";
+type Provider = "deepseek" | "openai" | "openai_compatible" | "anthropic" | "gemini";
 type WireApi = "" | "chat" | "responses";
 
 const PROVIDERS: { value: Provider; label: string; defaultUrl: string }[] = [
@@ -19,6 +19,7 @@ const PROVIDERS: { value: Provider; label: string; defaultUrl: string }[] = [
   { value: "openai", label: "OpenAI", defaultUrl: "https://api.openai.com/v1" },
   { value: "openai_compatible", label: "OpenAI 兼容", defaultUrl: "" },
   { value: "anthropic", label: "Anthropic", defaultUrl: "https://api.anthropic.com" },
+  { value: "gemini", label: "Gemini（Google AI Studio）", defaultUrl: "https://generativelanguage.googleapis.com/v1beta" },
 ];
 
 interface FormState {
@@ -49,7 +50,7 @@ function splitModels(text: string): string[] {
   return [...new Set(text.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean))];
 }
 
-export function KeyVaultPanel() {
+export function KeyVaultPanel({ initialProvider = null }: { initialProvider?: string | null }) {
   const [keys, setKeys] = useState<ApiKeyEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +73,14 @@ export function KeyVaultPanel() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 从订阅页「保存 Gemini API Key」过来：直接打开新增表单并预选供应商。
+  useEffect(() => {
+    if (!initialProvider) return;
+    setEditing(null);
+    setForm({ ...EMPTY_FORM, provider: initialProvider as Provider });
+    setFormOpen(true);
+  }, [initialProvider]);
 
   const openCreate = () => {
     setEditing(null);
