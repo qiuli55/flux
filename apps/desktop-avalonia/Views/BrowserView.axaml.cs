@@ -207,6 +207,14 @@ public partial class BrowserView : UserControl
             return;
         }
 
+        // 企业 Google Cloud OAuth 回调先于内网拦截判断：命中则取消公网跳转，
+        // 由订阅页把 code + state POST 回本机 flux-server。
+        if (_viewModel?.TryInterceptNavigation?.Invoke(request) == true)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         if (BrowserProxy.IsBlocked(request))
         {
             e.Cancel = true;

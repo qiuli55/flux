@@ -27,6 +27,7 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckGeminiOAuthCallback();
 
         if (_failed == 0)
         {
@@ -306,6 +307,66 @@ internal static class Program
         Equal("直连文案", "直连 · 不使用代理", BrowserProxy.Describe(direct));
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
+    }
+
+    private static void CheckGeminiOAuthCallback()
+    {
+        const string expected = "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback";
+
+        // 默认公网回调（带 /mobile）能解析出 code / state
+        var withMobile = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?code=good-code&state=fake-state"));
+        True("Gemini 回调（/mobile）被识别", withMobile is not null);
+        Equal("Gemini 回调 code", "good-code", withMobile?.Code ?? "");
+        Equal("Gemini 回调 state", "fake-state", withMobile?.State ?? "");
+        Equal("Gemini 成功回调无 error", "", withMobile?.Error ?? "?");
+
+        // 剥掉 /mobile 后的同源路径也能解析
+        var withoutMobile = GeminiOAuthCallback.TryParse(
+            new Uri("https://flux.qiuli55.top/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"));
+        True("Gemini 回调（无 /mobile）被识别", withoutMobile is not null);
+        Equal("Gemini 无 /mobile code", "good-code", withoutMobile?.Code ?? "");
+
+        // error=access_denied 能识别（用户取消授权）
+        var denied = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?error=access_denied&state=fake-state"));
+        True("Gemini 取消回调被识别", denied is not null);
+        Equal("Gemini 取消 error", "access_denied", denied?.Error ?? "");
+        True("Gemini 取消没有 code", denied is not null && !denied.HasCode);
+
+        // 普通页面不是回调
+        True(
+            "Google 授权页不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://accounts.google.com/o/oauth2/v2/auth?client_id=x")) is null);
+        True(
+            "站点首页不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://flux.qiuli55.top/")) is null);
+        True(
+            "同站点其它页面不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://flux.qiuli55.top/mobile/dashboard?code=good-code")) is null);
+
+        // 查询参数经过 URL 解码（+ 与 - 分别来自 %2B / %2D）
+        var decoded = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?code=good%2Bcode&state=fake%2Dstate"));
+        Equal("Gemini 回调 code 已解码", "good+code", decoded?.Code ?? "");
+        Equal("Gemini 回调 state 已解码", "fake-state", decoded?.State ?? "");
+
+        // 提供登记回调时按 host 收紧：其它 host 不命中，本机回环仍放行（为将来 loopback 预留）
+        True(
+            "登记回调之外的主机不命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("https://evil.test/mobile/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is null);
+        True(
+            "同 host 无 /mobile 仍命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("https://flux.qiuli55.top/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is not null);
+        True(
+            "回环回调在收紧匹配下仍命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("http://127.0.0.1:45678/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is not null);
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

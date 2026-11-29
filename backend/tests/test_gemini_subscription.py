@@ -5,9 +5,10 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 import pytest
@@ -171,13 +172,80 @@ def test_callback_success_requires_project_then_connects(gemini_client: TestClie
     assert connected["location"] == "global"
     assert "fake-" not in saved.text
 
-    # 登录态密文落盘 0600，且磁盘上没有明文 token
+    # 登录态密文落盘：POSIX 断言 0600（Windows 走 icacls，没有 Unix 模式位）；
+    # 任何平台都要求文件存在，且磁盘上没有明文 token。
     account = gemini_client.app.state.container.settings.gemini_subscription_path / "account.json"
     assert account.is_file()
-    assert (account.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (account.stat().st_mode & 0o777) == 0o600
     raw = account.read_text(encoding="utf-8")
     assert ACCESS_TOKEN not in raw
     assert REFRESH_TOKEN not in raw
+
+
+def test_desktop_browser_callback_must_post_back_to_local_server(
+    gemini_settings: Settings,
+    gemini_client: TestClient,
+    db_schema: None,
+    tmp_path: Path,
+) -> None:
+    """桌面：公网 A 机没有本机 state，必须由内置浏览器截获 URL 再 POST 回本机。
+
+    这是 P1 的端到端契约：本机 flux-server 发起登录 → 公网回调页拒绝 → 客户端把
+    截获的 code + state POST 回本机 → 本机会话变 success（未填项目前 needs_project）。
+    """
+    login = _start(gemini_client)
+    state = _state_from(login)
+    redirect_uri = str(login["redirect_uri"])
+    assert login["status"] == "pending"
+    # 回调仍是公网形态（不改默认 redirect_uri）
+    assert urlparse(redirect_uri).path.endswith("/api/v1/gemini/oauth/callback")
+    assert urlparse(redirect_uri).path.startswith("/mobile/")
+
+    # 另起一个「A 机公网进程」：不同 home，内存里没有这份 state。
+    public_settings = gemini_settings.model_copy(
+        update={"gemini_subscription_home": str(tmp_path / "gemini-public")}
+    )
+    with TestClient(create_app(public_settings)) as public_client:
+        public_client.app.state.container.gemini_subscription._transport = httpx.MockTransport(
+            _fake_google_handler
+        )
+        public = public_client.get(
+            f"{PREFIX}/gemini/oauth/callback",
+            params={"code": "good-code", "state": state},
+        )
+        assert public.status_code == 400
+        assert "授权状态已失效" in public.text
+        public_status = public_client.get(f"{PREFIX}/gemini").json()["data"]
+        assert public_status["logged_in"] is False
+        assert public_status["authorized"] is False
+
+    # 桌面内置浏览器截获公网回调 URL → 从 query 取出 code/state → POST 回本机。
+    intercepted = f"{redirect_uri}?{urlencode({'code': 'good-code', 'state': state})}"
+    query = parse_qs(urlparse(intercepted).query)
+    callback = gemini_client.post(
+        f"{PREFIX}/gemini/oauth/callback",
+        json={"code": query["code"][0], "state": query["state"][0]},
+    )
+    assert callback.status_code == 200, callback.text
+    assert ACCESS_TOKEN not in callback.text
+    assert REFRESH_TOKEN not in callback.text
+    assert CLIENT_SECRET not in callback.text
+
+    # 本机会话不再是 pending，且未填项目前是 needs_project / logged_in=false。
+    session = gemini_client.get(f"{PREFIX}/gemini/login/{login['login_id']}")
+    assert session.status_code == 200, session.text
+    payload = session.json()["data"]
+    assert payload["status"] == "success"
+    assert payload["needs_project"] is True
+    assert payload["logged_in"] is False
+    assert payload["email"] == "dev@example.com"
+
+    status = gemini_client.get(f"{PREFIX}/gemini").json()["data"]
+    assert status["status"] == "needs_project"
+    assert status["authorized"] is True
+    assert status["logged_in"] is False
+    assert "fake-" not in gemini_client.get(f"{PREFIX}/gemini").text
 
 
 def test_browser_callback_html_is_chinese_and_has_no_token(gemini_client: TestClient) -> None:

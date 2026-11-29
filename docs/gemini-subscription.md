@@ -42,6 +42,11 @@ https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback
   不要求用户手工复制授权码作为主路径。
 - 该 GET 回调**豁免** `/api/v1` 的 REST 令牌鉴权（Google 回跳不会带 Flux 令牌），
   安全性由一次性 `state` + PKCE verifier 保证；其余 `/gemini` 端点仍需鉴权。
+- **桌面**的本机 flux-server 与 A 机是两个进程，`state` / PKCE 只留在发起
+  `start_login()` 的本机内存。桌面内置浏览器在导航到上面的公网回调 URL 时会先截获
+  `code` + `state`（或 `error`），取消公网跳转，再 `POST /api/v1/gemini/oauth/callback`
+  回本机完成换票——不要以为桌面走 A 机 GET 就能完成登录（A 机没有这份 state，只会
+  返回「授权状态已失效」）。
 
 ## 3. 企业 Google Cloud OAuth 客户端最小凭据清单
 

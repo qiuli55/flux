@@ -50,6 +50,13 @@ public sealed partial class BrowserViewModel : ViewModelBase
     /// <summary>请求视图执行工具栏动作。</summary>
     public event Action<BrowserAction>? ActionRequested;
 
+    /// <summary>
+    /// 导航拦截钩子：返回 true 表示该地址已被消费，应取消导航。
+    /// 用于订阅页截获企业 Google Cloud OAuth 的公网回调（避免跳到 A 机失效页）。
+    /// 视图在 <see cref="BrowserProxy.IsBlocked"/> 之前调用它。
+    /// </summary>
+    public Func<Uri, bool>? TryInterceptNavigation { get; set; }
+
     public BrowserProxyConfig Proxy => _proxy;
 
     public string HomeUrl => BrowserProxy.HomeUrl;

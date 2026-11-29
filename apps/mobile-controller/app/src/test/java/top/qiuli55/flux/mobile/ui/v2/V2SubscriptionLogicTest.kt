@@ -1,5 +1,6 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,6 +51,29 @@ class V2SubscriptionLogicTest {
         assertTrue(GeminiLoginSession(status = "pending").isPending)
         assertFalse(GeminiLoginSession(status = "success").isPending)
         assertFalse(GeminiLoginSession(status = "failed").isPending)
+    }
+
+    @Test
+    fun `gemini poll retries transient errors and stops only on terminal states`() {
+        val pending = GeminiLoginSession(status = "pending")
+        val success = GeminiLoginSession(status = "success", needsProject = true)
+        val failed = GeminiLoginSession(status = "failed")
+
+        // 正常 pending：继续
+        assertEquals(GeminiLoginPolling.Next.CONTINUE, GeminiLoginPolling.classify(pending, null))
+        // 瞬时网络错误：继续，不要结束整个轮询
+        assertEquals(
+            GeminiLoginPolling.Next.CONTINUE,
+            GeminiLoginPolling.classify(null, RuntimeException("网络抖动")),
+        )
+        // 终态：停止
+        assertEquals(GeminiLoginPolling.Next.STOP, GeminiLoginPolling.classify(success, null))
+        assertEquals(GeminiLoginPolling.Next.STOP, GeminiLoginPolling.classify(failed, null))
+        // 协程取消：中止，不能当网络错误继续跑
+        assertEquals(
+            GeminiLoginPolling.Next.CANCELLED,
+            GeminiLoginPolling.classify(null, CancellationException("cancelled")),
+        )
     }
 
     @Test

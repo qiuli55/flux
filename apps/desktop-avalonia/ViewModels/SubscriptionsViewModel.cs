@@ -22,6 +22,11 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
     private readonly Action _openKeyVault;
     private CancellationTokenSource? _pollCts;
 
+    // 内置浏览器截获企业 OAuth 回调时用：本次登录登记的回调地址 + 简单防重。
+    private string _geminiExpectedRedirectUri = "";
+    private string _geminiLastCallbackState = "";
+    private bool _geminiCallbackInFlight;
+
     public SubscriptionsViewModel(
         Func<SubscriptionsApiClient?> api,
         Action<string> openBrowser,
@@ -195,6 +200,12 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             {
                 var gemini = await api.GeminiStatusAsync().ConfigureAwait(true);
                 ApplyGemini(gemini);
+                if (gemini.OauthRedirectUri.Length > 0)
+                {
+                    // 页面重进 / 重启后仍能按登记回调 host 收紧匹配。
+                    _geminiExpectedRedirectUri = gemini.OauthRedirectUri;
+                }
+
                 if (!gemini.LoggedIn && gemini.PendingLogin is { IsPending: true } geminiPending)
                 {
                     GeminiLoginVisible = true;
@@ -471,6 +482,9 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
         try
         {
             var session = await api.StartGeminiLoginAsync().ConfigureAwait(true);
+            // 先记下本次登记回调与一次性 state 基线，再打开浏览器，保证截获能命中。
+            _geminiExpectedRedirectUri = session.RedirectUri;
+            _geminiLastCallbackState = "";
             GeminiLoginVisible = true;
             GeminiAuthorizeUrl = session.AuthorizeUrl;
             GeminiLoginMessage = "请用企业 Google Cloud 账号登录；个人 Antigravity 订阅不能在这里登录。";
@@ -584,6 +598,101 @@ public sealed partial class SubscriptionsViewModel : ViewModelBase
             {
                 // 忽略瞬时错误，下个周期再试。
             }
+        }
+    }
+
+    /// <summary>
+    /// 内置浏览器导航钩子：命中企业 Google Cloud 回调则消费掉并取消公网跳转。
+    /// 返回 true 表示已处理（视图不再导航）。
+    /// </summary>
+    public bool TryHandleGeminiCallback(Uri? uri)
+    {
+        var callback = GeminiOAuthCallback.TryParse(uri, _geminiExpectedRedirectUri);
+        if (callback is null)
+        {
+            return false;
+        }
+
+        if (callback.HasError)
+        {
+            GeminiLoginVisible = true;
+            GeminiLoginMessage = callback.Error == "access_denied"
+                ? "已取消企业 Google Cloud 授权，请重试"
+                : "企业 Google Cloud 授权失败，请重试";
+            return true;
+        }
+
+        if (!callback.HasCode || callback.State.Length == 0)
+        {
+            GeminiLoginVisible = true;
+            GeminiLoginMessage = "企业 Google Cloud 授权回调缺少授权码，请重试";
+            return true;
+        }
+
+        // state 是一次性的：同一份回调只回传一次（重复导航 / 刷新页面直接忽略）。
+        if (_geminiCallbackInFlight || callback.State == _geminiLastCallbackState)
+        {
+            return true;
+        }
+
+        _geminiCallbackInFlight = true;
+        _geminiLastCallbackState = callback.State;
+        _ = CompleteGeminiCallbackAsync(callback.Code, callback.State);
+        return true;
+    }
+
+    /// <summary>
+    /// 把截获的 code + state POST 回**本机** flux-server，再刷新状态。
+    /// 不阻塞 UI 线程，也不打印 code / state / token。
+    /// </summary>
+    private async Task CompleteGeminiCallbackAsync(string code, string state)
+    {
+        var api = _api();
+        if (api is null)
+        {
+            _geminiCallbackInFlight = false;
+            GeminiLoginVisible = true;
+            GeminiLoginMessage = "后端尚未就绪，无法完成企业 Google Cloud 登录";
+            return;
+        }
+
+        try
+        {
+            var session = await api.CompleteGeminiOAuthAsync(code, state).ConfigureAwait(true);
+
+            var refreshed = true;
+            try
+            {
+                ApplyGemini(await api.GeminiStatusAsync().ConfigureAwait(true));
+            }
+            catch
+            {
+                // 状态刷新失败不否定已完成的服务端授权，先用会话结果兜底。
+                refreshed = false;
+            }
+
+            GeminiLoginVisible = false;
+            if (!refreshed)
+            {
+                GeminiLoggedIn = session.LoggedIn;
+                GeminiNeedsProject = session.NeedsProject;
+                GeminiStatusText = session.NeedsProject ? "待填写项目" : "已连接";
+            }
+
+            if (session.NeedsProject || GeminiNeedsProject)
+            {
+                GeminiLoginMessage = "企业账号已授权，请填写 Google Cloud 项目 ID 与 location";
+            }
+        }
+        catch (Exception ex)
+        {
+            GeminiLoginVisible = true;
+            GeminiLoginMessage = "完成企业 Google Cloud 登录失败：" + ex.Message;
+        }
+        finally
+        {
+            _geminiCallbackInFlight = false;
+            api.Dispose();
         }
     }
 

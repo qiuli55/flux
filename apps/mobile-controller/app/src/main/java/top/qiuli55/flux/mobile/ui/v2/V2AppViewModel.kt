@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1012,7 +1013,11 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
-    /** 企业 OAuth 授权码 10 分钟有效：20 分钟内每 2 秒轮询，成功后刷新状态。 */
+    /** 企业 OAuth 授权码 10 分钟有效：20 分钟内每 2 秒轮询，成功后刷新状态。
+     *
+     * 与桌面 / Web 对齐：瞬时网络错误忽略后继续轮询，只有终态、超时或取消才结束；
+     * 协程取消（CancellationException）必须结束轮询，不能当成网络错误吞掉。
+     */
     private fun pollGeminiLogin(loginId: String) {
         geminiLoginJob?.cancel()
         geminiLoginJob = viewModelScope.launch {
@@ -1020,23 +1025,48 @@ class V2AppViewModel : FluxViewModel() {
                 delay(2000)
                 val current = _state.value.geminiLogin ?: return@launch
                 if (current.loginId != loginId || !current.isPending) return@launch
-                val next = runCatching { geminiApi().loginState(loginId) }.getOrNull()
-                    ?: return@launch
-                val refreshed = if (next.status == "success") {
-                    runCatching { geminiApi().status() }.getOrNull()
-                } else {
+
+                var error: Exception? = null
+                val next = try {
+                    geminiApi().loginState(loginId)
+                } catch (e: Exception) {
+                    error = e
                     null
                 }
-                _state.value = _state.value.copy(
-                    geminiLogin = next,
-                    geminiAccount = refreshed ?: _state.value.geminiAccount,
-                    notice = when {
-                        next.status != "success" -> _state.value.notice
-                        next.needsProject -> "企业账号已授权，请填写 Google Cloud 项目"
-                        else -> "Gemini 企业账号已连接"
-                    },
-                )
-                if (!next.isPending) return@launch
+
+                when (GeminiLoginPolling.classify(next, error)) {
+                    GeminiLoginPolling.Next.CANCELLED -> return@launch
+                    GeminiLoginPolling.Next.CONTINUE -> {
+                        // 瞬时错误：保持等待；正常 pending：同步最新会话后继续。
+                        if (next != null) {
+                            _state.value = _state.value.copy(geminiLogin = next)
+                        }
+                    }
+                    GeminiLoginPolling.Next.STOP -> {
+                        val done = next ?: return@launch
+                        val refreshed = if (done.status == "success") {
+                            try {
+                                geminiApi().status()
+                            } catch (e: CancellationException) {
+                                return@launch
+                            } catch (e: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        _state.value = _state.value.copy(
+                            geminiLogin = done,
+                            geminiAccount = refreshed ?: _state.value.geminiAccount,
+                            notice = when {
+                                done.status != "success" -> _state.value.notice
+                                done.needsProject -> "企业账号已授权，请填写 Google Cloud 项目"
+                                else -> "Gemini 企业账号已连接"
+                            },
+                        )
+                        return@launch
+                    }
+                }
             }
         }
     }

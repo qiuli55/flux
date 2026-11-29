@@ -87,6 +87,14 @@ public sealed class SubscriptionsApiClient : IDisposable
         GetAsync<GeminiLoginSession>(
             $"api/v1/gemini/login/{Uri.EscapeDataString(loginId)}", ct);
 
+    /// <summary>把内置浏览器截获的 code + state 回传本机 flux-server（双通道 POST）。</summary>
+    public Task<GeminiLoginSession> CompleteGeminiOAuthAsync(
+        string code, string state, CancellationToken ct = default) =>
+        PostAsync<GeminiLoginSession>(
+            "api/v1/gemini/oauth/callback",
+            new { code, state },
+            ct);
+
     public Task<GeminiAccountStatus> SaveGeminiProjectAsync(
         string projectId, string location, CancellationToken ct = default) =>
         PostAsync<GeminiAccountStatus>(
