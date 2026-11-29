@@ -43,9 +43,11 @@ data class LoginUiState(
     val password: String = "",
     val busy: Boolean = false,
     val error: String? = null,
-    /** 账号云是否允许发信；探测失败按不可用处理。 */
+    /** 账号云是否明确允许发信；探测失败时为 false，另见 [mailProbeFailed]。 */
     val mailEnabled: Boolean = false,
     val mailChecked: Boolean = false,
+    /** 发信探测本身失败（网络 / 解析异常），不等于「服务端未开启发信」。 */
+    val mailProbeFailed: Boolean = false,
     val sheet: AccountAccessSheet? = null,
     val register: RegisterFormState = RegisterFormState(),
     val forgot: ForgotFormState = ForgotFormState(),
@@ -66,6 +68,20 @@ class LoginViewModel(
 
     private var registerCooldownJob: Job? = null
     private var forgotCooldownJob: Job? = null
+    private var registerSendJob: Job? = null
+    private var registerSubmitJob: Job? = null
+    private var forgotSendJob: Job? = null
+    private var forgotSubmitJob: Job? = null
+
+    /**
+     * 表单代际：关闭 / 重开 / 切换 sheet 时递增。在途协程恢复后只有代际仍然相等
+     * 才允许写回表单，避免 Job.cancel 与网络返回的竞态污染新表单。
+     */
+    private var registerGeneration = 0
+    private var forgotGeneration = 0
+
+    private var mailProbeJob: Job? = null
+    private var mailProbeGeneration = 0
 
     init {
         probeMailStatus()
@@ -130,37 +146,81 @@ class LoginViewModel(
     // ------------------------------------------------------------ 发信探测
 
     private fun probeMailStatus() {
-        viewModelScope.launch {
-            val enabled = try {
-                cloud.mailStatus()
+        mailProbeJob?.cancel()
+        val generation = ++mailProbeGeneration
+        mailProbeJob = viewModelScope.launch {
+            try {
+                val enabled = cloud.mailStatus()
+                if (generation != mailProbeGeneration) return@launch
+                _state.value = _state.value.copy(
+                    mailEnabled = enabled,
+                    mailChecked = true,
+                    mailProbeFailed = false,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                false
+                // 网络 / 解析失败不等于服务端明确关闭发信，交给 UI 提示重试。
+                if (generation != mailProbeGeneration) return@launch
+                _state.value = _state.value.copy(
+                    mailEnabled = false,
+                    mailChecked = true,
+                    mailProbeFailed = true,
+                )
             }
-            _state.value = _state.value.copy(mailEnabled = enabled, mailChecked = true)
         }
+    }
+
+    /** 登录页「重试」：重新探测发信能力，旧探测结果按代际丢弃。 */
+    fun retryMailStatus() {
+        probeMailStatus()
     }
 
     // ------------------------------------------------------------ 注册
 
     fun openRegister() {
+        val releasedBusy = cancelAccessRequests()
         val email = _state.value.identifier.trim().takeIf { isEmail(it) }.orEmpty()
         _state.value = _state.value.copy(
             sheet = AccountAccessSheet.REGISTER,
             notice = null,
+            busy = if (releasedBusy) false else _state.value.busy,
             register = RegisterFormState(email = email),
+            forgot = ForgotFormState(),
         )
     }
 
     fun dismissAccessSheet() {
-        registerCooldownJob?.cancel()
-        forgotCooldownJob?.cancel()
+        val releasedBusy = cancelAccessRequests()
         _state.value = _state.value.copy(
             sheet = null,
+            busy = if (releasedBusy) false else _state.value.busy,
             register = RegisterFormState(),
             forgot = ForgotFormState(),
         )
+    }
+
+    /**
+     * 取消两个表单的冷却与在途发码 / 提交，并推进代际。
+     * 返回旧提交是否处于在途（用于清掉它留下的全局 busy）。
+     */
+    private fun cancelAccessRequests(): Boolean {
+        val hadSubmit = registerSubmitJob?.isActive == true || forgotSubmitJob?.isActive == true
+        registerGeneration++
+        forgotGeneration++
+        registerCooldownJob?.cancel()
+        forgotCooldownJob?.cancel()
+        registerSendJob?.cancel()
+        registerSubmitJob?.cancel()
+        forgotSendJob?.cancel()
+        forgotSubmitJob?.cancel()
+        registerCooldownJob = null
+        forgotCooldownJob = null
+        registerSendJob = null
+        registerSubmitJob = null
+        forgotSendJob = null
+        forgotSubmitJob = null
+        return hadSubmit
     }
 
     fun onRegisterEmailChange(value: String) {
@@ -187,16 +247,21 @@ class LoginViewModel(
             updateRegister { it.copy(error = "请输入正确的邮箱") }
             return
         }
+        val generation = registerGeneration
         updateRegister { it.copy(sendingCode = true, error = null) }
-        viewModelScope.launch {
+        registerSendJob?.cancel()
+        registerSendJob = viewModelScope.launch {
             try {
                 cloud.sendRegisterCode(email)
-                updateRegister { it.copy(sendingCode = false, cooldownSec = CODE_COOLDOWN_SEC) }
-                startCooldown(register = true)
+                if (generation != registerGeneration) return@launch
+                updateRegisterIf(generation) {
+                    it.copy(sendingCode = false, cooldownSec = CODE_COOLDOWN_SEC)
+                }
+                startCooldown(register = true, generation = generation)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateRegister { it.copy(sendingCode = false, error = readable(e)) }
+                updateRegisterIf(generation) { it.copy(sendingCode = false, error = readable(e)) }
             }
         }
     }
@@ -217,12 +282,19 @@ class LoginViewModel(
             updateRegister { it.copy(error = problem) }
             return
         }
+        if (current.mailProbeFailed) {
+            // 探测失败时并不知道服务端是否开启发信，不能误走「未开启」的无验证码注册。
+            updateRegister { it.copy(error = MAIL_PROBE_FAILED_HINT) }
+            return
+        }
         if (current.mailEnabled && form.code.isBlank()) {
             updateRegister { it.copy(error = "请输入邮箱验证码") }
             return
         }
+        val generation = registerGeneration
         _state.value = current.copy(busy = true, register = form.copy(error = null))
-        viewModelScope.launch {
+        registerSubmitJob?.cancel()
+        registerSubmitJob = viewModelScope.launch {
             try {
                 val session = cloud.register(
                     email = email,
@@ -230,7 +302,10 @@ class LoginViewModel(
                     password = form.password,
                     code = form.code.trim().takeIf { it.isNotBlank() },
                 )
+                // 表单已关闭 / 重开：不落会话、不登录、不写回新表单。
+                if (generation != registerGeneration) return@launch
                 saveAccount(session)
+                if (generation != registerGeneration) return@launch
                 registerCooldownJob?.cancel()
                 _state.value = _state.value.copy(
                     busy = false,
@@ -241,7 +316,8 @@ class LoginViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val message = if (_state.value.mailEnabled) {
+                if (generation != registerGeneration) return@launch
+                val message = if (_state.value.mailEnabled || _state.value.mailProbeFailed) {
                     readable(e)
                 } else {
                     readable(e) + "（当前邮件服务未开启，稍后可再试）"
@@ -254,15 +330,15 @@ class LoginViewModel(
         }
     }
 
-    private fun startCooldown(register: Boolean) {
+    private fun startCooldown(register: Boolean, generation: Int) {
         if (register) registerCooldownJob?.cancel() else forgotCooldownJob?.cancel()
         val job = viewModelScope.launch {
             for (remaining in CODE_COOLDOWN_SEC - 1 downTo 0) {
                 delay(1_000)
                 if (register) {
-                    updateRegister { it.copy(cooldownSec = remaining) }
+                    updateRegisterIf(generation) { it.copy(cooldownSec = remaining) }
                 } else {
-                    updateForgot { it.copy(cooldownSec = remaining) }
+                    updateForgotIf(generation) { it.copy(cooldownSec = remaining) }
                 }
             }
         }
@@ -272,11 +348,14 @@ class LoginViewModel(
     // ------------------------------------------------------------ 忘记密码
 
     fun openForgot() {
-        if (!_state.value.mailEnabled) return
+        if (!_state.value.mailEnabled || _state.value.mailProbeFailed) return
+        val releasedBusy = cancelAccessRequests()
         val email = _state.value.identifier.trim().takeIf { isEmail(it) }.orEmpty()
         _state.value = _state.value.copy(
             sheet = AccountAccessSheet.FORGOT,
             notice = null,
+            busy = if (releasedBusy) false else _state.value.busy,
+            register = RegisterFormState(),
             forgot = ForgotFormState(email = email),
         )
     }
@@ -301,16 +380,21 @@ class LoginViewModel(
             updateForgot { it.copy(error = "请输入正确的邮箱") }
             return
         }
+        val generation = forgotGeneration
         updateForgot { it.copy(sendingCode = true, error = null) }
-        viewModelScope.launch {
+        forgotSendJob?.cancel()
+        forgotSendJob = viewModelScope.launch {
             try {
                 cloud.forgotPassword(email)
-                updateForgot { it.copy(sendingCode = false, cooldownSec = CODE_COOLDOWN_SEC) }
-                startCooldown(register = false)
+                if (generation != forgotGeneration) return@launch
+                updateForgotIf(generation) {
+                    it.copy(sendingCode = false, cooldownSec = CODE_COOLDOWN_SEC)
+                }
+                startCooldown(register = false, generation = generation)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateForgot { it.copy(sendingCode = false, error = readable(e)) }
+                updateForgotIf(generation) { it.copy(sendingCode = false, error = readable(e)) }
             }
         }
     }
@@ -330,10 +414,13 @@ class LoginViewModel(
             updateForgot { it.copy(error = problem) }
             return
         }
+        val generation = forgotGeneration
         _state.value = current.copy(forgot = form.copy(submitting = true, error = null))
-        viewModelScope.launch {
+        forgotSubmitJob?.cancel()
+        forgotSubmitJob = viewModelScope.launch {
             try {
                 cloud.resetPassword(email, form.code.trim(), form.newPassword)
+                if (generation != forgotGeneration) return@launch
                 forgotCooldownJob?.cancel()
                 _state.value = _state.value.copy(
                     sheet = null,
@@ -345,6 +432,7 @@ class LoginViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (generation != forgotGeneration) return@launch
                 _state.value = _state.value.copy(
                     forgot = _state.value.forgot.copy(submitting = false, error = readable(e)),
                 )
@@ -362,6 +450,17 @@ class LoginViewModel(
         _state.value = _state.value.copy(forgot = block(_state.value.forgot))
     }
 
+    /** 只有代际未变才写回；用于取消后仍可能恢复的协程，防止旧结果污染新表单。 */
+    private fun updateRegisterIf(generation: Int, block: (RegisterFormState) -> RegisterFormState) {
+        if (generation != registerGeneration) return
+        updateRegister(block)
+    }
+
+    private fun updateForgotIf(generation: Int, block: (ForgotFormState) -> ForgotFormState) {
+        if (generation != forgotGeneration) return
+        updateForgot(block)
+    }
+
     private fun readable(error: Exception): String = when (error) {
         is CloudApiException -> error.message
         is IllegalArgumentException -> error.message ?: "输入不合法"
@@ -370,6 +469,9 @@ class LoginViewModel(
 
     companion object {
         const val CODE_COOLDOWN_SEC = 60
+
+        /** 发信探测失败时的统一提示：不把网络异常说成「邮件服务未开启」。 */
+        const val MAIL_PROBE_FAILED_HINT = "网络异常，无法确认邮件服务是否开启，请重试"
     }
 }
 

@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -61,8 +62,11 @@ class CloudApiWebSessionTest {
                 }
                 requestBody.set(String(bodyBytes, 0, read, Charsets.UTF_8))
 
+                // 与请求的 cloudUrl 同源：webSession 现在会拒绝跨主机 / 跨协议的返回地址。
+                val enterUrl =
+                    "http://127.0.0.1:${server.localPort}/api/auth/web-session/enter?code=abc"
                 val payload = """
-                    {"url":"https://flux.qiuli55.top/api/auth/web-session/enter?code=abc","expires_in":60}
+                    {"url":"$enterUrl","expires_in":60}
                 """.trimIndent().toByteArray(Charsets.UTF_8)
                 val out = socket.getOutputStream()
                 out.write(
@@ -93,12 +97,71 @@ class CloudApiWebSessionTest {
 
         worker.join(5_000)
         assertEquals(
-            "https://flux.qiuli55.top/api/auth/web-session/enter?code=abc",
+            "http://127.0.0.1:${server.localPort}/api/auth/web-session/enter?code=abc",
             url,
         )
         assertEquals("POST", method.get())
         assertEquals("/api/auth/web-session", path.get())
         assertEquals("Bearer access-token-123", authorization.get())
         assertEquals("{}", requestBody.get().trim())
+    }
+
+    @Test
+    fun `web session url must stay on the cloud host and scheme`() {
+        val cloud = "https://flux.qiuli55.top"
+        val same = "https://flux.qiuli55.top/api/auth/web-session/enter?code=abc"
+
+        assertEquals(same, validateWebSessionUrl(same, cloud))
+        // 默认端口规范化后仍算同源
+        assertEquals(
+            "https://flux.qiuli55.top:443/api/auth/web-session/enter?code=abc",
+            validateWebSessionUrl(
+                "https://flux.qiuli55.top:443/api/auth/web-session/enter?code=abc",
+                cloud,
+            ),
+        )
+
+        // 跨主机
+        assertInvalid("https://evil.example/api/auth/web-session/enter?code=abc", cloud)
+        // 生产 https 账号云不接受 http 返回地址
+        assertInvalid("http://flux.qiuli55.top/api/auth/web-session/enter?code=abc", cloud)
+        // 同主机不同端口
+        assertInvalid("https://flux.qiuli55.top:8443/api/auth/web-session/enter?code=abc", cloud)
+        // 非网页协议与空值
+        assertInvalid("javascript:alert(1)", cloud)
+        assertInvalid("data:text/html,hi", cloud)
+        assertInvalid("file:///data/local/tmp/x", cloud)
+        assertInvalid("   ", cloud)
+        // host 为空
+        assertInvalid("https:///api/auth/web-session/enter?code=abc", cloud)
+    }
+
+    @Test
+    fun `loopback http cloud allows same origin http for local tests`() {
+        val cloud = "http://127.0.0.1:18080"
+        val url = "http://127.0.0.1:18080/api/auth/web-session/enter?code=abc"
+
+        assertEquals(url, validateWebSessionUrl(url, cloud))
+        // 允许回环地址升级到 https，但主机必须一致
+        assertEquals(
+            "https://127.0.0.1/api/auth/web-session/enter?code=abc",
+            validateWebSessionUrl(
+                "https://127.0.0.1/api/auth/web-session/enter?code=abc",
+                cloud,
+            ),
+        )
+        assertInvalid("http://127.0.0.1:18081/api/auth/web-session/enter?code=abc", cloud)
+        assertInvalid("http://localhost:18080/api/auth/web-session/enter?code=abc", cloud)
+        // 非回环的 http 账号云不会被放开
+        assertInvalid(
+            "http://example.com/api/auth/web-session/enter?code=abc",
+            "http://example.com",
+        )
+    }
+
+    private fun assertInvalid(url: String, cloudUrl: String) {
+        val error = runCatching { validateWebSessionUrl(url, cloudUrl) }.exceptionOrNull()
+        assertTrue("expected CloudApiException for $url", error is CloudApiException)
+        assertEquals(INVALID_WEB_SESSION_URL, (error as CloudApiException).message)
     }
 }

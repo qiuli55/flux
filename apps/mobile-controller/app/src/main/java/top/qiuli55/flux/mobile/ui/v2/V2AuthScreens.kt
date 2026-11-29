@@ -202,6 +202,17 @@ fun V2LoginScreen(
                         LoginTextLink("忘记密码") { vm.openForgot() }
                     }
                 }
+                if (state.mailProbeFailed) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(
+                            LoginViewModel.MAIL_PROBE_FAILED_HINT,
+                            11f,
+                            V2Colors.rose700,
+                        )
+                        LoginTextLink("重试") { vm.retryMailStatus() }
+                    }
+                }
             }
 
             Spacer(Modifier.height(18.dp))
@@ -238,6 +249,7 @@ fun V2LoginScreen(
         AccountAccessSheet.REGISTER -> RegisterSheet(
             form = state.register,
             mailEnabled = state.mailEnabled,
+            mailProbeFailed = state.mailProbeFailed,
             busy = state.busy,
             onEmailChange = vm::onRegisterEmailChange,
             onUsernameChange = vm::onRegisterUsernameChange,
@@ -279,6 +291,7 @@ private fun LoginTextLink(text: String, onClick: () -> Unit) {
 private fun RegisterSheet(
     form: RegisterFormState,
     mailEnabled: Boolean,
+    mailProbeFailed: Boolean,
     busy: Boolean,
     onEmailChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
@@ -291,10 +304,10 @@ private fun RegisterSheet(
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .9f) {
         SheetHeader(
             title = "注册 Flux 账号",
-            subtitle = if (mailEnabled) {
-                "验证邮箱后即可登录，同一账号下的设备会自动连接"
-            } else {
-                "当前邮件服务未开启，可直接注册"
+            subtitle = when {
+                mailProbeFailed -> "网络异常，无法确认邮件服务是否开启，请返回重试"
+                mailEnabled -> "验证邮箱后即可登录，同一账号下的设备会自动连接"
+                else -> "当前邮件服务未开启，可直接注册"
             },
             onClose = onDismiss,
         )
@@ -359,10 +372,15 @@ private fun RegisterSheet(
             }
             Spacer(Modifier.height(10.dp))
             Label(
-                if (mailEnabled) {
-                    "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同。"
-                } else {
-                    "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同；如注册失败，稍后邮件服务可用时再试。"
+                when {
+                    mailProbeFailed ->
+                        "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同；" +
+                            "请先在登录页重试邮件服务探测。"
+                    mailEnabled ->
+                        "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同。"
+                    else ->
+                        "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同；" +
+                            "如注册失败，稍后邮件服务可用时再试。"
                 },
                 10.5f,
                 V2Colors.ink(.40f),
@@ -450,7 +468,7 @@ private fun ForgotPasswordSheet(
             }
             Spacer(Modifier.height(10.dp))
             Label(
-                "密码至少 8 位，需同时包含字母和数字，不能与邮箱或用户名相同。",
+                "密码至少 8 位，需同时包含字母和数字，不能与邮箱相同。",
                 10.5f,
                 V2Colors.ink(.40f),
             )

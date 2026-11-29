@@ -1,5 +1,6 @@
 package top.qiuli55.flux.mobile.data
 
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +138,67 @@ interface CloudAuthApi {
     suspend fun resetPassword(email: String, code: String, newPassword: String): String
 }
 
+internal const val INVALID_WEB_SESSION_URL = "账号云返回的登录链接无效"
+
+private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
+
+private fun webSessionHost(uri: URI): String? =
+    uri.host?.trim()
+        ?.removeSurrounding("[", "]")
+        ?.lowercase()
+        ?.takeIf { it.isNotEmpty() }
+
+private fun effectivePort(uri: URI): Int = when {
+    uri.port != -1 -> uri.port
+    uri.scheme?.lowercase() == "https" -> 443
+    else -> 80
+}
+
+/**
+ * 校验账号云 `webSession` 返回的网页地址。
+ *
+ * 生产环境只接受与 [cloudUrl] 同主机、同端口（默认端口规范化）的 https；
+ * 本地 / 测试用 `http://127.0.0.1:<port>` 起假账号云时，允许同主机的 http。
+ * 其它协议（`javascript:` / `data:` / `file:` 等）与跨主机跳转一律拒绝。
+ *
+ * 纯函数，方便 JVM 单测；错误文案不包含 token / code。
+ */
+internal fun validateWebSessionUrl(raw: String, cloudUrl: String): String {
+    val text = raw.trim()
+    val target = text.takeIf { it.isNotEmpty() }
+        ?.let { runCatching { URI(it) }.getOrNull() }
+    val cloud = cloudUrl.trim().takeIf { it.isNotEmpty() }
+        ?.let { runCatching { URI(it) }.getOrNull() }
+    if (target == null || cloud == null) {
+        throw CloudApiException("invalid_response", INVALID_WEB_SESSION_URL)
+    }
+
+    val targetScheme = target.scheme?.lowercase()
+    val cloudScheme = cloud.scheme?.lowercase()
+    val targetHost = webSessionHost(target)
+    val cloudHost = webSessionHost(cloud)
+    val validScheme = (targetScheme == "http" || targetScheme == "https") &&
+        (cloudScheme == "http" || cloudScheme == "https")
+    val sameHost = targetHost != null && targetHost == cloudHost
+
+    val allowed = validScheme && sameHost && when (cloudScheme) {
+        "https" -> targetScheme == "https" && effectivePort(target) == effectivePort(cloud)
+        else -> {
+            // http 账号云只用于本机 / 测试；生产不会把归档地址放在裸 http 上。
+            cloudHost != null && cloudHost in LOOPBACK_HOSTS && when (targetScheme) {
+                "http" -> effectivePort(target) == effectivePort(cloud)
+                // 回环 http 允许升级到同主机 https。
+                "https" -> true
+                else -> false
+            }
+        }
+    }
+    if (!allowed) {
+        throw CloudApiException("invalid_response", INVALID_WEB_SESSION_URL)
+    }
+    return text
+}
+
 /** 账号云 REST 客户端：登录 / 换取 / 续期 / 设备列表 / 注册与找回密码。 */
 class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) : CloudAuthApi {
     private val json = Json {
@@ -236,7 +298,9 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
         if (url.isBlank()) {
             throw CloudApiException("invalid_response", "账号云没有返回有效的登录链接")
         }
-        return url
+        // 进入内置浏览器前校验来源：只接受与账号云同主机（含默认端口规范化）的 http(s)，
+        // 避免账号云被攻破或配置错误时把一次性 code 带去别的站点 / 非网页协议。
+        return validateWebSessionUrl(url, baseUrl)
     }
 
     suspend fun refresh(refreshToken: String): AccountSession =

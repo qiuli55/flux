@@ -6,6 +6,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.IOException
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,7 +30,10 @@ class V2LoginAccessTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private class FakeCloudAuth(private val mailEnabled: Boolean) : CloudAuthApi {
+    private class FakeCloudAuth(
+        private val mailEnabled: Boolean,
+        var mailFails: Boolean = false,
+    ) : CloudAuthApi {
         override fun oauthStartUrl(
             provider: String,
             redirect: String,
@@ -40,7 +46,10 @@ class V2LoginAccessTest {
         override suspend fun exchange(code: String, codeVerifier: String): AccountSession =
             AccountSession(accessToken = "a", refreshToken = "r")
 
-        override suspend fun mailStatus(): Boolean = mailEnabled
+        override suspend fun mailStatus(): Boolean {
+            if (mailFails) throw IOException("mail status probe failed")
+            return mailEnabled
+        }
 
         override suspend fun sendRegisterCode(email: String) = Unit
 
@@ -60,8 +69,12 @@ class V2LoginAccessTest {
         ): String = ""
     }
 
-    private fun render(mailEnabled: Boolean): LoginViewModel {
-        val vm = LoginViewModel(FakeCloudAuth(mailEnabled)) {}
+    private fun render(
+        mailEnabled: Boolean,
+        mailFails: Boolean = false,
+    ): Pair<LoginViewModel, FakeCloudAuth> {
+        val cloud = FakeCloudAuth(mailEnabled, mailFails)
+        val vm = LoginViewModel(cloud) {}
         rule.setContent {
             V2LoginScreen(
                 onSignedIn = {},
@@ -70,7 +83,7 @@ class V2LoginAccessTest {
             )
         }
         rule.waitForIdle()
-        return vm
+        return vm to cloud
     }
 
     @Test
@@ -95,5 +108,38 @@ class V2LoginAccessTest {
 
         rule.onNodeWithText("注册").performScrollTo().performClick()
         rule.onNodeWithText("注册并登录").assertIsDisplayed()
+    }
+
+    @Test
+    fun `mail probe failure says network error and can be retried`() {
+        val (vm, cloud) = render(mailEnabled = true, mailFails = true)
+
+        assertTrue(vm.state.value.mailProbeFailed)
+        assertFalse(vm.state.value.mailEnabled)
+        rule.onNodeWithText(LoginViewModel.MAIL_PROBE_FAILED_HINT)
+            .performScrollTo()
+            .assertIsDisplayed()
+        rule.onNodeWithText("重试").performScrollTo().assertIsDisplayed()
+        // 失败态不能提供忘记密码，也不能说成「邮件服务未开启」
+        rule.onNodeWithText("忘记密码").assertDoesNotExist()
+
+        cloud.mailFails = false
+        rule.onNodeWithText("重试").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        assertFalse(vm.state.value.mailProbeFailed)
+        assertTrue(vm.state.value.mailEnabled)
+        rule.onNodeWithText("忘记密码").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `register sheet on probe failure asks for retry instead of disabled mail`() {
+        render(mailEnabled = true, mailFails = true)
+
+        rule.onNodeWithText("注册").performScrollTo().performClick()
+
+        rule.onNodeWithText("网络异常，无法确认邮件服务是否开启，请返回重试")
+            .assertIsDisplayed()
+        rule.onNodeWithText("当前邮件服务未开启，可直接注册").assertDoesNotExist()
     }
 }

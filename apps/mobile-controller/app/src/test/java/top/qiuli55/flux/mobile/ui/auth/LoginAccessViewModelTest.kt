@@ -2,7 +2,14 @@ package top.qiuli55.flux.mobile.ui.auth
 
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.IOException
+import java.time.Duration
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,7 +30,45 @@ import top.qiuli55.flux.mobile.data.CloudAuthApi
 @Config(sdk = [33])
 class LoginAccessViewModelTest {
 
-    private class FakeCloudAuth(var mailEnabled: Boolean = true) : CloudAuthApi {
+    /**
+     * 不可取消的门闩：模拟「网络请求已经发出、Job.cancel 也拦不住返回」的竞态，
+     * 用来验证 ViewModel 的代际检查本身（而不只是依赖协程取消）。
+     */
+    private class Gate {
+        private var continuation: Continuation<Unit>? = null
+        private var completed = false
+        private var failure: Exception? = null
+
+        suspend fun await() = suspendCoroutine<Unit> { cont ->
+            synchronized(this) {
+                when {
+                    completed -> {
+                        val error = failure
+                        if (error != null) cont.resumeWithException(error) else cont.resume(Unit)
+                    }
+                    else -> continuation = cont
+                }
+            }
+        }
+
+        fun resume() = synchronized(this) {
+            completed = true
+            continuation?.resume(Unit)
+            continuation = null
+        }
+
+        fun fail(error: Exception) = synchronized(this) {
+            completed = true
+            failure = error
+            continuation?.resumeWithException(error)
+            continuation = null
+        }
+    }
+
+    private class FakeCloudAuth(
+        var mailEnabled: Boolean = true,
+        var mailFails: Boolean = false,
+    ) : CloudAuthApi {
         val session = AccountSession(
             accessToken = "access",
             refreshToken = "refresh",
@@ -38,6 +83,13 @@ class LoginAccessViewModelTest {
         var lastResetCode: String? = null
         val sentCodes = mutableListOf<String>()
 
+        var registerCodeGate: Gate? = null
+        var forgotCodeGate: Gate? = null
+        var registerGate: Gate? = null
+        var registerCodeFailure: Exception? = null
+        var forgotCodeFailure: Exception? = null
+        var registerFailure: Exception? = null
+
         override fun oauthStartUrl(
             provider: String,
             redirect: String,
@@ -48,9 +100,14 @@ class LoginAccessViewModelTest {
 
         override suspend fun exchange(code: String, codeVerifier: String): AccountSession = session
 
-        override suspend fun mailStatus(): Boolean = mailEnabled
+        override suspend fun mailStatus(): Boolean {
+            if (mailFails) throw IOException("mail status probe failed")
+            return mailEnabled
+        }
 
         override suspend fun sendRegisterCode(email: String) {
+            registerCodeGate?.await()
+            registerCodeFailure?.let { throw it }
             sentCodes += email
         }
 
@@ -60,6 +117,8 @@ class LoginAccessViewModelTest {
             password: String,
             code: String?,
         ): AccountSession {
+            registerGate?.await()
+            registerFailure?.let { throw it }
             registerCalls += 1
             lastEmail = email
             lastUsername = username
@@ -68,6 +127,8 @@ class LoginAccessViewModelTest {
         }
 
         override suspend fun forgotPassword(email: String) {
+            forgotCodeGate?.await()
+            forgotCodeFailure?.let { throw it }
             sentCodes += email
         }
 
@@ -192,5 +253,254 @@ class LoginAccessViewModelTest {
         assertTrue(!isEmail("user"))
         assertTrue(!isEmail("@example.com"))
         assertTrue(!isEmail("user@"))
+    }
+
+    // ------------------------------------------------------- 发码 / 提交竞态
+
+    @Test
+    fun `late register code success does not pollute a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.registerCodeGate = gate
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("old@example.com")
+        vm.sendRegisterCode()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(vm.state.value.register.sendingCode)
+
+        vm.dismissAccessSheet()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val form = vm.state.value.register
+        assertEquals("new@example.com", form.email)
+        assertEquals(0, form.cooldownSec)
+        assertFalse(form.sendingCode)
+        assertNull(form.error)
+    }
+
+    @Test
+    fun `late register code failure does not write into a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.registerCodeGate = gate
+        cloud.registerCodeFailure = IOException("旧请求失败")
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("old@example.com")
+        vm.sendRegisterCode()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.dismissAccessSheet()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val form = vm.state.value.register
+        assertEquals("new@example.com", form.email)
+        assertEquals(0, form.cooldownSec)
+        assertFalse(form.sendingCode)
+        assertNull(form.error)
+    }
+
+    @Test
+    fun `late forgot code success does not pollute a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.forgotCodeGate = gate
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openForgot()
+        vm.onForgotEmailChange("old@example.com")
+        vm.sendForgotCode()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(vm.state.value.forgot.sendingCode)
+
+        vm.dismissAccessSheet()
+        vm.openForgot()
+        vm.onForgotEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val form = vm.state.value.forgot
+        assertEquals("new@example.com", form.email)
+        assertEquals(0, form.cooldownSec)
+        assertFalse(form.sendingCode)
+        assertNull(form.error)
+    }
+
+    @Test
+    fun `late forgot code failure does not write into a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.forgotCodeGate = gate
+        cloud.forgotCodeFailure = IOException("旧请求失败")
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openForgot()
+        vm.onForgotEmailChange("old@example.com")
+        vm.sendForgotCode()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.dismissAccessSheet()
+        vm.openForgot()
+        vm.onForgotEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val form = vm.state.value.forgot
+        assertEquals("new@example.com", form.email)
+        assertEquals(0, form.cooldownSec)
+        assertFalse(form.sendingCode)
+        assertNull(form.error)
+    }
+
+    @Test
+    fun `old cooldown tick does not write into a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("old@example.com")
+        vm.sendRegisterCode()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(LoginViewModel.CODE_COOLDOWN_SEC, vm.state.value.register.cooldownSec)
+
+        vm.dismissAccessSheet()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+
+        val form = vm.state.value.register
+        assertEquals("new@example.com", form.email)
+        assertEquals(0, form.cooldownSec)
+    }
+
+    @Test
+    fun `late register submit success does not sign in or write a session`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.registerGate = gate
+        val saved = mutableListOf<AccountSession>()
+        val vm = LoginViewModel(cloud) { saved += it }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("old@example.com")
+        vm.onRegisterUsernameChange("olduser")
+        vm.onRegisterPasswordChange("password123")
+        vm.onRegisterCodeChange("123456")
+
+        var signedIn: AccountSession? = null
+        vm.submitRegister { signedIn = it }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(vm.state.value.busy)
+
+        vm.dismissAccessSheet()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(saved.isEmpty())
+        assertNull(signedIn)
+        assertFalse(vm.state.value.busy)
+        assertEquals("new@example.com", vm.state.value.register.email)
+        assertNull(vm.state.value.register.error)
+    }
+
+    @Test
+    fun `late register submit failure does not write into a reopened form`() {
+        val cloud = FakeCloudAuth(mailEnabled = true)
+        val gate = Gate()
+        cloud.registerGate = gate
+        cloud.registerFailure = IOException("旧提交失败")
+        val saved = mutableListOf<AccountSession>()
+        val vm = LoginViewModel(cloud) { saved += it }
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("old@example.com")
+        vm.onRegisterUsernameChange("olduser")
+        vm.onRegisterPasswordChange("password123")
+        vm.onRegisterCodeChange("123456")
+
+        vm.submitRegister {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.dismissAccessSheet()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+
+        gate.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(saved.isEmpty())
+        assertEquals("new@example.com", vm.state.value.register.email)
+        assertNull(vm.state.value.register.error)
+        assertFalse(vm.state.value.busy)
+    }
+
+    // ------------------------------------------------------- 发信探测失败
+
+    @Test
+    fun `mail probe failure is not treated as mail disabled and can be retried`() {
+        val cloud = FakeCloudAuth(mailEnabled = true, mailFails = true)
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(vm.state.value.mailChecked)
+        assertTrue(vm.state.value.mailProbeFailed)
+        assertFalse(vm.state.value.mailEnabled)
+
+        // 失败态不提供忘记密码
+        vm.openForgot()
+        assertNull(vm.state.value.sheet)
+
+        cloud.mailFails = false
+        vm.retryMailStatus()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(vm.state.value.mailProbeFailed)
+        assertTrue(vm.state.value.mailEnabled)
+        vm.openForgot()
+        assertEquals(AccountAccessSheet.FORGOT, vm.state.value.sheet)
+    }
+
+    @Test
+    fun `register submit waits for a successful mail probe`() {
+        val cloud = FakeCloudAuth(mailEnabled = false, mailFails = true)
+        val vm = LoginViewModel(cloud) {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+        vm.onRegisterUsernameChange("newuser")
+        vm.onRegisterPasswordChange("password123")
+
+        vm.submitRegister {}
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // 探测失败时不能走「邮件服务未开启」的无验证码注册
+        assertEquals(0, cloud.registerCalls)
+        assertEquals(LoginViewModel.MAIL_PROBE_FAILED_HINT, vm.state.value.register.error)
+        assertEquals(AccountAccessSheet.REGISTER, vm.state.value.sheet)
     }
 }

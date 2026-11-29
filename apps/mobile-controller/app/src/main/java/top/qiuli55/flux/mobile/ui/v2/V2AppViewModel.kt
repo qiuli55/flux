@@ -135,6 +135,7 @@ class V2AppViewModel : FluxViewModel() {
     private var claudeLoginJob: Job? = null
     private var connectorsJob: Job? = null
     private var billingJob: Job? = null
+    private var accountSecurityJob: Job? = null
     private var foreground = true
 
     private val _state = MutableStateFlow(V2AppState())
@@ -280,13 +281,24 @@ class V2AppViewModel : FluxViewModel() {
      */
     fun openAccountSecurity(onOpen: (String) -> Unit, onError: (String) -> Unit) {
         val session = _state.value.account
-        if (session == null || !session.isSignedIn) {
-            onError("请先登录 Flux 账号后再管理账号与安全")
-            return
+        when (
+            decideAccountSecurityStart(
+                signedIn = session?.isSignedIn == true,
+                inFlight = accountSecurityJob?.isActive == true,
+            )
+        ) {
+            AccountSecurityStart.SIGN_IN_REQUIRED -> {
+                onError("请先登录 Flux 账号后再管理账号与安全")
+                return
+            }
+            // 连点：第一次请求还在等 refresh / webSession，不要并发打开多个浏览器。
+            AccountSecurityStart.ALREADY_RUNNING -> return
+            AccountSecurityStart.START -> Unit
         }
-        viewModelScope.launch {
+        val activeSession = session ?: return
+        accountSecurityJob = viewModelScope.launch {
             try {
-                var active = session
+                var active = activeSession
                 if (active.isExpiringSoon && active.refreshToken.isNotBlank()) {
                     active = runCatching {
                         val fresh = CloudApi(active.cloudUrl).refresh(active.refreshToken)
@@ -1454,4 +1466,18 @@ internal fun relativeTime(raw: String?): String {
         diff < 86_400 * 7 -> "${diff / 86_400} 天前"
         else -> SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(epoch * 1000))
     }
+}
+
+// ---------------------------------------------------------------- 账号与安全入口
+
+/** 打开「账号与安全」前的决策：未登录优先于「已有请求在途」。 */
+internal enum class AccountSecurityStart { SIGN_IN_REQUIRED, ALREADY_RUNNING, START }
+
+internal fun decideAccountSecurityStart(
+    signedIn: Boolean,
+    inFlight: Boolean,
+): AccountSecurityStart = when {
+    !signedIn -> AccountSecurityStart.SIGN_IN_REQUIRED
+    inFlight -> AccountSecurityStart.ALREADY_RUNNING
+    else -> AccountSecurityStart.START
 }
