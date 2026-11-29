@@ -72,6 +72,9 @@ public static class IdeLauncher
                 psi.ArgumentList.Add("--no-sandbox");
             }
 
+            // Flux IDE 默认简体中文；包装脚本也带同一参数，直接拉起 VSCodium.exe 时由这里兜底
+            psi.ArgumentList.Add("--locale=zh-cn");
+
             // 后端是随机端口：把地址交给 IDE 里的 Flux 扩展（纯回环直连，无需令牌）
             if (!string.IsNullOrWhiteSpace(serverUrl))
             {

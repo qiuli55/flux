@@ -12,5 +12,5 @@
     "outDir": ".test-dist",
     "types": ["node"]
   },
-  "include": ["src/completionCore.ts", "tests/**/*.ts"]
+  "include": ["src/completionCore.ts", "src/desktopCore.ts", "tests/**/*.ts"]
 }
