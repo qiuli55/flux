@@ -27,6 +27,10 @@ jobs:
   build:
     name: 打包 Flux IDE（win32-x64）
     runs-on: windows-latest
+    env:
+      # Windows runner 默认 cp1252；品牌化脚本会打印中文，必须走 UTF-8。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - name: 检出代码
         uses: actions/checkout@v4

@@ -192,6 +192,8 @@ def run_brand(product: Path, platform: str = "win32") -> dict[str, Any]:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     if result.returncode != 0:
@@ -267,7 +269,22 @@ def check_assets() -> None:
         raise CheckFailed("package.json 缺少 flux.openDesktop 命令")
 
 
+def _configure_stdio() -> None:
+    """让 stdout/stderr 在 Windows 控制台（默认 cp1252）上也能输出中文。
+
+    reconfigure 不可用或失败时保持原状，绝不让编码问题导致脚本崩溃。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _configure_stdio()
     stub = {
         "nameShort": "VSCodium",
         "nameLong": "VSCodium",

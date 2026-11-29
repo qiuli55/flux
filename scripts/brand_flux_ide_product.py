@@ -147,7 +147,22 @@ def brand(data: dict[str, Any], platform: str, defaults: dict[str, Any] | None) 
     return data
 
 
+def _configure_stdio() -> None:
+    """让 stdout/stderr 在 Windows 控制台（默认 cp1252）上也能输出中文。
+
+    reconfigure 不可用或失败时保持原状，绝不让编码问题导致脚本崩溃。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str]) -> int:
+    _configure_stdio()
     parser = argparse.ArgumentParser(description="把 product.json 品牌化为 Flux IDE")
     parser.add_argument("product", help="staged product.json 路径")
     parser.add_argument("--platform", choices=("linux", "win32", "darwin"), default=None,

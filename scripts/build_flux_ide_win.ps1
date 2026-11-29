@@ -19,6 +19,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Windows 控制台默认 cp1252；强制 Python 以 UTF-8 读写 stdio，
+# 否则品牌化脚本打印中文会抛 UnicodeEncodeError 并导致构建失败。
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
 if ($Rid -ne "win32-x64") {
     throw "本脚本只构建 Windows win32-x64（收到: $Rid）"
 }
