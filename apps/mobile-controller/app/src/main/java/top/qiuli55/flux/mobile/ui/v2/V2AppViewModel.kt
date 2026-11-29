@@ -136,6 +136,9 @@ class V2AppViewModel : FluxViewModel() {
     private var billingJob: Job? = null
     private var foreground = true
 
+    /** 密钥保存 + 保存后探测的代数守卫；切表单 / 关闭 / 再次保存时作废在途请求。 */
+    private val keySave = KeySaveCoordinator()
+
     private val _state = MutableStateFlow(V2AppState())
     val state = _state.asStateFlow()
 
@@ -318,7 +321,17 @@ class V2AppViewModel : FluxViewModel() {
                     agent.id to buildList {
                         spec?.models?.forEach { add(V2ModelOption(it, it)) }
                         spec?.keyModels?.forEach {
-                            add(V2ModelOption(it.model, "${it.model} · ${it.keyName}", it.keyId))
+                            val suffix = if (it.unreachable) " · 不通" else ""
+                            add(
+                                V2ModelOption(
+                                    model = it.model,
+                                    label = "${it.model}$suffix · ${it.keyName}",
+                                    keyId = it.keyId,
+                                    status = it.status,
+                                    reasonCode = it.reasonCode,
+                                    reason = it.reason,
+                                )
+                            )
                         }
                     }
                 }
@@ -555,7 +568,16 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
-    /** 新建/修改密钥；onResult 的 error 为空串表示成功，notice 是成功后的提示（含连通性校验结果）。 */
+    /**
+     * 切表单 / 关闭密钥表单 / 再次保存时，作废仍在途的保存与探测回调。
+     * 若确有在途任务，补拉一次列表：保存可能已在服务端完成，只是回调被代数守卫丢弃，
+     * 不刷新会让弹层 / 选择器看不到新 key。
+     */
+    fun cancelSaveKey() {
+        cancelKeySave(keySave) { loadKeys() }
+    }
+
+    /** 新建/修改密钥；onResult 的 error 为空串表示成功，probe 是保存后按模型的探测结果。 */
     fun saveKey(
         keyId: String?,
         name: String,
@@ -565,33 +587,38 @@ class V2AppViewModel : FluxViewModel() {
         models: List<String>,
         wireApi: String,
         enabled: Boolean,
-        onResult: (error: String, notice: String) -> Unit,
+        onResult: (error: String, saved: ApiKeyEntry?, probe: KeyProbeResult?) -> Unit,
     ) {
-        viewModelScope.launch {
-            try {
-                val api = api()
-                val saved = if (keyId.isNullOrBlank()) {
-                    api.createKey(name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled)
-                } else {
-                    api.updateKey(keyId, name, provider, baseUrl, apiKey, models, wireApi, enabled)
-                }
-                refresh(quiet = true)
-                val keys = api.listKeys()
-                _state.value = _state.value.copy(keys = keys, error = null)
-                val probe = runCatching { api.probeKey(saved.id) }.getOrNull()
-                onResult("", probeNotice(probe))
-            } catch (e: Exception) {
-                onResult(readable(e), "")
-            }
+        keySave.start(viewModelScope) { isCurrent ->
+            performKeySave(
+                keyId = keyId,
+                // 在 performKeySave 的 try 内解析：取配置 / 续期失败也走保存失败回调。
+                api = { api() },
+                create = { client ->
+                    client.createKey(
+                        name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled,
+                    )
+                },
+                update = { client ->
+                    client.updateKey(
+                        keyId.orEmpty(), name, provider, baseUrl, apiKey, models, wireApi, enabled,
+                    )
+                },
+                onSaved = { refresh(quiet = true) },
+                listKeys = { client -> client.listKeys() },
+                probe = { client, id -> client.probeKey(id) },
+                onProbePersisted = {
+                    // 探测前那次静默刷新可能还没结束（refresh 会直接 return），先等它
+                    // 收尾，再刷新一次 Agent/模型目录，让已挂载的模型菜单拿到最新状态。
+                    refreshJob?.join()
+                    refresh(quiet = true)
+                },
+                onKeys = { keys -> _state.value = _state.value.copy(keys = keys, error = null) },
+                isCurrent = isCurrent,
+                readable = ::readable,
+                onResult = onResult,
+            )
         }
-    }
-
-    /** 保存后的连通性校验结果 → 一句提示；探测本身失败只降级为"未校验"，不影响保存结果。 */
-    private fun probeNotice(result: KeyProbeResult?): String = when {
-        result == null -> "已保存（未能校验连通性）"
-        result.skipped -> "已保存 · ${result.error}"
-        result.ok -> "已保存 · 连通性正常（${result.latencyMs} ms）"
-        else -> "已保存，但连通性校验失败：${result.error}"
     }
 
     fun deleteKey(keyId: String, onResult: (String) -> Unit) {

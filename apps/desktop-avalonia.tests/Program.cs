@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using Flux.Desktop.Models;
 using Flux.Desktop.Services;
+using Flux.Desktop.ViewModels;
 
 namespace Flux.Desktop.Tests;
 
@@ -27,6 +28,8 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckModelConnectivity();
+        CheckKeyProbeGuard();
 
         if (_failed == 0)
         {
@@ -209,6 +212,72 @@ internal static class Program
         Equal("空补丁报错", "AI 给的修改无法应用", emptyError);
         Equal("越界画板不应用", 0, DesignOps.ApplyOps(design, 9, new JsonArray(), out var screenError));
         Equal("越界画板报错", "当前画板不存在", screenError);
+    }
+
+    private static void CheckModelConnectivity()
+    {
+        var connectivity = new Dictionary<string, ModelConnectivity>
+        {
+            ["good"] = new("available", true, "", "", 12, "2026-11-28T00:00:00Z"),
+            ["bad"] = new(
+                "unreachable",
+                false,
+                "model_unavailable",
+                "模型名不存在或不可用",
+                0,
+                "2026-11-28T00:00:00Z"),
+        };
+        var entry = new ApiKeyEntry(
+            "k1", "DeepSeek", "deepseek", "", "", ["good", "bad"], "••••5678", true, connectivity);
+
+        Equal("可用模型不加标记", "good", entry.ModelsText.Split(" / ")[0]);
+        Equal("不通模型带短标记", "bad（不通）", entry.ModelsText.Split(" / ")[1]);
+        True("不通原因进入提示", entry.ConnectivityTip.Contains("模型名不存在或不可用"));
+        True("只有不通的模型标记", !connectivity["good"].Unreachable);
+        True("未检查过的模型不伪造状态",
+            !new ModelConnectivity("unchecked", false, "", "", 0, null).Unreachable);
+        True("密钥库模型带不通标记", new DshKeyModel("k1", "bad", "DeepSeek", "unreachable").Unreachable);
+        True("未检查的密钥库模型不标记", !new DshKeyModel("k1", "good", "DeepSeek", "unchecked").Unreachable);
+    }
+
+    private static void CheckKeyProbeGuard()
+    {
+        var guard = new KeyProbeGuard();
+        guard.SetTarget("a");
+        var token = guard.BeginProbe();
+        guard.SetTarget("b");
+        True("切到另一条 key 后旧探测过期", !guard.IsCurrent(token, "a"));
+
+        var same = new KeyProbeGuard();
+        same.SetTarget("a");
+        var sameToken = same.BeginProbe();
+        True("同一 key 再进入编辑不算切走", !same.SetTarget("a"));
+        True("同一 key 的探测结果仍可写回", same.IsCurrent(sameToken, "a"));
+
+        var cancel = new KeyProbeGuard();
+        cancel.SetTarget("a");
+        var cancelToken = cancel.BeginProbe();
+        cancel.SetTarget(null);
+        True("取消 / 切到新建后旧探测过期", !cancel.IsCurrent(cancelToken, "a"));
+
+        var resave = new KeyProbeGuard();
+        resave.SetTarget("a");
+        var oldToken = resave.BeginProbe();
+        resave.InvalidateInFlight();
+        True("再次保存作废上一次探测", !resave.IsCurrent(oldToken, "a"));
+
+        // busy 计数：列表加载结束不得清掉仍在进行的保存/探测。
+        var busy = new KeyBusyTracker();
+        using (busy.BeginSave())
+        {
+            using (busy.BeginList())
+            {
+                True("保存 + 列表期间 busy", busy.IsBusy);
+            }
+            True("列表结束后保存仍 busy", busy.IsBusy);
+            True("保存 busy 独立可见", busy.IsSaveBusy);
+        }
+        True("保存结束后 busy 清空", !busy.IsBusy);
     }
 
     private static void CheckBrowserProxy()

@@ -73,6 +73,10 @@ def settings(tmp_path) -> Settings:
         openai_api_key=None,
         anthropic_api_key=None,
         deepseek_api_key=None,
+        # GitHub OAuth 的 client_secret 同理显式钉死：开发机 / CI shell 里若存在
+        # FLUX_GITHUB_CLIENT_SECRET，pydantic-settings 会读入并让 test_github_service
+        # 的「未配置」断言假失败。测试结果不能随外部环境漂移。
+        github_client_secret=None,
         default_provider="local",
         # 密钥库用固定主密钥：用例不读 ~/.flux，也不在开发机留下密钥文件
         key_vault_secret="flux-test-key-vault-secret",

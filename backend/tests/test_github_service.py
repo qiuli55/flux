@@ -43,6 +43,10 @@ def _service(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response])
         env="test",
         log_level="WARNING",
         github_client_id="client-test",
+        # 显式钉死 client_secret：pydantic-settings 默认会读 FLUX_GITHUB_CLIENT_SECRET，
+        # 开发机 / CI shell 里一旦存在，会让「未配置 secret」的断言假失败。需要 secret
+        # 的用例自己再给 `service._settings.github_client_secret` 赋值。
+        github_client_secret=None,
         github_account_file=str(tmp_path / "gh" / "account.json"),
     )
     service = GitHubService(settings, _FakeVault())  # type: ignore[arg-type]
