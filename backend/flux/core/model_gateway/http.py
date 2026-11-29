@@ -39,6 +39,29 @@ RETRY_BACKOFF_BASE_SECONDS = 0.5
 ERROR_SUMMARY_MAX_CHARS = 500
 
 
+def redact_secret(text: str, secret: str | None) -> str:
+    """把文本里的密钥（及其可见前缀）替换成末位掩码。
+
+    必须先对**完整**文本脱敏再截断：上游回显的 key 若恰好跨过截断边界，
+    先截断会留下匹配不上整串密钥的前缀，前缀会随错误摘要落库 / 下发。
+    除整串替换外，这里还兜底掩码任意 ≥8 位前缀（例如上游只回显了一部分，
+    或调用方拿到的是已被上游截断的文本）。密钥为空时原样返回。
+    """
+    if not text or not secret:
+        return text
+    masked = f"••••{secret[-4:]}" if len(secret) >= 8 else "••••"
+    text = text.replace(secret, masked)
+    if len(secret) < 8:
+        return text
+    # 从长到短替换前缀；长度受文本长度约束，避免对超长 key 做无谓扫描。
+    upper = min(len(secret) - 1, len(text))
+    for size in range(upper, 7, -1):
+        prefix = secret[:size]
+        if prefix in text:
+            text = text.replace(prefix, masked)
+    return text
+
+
 def _extract_error_summary(body_text: str) -> str:
     """尽力从上游错误体里提取可读摘要。
 
@@ -67,10 +90,21 @@ def _extract_error_summary(body_text: str) -> str:
     return body_text
 
 
-def map_status_to_error(status: int, body_text: str, provider: str) -> AIOSError:
-    """把上游 HTTP 状态码映射为本服务领域异常（主规格 §12.10 统一错误码）。"""
+def map_status_to_error(
+    status: int,
+    body_text: str,
+    provider: str,
+    *,
+    secret: str | None = None,
+) -> AIOSError:
+    """把上游 HTTP 状态码映射为本服务领域异常（主规格 §12.10 统一错误码）。
+
+    `secret` 只用于把上游回显的密钥从错误摘要里抹掉（先脱敏再截断），
+    绝不写进 `details`、日志或返回值。
+    """
     details: dict[str, Any] = {"provider": provider, "status": status}
-    summary = _extract_error_summary(body_text)[:ERROR_SUMMARY_MAX_CHARS]
+    # 先对完整摘要脱敏，再截断：否则 key 跨过截断边界时只剩前缀，整串替换失效。
+    summary = redact_secret(_extract_error_summary(body_text), secret)[:ERROR_SUMMARY_MAX_CHARS]
     suffix = f"：{summary}" if summary else ""
     message = f"供应商 {provider} 返回 HTTP {status}{suffix}"
 
@@ -93,9 +127,11 @@ async def post_json(
     timeout: float = 60.0,
     max_retries: int = 2,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    secret: str | None = None,
 ) -> dict[str, Any]:
     """POST 一个 JSON 请求并返回解析后的 JSON 响应。
 
+    `secret` 透传给 `map_status_to_error`，仅用于把上游回显的密钥从错误摘要里抹掉。
     - 可重试状态码（`RETRYABLE_STATUS`）与网络层错误最多重试 `max_retries` 次；
     - 重试前等待 `RETRY_BACKOFF_BASE_SECONDS * 2**attempt` 秒（`sleep` 可注入，测试用 no-op）；
     - 重试耗尽的网络错误分别映射为 `ProviderTimeoutError` / `ProviderUnavailableError`；
@@ -136,7 +172,7 @@ async def post_json(
             await sleep(RETRY_BACKOFF_BASE_SECONDS * 2**attempt)
             continue
 
-        raise map_status_to_error(response.status_code, response.text, provider)
+        raise map_status_to_error(response.status_code, response.text, provider, secret=secret)
 
     # 循环内每条分支都会 return 或 raise；走到这里说明重试次数配置异常
     raise ProviderError(

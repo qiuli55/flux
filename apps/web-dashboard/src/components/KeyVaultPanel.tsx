@@ -204,7 +204,13 @@ export function KeyVaultPanel() {
         toast("已保存密钥，正在检查连通性…");
       }
       // 保存期间用户已切表单 / 关掉弹层：旧保存不得接管新表单，也不再发起探测。
-      if (saveForm !== formGeneration.current) return;
+      if (saveForm !== formGeneration.current) {
+        // 但保存已经在服务端成功：新 key 已落库，列表与仍挂载的选择器必须看到它。
+        // 只刷新列表 + 广播目录，不 setEditing / setProbe / 不碰新表单的 saving/editing。
+        await load();
+        notifyModelCatalogChanged();
+        return;
+      }
       // 保持在现有编辑表单里：下面列出各模型结果，可直接「去修改」再保存。
       setEditing(saved);
       setSavedId(saved.id);

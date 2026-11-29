@@ -80,6 +80,8 @@ class OpenAICompatibleProvider(ModelProviderBase):
                 provider=str(self.provider),
                 timeout=self.timeout,
                 max_retries=self.max_retries,
+                # 上游错误体可能回显 key；在截断 / 落库前先脱敏。
+                secret=self.api_key,
             )
         else:
             async with httpx.AsyncClient() as client:
@@ -91,6 +93,7 @@ class OpenAICompatibleProvider(ModelProviderBase):
                     provider=str(self.provider),
                     timeout=self.timeout,
                     max_retries=self.max_retries,
+                    secret=self.api_key,
                 )
         latency_ms = int((time.perf_counter() - started) * 1000)
 

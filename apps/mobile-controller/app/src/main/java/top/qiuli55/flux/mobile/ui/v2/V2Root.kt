@@ -477,7 +477,12 @@ fun FluxV2Root() {
             manualConnectOpen -> manualConnectOpen = false
             agentPickerOpen -> agentPickerOpen = false
             newChatOpen -> newChatOpen = false
-            keyVaultOpen -> keyVaultOpen = false
+            keyVaultOpen -> {
+                // 系统返回键绕过 KeyVaultSheet.dismiss()，这里也要取消在途保存，
+                // 否则关闭密钥库后旧探测回调用过期状态写列表。
+                vm.cancelSaveKey()
+                keyVaultOpen = false
+            }
             memoryOpen -> memoryOpen = false
             customConnectorOpen -> customConnectorOpen = false
             githubSheetOpen -> githubSheetOpen = false

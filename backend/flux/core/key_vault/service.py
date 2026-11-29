@@ -247,12 +247,18 @@ class KeyVaultService:
         self,
         key_id: str | uuid.UUID,
         results: Iterable[dict[str, Any]],
+        *,
+        expected_config: tuple[str, str, str, bytes] | None = None,
     ) -> ApiKey:
         """把一次按模型探测的结果合并进 `model_connectivity`。
 
         只覆盖本次真正探测过的模型；未检查过的模型保留原有记录（不假装可用/不可用）。
         若某个模型已从该密钥的 models 列表移除，它的旧记录会被一并丢弃，避免脏数据。
         写状态失败不应影响探测响应，但仍尽量落库，方便选择器持续显示。
+
+        `expected_config` 是探测开始时的配置指纹 `(provider, base_url, wire_api, key_ciphertext)`。
+        在途探测（最长约 20s）返回时，配置可能已被用户改过，`update` 也已清空旧结论；
+        若指纹不一致就丢弃本次结果、不写库，避免把旧 key 的 401 写到新配置上。
         """
         key_uuid = _parse_uuid(key_id)
         snapshot: dict[str, Any] = {}
@@ -272,6 +278,10 @@ class KeyVaultService:
             row = await session.get(ApiKey, key_uuid)
             if row is None:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
+            if expected_config is not None and config_fingerprint(row) != expected_config:
+                # 同一事务里读取当前行再比对：配置已变，旧探测结论不可信，直接丢弃。
+                logger.info("key_vault.record_connectivity.discarded_stale key_id=%s", key_uuid)
+                return row
             # 只保留仍登记在该密钥上的模型的旧状态，再合并本次探测结果。
             registered = {str(item) for item in (row.models or [])}
             merged = {
@@ -430,6 +440,19 @@ def _entry_of(row: ApiKey) -> KeyEntry:
     )
 
 
+def config_fingerprint(row: ApiKey) -> tuple[str, str, str, bytes]:
+    """探测结论依赖的配置指纹：provider / base_url / wire_api / 密钥密文。
+
+    只用密文不用明文（比较密文就足以发现换 key），且绝不写日志 / 回接口。
+    """
+    return (
+        str(row.provider or ""),
+        str(row.base_url or ""),
+        str(row.wire_api or ""),
+        bytes(row.key_ciphertext or b""),
+    )
+
+
 def _refreshed_connectivity(
     existing: dict[str, Any] | None,
     *,
@@ -532,4 +555,4 @@ def _hint(secret: str) -> str:
     return f"••••{tail}" if tail else "••••"
 
 
-__all__ = ["KeyVaultService", "PROVIDER_TITLES"]
+__all__ = ["KeyVaultService", "PROVIDER_TITLES", "config_fingerprint"]

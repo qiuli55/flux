@@ -568,9 +568,13 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
-    /** 切表单 / 关闭密钥表单 / 再次保存时，作废仍在途的保存与探测回调。 */
+    /**
+     * 切表单 / 关闭密钥表单 / 再次保存时，作废仍在途的保存与探测回调。
+     * 若确有在途任务，补拉一次列表：保存可能已在服务端完成，只是回调被代数守卫丢弃，
+     * 不刷新会让弹层 / 选择器看不到新 key。
+     */
     fun cancelSaveKey() {
-        keySave.cancel()
+        cancelKeySave(keySave) { loadKeys() }
     }
 
     /** 新建/修改密钥；onResult 的 error 为空串表示成功，probe 是保存后按模型的探测结果。 */
@@ -586,20 +590,23 @@ class V2AppViewModel : FluxViewModel() {
         onResult: (error: String, saved: ApiKeyEntry?, probe: KeyProbeResult?) -> Unit,
     ) {
         keySave.start(viewModelScope) { isCurrent ->
-            val api = api()
             performKeySave(
                 keyId = keyId,
-                create = {
-                    api.createKey(name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled)
+                // 在 performKeySave 的 try 内解析：取配置 / 续期失败也走保存失败回调。
+                api = { api() },
+                create = { client ->
+                    client.createKey(
+                        name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled,
+                    )
                 },
-                update = {
-                    api.updateKey(
+                update = { client ->
+                    client.updateKey(
                         keyId.orEmpty(), name, provider, baseUrl, apiKey, models, wireApi, enabled,
                     )
                 },
                 onSaved = { refresh(quiet = true) },
-                listKeys = { api.listKeys() },
-                probe = { id -> api.probeKey(id) },
+                listKeys = { client -> client.listKeys() },
+                probe = { client, id -> client.probeKey(id) },
                 onProbePersisted = {
                     // 探测前那次静默刷新可能还没结束（refresh 会直接 return），先等它
                     // 收尾，再刷新一次 Agent/模型目录，让已挂载的模型菜单拿到最新状态。

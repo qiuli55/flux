@@ -24,8 +24,9 @@ from typing import Any
 import httpx
 
 from flux.core.agent_runtime.runtimes.base import ModelChannel
-from flux.core.key_vault.service import KeyVaultService
+from flux.core.key_vault.service import KeyVaultService, config_fingerprint
 from flux.core.model_gateway.base import ChatMessage
+from flux.core.model_gateway.http import redact_secret
 from flux.core.model_gateway.providers.anthropic import AnthropicProvider
 from flux.core.model_gateway.providers.deepseek import DeepSeekProvider
 from flux.core.model_gateway.providers.openai import OpenAIProvider
@@ -215,11 +216,12 @@ def _short_summary(message: str, *, limit: int = 160) -> str:
 
 
 def _redact_secret(text: str, secret: str) -> str:
-    """上游错误体偶尔会回显 key；探测结果只保留末位掩码。"""
-    if not text or not secret:
-        return text
-    masked = f"••••{secret[-4:]}" if len(secret) >= 8 else "••••"
-    return text.replace(secret, masked)
+    """上游错误体偶尔会回显 key；探测结果只保留末位掩码。
+
+    统一的脱敏实现在 `flux.core.model_gateway.http.redact_secret`：先对完整文本
+    脱敏再截断，并兜底掩码任意 ≥8 位密钥前缀。
+    """
+    return redact_secret(text, secret)
 
 
 def classify_probe_failure(
@@ -238,8 +240,12 @@ def classify_probe_failure(
     """
     text = (message or "").lower()
 
+    # `map_status_to_error` 会把 401 与 403 一律映射成 `provider_auth_error`；
+    # 403 还可能是权限 / 地域 / 组织限制或"模型无权访问"，不能凭错误码直接判密钥无效。
+    # 401 与 `provider_not_configured` 仍按原语义直接归鉴权失败。
     if (
-        error_code in ("provider_auth_error", "provider_not_configured")
+        (error_code == "provider_auth_error" and status != 403)
+        or error_code == "provider_not_configured"
         or status == 401
         or any(marker in text for marker in _AUTH_MARKERS)
     ):
@@ -297,31 +303,38 @@ async def probe_channel(
     except AIOSError as exc:
         status = _status_of(exc)
         result["error_code"] = exc.code
+        # 先对完整 message 脱敏，再做任何截断 / 摘要：否则 key 跨过 500 / 160
+        # 边界时只剩前缀，整串替换匹配不上，前缀会落库并下发三端。
+        message = _redact_secret(exc.message or "", channel.api_key)
         if status == 402:
             result["error"] = "账户余额不足（上游返回 HTTP 402），请充值后再试"
         else:
-            result["error"] = _FRIENDLY_ERRORS.get(exc.code, exc.message)
-        result["detail"] = _short_summary(exc.message, limit=500)
+            friendly = _FRIENDLY_ERRORS.get(exc.code)
+            result["error"] = _redact_secret(friendly, channel.api_key) if friendly else message
+        result["detail"] = _short_summary(message, limit=500)
         reason_code, reason = classify_probe_failure(
-            error_code=exc.code, status=status, message=exc.message
+            error_code=exc.code, status=status, message=message
         )
         result["reason_code"] = reason_code
         result["reason"] = reason
     except Exception as exc:  # noqa: BLE001 - 探测是管理面辅助动作，任何异常都只能折叠成结果
+        message = _redact_secret(str(exc), channel.api_key)
         result["error_code"] = "probe_failed"
-        result["error"] = f"探测失败：{exc}"[:500]
-        result["detail"] = str(exc)[:500]
+        result["error"] = f"探测失败：{message}"[:500]
+        result["detail"] = _short_summary(message, limit=500)
         result["reason_code"] = REASON_OTHER
-        result["reason"] = f"{REASON_TEXTS[REASON_OTHER]}：{_short_summary(str(exc))}"
+        result["reason"] = f"{REASON_TEXTS[REASON_OTHER]}：{_short_summary(message)}"
     else:
         result["ok"] = True
         result["status"] = "available"
-        result["reply"] = (reply.content or "").strip()[:200]
+        # 上游回复同样可能回显 key；先脱敏再截断。
+        result["reply"] = _redact_secret((reply.content or "").strip(), channel.api_key)[:200]
     finally:
         if owned:
             await client.aclose()
         result["latency_ms"] = int((time.perf_counter() - started) * 1000)
-        for key in ("error", "detail", "reason"):
+        # 兜底再扫一遍（含 reply）：确保任何分支都不会把密钥残片带出。
+        for key in ("error", "detail", "reason", "reply"):
             result[key] = _redact_secret(str(result.get(key) or ""), channel.api_key)
     return result
 
@@ -394,6 +407,8 @@ async def probe_vault_key(
     """
     row = await vault.get(key_id)
     models = _registered_models(row)
+    # 探测开始时的配置指纹：落库前再比对，防止在途探测把旧配置的结论写到新配置上。
+    fingerprint = config_fingerprint(row)
     summary: dict[str, Any] = {
         "ok": False,
         "skipped": False,
@@ -456,7 +471,7 @@ async def probe_vault_key(
         summary["detail"] = first_failure["detail"]
     if persist:
         try:
-            await vault.record_connectivity(str(row.id), model_results)
+            await vault.record_connectivity(str(row.id), model_results, expected_config=fingerprint)
         except AIOSError:
             # 密钥不存在等业务错误保持原语义（接口该 404 就 404）。
             raise

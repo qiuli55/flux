@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Callable
@@ -227,6 +228,88 @@ async def test_probe_channel_redacts_secret_from_upstream_error() -> None:
     assert "••••5678" in rendered
 
 
+# 明显虚构的跨边界测试密钥，非真实凭据。
+_FAKE_LONG_KEY = "sk-ACCEPT-TEST-XYZW-NOT-REAL-0123456789"
+_HTTP_400_PREFIX = "供应商 openai_compatible 返回 HTTP 400："
+
+
+async def _run_probe_with_key(
+    handler: Callable[[httpx.Request], httpx.Response],
+    api_key: str,
+    provider: str = "openai_compatible",
+) -> dict[str, object]:
+    channel = ModelChannel(
+        provider=provider,
+        base_url="https://api.example.test/v1",
+        api_key=api_key,
+        key_id="stub-key",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        return await probe_channel(channel, "m-test", client=client)
+
+
+def _assert_no_secret_fragment(text: str, secret: str) -> None:
+    assert secret not in text
+    # 任意 ≥8 位可见前缀也不能残留（截断边界只留前缀时最容易漏）。
+    for size in (len(secret) - 1, 16, 12, 8):
+        if size >= 8:
+            assert secret[:size] not in text, f"密钥前缀泄漏（前 {size} 位）"
+
+
+async def test_probe_channel_redacts_secret_across_detail_boundary() -> None:
+    # 把 key 放到恰好跨过 detail(500) 截断点的位置：先截断再脱敏会残留前缀。
+    padding = "x" * (500 - len(_HTTP_400_PREFIX) - 5)
+    body = padding + _FAKE_LONG_KEY
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": body}})
+
+    result = await _run_probe_with_key(handler, _FAKE_LONG_KEY)
+
+    rendered = f"{result['error']} {result['detail']} {result['reason']}"
+    _assert_no_secret_fragment(rendered, _FAKE_LONG_KEY)
+    assert "••••" in str(result["detail"])
+
+
+async def test_probe_channel_redacts_secret_across_reason_boundary() -> None:
+    # 让 key 跨过 reason 的 160 字符摘要截断点。
+    padding = "y" * (160 - len(_HTTP_400_PREFIX) - 5)
+    body = padding + _FAKE_LONG_KEY
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": body}})
+
+    result = await _run_probe_with_key(handler, _FAKE_LONG_KEY)
+
+    assert result["reason_code"] == REASON_OTHER
+    _assert_no_secret_fragment(str(result["reason"]), _FAKE_LONG_KEY)
+    _assert_no_secret_fragment(str(result["detail"]), _FAKE_LONG_KEY)
+
+
+async def test_probe_channel_redacts_secret_from_reply() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "回显：" + _FAKE_LONG_KEY}}]},
+        )
+
+    result = await _run_probe_with_key(handler, _FAKE_LONG_KEY)
+
+    assert result["ok"] is True
+    _assert_no_secret_fragment(str(result["reply"]), _FAKE_LONG_KEY)
+    assert "••••" in str(result["reply"])
+
+
+async def test_probe_channel_short_error_still_masks_whole_secret() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "invalid api key " + _FAKE_LONG_KEY}})
+
+    result = await _run_probe_with_key(handler, _FAKE_LONG_KEY)
+
+    _assert_no_secret_fragment(str(result["detail"]), _FAKE_LONG_KEY)
+    assert f"••••{_FAKE_LONG_KEY[-4:]}" in str(result["detail"])
+
+
 async def test_probe_channel_maps_timeout() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("connect timeout", request=request)
@@ -236,6 +319,37 @@ async def test_probe_channel_maps_timeout() -> None:
     assert result["ok"] is False
     assert result["error_code"] == "provider_timeout"
     assert result["reason_code"] == REASON_NETWORK_UNREACHABLE
+
+
+@pytest.mark.parametrize("provider", ["openai_compatible", "openai", "deepseek", "anthropic"])
+@pytest.mark.parametrize(
+    ("status", "message", "expected"),
+    [
+        # 403 在真实路径上会被 map_status_to_error 映射成 provider_auth_error，
+        # 但只有错误体有鉴权证据时才应判密钥无效。
+        (403, "permission denied", REASON_OTHER),
+        (403, "organization not allowed in this region", REASON_OTHER),
+        (403, "Model not found: gpt-nope", REASON_MODEL_UNAVAILABLE),
+        (403, "invalid api key", REASON_INVALID_KEY),
+        # 401 仍按鉴权失败处理，与错误体无关。
+        (401, "something exploded", REASON_INVALID_KEY),
+    ],
+)
+async def test_probe_channel_classifies_403_by_body(
+    provider: str, status: int, message: str, expected: str
+) -> None:
+    """经 `probe_channel` + MockTransport 走真实错误映射路径复核 403 分类。"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"error": {"message": message}})
+
+    result = await _run_probe(handler, provider)
+
+    assert result["ok"] is False
+    # 401 / 403 的领域错误码仍是 provider_auth_error，但探测原因必须按错误体细分。
+    assert result["error_code"] == "provider_auth_error"
+    assert result["reason_code"] == expected
+    assert result["reason"]
 
 
 def test_probe_endpoint_uses_vault_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -324,6 +438,30 @@ def test_classify_probe_failure_other_keeps_short_reason() -> None:
     assert reason_code == REASON_OTHER
     assert reason.startswith("其他失败：")
     assert "invalid parameter" in reason
+
+
+@pytest.mark.parametrize(
+    ("error_code", "status", "message", "expected"),
+    [
+        # 真实路径上 403 带 provider_auth_error，不能凭错误码走鉴权捷径
+        ("provider_auth_error", 403, "permission denied", REASON_OTHER),
+        ("provider_auth_error", 403, "Model not found", REASON_MODEL_UNAVAILABLE),
+        ("provider_auth_error", 403, "invalid api key", REASON_INVALID_KEY),
+        # 401 / 无状态码时保持原语义
+        ("provider_auth_error", 401, "anything", REASON_INVALID_KEY),
+        ("provider_auth_error", None, "anything", REASON_INVALID_KEY),
+        ("provider_not_configured", None, "", REASON_INVALID_KEY),
+    ],
+)
+def test_classify_probe_failure_respects_error_code_and_403(
+    error_code: str, status: int | None, message: str, expected: str
+) -> None:
+    reason_code, reason = classify_probe_failure(
+        error_code=error_code, status=status, message=message
+    )
+
+    assert reason_code == expected
+    assert reason
 
 
 # --- 按模型探测与持久化 ---
@@ -652,6 +790,83 @@ def test_changing_upstream_config_clears_old_probe_status(
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["data"]["model_connectivity"] == {}
+
+
+async def test_stale_probe_does_not_overwrite_after_key_change(container: Container) -> None:
+    """探测在途时换 key：旧配置的结果不得写到新配置的 model_connectivity 上。"""
+    vault = container.key_vault
+    row = await vault.create(
+        name="竞态 key",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        api_key="sk-test-old-key-1234",
+        models=["m1"],
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        entered.set()
+        await release.wait()  # 模拟慢上游
+        return httpx.Response(401, json={"error": {"message": "Invalid API key"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        task = asyncio.create_task(probe_vault_key(vault, str(row.id), client=client))
+        await entered.wait()
+        # 探测在途：用户换成新 key，update 会清空旧 connectivity。
+        await vault.update(row.id, api_key="sk-test-new-key-5678")
+        assert (await vault.get(row.id)).model_connectivity == {}
+        release.set()
+        data = await task
+
+    # 探测 HTTP 仍返回本次内存中的按模型结果（不 500、不因丢弃而失败）。
+    assert data["models"][0]["reason_code"] == REASON_INVALID_KEY
+    # 但旧配置的结论不落库。
+    reloaded = await vault.get(row.id)
+    assert reloaded.model_connectivity == {}
+
+
+async def test_probe_persists_when_config_unchanged(container: Container) -> None:
+    """对照组：配置未变时，探测结果照常落库。"""
+    vault = container.key_vault
+    row = await vault.create(
+        name="正常 key",
+        provider="deepseek",
+        base_url="https://api.deepseek.com",
+        api_key="sk-test-unchanged-1234",
+        models=["m1"],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": {"message": "Invalid API key"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await probe_vault_key(vault, str(row.id), client=client)
+
+    reloaded = await vault.get(row.id)
+    assert reloaded.model_connectivity["m1"]["reason_code"] == REASON_INVALID_KEY
+
+
+async def test_persisted_connectivity_has_no_secret_fragment(container: Container) -> None:
+    """跨截断边界的密钥回显：落库的 reason / 下发文本里都不能有密钥前缀。"""
+    vault = container.key_vault
+    row = await vault.create(
+        name="边界 key",
+        provider="openai_compatible",
+        base_url="https://api.example.test/v1",
+        api_key=_FAKE_LONG_KEY,
+        models=["m1"],
+    )
+    padding = "z" * (500 - len(_HTTP_400_PREFIX) - 5)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": padding + _FAKE_LONG_KEY}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await probe_vault_key(vault, str(row.id), client=client)
+
+    record = (await vault.get(row.id)).model_connectivity["m1"]
+    _assert_no_secret_fragment(str(record.get("reason") or ""), _FAKE_LONG_KEY)
 
 
 def test_switch_model_with_key_and_agent_switch_clears_it(client: TestClient) -> None:

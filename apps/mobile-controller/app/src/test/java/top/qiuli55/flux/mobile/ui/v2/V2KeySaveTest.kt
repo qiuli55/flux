@@ -7,15 +7,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.qiuli55.flux.mobile.data.ApiKeyEntry
+import top.qiuli55.flux.mobile.data.ConnectionConfig
+import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.KeyProbeModel
 import top.qiuli55.flux.mobile.data.KeyProbeResult
 
 /** 保存密钥 + 保存后探测的竞态：切表单/取消后，旧 probe/error 不得写回新表单。 */
 class V2KeySaveTest {
+
+    private val fakeApi = FluxApi(ConnectionConfig())
 
     private fun entry(id: String) = ApiKeyEntry(id = id, name = "测试密钥 $id")
 
@@ -39,11 +44,12 @@ class V2KeySaveTest {
     ) {
         performKeySave(
             keyId = keyId,
-            create = create ?: { entry("new") },
+            api = { fakeApi },
+            create = { create?.invoke() ?: entry("new") },
             update = { entry(keyId.orEmpty()) },
             onSaved = {},
             listKeys = { emptyList() },
-            probe = { _ -> probeGate?.await() ?: KeyProbeResult(ok = true) },
+            probe = { _, _ -> probeGate?.await() ?: KeyProbeResult(ok = true) },
             onProbePersisted = {},
             onKeys = {},
             isCurrent = isCurrent,
@@ -84,11 +90,12 @@ class V2KeySaveTest {
         val job = launch(Dispatchers.Unconfined) {
             performKeySave(
                 keyId = "a",
+                api = { fakeApi },
                 create = { entry("a") },
                 update = { entry("a") },
                 onSaved = {},
                 listKeys = { emptyList() },
-                probe = {
+                probe = { _, _ ->
                     gate.await()
                     throw FluxApiException("probe_failed", "探测失败")
                 },
@@ -134,11 +141,12 @@ class V2KeySaveTest {
 
         performKeySave(
             keyId = "a",
+            api = { fakeApi },
             create = { entry("a") },
             update = { entry("a") },
             onSaved = {},
             listKeys = { emptyList() },
-            probe = { throw FluxApiException("provider_timeout", "请求超时") },
+            probe = { _, _ -> throw FluxApiException("provider_timeout", "请求超时") },
             onProbePersisted = {},
             onKeys = {},
             isCurrent = { true },
@@ -150,6 +158,53 @@ class V2KeySaveTest {
         assertEquals("", calls.single().error)
         assertEquals("a", calls.single().saved?.id)
         assertEquals(null, calls.single().probe)
+    }
+
+    @Test
+    fun `api resolution failure goes through the save failure callback`() = runBlocking {
+        val calls = mutableListOf<Callback>()
+
+        performKeySave(
+            keyId = "a",
+            api = { throw FluxApiException("config_missing", "读取配置失败") },
+            create = { error("api 解析失败时不得继续创建") },
+            update = { error("api 解析失败时不得继续更新") },
+            onSaved = {},
+            listKeys = { emptyList() },
+            probe = { _, _ -> KeyProbeResult(ok = true) },
+            onProbePersisted = {},
+            onKeys = {},
+            isCurrent = { true },
+            readable = { it.message ?: "失败" },
+            onResult = { error, saved, probe -> calls += Callback(error, saved, probe) },
+        )
+
+        assertEquals(1, calls.size)
+        assertEquals("读取配置失败", calls.single().error)
+        assertEquals(null, calls.single().saved)
+        assertEquals(null, calls.single().probe)
+    }
+
+    @Test
+    fun `api resolution failure is dropped when the form is already stale`() = runBlocking {
+        val calls = mutableListOf<Callback>()
+
+        performKeySave(
+            keyId = "a",
+            api = { throw FluxApiException("config_missing", "读取配置失败") },
+            create = { error("不得继续创建") },
+            update = { error("不得继续更新") },
+            onSaved = {},
+            listKeys = { emptyList() },
+            probe = { _, _ -> KeyProbeResult(ok = true) },
+            onProbePersisted = {},
+            onKeys = {},
+            isCurrent = { false },
+            readable = { it.message ?: "失败" },
+            onResult = { error, saved, probe -> calls += Callback(error, saved, probe) },
+        )
+
+        assertTrue("过期表单不得收到旧错误", calls.isEmpty())
     }
 
     @Test
@@ -186,5 +241,28 @@ class V2KeySaveTest {
 
         assertTrue("再次保存应取消上一轮", first.isCancelled)
         assertTrue(second.isCompleted)
+    }
+
+    @Test
+    fun `cancel of an in-flight save refreshes the key list`() = runBlocking {
+        val coordinator = KeySaveCoordinator()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val gate = CompletableDeferred<Unit>()
+        coordinator.start(scope) { gate.await() }
+        var refreshes = 0
+
+        cancelKeySave(coordinator) { refreshes += 1 }
+
+        assertEquals("取消在途保存后应补拉一次密钥列表", 1, refreshes)
+    }
+
+    @Test
+    fun `cancel with no in-flight save does not refresh the key list`() {
+        var refreshes = 0
+
+        cancelKeySave(KeySaveCoordinator()) { refreshes += 1 }
+
+        assertEquals(0, refreshes)
+        assertFalse(KeySaveCoordinator().cancel())
     }
 }

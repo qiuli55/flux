@@ -174,6 +174,44 @@ describe("KeyVaultPanel probe race", () => {
     expect(h.probeApiKey).not.toHaveBeenCalled();
   });
 
+  it("保存已成功但表单已关闭时仍刷新列表并广播目录", async () => {
+    const gate = deferred<ApiKeyEntry>();
+    h.createApiKey.mockReturnValue(gate.promise);
+    h.listApiKeys
+      .mockResolvedValueOnce([entry("a", "密钥 A", ["model-a"])])
+      .mockResolvedValue([
+        entry("a", "密钥 A", ["model-a"]),
+        entry("new", "刚保存的密钥", ["model-x"]),
+      ]);
+
+    render(<KeyVaultPanel />);
+    await screen.findByText(/密钥 A/);
+
+    fireEvent.click(screen.getByRole("button", { name: "添加密钥" }));
+    fireEvent.change(document.getElementById("key-name")!, { target: { value: "临时密钥" } });
+    fireEvent.change(document.getElementById("key-models")!, { target: { value: "model-x" } });
+    fireEvent.change(document.getElementById("key-api-key")!, {
+      target: { value: "sk-test-not-a-real-key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建并检查" }));
+    await waitFor(() => expect(h.createApiKey).toHaveBeenCalledTimes(1));
+
+    // 保存仍挂起时关闭弹层（表单代数已变）
+    const foot = document.querySelector(".fx-modal-foot") as HTMLElement;
+    fireEvent.click(within(foot).getByRole("button", { name: "取消" }));
+
+    await act(async () => {
+      gate.resolve(entry("new", "刚保存的密钥", ["model-x"]));
+      await gate.promise;
+    });
+
+    // 列表已刷新出新 key，且广播了目录变更；没有发起探测、没有重新打开旧表单。
+    await screen.findByText(/刚保存的密钥/);
+    await waitFor(() => expect(h.listApiKeys).toHaveBeenCalledTimes(2));
+    expect(h.notifyModelCatalogChanged).toHaveBeenCalled();
+    expect(h.probeApiKey).not.toHaveBeenCalled();
+  });
+
   it("启用/停用成功后广播模型目录变更", async () => {
     h.listApiKeys.mockResolvedValue([entry("a", "密钥 A", ["model-a"])]);
     h.updateApiKey.mockResolvedValue(entry("a", "密钥 A", ["model-a"]));
