@@ -162,11 +162,23 @@ class ImConnectorStore:
             items.append(value)
             self.update_wechat(pending_notices=items[-MAX_PENDING_NOTICES:])
 
-    def take_pending_notices(self) -> list[str]:
+    def pending_notices(self) -> list[str]:
+        """只读快照；发送成功后由调用方逐条 `remove_pending_notice`。"""
         with self._lock:
-            section = self.wechat()
-            pending = section.get("pending_notices")
-            items = [str(item) for item in pending] if isinstance(pending, list) else []
-            if items:
-                self.update_wechat(pending_notices=[])
-            return items
+            pending = self.wechat().get("pending_notices")
+            return [str(item) for item in pending] if isinstance(pending, list) else []
+
+    def remove_pending_notice(self, text: str) -> bool:
+        """移除一条已成功发出的提醒；仅删第一个匹配项，重复文本保留其余。"""
+        value = (text or "").strip()
+        if not value:
+            return False
+        with self._lock:
+            items = self.pending_notices()
+            try:
+                index = items.index(value)
+            except ValueError:
+                return False
+            del items[index]
+            self.update_wechat(pending_notices=items)
+            return True

@@ -365,6 +365,8 @@ class WechatLoginManager:
         image = str(data.get("qrcode_img_content") or "").strip()
         if not qrcode or not image:
             raise WechatApiError("官方没有返回二维码，请稍后再试")
+        # 新扫码会话开始前，结束上一次仍活跃的扫码；已 confirmed 的登录态不受影响。
+        await self._cancel_active_logins()
         login = _Login(
             login_id=uuid.uuid4().hex,
             qrcode=qrcode,
@@ -404,6 +406,24 @@ class WechatLoginManager:
         login.message = "已提交数字，正在等待微信确认…"
         login.code_event.set()
         return login.public()
+
+    async def _cancel_active_logins(self) -> None:
+        """取消上一次仍活跃的扫码会话及其 poll task（不动已 confirmed 的登录态）。"""
+        async with self._lock:
+            active = [login_id for login_id, login in self._logins.items() if login.active]
+            tasks = [(login_id, self._tasks.pop(login_id, None)) for login_id in active]
+            for login_id in active:
+                login = self._logins.get(login_id)
+                if login is not None:
+                    login.state = "cancelled"
+                    login.message = "已开始新的扫码，这次扫码已取消；请使用最新二维码。"
+                    login.pending_code = None
+        pending = [task for _, task in tasks if task is not None]
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     async def cancel_all(self) -> None:
         tasks = list(self._tasks.values())
@@ -732,11 +752,11 @@ class WechatPoller:
             )
             return
         self.store.update_wechat(last_context_token=context_token)
-        message_id = (
-            str(message.get("message_id") or "").strip()
-            or str(message.get("client_id") or "").strip()
-            or f"{message.get('seq')}-{message.get('create_time_ms')}"
-        )
+        message_id = _stable_message_id(message)
+        if not message_id:
+            # 没有稳定 id 时不 claim：恒定占位键会把后续残缺消息误判为重复而吞掉。
+            logger.warning("微信 IM 入站消息缺少稳定 message_id，已跳过")
+            return
         reply = await self.assistant.respond(
             session_key=from_user_id,
             sender_id=from_user_id,
@@ -755,10 +775,10 @@ class WechatPoller:
         await self._flush_pending(from_user_id, context_token, token)
 
     async def _flush_pending(self, to_user_id: str, context_token: str, token: str) -> None:
-        notices = self.store.take_pending_notices()
-        if not notices:
-            return
-        for notice in notices:
+        # 成功发出一条才从落盘移除一条；失败就停下并保留剩余（含本条），
+        # 进程中途被杀时未成功发送的提醒仍在文件里。已成功但还未来得及移除的
+        # 最多在重启后再发一次（at-least-once）。
+        for notice in self.store.pending_notices():
             try:
                 await self.client.send_text(
                     token=token,
@@ -766,8 +786,9 @@ class WechatPoller:
                     text=notice,
                     context_token=context_token,
                 )
-            except Exception:  # noqa: BLE001 - 补发失败就继续留到下一条消息
-                self.store.add_pending_notice(notice)
+            except Exception:  # noqa: BLE001 - 补发失败就留到下一条消息
+                return
+            self.store.remove_pending_notice(notice)
 
     def _mark_reauth(self, message: str) -> None:
         self.last_error = message
@@ -776,6 +797,26 @@ class WechatPoller:
         if self.on_reauth is not None:
             self.on_reauth(message)
         logger.warning("微信 IM 需要重新扫码：%s", message)
+
+
+def _stable_message_id(message: dict[str, Any]) -> str:
+    """取可安全用于去重的稳定消息 id；都没有时返回空串。
+
+    只在 `seq` 与 `create_time_ms` 都真实存在时才拼接，
+    避免生成 `None-None` 这类恒定键把后续消息误去重。
+    """
+    for key in ("message_id", "client_id"):
+        value = str(message.get(key) or "").strip()
+        if value:
+            return value
+    seq = message.get("seq")
+    created = message.get("create_time_ms")
+    if seq is not None and created is not None:
+        seq_text = str(seq).strip()
+        created_text = str(created).strip()
+        if seq_text and created_text:
+            return f"{seq_text}-{created_text}"
+    return ""
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -899,6 +940,9 @@ class WechatImService:
             return True
         except WechatSessionExpired:
             self._mark_reauth("登录已过期（-14），请重新扫码连接微信。")
+            # 凭证已失效：立刻停掉 poller，别再用过期 token 打官方接口。
+            with contextlib.suppress(Exception):
+                await self.poller.stop()
         except Exception as exc:  # noqa: BLE001 - 推不出去不阻塞 App 内通知
             logger.info("微信 IM 通知推送失败，已留待下次对话补发：%s", type(exc).__name__)
         self.store.add_pending_notice(text)

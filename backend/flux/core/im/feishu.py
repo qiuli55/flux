@@ -21,6 +21,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -56,6 +57,13 @@ _FRAME_DATA = 1
 
 class FeishuApiError(RuntimeError):
     """飞书 API 返回了非零业务码 / 非 2xx。消息已脱敏。"""
+
+
+def _ensure_https_base(base: str) -> None:
+    """飞书 API 只允许 HTTPS 出站；配置错误要在启动/连接前就失败。"""
+    parsed = urlparse(base)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise FeishuApiError("飞书 API 只允许 HTTPS 出站；请检查 feishu_im_api_base 配置")
 
 
 # ---------------------------------------------------------------- protobuf 帧
@@ -341,6 +349,7 @@ class FeishuClient:
         timeout_seconds: float = 15.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        _ensure_https_base(api_base)
         self._app_id = app_id
         self._app_secret = app_secret
         self._api_base = api_base.rstrip("/")
@@ -460,6 +469,7 @@ class FeishuLongConnection:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         user_agent: str = "flux-im/0.9.19",
     ) -> None:
+        _ensure_https_base(api_base)
         self._app_id = app_id
         self._app_secret = app_secret
         self._api_base = api_base.rstrip("/")
@@ -473,6 +483,8 @@ class FeishuLongConnection:
         self._stopped = asyncio.Event()
         #: 分片事件缓存（sum > 1 时官方会把同一 message_id 拆成多帧）。
         self._chunks: dict[str, list[bytes | None]] = {}
+        #: 已 ack 的事件在后台处理；强引用避免任务被 GC，停机时统一取消。
+        self._event_tasks: set[asyncio.Task[None]] = set()
         self._conn: Any = None
         self._service_id = 0
         self._ping_interval = 120.0
@@ -502,6 +514,7 @@ class FeishuLongConnection:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        await self._cancel_event_tasks()
         self.running = False
 
     async def aclose(self) -> None:
@@ -632,18 +645,47 @@ class FeishuLongConnection:
         if combined is None:
             # 分片还没收齐：先不 ack，等齐了再处理。
             return
-        code = 200
         try:
             payload = json.loads(combined.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("事件不是 JSON 对象")
-            if self._on_event is not None:
-                await self._on_event(payload)
-            self.last_event_at = time.time()
-        except Exception as exc:  # noqa: BLE001 - 返回 500 让飞书重推
-            code = 500
+        except Exception as exc:  # noqa: BLE001 - 解析失败返回 500 让飞书重推
+            logger.warning("飞书 IM 事件解析失败：%s", _safe_error(exc))
+            await conn.send(encode_frame(ack_frame(frame, 500)))
+            return
+        # 校验通过后先 ack，再异步处理：长任务不阻塞接收循环，飞书也不会因
+        # ack 过晚重推。重复事件由 assistant 的 claim_message 原子去重。
+        await conn.send(encode_frame(ack_frame(frame, 200)))
+        self.last_event_at = time.time()
+        callback = self._on_event
+        if callback is not None:
+            task = asyncio.create_task(
+                self._dispatch_event(callback, payload), name="flux-feishu-im-event"
+            )
+            self._event_tasks.add(task)
+            task.add_done_callback(self._event_tasks.discard)
+
+    async def _dispatch_event(
+        self,
+        callback: Callable[[dict[str, Any]], Awaitable[None]],
+        payload: dict[str, Any],
+    ) -> None:
+        """后台处理一条已 ack 的事件；单条失败只记日志，不影响接收循环。"""
+        try:
+            await callback(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 已 ack，不能把异常抛回接收循环
             logger.warning("飞书 IM 事件处理失败：%s", _safe_error(exc))
-        await conn.send(encode_frame(ack_frame(frame, code)))
+
+    async def _cancel_event_tasks(self) -> None:
+        tasks = list(self._event_tasks)
+        self._event_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     def _combined_payload(self, frame: Frame) -> bytes | None:
         """合并 sum>1 的分片；未收齐返回 None。"""
@@ -672,8 +714,6 @@ class FeishuLongConnection:
 
 def _service_id(url: str) -> int:
     try:
-        from urllib.parse import parse_qs, urlparse
-
         values = parse_qs(urlparse(url).query).get("service_id")
         return int(values[0]) if values else 0
     except (TypeError, ValueError):
@@ -779,11 +819,14 @@ class FeishuImService:
         if not inbound.is_text:
             logger.info("飞书 IM 忽略非文本单聊消息 message_type=%s", inbound.message_type)
             return
-        self.store.update_feishu(
-            chat_id=inbound.chat_id,
-            sender_open_id=inbound.sender_id,
-            bound_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        )
+        # 任务通知固定发给首次成功绑定的单聊，避免后一个用户开口后抢走通知；
+        # 断开（clear_feishu）后可以重新绑定新的首个单聊。
+        if not str(self.store.feishu().get("chat_id") or "").strip():
+            self.store.update_feishu(
+                chat_id=inbound.chat_id,
+                sender_open_id=inbound.sender_id,
+                bound_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            )
         reply = await self.assistant.respond(
             session_key=inbound.chat_id,
             sender_id=inbound.sender_id or inbound.chat_id,

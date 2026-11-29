@@ -23,6 +23,7 @@ from flux.core.event.bus import EventBus, Events
 from flux.core.im.assistant import ImReply
 from flux.core.im.feishu import (
     FeishuApiError,
+    FeishuClient,
     FeishuImService,
     FeishuLongConnection,
     Frame,
@@ -103,7 +104,11 @@ class FakeConnection:
 
 
 def _feishu_payload(
-    *, chat_type: str = "p2p", text: str = "帮我看看进度", event_id: str = "evt-1"
+    *,
+    chat_type: str = "p2p",
+    text: str = "帮我看看进度",
+    event_id: str = "evt-1",
+    chat_id: str = "oc_chat_1",
 ) -> dict:
     return {
         "schema": "2.0",
@@ -117,7 +122,7 @@ def _feishu_payload(
             "sender": {"sender_id": {"open_id": "ou_user_1"}},
             "message": {
                 "message_id": f"om_{event_id}",
-                "chat_id": "oc_chat_1",
+                "chat_id": chat_id,
                 "chat_type": chat_type,
                 "message_type": "text",
                 "content": json.dumps({"text": text}, ensure_ascii=False),
@@ -400,8 +405,9 @@ async def test_feishu_long_connection_receives_and_acks() -> None:
         payload=json.dumps(payload).encode(),
     )
     await inbound.put(encode_frame(frame))
+    # ack 先发、事件后台处理：两边都要等。
     for _ in range(50):
-        if sent:
+        if sent and received:
             break
         await asyncio.sleep(0.01)
     assert received == [payload]
@@ -410,6 +416,177 @@ async def test_feishu_long_connection_receives_and_acks() -> None:
     await connection.stop()
     await connection.aclose()
     assert connection.running is False
+
+
+def _event_frame(payload: dict, *, message_id: str = "m-1") -> Frame:
+    return Frame(
+        service=42,
+        method=1,
+        headers={
+            "type": "event",
+            "message_id": message_id,
+            "trace_id": "t-1",
+            "sum": "1",
+            "seq": "0",
+        },
+        payload=json.dumps(payload).encode(),
+    )
+
+
+async def _start_fake_connection(
+    on_event,
+) -> tuple[FeishuLongConnection, asyncio.Queue[bytes | None], list[bytes]]:  # noqa: ANN001
+    inbound: asyncio.Queue[bytes | None] = asyncio.Queue()
+    sent: list[bytes] = []
+
+    class FakeWS:
+        async def recv(self):
+            return await inbound.get()
+
+        async def send(self, data: bytes) -> None:
+            sent.append(data)
+
+        async def close(self) -> None:
+            await inbound.put(None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/callback/ws/endpoint"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "URL": "wss://example.invalid/ws?service_id=42&device_id=d1",
+                    "ClientConfig": {"PingInterval": 999},
+                },
+            },
+        )
+
+    async def ws_connect(url: str) -> FakeWS:
+        return FakeWS()
+
+    connection = FeishuLongConnection(
+        app_id="cli_test",
+        app_secret="secret",
+        api_base="https://open.feishu.example",
+        on_event=on_event,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        ws_connect=ws_connect,
+    )
+    await connection.start()
+    for _ in range(50):
+        if connection.running:
+            break
+        await asyncio.sleep(0.01)
+    assert connection.running is True
+    return connection, inbound, sent
+
+
+async def _wait_until(predicate, *, attempts: int = 100) -> None:  # noqa: ANN001
+    for _ in range(attempts):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("等待条件超时")
+
+
+async def test_feishu_acks_before_event_handling_finishes() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def on_event(payload: dict) -> None:
+        started.set()
+        await release.wait()
+        finished.set()
+
+    connection, inbound, sent = await _start_fake_connection(on_event)
+    try:
+        await inbound.put(encode_frame(_event_frame(_feishu_payload())))
+        await _wait_until(lambda: bool(sent) and started.is_set())
+        # handler 仍被门闩挡住时，ack 已经发出去了。
+        assert not finished.is_set()
+        ack = decode_frame(sent[0])
+        assert json.loads(ack.payload) == {"code": 200}
+        release.set()
+        await _wait_until(finished.is_set)
+    finally:
+        await connection.stop()
+        await connection.aclose()
+
+
+async def test_feishu_handler_failure_does_not_kill_receive_loop() -> None:
+    handled: list[dict] = []
+
+    async def on_event(payload: dict) -> None:
+        handled.append(payload)
+        raise RuntimeError("处理失败")
+
+    connection, inbound, sent = await _start_fake_connection(on_event)
+    try:
+        await inbound.put(encode_frame(_event_frame(_feishu_payload(event_id="evt-1"))))
+        await inbound.put(
+            encode_frame(_event_frame(_feishu_payload(event_id="evt-2"), message_id="m-2"))
+        )
+        await _wait_until(lambda: len(sent) >= 2 and len(handled) == 2)
+        # 处理失败只记日志；接收循环继续给后续事件 ack。
+        assert all(json.loads(decode_frame(item).payload) == {"code": 200} for item in sent)
+        assert connection.running is True
+    finally:
+        await connection.stop()
+        await connection.aclose()
+
+
+async def test_feishu_notifications_stay_with_first_bound_chat(tmp_path: Path) -> None:
+    client = FakeFeishuClient()
+    store = ImConnectorStore(tmp_path / "im.json")
+    service = FeishuImService(
+        app_id="cli_test",
+        app_secret="secret",
+        api_base="https://open.feishu.example",
+        enabled=True,
+        assistant=FakeAssistant(),
+        store=store,
+        client=client,
+        connection=FakeConnection(),
+    )
+    await service.handle_event(_feishu_payload(event_id="evt-a", chat_id="oc_chat_a"))
+    await service.handle_event(_feishu_payload(event_id="evt-b", chat_id="oc_chat_b"))
+    # 后一个用户开口不抢走通知目标。
+    assert store.feishu()["chat_id"] == "oc_chat_a"
+    assert await service.notify("任务已完成：示例") is True
+    assert client.sent == [("oc_chat_a", "任务已完成：示例")]
+
+    # 断开清空绑定后，可以重新固定一个新的首个单聊。
+    store.clear_feishu()
+    await service.handle_event(_feishu_payload(event_id="evt-c", chat_id="oc_chat_c"))
+    assert store.feishu()["chat_id"] == "oc_chat_c"
+
+
+def test_feishu_parse_event_requires_stable_ids() -> None:
+    payload = _feishu_payload()
+    del payload["header"]["event_id"]
+    del payload["event"]["message"]["message_id"]
+    assert parse_message_event(payload) is None
+
+    no_chat = _feishu_payload()
+    del no_chat["event"]["message"]["chat_id"]
+    assert parse_message_event(no_chat) is None
+
+
+def test_feishu_rejects_non_https_api_base() -> None:
+    for base in ("http://open.feishu.example", "ws://open.feishu.example", "open.feishu.example"):
+        with pytest.raises(FeishuApiError) as excinfo:
+            FeishuClient(app_id="cli_test", app_secret="fake-app-secret-value", api_base=base)
+        message = str(excinfo.value)
+        assert "HTTPS" in message
+        assert "fake-app-secret-value" not in message
+        with pytest.raises(FeishuApiError):
+            FeishuLongConnection(
+                app_id="cli_test",
+                app_secret="fake-app-secret-value",
+                api_base=base,
+            )
 
 
 # ---------------------------------------------------------------- 微信登录
@@ -509,6 +686,44 @@ async def test_wechat_binded_redirect_fails_clearly(tmp_path: Path) -> None:
     assert "另一个后端" in failed["message"]
 
 
+async def test_wechat_second_login_cancels_previous(tmp_path: Path) -> None:
+    client = FakeWechatClient(
+        qr=[
+            {"qrcode": "qr-1", "qrcode_img_content": "https://weixin.example/qr-1"},
+            {"qrcode": "qr-2", "qrcode_img_content": "https://weixin.example/qr-2"},
+        ],
+    )
+    never = asyncio.Event()
+
+    async def block(_seconds: float) -> None:
+        await never.wait()
+
+    manager = WechatLoginManager(
+        client=client,  # type: ignore[arg-type]
+        store=ImConnectorStore(tmp_path / "im.json"),
+        auto_poll=True,
+        qr_ttl_seconds=300,
+        sleep=block,
+    )
+    first = await manager.start_login()
+    first_task = manager._tasks[first["login_id"]]
+    await asyncio.sleep(0)  # 让旧 poll 任务进入阻塞等待
+    second = await manager.start_login()
+
+    first_state = manager.status(first["login_id"])
+    assert first_state is not None
+    assert first_state["state"] == "cancelled"
+    assert manager.latest()["login_id"] == second["login_id"]
+    assert first_task.done()
+    assert first["login_id"] not in manager._tasks
+
+    # 新会话仍可正常轮询。
+    client.statuses = [{"status": "scaned"}]
+    state = await manager.poll_once(second["login_id"])
+    assert state["state"] == "scaned"
+    await manager.cancel_all()
+
+
 # ---------------------------------------------------------------- 微信收发
 
 
@@ -578,6 +793,145 @@ async def test_wechat_poller_ignores_group_and_other_senders(
     )
     assert await poller.poll_once() == "ok"
     assert client.sent == []
+
+
+async def test_wechat_poller_skips_messages_without_stable_id(tmp_path: Path) -> None:
+    store = ImConnectorStore(tmp_path / "im.json")
+    _seed_wechat(store)
+    bad = _wechat_message(context_token="ctx-1")
+    bad.pop("message_id")
+    bad.pop("seq")
+    # 没有 message_id / client_id / seq / create_time_ms：不能用 "None-None" 去重。
+    client = FakeWechatClient(
+        updates=[
+            {
+                "ret": 0,
+                "get_updates_buf": "cursor-2",
+                "msgs": [bad, dict(bad)],
+            }
+        ]
+    )
+    assistant = FakeAssistant()
+    poller = WechatPoller(client=client, store=store, assistant=assistant)  # type: ignore[arg-type]
+    assert await poller.poll_once() == "ok"
+    # 两条同样残缺的消息都被跳过，而不是第二条被恒定占位键吞掉。
+    assert assistant.calls == []
+    assert client.sent == []
+
+
+async def test_wechat_poller_uses_seq_and_create_time_when_ids_missing(
+    tmp_path: Path,
+) -> None:
+    store = ImConnectorStore(tmp_path / "im.json")
+    _seed_wechat(store)
+    message = _wechat_message(context_token="ctx-1")
+    message.pop("message_id")
+    message["seq"] = 7
+    message["create_time_ms"] = 1700000000000
+    client = FakeWechatClient(updates=[{"ret": 0, "get_updates_buf": "c2", "msgs": [message]}])
+    assistant = FakeAssistant()
+    poller = WechatPoller(client=client, store=store, assistant=assistant)  # type: ignore[arg-type]
+    assert await poller.poll_once() == "ok"
+    assert assistant.calls[0]["message_id"] == "7-1700000000000"
+
+
+async def test_wechat_flush_pending_removes_only_sent_notices(tmp_path: Path) -> None:
+    store = ImConnectorStore(tmp_path / "im.json")
+    _seed_wechat(store)
+    for text in ("notice-1", "notice-2", "notice-3"):
+        store.add_pending_notice(text)
+
+    class FlakyClient(FakeWechatClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_texts: set[str] = {"notice-2"}
+
+        async def send_text(self, *, token, to_user_id, text, context_token, base_url=None):  # noqa: ANN001
+            if text in self.fail_texts:
+                raise WechatApiError("发送失败")
+            return await super().send_text(
+                token=token,
+                to_user_id=to_user_id,
+                text=text,
+                context_token=context_token,
+                base_url=base_url,
+            )
+
+    client = FlakyClient()
+    poller = WechatPoller(client=client, store=store, assistant=FakeAssistant())  # type: ignore[arg-type]
+    await poller._flush_pending("wxid_owner", "ctx-1", "fake-bot-token")
+
+    # 成功发出的 notice-1 已从落盘移除；失败的 notice-2 与未发的 notice-3 保留。
+    assert [item["text"] for item in client.sent] == ["notice-1"]
+    assert store.pending_notices() == ["notice-2", "notice-3"]
+
+    client.fail_texts.clear()
+    await poller._flush_pending("wxid_owner", "ctx-1", "fake-bot-token")
+    assert store.pending_notices() == []
+    assert [item["text"] for item in client.sent] == ["notice-1", "notice-2", "notice-3"]
+
+
+async def test_wechat_notify_expired_stops_poller(container: Container) -> None:
+    store = container.im_connectors.store
+    _seed_wechat(store)
+    store.update_wechat(last_context_token="ctx-1")
+
+    class ExpiredClient(FakeWechatClient):
+        async def send_text(self, **kwargs):  # noqa: ANN003
+            raise WechatSessionExpired("-14")
+
+    client = ExpiredClient()
+    poller = WechatPoller(
+        client=client,  # type: ignore[arg-type]
+        store=store,
+        assistant=container.im_connectors.wechat.assistant,
+    )
+    poller.running = True
+    poller.connected = True
+    service = WechatImService(
+        enabled=True,
+        api_base="https://ilink.example",
+        assistant=container.im_connectors.wechat.assistant,
+        store=store,
+        client=client,  # type: ignore[arg-type]
+        poller=poller,
+    )
+    assert await service.notify("任务已完成：示例") is False
+    assert store.wechat()["needs_reauth"] is True
+    assert poller.running is False
+    assert poller.connected is False
+
+
+async def test_wechat_notify_plain_failure_keeps_poller(container: Container) -> None:
+    store = container.im_connectors.store
+    _seed_wechat(store)
+    store.update_wechat(last_context_token="ctx-1")
+
+    class FailingClient(FakeWechatClient):
+        async def send_text(self, **kwargs):  # noqa: ANN003
+            raise WechatApiError("网络抖动")
+
+    client = FailingClient()
+    poller = WechatPoller(
+        client=client,  # type: ignore[arg-type]
+        store=store,
+        assistant=container.im_connectors.wechat.assistant,
+    )
+    poller.running = True
+    poller.connected = True
+    service = WechatImService(
+        enabled=True,
+        api_base="https://ilink.example",
+        assistant=container.im_connectors.wechat.assistant,
+        store=store,
+        client=client,  # type: ignore[arg-type]
+        poller=poller,
+    )
+    assert await service.notify("任务已完成：示例") is False
+    assert store.wechat()["needs_reauth"] is not True
+    assert store.pending_notices() == ["任务已完成：示例"]
+    # 普通发送失败只排队，不停 poller。
+    assert poller.running is True
 
 
 async def test_wechat_poller_marks_reauth_on_minus_14(container: Container) -> None:
