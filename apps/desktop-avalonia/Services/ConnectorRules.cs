@@ -1,3 +1,5 @@
+using System;
+
 namespace Flux.Desktop.Services;
 
 /// <summary>
@@ -12,6 +14,19 @@ public static class ConnectorRules
     /// <summary>OAuth 主路径：目录 / 自定义连接器需要浏览器授权。</summary>
     public static bool RequiresOAuth(string authMode)
         => authMode is "oauth" or "dcr" or "preregistered";
+
+    /// <summary>只允许把 https 授权地址交给系统浏览器 / 内置浏览器打开。</summary>
+    public static bool IsSafeAuthorizationUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps
+            && !string.IsNullOrEmpty(uri.Host);
+    }
 
     /// <summary>手动令牌只在未连接、且后端确认 OAuth 发现不可用时出现（非推荐）。</summary>
     public static bool ManualEntryAllowed(string status, bool manualTokenAllowed)

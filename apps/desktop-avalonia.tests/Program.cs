@@ -340,6 +340,21 @@ internal static class Program
             "GitHub 提示手机端连接",
             "请在手机端连接",
             ConnectorRules.ActionText("disconnected", true, true, false, "", false));
+        // 授权地址只允许 https，打开前必须拦截本地协议
+        True(
+            "https 授权地址允许",
+            ConnectorRules.IsSafeAuthorizationUrl(
+                "https://auth.example/authorize?client_id=c&state=s"));
+        True(
+            "http 授权地址拒绝",
+            !ConnectorRules.IsSafeAuthorizationUrl("http://auth.example/authorize"));
+        True(
+            "file 授权地址拒绝",
+            !ConnectorRules.IsSafeAuthorizationUrl("file:///etc/passwd"));
+        True(
+            "javascript 授权地址拒绝",
+            !ConnectorRules.IsSafeAuthorizationUrl("javascript:alert(1)"));
+        True("空授权地址拒绝", !ConnectorRules.IsSafeAuthorizationUrl(""));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

@@ -17,6 +17,20 @@ export type ConnectorAction = "oauth" | "manual" | "probe" | "github" | "none";
 
 const OAUTH_MODES = new Set(["oauth", "dcr", "preregistered"]);
 
+/**
+ * 只允许把 https 授权地址交给浏览器打开。
+ * 拒绝 http://、file://、javascript: 等协议，避免被服务端返回值带去执行本地资源。
+ */
+export function isSafeAuthorizationUrl(url: string | null | undefined): boolean {
+  if (!url || !url.trim()) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** 搜索命中：名称 / 说明 / URL。 */
 export function matchesQuery(item: McpConnector, query: string): boolean {
   const keyword = query.trim().toLowerCase();

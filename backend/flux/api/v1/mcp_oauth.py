@@ -139,11 +139,13 @@ async def oauth_callback(
     try:
         result = await service.complete_oauth(state, code)
     except McpOauthError as exc:
+        # 失败原因可能来自上游换票响应（含 error_description），只在日志里截断记录，
+        # 结果页统一用固定中文文案，避免把第三方内容回显到浏览器。
         logger.info("MCP OAuth 回调失败：%s", str(exc)[:200])
         return _html(
             ok=False,
             title="连接失败",
-            message=str(exc),
+            message="授权未能完成，请回 Flux 重新发起连接。",
             status_code=400,
         )
     except Exception:  # noqa: BLE001 - 页面必须给出可读结果，不能裸 500

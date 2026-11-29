@@ -5,6 +5,7 @@ import {
   actionLabel,
   connectorAction,
   groupConnectors,
+  isSafeAuthorizationUrl,
   manualEntryAllowed,
   statusText,
 } from "./connectorsLogic";
@@ -86,5 +87,21 @@ describe("connectorAction", () => {
     });
     expect(connectorAction(gmail)).toBe("none");
     expect(statusText(gmail)).toContain("应用凭据");
+  });
+});
+
+describe("isSafeAuthorizationUrl", () => {
+  it("只允许 https 授权地址", () => {
+    expect(isSafeAuthorizationUrl("https://auth.example/authorize?state=x")).toBe(true);
+    expect(isSafeAuthorizationUrl("  https://auth.example/authorize  ")).toBe(true);
+  });
+
+  it("拒绝 http、file、javascript 与空值", () => {
+    expect(isSafeAuthorizationUrl("http://auth.example/authorize")).toBe(false);
+    expect(isSafeAuthorizationUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeAuthorizationUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeAuthorizationUrl("")).toBe(false);
+    expect(isSafeAuthorizationUrl(null)).toBe(false);
+    expect(isSafeAuthorizationUrl("not a url")).toBe(false);
   });
 });

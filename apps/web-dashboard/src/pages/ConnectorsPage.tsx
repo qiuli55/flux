@@ -15,6 +15,7 @@ import {
   actionLabel,
   connectorAction,
   groupConnectors,
+  isSafeAuthorizationUrl,
   statusText,
 } from "./connectorsLogic";
 
@@ -95,6 +96,10 @@ export function ConnectorsPage() {
       const start = await api.startMcpOauth(connectorId, "web");
       if (!start.authorization_url) {
         setError("服务端没有返回授权地址，请稍后重试");
+        return;
+      }
+      if (!isSafeAuthorizationUrl(start.authorization_url)) {
+        setError("授权地址无效，已阻止打开；请回 Flux 重新发起连接");
         return;
       }
       setAuthUrl(start.authorization_url);

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
-from collections.abc import Mapping
+import socket
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -41,6 +43,81 @@ class McpOauthError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+def _resolve_host_addresses(host: str) -> list[str]:
+    """解析域名的全部地址；单测可 monkeypatch（默认 socket.getaddrinfo）。
+
+    走 HTTPS 时端口固定按 443 解析，只关心主机名 -> 地址集合，用于拦截 SSRF。
+    """
+    infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr and isinstance(sockaddr[0], str):
+            addresses.append(sockaddr[0])
+    return addresses
+
+
+def _address_is_forbidden(address: Any) -> bool:
+    """回环、私网、链路本地、保留、组播、未指定地址一律视为不可访问。"""
+    return bool(address.is_multicast or address.is_unspecified or not address.is_global)
+
+
+def ensure_safe_remote_url(
+    url: str,
+    *,
+    label: str = "地址",
+    resolver: Callable[[str], list[str]] | None = None,
+) -> str:
+    """校验即将发起网络请求的地址，拒绝非 https 与内网 / 保留目标。
+
+    - 只允许 ``https``；http 及其它 scheme 一律拒绝；
+    - 主机为 IP 字面量时直接判断；为域名时做 DNS 解析并校验所有地址；
+    - 解析失败按关闭策略拒绝（fail closed）。
+    """
+    value = (url or "").strip()
+    if not value:
+        raise McpOauthError(f"{label}为空，无法连接。")
+    parts = urlsplit(value)
+    if parts.scheme.lower() != "https":
+        raise McpOauthError(f"{label}必须使用 https://。")
+    if parts.username or parts.password:
+        raise McpOauthError(f"{label}不能包含用户名或密码。")
+    host = (parts.hostname or "").strip().rstrip(".")
+    if not host:
+        raise McpOauthError(f"{label}缺少主机名。")
+
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _address_is_forbidden(literal):
+            raise McpOauthError(f"{label}指向内网或保留地址，已拒绝连接。")
+        return value
+
+    resolve = resolver or _resolve_host_addresses
+    try:
+        addresses = resolve(host)
+    except Exception:  # noqa: BLE001 - 解析失败一律按关闭处理
+        raise McpOauthError(f"无法解析{label}的主机名，已拒绝连接。") from None
+    if not addresses:
+        raise McpOauthError(f"无法解析{label}的主机名，已拒绝连接。")
+    for item in addresses:
+        try:
+            address = ipaddress.ip_address(str(item).strip())
+        except ValueError:
+            raise McpOauthError(f"{label}解析结果无效，已拒绝连接。") from None
+        if _address_is_forbidden(address):
+            raise McpOauthError(f"{label}解析到内网或保留地址，已拒绝连接。")
+    return value
+
+
+def _normalize_resource_url(value: str) -> str:
+    """RFC 9728 §3.3：比较 resource 时忽略尾部斜杠与大小写 scheme/host。"""
+    parts = urlsplit((value or "").strip())
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), "", ""))
 
 
 @dataclass(frozen=True)
@@ -167,10 +244,12 @@ class McpOauthClient:
         self._transport = transport
 
     def _client(self) -> httpx.AsyncClient:
+        # 不跟随重定向：307/308 可能把 code_verifier / client_secret / refresh_token
+        # 原样带到第三方主机。发现与换票都只认自己校验过的地址。
         return httpx.AsyncClient(
             timeout=self._timeout,
             transport=self._transport,
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     async def discover_protected_resource(
@@ -180,14 +259,21 @@ class McpOauthClient:
         resource_metadata_url: str = "",
     ) -> ProtectedResourceMetadata:
         """GET RFC 9728 元数据；优先用 WWW-Authenticate 里给出的地址。"""
-        candidates: list[str] = []
+        raw_candidates: list[str] = []
         if resource_metadata_url.strip():
-            candidates.append(resource_metadata_url.strip())
+            raw_candidates.append(resource_metadata_url.strip())
         fallback = fallback_resource_metadata_url(resource_url)
-        if fallback and fallback not in candidates:
-            candidates.append(fallback)
+        if fallback and fallback not in raw_candidates:
+            raw_candidates.append(fallback)
+        # 元数据地址也可能被上游 WWW-Authenticate 污染：非 https / 内网地址直接跳过。
+        candidates: list[str] = []
+        for candidate in raw_candidates:
+            try:
+                candidates.append(ensure_safe_remote_url(candidate, label="受保护资源元数据地址"))
+            except McpOauthError:
+                continue
         if not candidates:
-            raise McpOauthError("MCP 服务地址无效，无法发现 OAuth 受保护资源元数据。")
+            raise McpOauthError("MCP 服务地址无效或不安全，无法发现 OAuth 受保护资源元数据。")
 
         last_status: int | None = None
         async with self._client() as client:
@@ -227,8 +313,22 @@ class McpOauthClient:
                     if isinstance(scopes, list)
                     else ()
                 )
+                # RFC 9728 §3.3：元数据带了 resource 就必须与连接器地址一致；
+                # 省略 resource 为兼容放行，但调用方仍会在授权 / 换票时带 resource。
+                declared = payload.get("resource")
+                declared_resource = ""
+                if declared is not None:
+                    if not isinstance(declared, str) or not declared.strip():
+                        raise McpOauthError("受保护资源元数据的 resource 字段无效。")
+                    declared_resource = declared.strip()
+                    if _normalize_resource_url(declared_resource) != _normalize_resource_url(
+                        resource_url
+                    ):
+                        raise McpOauthError(
+                            "受保护资源元数据声明的 resource 与连接器地址不一致，已拒绝连接。"
+                        )
                 return ProtectedResourceMetadata(
-                    resource=str(payload.get("resource") or resource_url),
+                    resource=declared_resource or resource_url,
                     authorization_servers=authorization_servers,
                     scopes_supported=scopes_supported,
                     resource_metadata_url=candidate,
@@ -240,9 +340,17 @@ class McpOauthClient:
         )
 
     async def discover_authorization_server(self, issuer: str) -> AuthorizationServerMetadata:
-        candidates = _authorization_server_candidates(issuer)
+        raw_candidates = _authorization_server_candidates(issuer)
+        candidates: list[str] = []
+        for candidate in raw_candidates:
+            try:
+                candidates.append(
+                    ensure_safe_remote_url(candidate, label="OAuth 授权服务器元数据地址")
+                )
+            except McpOauthError:
+                continue
         if not candidates:
-            raise McpOauthError("OAuth 授权服务器地址无效。")
+            raise McpOauthError("OAuth 授权服务器地址无效或不安全。")
         last_status: int | None = None
         async with self._client() as client:
             for candidate in candidates:
@@ -279,11 +387,22 @@ class McpOauthClient:
                 str(item).strip() for item in value if isinstance(item, str) and item.strip()
             )
 
+        authorization_endpoint = str(payload.get("authorization_endpoint") or "").strip()
+        token_endpoint = str(payload.get("token_endpoint") or "").strip()
+        registration_endpoint = str(payload.get("registration_endpoint") or "").strip()
+        # 授权服务器元数据里的端点同样必须安全，避免被元数据指向内网。
+        for value, label in (
+            (authorization_endpoint, "OAuth 授权端点"),
+            (token_endpoint, "OAuth 令牌端点"),
+            (registration_endpoint, "动态客户端注册端点"),
+        ):
+            if value:
+                ensure_safe_remote_url(value, label=label)
         return AuthorizationServerMetadata(
             issuer=str(payload.get("issuer") or issuer),
-            authorization_endpoint=str(payload.get("authorization_endpoint") or "").strip(),
-            token_endpoint=str(payload.get("token_endpoint") or "").strip(),
-            registration_endpoint=str(payload.get("registration_endpoint") or "").strip(),
+            authorization_endpoint=authorization_endpoint,
+            token_endpoint=token_endpoint,
+            registration_endpoint=registration_endpoint,
             scopes_supported=_list("scopes_supported"),
             code_challenge_methods_supported=_list("code_challenge_methods_supported"),
             token_endpoint_auth_methods_supported=_list("token_endpoint_auth_methods_supported"),
@@ -304,6 +423,7 @@ class McpOauthClient:
             raise McpOauthError(
                 "该 MCP 服务的授权服务器不支持动态客户端注册，且 Flux 没有预注册客户端凭据。"
             )
+        endpoint = ensure_safe_remote_url(endpoint, label="动态客户端注册端点")
         body: dict[str, Any] = {
             "client_name": client_name,
             "redirect_uris": [redirect_uri],
@@ -354,7 +474,11 @@ class McpOauthClient:
         scope: str = "",
         scope_param: str = "scope",
         extra_params: Mapping[str, str] | None = None,
+        resource: str = "",
     ) -> str:
+        parts = urlsplit((authorization_endpoint or "").strip())
+        if parts.scheme.lower() != "https" or not parts.netloc:
+            raise McpOauthError("授权地址必须以 https:// 开头，已拒绝生成授权链接。")
         params: dict[str, str] = {
             "response_type": RESPONSE_TYPE_CODE,
             "client_id": client_id,
@@ -365,10 +489,12 @@ class McpOauthClient:
         }
         if scope:
             params[scope_param or "scope"] = scope
+        # RFC 8707：即使资源元数据省略 resource，也要在授权请求里带上。
+        if resource:
+            params["resource"] = resource
         for key, value in (extra_params or {}).items():
             if key and key not in params:
                 params[key] = str(value)
-        parts = urlsplit(authorization_endpoint)
         query = urlencode(params)
         existing = parts.query
         merged = f"{existing}&{query}" if existing else query
@@ -424,6 +550,7 @@ class McpOauthClient:
     async def _token_request(self, token_endpoint: str, data: Mapping[str, str]) -> TokenResult:
         if not token_endpoint:
             raise McpOauthError("缺少 OAuth 令牌端点，无法完成授权。")
+        token_endpoint = ensure_safe_remote_url(token_endpoint, label="OAuth 令牌端点")
         async with self._client() as client:
             try:
                 response = await client.post(
@@ -481,6 +608,7 @@ __all__ = [
     "ProtectedResourceMetadata",
     "RegisteredClient",
     "TokenResult",
+    "ensure_safe_remote_url",
     "fallback_resource_metadata_url",
     "generate_pkce",
     "parse_www_authenticate",

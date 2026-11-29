@@ -485,6 +485,13 @@ public partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     private void OpenMcpAuthorization(string url)
     {
+        if (!ConnectorRules.IsSafeAuthorizationUrl(url))
+        {
+            AppLog.Warn("拒绝打开非 https 的 MCP 授权地址");
+            ShowToast("授权地址无效，已阻止打开");
+            return;
+        }
+
         var browserNav = NavItems.FirstOrDefault(n => n.Key == "browser");
         if (browserNav?.Page is BrowserViewModel browser)
         {

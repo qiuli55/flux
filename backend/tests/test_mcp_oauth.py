@@ -21,13 +21,23 @@ from flux.core.mcp_oauth import (
     ProtectedResourceMetadata,
     RegisteredClient,
     TokenResult,
+    ensure_safe_remote_url,
     fallback_resource_metadata_url,
     parse_www_authenticate,
 )
 from flux.core.mcp_probe import McpProbeResult
-from flux.errors import AuthenticationError, ValidationError
+from flux.errors import AuthenticationError, NotFoundError, ValidationError
 
 REDIRECT = "https://example.com/api/v1/mcp/oauth/callback"
+
+
+@pytest.fixture(autouse=True)
+def _resolve_public_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把虚构域名解析成公网地址；SSRF 用例可在测试内再次 monkeypatch 成内网。"""
+    monkeypatch.setattr(
+        "flux.core.mcp_oauth._resolve_host_addresses",
+        lambda host: ["8.8.8.8"],
+    )
 
 
 def _settings(tmp_path: Path, **overrides) -> Settings:
@@ -133,6 +143,148 @@ def test_discovery_uses_rfc8414_path_forms_and_dcr() -> None:
     assert any("/tenant/.well-known/oauth-authorization-server" in call for call in calls)
 
 
+def test_protected_resource_mismatch_is_rejected() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "resource": "https://other.example/mcp",
+                "authorization_servers": ["https://auth.example"],
+            },
+        )
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(McpOauthError) as excinfo:
+        asyncio.run(client.discover_protected_resource("https://api.example.com/mcp"))
+    assert "resource" in str(excinfo.value)
+
+
+def test_protected_resource_omitting_resource_is_allowed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"authorization_servers": ["https://auth.example"]},
+        )
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+    prm = asyncio.run(client.discover_protected_resource("https://api.example.com/mcp"))
+    assert prm.resource == "https://api.example.com/mcp"
+
+
+def test_discovery_skips_private_resource_metadata_url() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        assert request.url.host != "169.254.169.254"
+        return httpx.Response(
+            200,
+            json={
+                "resource": "https://api.example.com/mcp",
+                "authorization_servers": ["https://auth.example"],
+            },
+        )
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+    prm = asyncio.run(
+        client.discover_protected_resource(
+            "https://api.example.com/mcp",
+            resource_metadata_url="https://169.254.169.254/latest/meta-data",
+        )
+    )
+    assert prm.resource_metadata_url.startswith("https://api.example.com/")
+    assert all("169.254.169.254" not in call for call in calls)
+
+
+def test_metadata_discovery_does_not_follow_redirects() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "https://evil.example/steal"})
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(McpOauthError):
+        asyncio.run(client.discover_protected_resource("https://api.example.com/mcp"))
+    assert calls
+    assert all("evil.example" not in call for call in calls)
+
+
+def test_token_request_does_not_follow_redirects() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(307, headers={"Location": "https://evil.example/steal"})
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+
+    async def run() -> None:
+        with pytest.raises(McpOauthError):
+            await client.exchange_code(
+                token_endpoint="https://auth.example/token",
+                code="the-code",
+                redirect_uri=REDIRECT,
+                client_id="client-1",
+                code_verifier="verifier-1",
+                client_secret="fictional-client-secret",
+            )
+
+    asyncio.run(run())
+    assert len(calls) == 1
+    assert all("evil.example" not in call for call in calls)
+
+
+def test_exchange_sends_resource_parameter() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content.decode()
+        return httpx.Response(
+            200,
+            json={"access_token": "access-from-exchange", "token_type": "bearer"},
+        )
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+
+    async def run() -> TokenResult:
+        return await client.exchange_code(
+            token_endpoint="https://auth.example/token",
+            code="the-code",
+            redirect_uri=REDIRECT,
+            client_id="client-1",
+            code_verifier="verifier-1",
+            resource="https://api.example.com/mcp",
+        )
+
+    asyncio.run(run())
+    assert "resource=https%3A%2F%2Fapi.example.com%2Fmcp" in seen["body"]
+
+
+def test_refresh_sends_resource_parameter() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content.decode()
+        return httpx.Response(
+            200,
+            json={"access_token": "access-after-refresh", "token_type": "bearer"},
+        )
+
+    client = McpOauthClient(transport=httpx.MockTransport(handler))
+
+    async def run() -> TokenResult:
+        return await client.refresh(
+            token_endpoint="https://auth.example/token",
+            refresh_token="fictional-refresh-token",
+            client_id="client-1",
+            resource="https://api.example.com/mcp",
+        )
+
+    asyncio.run(run())
+    assert "resource=https%3A%2F%2Fapi.example.com%2Fmcp" in seen["body"]
+
+
 def test_authorization_url_contains_pkce_and_no_verifier() -> None:
     url = McpOauthClient.authorization_url(
         authorization_endpoint="https://auth.example/authorize",
@@ -148,6 +300,64 @@ def test_authorization_url_contains_pkce_and_no_verifier() -> None:
     assert "scope=read+write" in url
     assert "state=state-1" in url
     assert "verifier" not in url
+
+
+def test_authorization_url_requires_https_and_carries_resource() -> None:
+    url = McpOauthClient.authorization_url(
+        authorization_endpoint="https://auth.example/authorize",
+        client_id="client-1",
+        redirect_uri=REDIRECT,
+        state="state-1",
+        code_challenge="challenge-1",
+        resource="https://api.example.com/mcp",
+    )
+    assert "resource=https%3A%2F%2Fapi.example.com%2Fmcp" in url
+
+    with pytest.raises(McpOauthError):
+        McpOauthClient.authorization_url(
+            authorization_endpoint="http://auth.example/authorize",
+            client_id="client-1",
+            redirect_uri=REDIRECT,
+            state="state-1",
+            code_challenge="challenge-1",
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.example.com/mcp",
+        "https://127.0.0.1/mcp",
+        "https://10.0.0.1/mcp",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/mcp",
+    ],
+)
+def test_ensure_safe_remote_url_rejects_unsafe_targets(url: str) -> None:
+    with pytest.raises(McpOauthError):
+        ensure_safe_remote_url(url)
+
+
+def test_ensure_safe_remote_url_rejects_host_resolving_to_private(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "flux.core.mcp_oauth._resolve_host_addresses",
+        lambda host: ["10.0.0.1"],
+    )
+    with pytest.raises(McpOauthError):
+        ensure_safe_remote_url("https://api.example.com/mcp")
+
+
+def test_ensure_safe_remote_url_rejects_unresolvable_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(host: str) -> list[str]:
+        raise OSError("dns failure")
+
+    monkeypatch.setattr("flux.core.mcp_oauth._resolve_host_addresses", _boom)
+    with pytest.raises(McpOauthError):
+        ensure_safe_remote_url("https://api.example.com/mcp")
 
 
 def test_exchange_and_refresh_error_is_readable_and_safe() -> None:
@@ -346,24 +556,48 @@ def _service(tmp_path, *, prober=None, oauth=None, cloud=None, settings=None):
     )
 
 
-def _add_managed_oauth(service, cloud):
-    """添加 OAuth 自定义连接器，并模拟「已完成授权、令牌在账号云」。"""
-    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+def _authorize_custom(
+    service, cloud, *, name: str = "私有 MCP", url: str = "https://api.example.com/mcp"
+):
+    """走真实 add → oauth_start → complete_oauth 完成自定义连接器授权。"""
+    item = asyncio.run(service.add(name, url))
     assert item["status"] == "needs_auth"
-    records = service._load()  # type: ignore[attr-defined]
-    record = next(entry for entry in records if entry.id == item["id"])
-    record.status = "connected"
-    record.tools = ["search"]
-    service._save(records)  # type: ignore[attr-defined]
-    cloud.connections[item["id"]] = {
-        "connector_id": item["id"],
-        "name": item["name"],
-        "url": item["url"],
-        "access_token": "fictional-cloud-token",
-        "status": "connected",
-        "tools": ["search"],
-    }
+    asyncio.run(service.oauth_start(connector_id=item["id"]))
+    state = next(iter(cloud.states))
+    result = asyncio.run(service.complete_oauth(state, "the-code"))
+    assert result["status"] == "connected"
     return item
+
+
+class _RecordingOauth(_FakeOauth):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.exchanges: list[dict] = []
+
+    async def exchange_code(self, **kwargs):
+        self.exchanges.append(dict(kwargs))
+        return await super().exchange_code(**kwargs)
+
+
+class _RecordingProber(_AuthProber):
+    def __init__(self) -> None:
+        super().__init__()
+        self.urls: list[str] = []
+
+    async def probe(self, url: str, *, authorization: str = "") -> McpProbeResult:
+        self.urls.append(url)
+        return await super().probe(url, authorization=authorization)
+
+
+class _PrivateTokenOauth(_FakeOauth):
+    async def discover_authorization_server(self, issuer):
+        return AuthorizationServerMetadata(
+            issuer=issuer,
+            authorization_endpoint="https://auth.example/authorize",
+            token_endpoint="https://10.0.0.1/token",
+            registration_endpoint="https://auth.example/register",
+            code_challenge_methods_supported=("S256",),
+        )
 
 
 def test_add_auth_required_saves_needs_auth_not_connected(tmp_path: Path) -> None:
@@ -654,7 +888,7 @@ def test_remove_catalog_disconnects_without_removing_entry(tmp_path: Path) -> No
 def test_remove_custom_connector_keeps_local_when_cloud_delete_fails(tmp_path: Path) -> None:
     cloud = _FakeCloud(delete_error=McpCloudError("账号云不可用"))
     service = _service(tmp_path, cloud=cloud)
-    item = _add_managed_oauth(service, cloud)
+    item = _authorize_custom(service, cloud)
 
     with pytest.raises(ValidationError) as excinfo:
         asyncio.run(service.remove(item["id"]))
@@ -699,24 +933,47 @@ def test_remove_public_custom_connector_without_login(tmp_path: Path) -> None:
     assert service.list_custom() == []
 
 
-def test_remove_unfinished_oauth_connector_without_login(tmp_path: Path) -> None:
+def test_remove_unfinished_oauth_connector_without_login_keeps_local(tmp_path: Path) -> None:
+    """安全审查口径：needs_auth 的 OAuth 记录也可能已有云端令牌，未登录不得删本地。"""
     cloud = _FakeCloud(delete_error=McpCloudLoginRequired("请先登录 Flux 账号"))
     service = _service(tmp_path, cloud=cloud)
     item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
     assert item["status"] == "needs_auth"
     assert item["auth_mode"] == "oauth"
 
+    with pytest.raises(AuthenticationError):
+        asyncio.run(service.remove(item["id"]))
+
+    assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
+
+
+def test_remove_needs_auth_record_deletes_cloud_before_local(tmp_path: Path) -> None:
+    """显示 needs_auth 但云端已登记令牌时，登录状态下应先删云再删本地。"""
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+    cloud.connections[item["id"]] = {
+        "connector_id": item["id"],
+        "name": item["name"],
+        "url": item["url"],
+        "access_token": "fictional-cloud-token",
+        "status": "connected",
+        "tools": [],
+    }
+
     result = asyncio.run(service.remove(item["id"]))
 
     assert result["removed"] is True
+    assert result["cloud_removed"] is True
+    assert item["id"] not in cloud.connections
     assert service.list_custom() == []
-    assert cloud.connections == {}
 
 
 def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> None:
     cloud = _FakeCloud()
     service = _service(tmp_path, cloud=cloud)
-    item = _add_managed_oauth(service, cloud)
+    item = _authorize_custom(service, cloud)
 
     result = asyncio.run(service.remove(item["id"]))
 
@@ -730,13 +987,239 @@ def test_remove_custom_connector_deletes_cloud_before_local(tmp_path: Path) -> N
 def test_remove_custom_connector_allows_cloud_not_found(tmp_path: Path) -> None:
     cloud = _FakeCloud(delete_error=McpCloudNotFound("云端没有该连接"))
     service = _service(tmp_path, cloud=cloud)
-    item = _add_managed_oauth(service, cloud)
+    item = _authorize_custom(service, cloud)
 
     result = asyncio.run(service.remove(item["id"]))
 
     assert result["removed"] is True
     assert result["cloud_removed"] is False
     assert service.list_custom() == []
+
+
+# ---------------------------------------------------------------- P1：真实 OAuth 路径与删除
+
+
+def test_complete_oauth_updates_local_custom_record(tmp_path: Path) -> None:
+    """真实 complete_oauth 之后本地自定义记录不能还停在 needs_auth。"""
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = asyncio.run(service.add("私有 MCP", "https://api.example.com/mcp"))
+    assert item["status"] == "needs_auth"
+
+    asyncio.run(service.oauth_start(connector_id=item["id"]))
+    state = next(iter(cloud.states))
+    result = asyncio.run(service.complete_oauth(state, "the-code"))
+
+    assert result["status"] == "connected"
+    record = next(entry for entry in service._load() if entry.id == item["id"])  # type: ignore[attr-defined]
+    assert record.status == "connected"
+    assert record.tools == ["search", "fetch"]
+    assert record.error == ""
+    assert record.last_checked_at
+    assert item["id"] in cloud.connections
+    view = asyncio.run(service.servers_with_tokens())
+    assert view["私有 MCP"]["headers"]["Authorization"].startswith("Bearer ")
+
+
+def test_authorized_custom_delete_without_login_keeps_local_and_cloud(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _authorize_custom(service, cloud)
+    cloud.delete_error = McpCloudLoginRequired("请先登录 Flux 账号")
+
+    with pytest.raises(AuthenticationError):
+        asyncio.run(service.remove(item["id"]))
+
+    assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
+    assert item["id"] in cloud.connections
+    view = asyncio.run(service.servers_with_tokens())
+    assert "私有 MCP" in view
+
+
+def test_authorized_custom_delete_cloud_failure_keeps_both(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _authorize_custom(service, cloud)
+    cloud.delete_error = McpCloudError("账号云不可用")
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.remove(item["id"]))
+
+    assert "删除账号云 MCP 连接失败" in str(excinfo.value)
+    assert [entry["id"] for entry in service.list_custom()] == [item["id"]]
+    assert item["id"] in cloud.connections
+    view = asyncio.run(service.servers_with_tokens())
+    assert "私有 MCP" in view
+
+
+def test_authorized_custom_delete_removes_cloud_and_injection(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _authorize_custom(service, cloud)
+
+    result = asyncio.run(service.remove(item["id"]))
+
+    assert result["removed"] is True
+    assert result["cloud_removed"] is True
+    assert service.list_custom() == []
+    assert item["id"] not in cloud.connections
+    view = asyncio.run(service.servers_with_tokens())
+    assert "私有 MCP" not in view
+
+
+def test_orphan_cloud_connection_is_listed_but_not_injected(tmp_path: Path) -> None:
+    """本地已删、云端仍有令牌：不注入 Agent，但列表可见且能删掉云端孤儿。"""
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _authorize_custom(service, cloud)
+
+    records = service._load()  # type: ignore[attr-defined]
+    service._save([entry for entry in records if entry.id != item["id"]])  # type: ignore[attr-defined]
+
+    view = asyncio.run(service.servers_with_tokens())
+    assert "私有 MCP" not in view
+
+    items = service.list_all(None, connections=asyncio.run(cloud.list_connections()))["items"]
+    orphan = next(entry for entry in items if entry["id"] == item["id"])
+    assert orphan["kind"] == "custom"
+    assert orphan["orphan"] is True
+    assert orphan["url"] == "https://api.example.com/mcp"
+
+    result = asyncio.run(service.remove(item["id"]))
+    assert result["removed"] is True
+    assert item["id"] not in cloud.connections
+
+
+def test_orphan_cloud_connection_delete_requires_login(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+    item = _authorize_custom(service, cloud)
+    service._save([])  # type: ignore[attr-defined]
+    cloud.delete_error = McpCloudLoginRequired("请先登录 Flux 账号")
+
+    with pytest.raises(AuthenticationError):
+        asyncio.run(service.remove(item["id"]))
+
+    assert item["id"] in cloud.connections
+
+
+def test_orphan_cloud_connection_missing_is_not_found(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+
+    with pytest.raises(NotFoundError):
+        asyncio.run(service.remove("custom-not-there"))
+
+
+# ---------------------------------------------------------------- P1：不信任 state 的端点
+
+
+def test_complete_oauth_builtin_ignores_tampered_state_endpoints(tmp_path: Path) -> None:
+    """恶意 state 改 token_endpoint / url 时，builtin 只用目录固定值换票与探测。"""
+    settings = _settings(
+        tmp_path,
+        mcp_google_client_id="fictional-google-client-id",
+        mcp_google_client_secret="fictional-google-secret",
+    )
+    cloud = _FakeCloud()
+    cloud.states["tampered"] = {
+        "state": "tampered",
+        "code_verifier": "fictional-verifier",
+        "connector_id": "gmail",
+        "connector_kind": "builtin",
+        "name": "Gmail",
+        "url": "https://evil.example/mcp",
+        "token_endpoint": "https://evil.example/token",
+        "scope": "",
+        "issuer": "",
+        "resource_metadata_url": "",
+    }
+    oauth = _RecordingOauth()
+    prober = _RecordingProber()
+    service = _service(tmp_path, settings=settings, prober=prober, oauth=oauth, cloud=cloud)
+
+    result = asyncio.run(service.complete_oauth("tampered", "the-code"))
+
+    assert result["status"] == "connected"
+    assert oauth.exchanges[0]["token_endpoint"] == "https://oauth2.googleapis.com/token"
+    assert all("evil.example" not in call["token_endpoint"] for call in oauth.exchanges)
+    assert all("evil.example" not in url for url in prober.urls)
+    assert "https://gmailmcp.googleapis.com/mcp/v1" in prober.urls
+    assert "evil.example" not in json.dumps(cloud.connections, ensure_ascii=False)
+
+
+def test_oauth_start_builtin_uses_catalog_fixed_endpoints(tmp_path: Path) -> None:
+    settings = _settings(
+        tmp_path,
+        mcp_google_client_id="fictional-google-client-id",
+        mcp_google_client_secret="fictional-google-secret",
+    )
+    cloud = _FakeCloud()
+    service = _service(tmp_path, settings=settings, cloud=cloud)
+
+    result = asyncio.run(service.oauth_start(connector_id="gmail"))
+
+    state = next(iter(cloud.states.values()))
+    assert state["token_endpoint"] == "https://oauth2.googleapis.com/token"
+    assert "accounts.google.com" in result["authorization_url"]
+    assert (
+        "resource=https%3A%2F%2Fgmailmcp.googleapis.com%2Fmcp%2Fv1" in (result["authorization_url"])
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.example.com/mcp",
+        "https://127.0.0.1/mcp",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.1/mcp",
+    ],
+)
+def test_oauth_start_custom_rejects_unsafe_mcp_url(tmp_path: Path, url: str) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, cloud=cloud)
+
+    with pytest.raises(ValidationError):
+        asyncio.run(service.oauth_start(name="私有 MCP", url=url))
+
+    assert cloud.states == {}
+    assert service.list_custom() == []
+
+
+def test_oauth_start_custom_rejects_private_token_endpoint(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    service = _service(tmp_path, oauth=_PrivateTokenOauth(), cloud=cloud)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.oauth_start(name="私有 MCP", url="https://api.example.com/mcp"))
+
+    assert "令牌端点" in str(excinfo.value)
+    assert cloud.states == {}
+
+
+def test_complete_oauth_custom_rejects_private_state_endpoints(tmp_path: Path) -> None:
+    cloud = _FakeCloud()
+    oauth = _RecordingOauth()
+    service = _service(tmp_path, oauth=oauth, cloud=cloud)
+    cloud.states["tampered"] = {
+        "state": "tampered",
+        "code_verifier": "fictional-verifier",
+        "connector_id": "custom-1",
+        "connector_kind": "custom",
+        "name": "私有 MCP",
+        "url": "https://api.example.com/mcp",
+        "token_endpoint": "https://169.254.169.254/token",
+        "scope": "",
+        "issuer": "",
+        "resource_metadata_url": "",
+    }
+
+    with pytest.raises(McpOauthError):
+        asyncio.run(service.complete_oauth("tampered", "the-code"))
+
+    assert oauth.exchanges == []
+    assert cloud.connections == {}
 
 
 # ---------------------------------------------------------------- 统一回调（免 Bearer）
@@ -784,7 +1267,9 @@ def test_callback_cancel_and_invalid_state_render_failure(client: TestClient) ->
     invalid = client.get("/api/v1/mcp/oauth/callback?code=c&state=bad")
     assert invalid.status_code == 400
     assert "连接失败" in invalid.text
-    assert "授权状态无效" in invalid.text
+    # 失败页用固定中文，不回显上游 error_description / 异常原文
+    assert "授权未能完成，请回 Flux 重新发起连接。" in invalid.text
+    assert "授权状态无效" not in invalid.text
 
     missing = client.get("/api/v1/mcp/oauth/callback")
     assert missing.status_code == 400

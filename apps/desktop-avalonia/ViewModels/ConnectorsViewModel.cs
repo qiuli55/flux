@@ -359,6 +359,11 @@ public sealed partial class ConnectorsViewModel : ViewModelBase
         {
             return;
         }
+        if (!ConnectorRules.IsSafeAuthorizationUrl(AuthorizationUrl))
+        {
+            ErrorMessage = "授权地址无效，已阻止打开；请回 Flux 重新发起连接。";
+            return;
+        }
         try
         {
             Process.Start(new ProcessStartInfo

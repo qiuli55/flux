@@ -45,6 +45,7 @@ from flux.core.mcp_cloud import (
 from flux.core.mcp_oauth import (
     McpOauthClient,
     McpOauthError,
+    ensure_safe_remote_url,
     generate_pkce,
 )
 from flux.core.mcp_probe import McpProbeClient, McpProbeResult
@@ -229,15 +230,13 @@ def _record_of(raw: Any) -> _StoredConnector | None:
 
 
 def _is_local_only_record(record: _StoredConnector) -> bool:
-    """纯本地记录：从未把访问令牌写入账号云，删除时无需先删云。
+    """纯本地记录：只有公开 MCP（``auth_mode == "none"``）可以直接删本地。
 
-    公开 MCP（``auth_mode == "none"``）和尚未完成授权的 ``needs_auth`` 记录都只有本地
-    数据，账号云没有对应令牌；``needs_reauth`` 表示曾经连上过，云端可能仍有令牌，不能
-    当成纯本地记录。
+    ``needs_auth`` 的 OAuth / 手动令牌记录不能再当成「纯本地」：授权可能已完成、只是
+    本地状态没更新，或 state 已登记到账号云，云端可能已有令牌。安全审查要求这类记录
+    删除时一律先删云，失败就保留本地。
     """
-    if record.auth_mode == _AUTH_MODE_NONE:
-        return True
-    return record.status == _STATUS_NEEDS_AUTH
+    return record.auth_mode == _AUTH_MODE_NONE
 
 
 @dataclass
@@ -321,6 +320,14 @@ class McpConnectorService:
     def redirect_uri(self) -> str:
         return (self._settings.mcp_oauth_redirect_uri or "").strip()
 
+    @staticmethod
+    def _require_safe_url(url: str, label: str) -> None:
+        """校验 OAuth 相关远端地址；把安全错误转成面向用户的校验错误。"""
+        try:
+            ensure_safe_remote_url(url, label=label)
+        except McpOauthError as exc:
+            raise ValidationError(str(exc)) from None
+
     # --- 存储 ---
 
     def _load(self) -> list[_StoredConnector]:
@@ -358,6 +365,28 @@ class McpConnectorService:
         except OSError as exc:
             raise ValidationError(f"保存自定义连接器失败：{exc}") from exc
 
+    def _sync_local_connection(
+        self,
+        connector_id: str,
+        *,
+        status: str,
+        tools: list[str],
+        error: str,
+    ) -> None:
+        """把 OAuth 写入云端后的真实状态同步回本地自定义记录。"""
+        records = self._load()
+        changed = False
+        for record in records:
+            if record.id != connector_id:
+                continue
+            record.status = status
+            record.tools = list(tools)
+            record.error = error
+            record.last_checked_at = _now_iso()
+            changed = True
+        if changed:
+            self._save(records)
+
     # --- 列表 ---
 
     def list_all(
@@ -366,14 +395,61 @@ class McpConnectorService:
         *,
         connections: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """GitHub + 官方目录 + 自定义连接器；云端连接状态由调用方传入。"""
+        """GitHub + 官方目录 + 自定义连接器；云端连接状态由调用方传入。
+
+        云端存在、本地已没有、也不是官方目录项的自定义连接会作为「孤儿」列出，便于
+        用户在 UI 里识别并调用 ``remove`` 清掉账号云里的残留令牌。
+        """
         merged = _connections_by_id(connections)
+        records = self._load()
         items: list[dict[str, Any]] = [_github_item(github_status)]
-        for entry in self._catalog_entries():
+        catalog = self._catalog_entries()
+        for entry in catalog:
             items.append(self._catalog_item(entry, merged.get(entry.id)))
-        for record in self._load():
+        for record in records:
             items.append(self._custom_item(record, merged.get(record.id)))
+        known_ids = {entry.id for entry in catalog} | {record.id for record in records}
+        for connector_id, conn in merged.items():
+            if connector_id in known_ids:
+                continue
+            orphan = self._orphan_item(conn)
+            if orphan is not None:
+                items.append(orphan)
         return {"items": items}
+
+    @staticmethod
+    def _orphan_item(conn: dict[str, Any]) -> dict[str, Any] | None:
+        """账号云仍有、本地已删的自定义连接；字段足够 UI 展示并触发删除。"""
+        connector_id = str(conn.get("connector_id") or "").strip()
+        if not connector_id:
+            return None
+        status = str(conn.get("status") or "")
+        if status == _STATUS_NEEDS_REAUTH:
+            error = conn.get("error") or "授权已失效，请重新连接以继续使用。"
+        elif status == _STATUS_ERROR:
+            error = conn.get("error") or "连接出错，请重新测试。"
+        else:
+            status = _STATUS_CONNECTED
+            error = None
+        return {
+            "id": connector_id,
+            "name": str(conn.get("name") or connector_id),
+            "kind": "custom",
+            "description": "账号云中仍存在、但本机已移除的自定义 MCP 连接",
+            "available": True,
+            "status": status,
+            "url": str(conn.get("url") or ""),
+            "tools": list(conn.get("tools") or []),
+            "account": conn.get("account_label"),
+            "error": error,
+            "featured": False,
+            "action": "",
+            "auth_mode": _AUTH_MODE_OAUTH,
+            "manual_token_allowed": False,
+            "created_at": "",
+            "last_checked_at": "",
+            "orphan": True,
+        }
 
     def _custom_item(self, record: _StoredConnector, conn: dict[str, Any] | None) -> dict[str, Any]:
         item = record.public()
@@ -677,7 +753,7 @@ class McpConnectorService:
         final = token_info
 
         if not result.ok and result.auth_required:
-            refreshed, refresh_error = await self._refresh(token_info)
+            refreshed, refresh_error = await self._refresh(token_info, resource_url=url)
             if refreshed is not None:
                 final = {**token_info, **refreshed}
                 result = await self._prober.probe(
@@ -737,7 +813,9 @@ class McpConnectorService:
         }
         return self._catalog_item(entry, conn)
 
-    async def _refresh(self, token_info: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    async def _refresh(
+        self, token_info: dict[str, Any], *, resource_url: str = ""
+    ) -> tuple[dict[str, Any] | None, str]:
         refresh_token = str(token_info.get("refresh_token") or "").strip()
         token_endpoint = str(token_info.get("token_endpoint") or "").strip()
         client_id = str(token_info.get("client_id") or "").strip()
@@ -758,7 +836,7 @@ class McpConnectorService:
                 refresh_token=refresh_token,
                 client_id=client_id,
                 client_secret=client_secret,
-                resource=str(token_info.get("url") or ""),
+                resource=str(token_info.get("url") or resource_url or ""),
             )
         except McpOauthError as exc:
             logger.info("MCP 令牌刷新失败 connector=%s status=%s", connector_id, exc.status)
@@ -823,6 +901,10 @@ class McpConnectorService:
         """生成 state + PKCE，登记到账号云，返回授权 URL（不返回 verifier）。"""
         if not self.redirect_uri:
             raise ValidationError("未配置 MCP OAuth 回调地址（FLUX_MCP_OAUTH_REDIRECT_URI）。")
+        connector_id = (connector_id or "").strip()
+        if get_entry(connector_id) is None and url.strip():
+            # 新建自定义连接器：先校验地址，避免不安全 URL 落盘或触发发现请求。
+            self._require_safe_url(url, "MCP 服务地址")
         target = await self._oauth_target(connector_id, name, url)
         if target["connector_kind"] == "builtin":
             entry = get_entry(target["connector_id"])
@@ -832,8 +914,18 @@ class McpConnectorService:
                 raise ValidationError(reason or "该连接器当前不可用。")
         elif target["record"] is not None and target["record"].auth_mode == _AUTH_MODE_NONE:
             raise ValidationError("该连接器无需 OAuth 授权，可以直接使用。")
+        else:
+            # 自定义连接器的 MCP 地址必须 https 且不是内网 / 保留地址。
+            self._require_safe_url(target["url"], "MCP 服务地址")
 
         flow = await self._resolve_flow(target)
+        if target["connector_kind"] == "custom":
+            self._require_safe_url(flow.token_endpoint, "OAuth 令牌端点")
+        else:
+            entry = get_entry(target["connector_id"])
+            # 官方固定令牌端点在目录里写死，可直接信任；DCR 目录项按自定义规则校验。
+            if entry is not None and not entry.token_endpoint:
+                self._require_safe_url(flow.token_endpoint, "OAuth 令牌端点")
         state = secrets.token_urlsafe(32)
         verifier, challenge = generate_pkce()
         payload = {
@@ -869,6 +961,7 @@ class McpConnectorService:
             scope=flow.scope,
             scope_param=flow.scope_param,
             extra_params=flow.extra_params,
+            resource=target["url"],
         )
         logger.info(
             "MCP OAuth 已启动 connector=%s kind=%s client_kind=%s",
@@ -1038,14 +1131,47 @@ class McpConnectorService:
             raise McpOauthError(f"账号云校验授权状态失败：{exc}") from None
 
         connector_id = str(ctx.get("connector_id") or "")
-        name = str(ctx.get("name") or connector_id)
-        url = str(ctx.get("url") or "")
-        kind = str(ctx.get("connector_kind") or "custom")
-        client_id = str(ctx.get("client_id") or "")
-        client_secret = str(ctx.get("client_secret") or "")
-        if not client_id:
-            entry = get_entry(connector_id)
-            if entry is not None:
+        entry = get_entry(connector_id) if connector_id else None
+        if entry is not None:
+            # 官方目录项：URL 与令牌端点只用目录固定值，绝不信任 state 带回的端点，
+            # 避免预注册 client_secret 被发往攻击者主机。
+            name = entry.name
+            kind = "builtin"
+            url = entry.url
+            token_endpoint = entry.token_endpoint
+            if not token_endpoint:
+                if entry.auth_mode == AUTH_MODE_PREREGISTERED:
+                    raise McpOauthError("该连接器缺少固定的 OAuth 令牌端点，无法安全完成授权。")
+                # DCR 目录项（如 Notion）的令牌端点来自发现，按自定义规则校验。
+                token_endpoint = str(ctx.get("token_endpoint") or "")
+                try:
+                    ensure_safe_remote_url(token_endpoint, label="OAuth 令牌端点")
+                except McpOauthError as exc:
+                    raise McpOauthError(str(exc)) from None
+        else:
+            name = str(ctx.get("name") or connector_id)
+            kind = "custom"
+            url = str(ctx.get("url") or "")
+            token_endpoint = str(ctx.get("token_endpoint") or "")
+            for value, label in (
+                (url, "MCP 服务地址"),
+                (token_endpoint, "OAuth 令牌端点"),
+            ):
+                try:
+                    ensure_safe_remote_url(value, label=label)
+                except McpOauthError as exc:
+                    raise McpOauthError(str(exc)) from None
+
+        if entry is not None and entry.auth_mode == AUTH_MODE_PREREGISTERED:
+            # 预注册凭据永远只来自 Flux 配置，不使用 state 里的 client_id / secret。
+            creds = credentials_for(self._settings, entry)
+            if creds is None:
+                raise McpOauthError("Flux 尚未配置该服务的应用凭据，无法完成授权。")
+            client_id, client_secret = creds
+        else:
+            client_id = str(ctx.get("client_id") or "")
+            client_secret = str(ctx.get("client_secret") or "")
+            if not client_id and entry is not None:
                 creds = credentials_for(self._settings, entry)
                 if creds is not None:
                     client_id, client_secret = creds
@@ -1057,7 +1183,7 @@ class McpConnectorService:
 
         try:
             token = await self._oauth.exchange_code(
-                token_endpoint=str(ctx.get("token_endpoint") or ""),
+                token_endpoint=token_endpoint,
                 code=code,
                 redirect_uri=redirect_uri,
                 client_id=client_id,
@@ -1079,7 +1205,7 @@ class McpConnectorService:
             "refresh_token": token.refresh_token,
             "client_id": client_id if ctx.get("client_id") else None,
             "client_secret": client_secret if ctx.get("client_secret") else None,
-            "token_endpoint": str(ctx.get("token_endpoint") or ""),
+            "token_endpoint": token_endpoint,
             "token_type": token.token_type,
             "scope": token.scope or str(ctx.get("scope") or ""),
             "expires_at": _expires_at_iso(token.expires_in),
@@ -1097,6 +1223,10 @@ class McpConnectorService:
             )
         except McpCloudError as exc:
             raise McpOauthError(f"授权成功，但保存凭据到账号云失败：{exc}") from None
+
+        # 云端令牌写入成功后同步本地自定义记录：不能让它继续停在 needs_auth，
+        # 否则删除时会被误判成纯本地记录而留下云端令牌。
+        self._sync_local_connection(connector_id, status=status, tools=tools, error=error)
 
         logger.info(
             "MCP OAuth 完成 connector=%s kind=%s status=%s tools=%d",
@@ -1116,7 +1246,11 @@ class McpConnectorService:
     # --- 删除 ---
 
     async def remove(self, connector_id: str) -> dict[str, Any]:
-        """删除自定义连接器（同时删云端凭据）；官方目录只断开、不消失。"""
+        """删除自定义连接器（同时删云端凭据）；官方目录只断开、不消失。
+
+        只有公开 MCP（``auth_mode == "none"``）可以直接删本地。OAuth / 手动令牌记录
+        一律先删云端：未登录或云端失败都保留本地，避免「本地删了、云端令牌还在」。
+        """
         entry = get_entry(connector_id)
         if entry is not None:
             removed_cloud = await self._delete_cloud(connector_id)
@@ -1128,13 +1262,23 @@ class McpConnectorService:
             logger.info("官方 MCP 连接器已断开 connector=%s", connector_id)
             return {"removed": True, "id": connector_id}
 
-        records, record = self._find_record(connector_id)
+        records = self._load()
+        record = next((item for item in records if item.id == connector_id), None)
+        if record is None:
+            # 本地已删、云端仍残留的自定义连接：先删云，成功才算移除。
+            removed_cloud = await self._delete_custom_cloud(connector_id)
+            if not removed_cloud:
+                raise NotFoundError(
+                    f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+                )
+            logger.info("账号云 MCP 孤儿连接已移除 connector=%s", connector_id)
+            return {"removed": True, "id": connector_id, "cloud_removed": True}
+
         if _is_local_only_record(record):
-            # 纯本地记录没有云端令牌：清理云端残留只是尽力而为，登录失效或云端不可用都
-            # 不能阻断本地删除，否则未登录用户会「能加不能删」。
+            # 公开 MCP 没有云端令牌：清理云端残留只是尽力而为，云错误不得阻断本地删除。
             removed_cloud = await self._delete_optional_cloud(connector_id)
         else:
-            # 已托管云端：先删云，失败直接抛错，本地记录必须保留，避免一端断开却全端失效。
+            # OAuth / 手动令牌（含仍显示 needs_auth 的记录）必须先删云；失败保留本地。
             removed_cloud = await self._delete_custom_cloud(connector_id)
         kept = [item for item in records if item.id != connector_id]
         self._save(kept)
@@ -1211,10 +1355,16 @@ class McpConnectorService:
                 continue
             record = records.get(connector_id)
             if record is not None:
+                # 公开记录由同步视图注入，不带云端令牌；其余自定义记录仍需鉴权。
+                if record.auth_mode == _AUTH_MODE_NONE:
+                    continue
                 name = record.name.strip()
             else:
                 entry = get_entry(connector_id)
-                name = entry.name if entry is not None else str(conn.get("name") or "")
+                if entry is None:
+                    # 本地已删除、只剩云端令牌的自定义连接是孤儿：绝不静默注入 Agent。
+                    continue
+                name = entry.name
             name = name.strip()
             if not name or name.lower() in _RESERVED_NAMES or name in result:
                 continue
@@ -1246,7 +1396,7 @@ class McpConnectorService:
         if expiry is None or expiry > datetime.now(tz=timezone.utc) + timedelta(seconds=60):
             return token_info
 
-        refreshed, reason = await self._refresh(token_info)
+        refreshed, reason = await self._refresh(token_info, resource_url=url)
         connector_id = str(conn.get("connector_id") or token_info.get("connector_id") or "")
         if refreshed is not None:
             final = {**token_info, **refreshed}
