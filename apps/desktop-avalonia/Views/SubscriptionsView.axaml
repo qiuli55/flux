@@ -1,0 +1,153 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Flux.Desktop.ViewModels"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1200" d:DesignHeight="900"
+             x:Class="Flux.Desktop.Views.SubscriptionsView"
+             x:DataType="vm:SubscriptionsViewModel">
+
+    <ScrollViewer>
+        <StackPanel Margin="24" Spacing="16" MaxWidth="900" HorizontalAlignment="Left">
+            <StackPanel Spacing="6">
+                <TextBlock Text="订阅与账号" FontSize="22" FontWeight="SemiBold" />
+                <TextBlock Classes="t3" FontSize="12"
+                           Text="在任一端登录后，电脑上的 Agent 用这份订阅跑任务。登录态保存在 Flux 隔离目录，界面与日志都不展示令牌。" />
+            </StackPanel>
+
+            <TextBlock Text="{Binding Error}" Foreground="{DynamicResource TnDanger}" FontSize="12"
+                       TextWrapping="Wrap" IsVisible="{Binding HasError}" />
+
+            <!-- ===================== ChatGPT ===================== -->
+            <Border Classes="card pad">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="3">
+                            <TextBlock Text="ChatGPT 账号" FontSize="14" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding CodexStatusText}" Classes="t3" FontSize="11"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="btn" Content="刷新"
+                                Command="{Binding RefreshCommand}" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="btn primary" Content="登录 ChatGPT"
+                                Command="{Binding StartCodexLoginCommand}"
+                                IsVisible="{Binding !CodexLoggedIn}" />
+                        <Button Classes="btn" Content="退出 ChatGPT"
+                                Command="{Binding LogoutCodexCommand}"
+                                IsVisible="{Binding CodexLoggedIn}" />
+                        <Button Classes="btn" Content="打开授权页"
+                                Command="{Binding OpenCodexUrlCommand}"
+                                IsVisible="{Binding CodexLoginVisible}" />
+                    </StackPanel>
+                    <StackPanel Spacing="4" IsVisible="{Binding CodexLoginVisible}">
+                        <TextBlock Text="{Binding CodexDeviceCode}" FontSize="20" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding CodexLoginMessage}" Classes="t3" FontSize="11"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ===================== Claude Code ===================== -->
+            <Border Classes="card pad">
+                <StackPanel Spacing="10">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="Claude Code" FontSize="14" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding ClaudeStatusText}" Classes="t3" FontSize="11"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="btn primary" Content="登录 Claude Code"
+                                Command="{Binding StartClaudeLoginCommand}"
+                                IsVisible="{Binding !ClaudeLoggedIn}" />
+                        <Button Classes="btn" Content="退出 Claude Code"
+                                Command="{Binding LogoutClaudeCommand}"
+                                IsVisible="{Binding ClaudeLoggedIn}" />
+                        <Button Classes="btn" Content="打开授权页"
+                                Command="{Binding OpenClaudeUrlCommand}"
+                                IsVisible="{Binding ClaudeLoginVisible}" />
+                    </StackPanel>
+                    <StackPanel Spacing="6" IsVisible="{Binding ClaudeLoginVisible}">
+                        <TextBlock Text="{Binding ClaudeLoginMessage}" Classes="t3" FontSize="11"
+                                   TextWrapping="Wrap" />
+                        <StackPanel Spacing="6" IsVisible="{Binding ClaudeNeedsCode}">
+                            <TextBlock Text="把授权页显示的授权码粘回这里（形如 code#state）"
+                                       Classes="t3" FontSize="11" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBox Grid.Column="0" Text="{Binding ClaudeCodeInput, Mode=TwoWay}"
+                                         Watermark="粘贴授权码" FontSize="12" />
+                                <Button Grid.Column="1" Classes="btn" Content="提交授权码"
+                                        Command="{Binding SubmitClaudeCodeCommand}" />
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ===================== Gemini ===================== -->
+            <Border Classes="card pad">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="3">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="Gemini" FontSize="14" FontWeight="SemiBold" />
+                                <Border Classes="badge">
+                                    <TextBlock Text="{Binding GeminiStatusText}" FontSize="11" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Text="{Binding GeminiDetail}" Classes="t3" FontSize="11"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="btn" Content="刷新"
+                                Command="{Binding RefreshCommand}" />
+                    </Grid>
+
+                    <Border Background="{DynamicResource TnPanel3}" Padding="12" CornerRadius="6">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="个人用户：Google AI Studio API Key" FontSize="12"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding GeminiPersonalMessage}" Classes="t3"
+                                       FontSize="11" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Classes="btn" Content="打开 Google AI Studio"
+                                        Command="{Binding OpenGeminiDocsCommand}" />
+                                <Button Classes="btn" Content="打开密钥库保存 API Key"
+                                        Command="{Binding OpenGeminiKeyVaultCommand}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding GeminiQuotaText}" Classes="t4" FontSize="10.5"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Classes="btn primary" Content="登录企业 Google Cloud 账号"
+                                Command="{Binding StartGeminiLoginCommand}"
+                                IsVisible="{Binding !GeminiLoggedIn}" />
+                        <Button Classes="btn" Content="退出 Gemini 企业账号"
+                                Command="{Binding LogoutGeminiCommand}"
+                                IsVisible="{Binding GeminiLoggedIn}" />
+                        <Button Classes="btn" Content="重新打开授权页"
+                                Command="{Binding OpenGeminiAuthorizeUrlCommand}"
+                                IsVisible="{Binding GeminiLoginVisible}" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding GeminiLoginMessage}" Classes="t3" FontSize="11"
+                               TextWrapping="Wrap" IsVisible="{Binding GeminiLoginVisible}" />
+
+                    <StackPanel Spacing="6" IsVisible="{Binding GeminiNeedsProject}">
+                        <TextBlock Text="填写 Google Cloud 项目（企业通道就绪所必需）"
+                                   FontSize="12" FontWeight="SemiBold" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                            <TextBox Grid.Column="0" Text="{Binding GeminiProjectId, Mode=TwoWay}"
+                                     Watermark="项目 ID，例如 my-gemini-project" FontSize="12" />
+                            <TextBox Grid.Column="1" Text="{Binding GeminiLocation, Mode=TwoWay}"
+                                     Watermark="location，例如 global / us-central1" FontSize="12" />
+                        </Grid>
+                        <Button Classes="btn" Content="保存项目配置"
+                                Command="{Binding SaveGeminiProjectCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

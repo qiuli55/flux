@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI
 from flux.api.auth import require_rest_auth
 from flux.api.errors import register_exception_handlers
 from flux.api.internal_tap import router as llm_tap_router
-from flux.api.v1 import api_v1_router, ide, supervisor_webhook, terminal
+from flux.api.v1 import api_v1_router, gemini, ide, supervisor_webhook, terminal
 from flux.api.v1 import cloud as cloud_api
 from flux.cloud.uploader import upload_previous_run
 from flux.config import Settings, get_settings
@@ -124,6 +124,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.container = container
     register_exception_handlers(app)
+    # Gemini 企业 OAuth 的浏览器回调必须免 REST 鉴权：Google 回跳时不带 Flux 令牌，
+    # 安全性由一次性 state + PKCE verifier 保证；其余 /gemini 端点仍在下面的鉴权面。
+    app.include_router(gemini.public_router, prefix=app_settings.api_v1_prefix)
     app.include_router(
         api_v1_router,
         prefix=app_settings.api_v1_prefix,

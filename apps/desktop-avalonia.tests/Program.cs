@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using Flux.Desktop.Models;
 using Flux.Desktop.Services;
+using Flux.Desktop.ViewModels;
 
 namespace Flux.Desktop.Tests;
 
@@ -27,6 +28,9 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckGeminiOAuthCallback();
+        CheckGeminiCallbackUx();
+        CheckBrowserIncomingUri();
 
         if (_failed == 0)
         {
@@ -307,6 +311,195 @@ internal static class Program
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
     }
+
+    private static void CheckGeminiOAuthCallback()
+    {
+        const string expected = "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback";
+
+        // 默认公网回调（带 /mobile）能解析出 code / state
+        var withMobile = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?code=good-code&state=fake-state"));
+        True("Gemini 回调（/mobile）被识别", withMobile is not null);
+        Equal("Gemini 回调 code", "good-code", withMobile?.Code ?? "");
+        Equal("Gemini 回调 state", "fake-state", withMobile?.State ?? "");
+        Equal("Gemini 成功回调无 error", "", withMobile?.Error ?? "?");
+
+        // 剥掉 /mobile 后的同源路径也能解析
+        var withoutMobile = GeminiOAuthCallback.TryParse(
+            new Uri("https://flux.qiuli55.top/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"));
+        True("Gemini 回调（无 /mobile）被识别", withoutMobile is not null);
+        Equal("Gemini 无 /mobile code", "good-code", withoutMobile?.Code ?? "");
+
+        // error=access_denied 能识别（用户取消授权）
+        var denied = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?error=access_denied&state=fake-state"));
+        True("Gemini 取消回调被识别", denied is not null);
+        Equal("Gemini 取消 error", "access_denied", denied?.Error ?? "");
+        True("Gemini 取消没有 code", denied is not null && !denied.HasCode);
+
+        // 普通页面不是回调
+        True(
+            "Google 授权页不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://accounts.google.com/o/oauth2/v2/auth?client_id=x")) is null);
+        True(
+            "站点首页不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://flux.qiuli55.top/")) is null);
+        True(
+            "同站点其它页面不命中",
+            GeminiOAuthCallback.TryParse(new Uri("https://flux.qiuli55.top/mobile/dashboard?code=good-code")) is null);
+
+        // 查询参数经过 URL 解码（+ 与 - 分别来自 %2B / %2D）
+        var decoded = GeminiOAuthCallback.TryParse(
+            new Uri(expected + "?code=good%2Bcode&state=fake%2Dstate"));
+        Equal("Gemini 回调 code 已解码", "good+code", decoded?.Code ?? "");
+        Equal("Gemini 回调 state 已解码", "fake-state", decoded?.State ?? "");
+
+        // 提供登记回调时按 host 收紧：其它 host 不命中，本机回环仍放行（为将来 loopback 预留）
+        True(
+            "登记回调之外的主机不命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("https://evil.test/mobile/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is null);
+        True(
+            "同 host 无 /mobile 仍命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("https://flux.qiuli55.top/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is not null);
+        True(
+            "回环回调在收紧匹配下仍命中",
+            GeminiOAuthCallback.TryParse(
+                new Uri("http://127.0.0.1:45678/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                expected) is not null);
+    }
+
+    private static void CheckGeminiCallbackUx()
+    {
+        const string callback = "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback";
+
+        // 成功回调：消费后立刻切回「订阅与账号」；测试里 api 为空，
+        // 走既有的「后端尚未就绪」文案，无需真的发 HTTP。
+        var returned = 0;
+        var vm = new SubscriptionsViewModel(
+            NoApi,
+            _ => { },
+            () => { },
+            () => returned++);
+
+        var success = vm.TryHandleGeminiCallback(
+            new Uri(callback + "?code=good-code&state=fake-state"));
+        True("成功回调被消费", success);
+        Equal("成功回调切回订阅页", 1, returned);
+        True("成功回调给出完成提示", vm.GeminiLoginMessage.Contains("后端尚未就绪"));
+        True("成功回调查询前未误标已连接", !vm.GeminiLoggedIn);
+
+        // 非回调页不消费、也不切页。
+        True(
+            "授权页不当作回调",
+            !vm.TryHandleGeminiCallback(new Uri("https://accounts.google.com/o/oauth2/v2/auth?client_id=x")));
+        Equal("非回调不切页", 1, returned);
+
+        // error=access_denied：切回订阅页、停止轮询、展示取消文案、不标已连接。
+        var deniedReturned = 0;
+        var deniedVm = new SubscriptionsViewModel(
+            NoApi,
+            _ => { },
+            () => { },
+            () => deniedReturned++);
+        var deniedHandled = deniedVm.TryHandleGeminiCallback(
+            new Uri(callback + "?error=access_denied&state=fake-state"));
+        True("取消回调被消费", deniedHandled);
+        Equal("取消回调切回订阅页", 1, deniedReturned);
+        True("取消回调展示取消文案", deniedVm.GeminiLoginMessage.Contains("取消"));
+        True("取消回调登录区可见", deniedVm.GeminiLoginVisible);
+        True("取消回调不标已连接", !deniedVm.GeminiLoggedIn);
+
+        // 缺 code / state 的失败回调同样切页并提示。
+        var missingReturned = 0;
+        var missingVm = new SubscriptionsViewModel(
+            NoApi,
+            _ => { },
+            () => { },
+            () => missingReturned++);
+        True(
+            "缺码回调被消费",
+            missingVm.TryHandleGeminiCallback(new Uri(callback + "?state=fake-state")));
+        Equal("缺码回调切回订阅页", 1, missingReturned);
+        True("缺码回调展示缺少授权码", missingVm.GeminiLoginMessage.Contains("缺少"));
+
+        // 纯策略结果：每种回调都要求停止等待轮询，并明确要求切回订阅页。
+        var deniedOutcome = GeminiCallbackPolicy.Decide(
+            GeminiOAuthCallback.TryParse(new Uri(callback + "?error=access_denied&state=fake-state"))!);
+        True("取消回调要求停止轮询", deniedOutcome.CancelPolling);
+        True("取消回调要求切回订阅页", deniedOutcome.ReturnToSubscriptions);
+
+        var serverOutcome = GeminiCallbackPolicy.Decide(
+            GeminiOAuthCallback.TryParse(new Uri(callback + "?error=server_error&state=fake-state"))!);
+        True("其它 error 要求停止轮询", serverOutcome.CancelPolling);
+        True("其它 error 要求切回订阅页", serverOutcome.ReturnToSubscriptions);
+        True("其它 error 展示失败文案", serverOutcome.LoginMessage.Contains("失败"));
+
+        var missingOutcome = GeminiCallbackPolicy.Decide(
+            GeminiOAuthCallback.TryParse(new Uri(callback + "?state=fake-state"))!);
+        True("缺码回调要求停止轮询", missingOutcome.CancelPolling);
+        True("缺码回调展示缺少授权码", missingOutcome.LoginMessage.Contains("缺少"));
+
+        var successOutcome = GeminiCallbackPolicy.Decide(
+            GeminiOAuthCallback.TryParse(new Uri(callback + "?code=good-code&state=fake-state"))!);
+        True("成功回调要求停止轮询", successOutcome.CancelPolling);
+        True("成功回调要求切回订阅页", successOutcome.ReturnToSubscriptions);
+    }
+
+    private static void CheckBrowserIncomingUri()
+    {
+        const string callback =
+            "https://flux.qiuli55.top/mobile/api/v1/gemini/oauth/callback?code=good-code&state=fake-state";
+
+        // 新窗口路径：钩子命中即视为已截获，OnNewWindowRequested 不应再 Navigate。
+        var hookCalls = 0;
+        var intercepted = BrowserNavigationPolicy.Decide(new Uri(callback), _ =>
+        {
+            hookCalls++;
+            return true;
+        });
+        Equal("新窗口回调判定为已截获", BrowserNavigationDecision.Intercepted, intercepted);
+        Equal("回调命中走了拦截钩子", 1, hookCalls);
+
+        // 普通公网页且未拦截：返回未处理，交回视图继续导航。
+        Equal(
+            "普通页面继续导航",
+            BrowserNavigationDecision.Continue,
+            BrowserNavigationPolicy.Decide(new Uri("https://example.com/"), _ => false));
+
+        // 钩子未命中但地址是回环：判定为已阻止（视图会走 ReportBlocked）。
+        Equal(
+            "回环地址判定为阻止",
+            BrowserNavigationDecision.Blocked,
+            BrowserNavigationPolicy.Decide(new Uri("http://127.0.0.1:8801/"), _ => false));
+        Equal(
+            "无钩子时 localhost 仍阻止",
+            BrowserNavigationDecision.Blocked,
+            BrowserNavigationPolicy.Decide(new Uri("http://localhost:8801/"), null));
+
+        // 回环地址上的回调仍优先走截获，而不是 IsBlocked。
+        Equal(
+            "回环回调优先截获",
+            BrowserNavigationDecision.Intercepted,
+            BrowserNavigationPolicy.Decide(
+                new Uri("http://127.0.0.1:45678/api/v1/gemini/oauth/callback?code=good-code&state=fake-state"),
+                _ => true));
+
+        // about: 继续按现状忽略（即使钩子存在也不消费）；空地址不处理。
+        Equal(
+            "about 忽略",
+            BrowserNavigationDecision.Continue,
+            BrowserNavigationPolicy.Decide(new Uri("about:blank"), _ => true));
+        Equal(
+            "空地址不处理",
+            BrowserNavigationDecision.Continue,
+            BrowserNavigationPolicy.Decide(null, _ => true));
+    }
+
+    private static SubscriptionsApiClient? NoApi() => null;
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)
         => new("id", null, null, null, path, "modify", "", added, removed, status, null, null, null, null);

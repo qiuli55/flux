@@ -24,7 +24,7 @@ from flux.core.model_gateway.providers.anthropic import AnthropicProvider
 from flux.core.model_gateway.providers.deepseek import DeepSeekProvider
 from flux.core.model_gateway.providers.openai import OpenAIProvider
 from flux.core.model_gateway.providers.openai_compatible import OpenAICompatibleProvider
-from flux.errors import AIOSError
+from flux.errors import AIOSError, ProviderAuthError, ProviderError
 
 #: 探测用输出上限（原因见模块说明，不能小）
 PROBE_MAX_TOKENS = 512
@@ -99,6 +99,26 @@ def _build_provider(
     )
 
 
+async def _probe_gemini(client: httpx.AsyncClient, channel: ModelChannel) -> None:
+    """用官方 ListModels 校验 Gemini API Key（原生协议，不伪造聊天请求）。"""
+    url = f"{channel.base_url.rstrip('/')}/models"
+    try:
+        response = await client.get(url, headers={"x-goog-api-key": channel.api_key})
+    except httpx.HTTPError as exc:
+        raise ProviderError(f"连接 Gemini 端点失败：{exc}") from exc
+    if response.status_code in (401, 403):
+        raise ProviderAuthError(
+            "Gemini API Key 无效或未授权", details={"status": response.status_code}
+        )
+    if response.status_code == 429:
+        raise ProviderError("Gemini 接口限流：请稍后重试", details={"status": 429})
+    if response.status_code >= 400:
+        raise ProviderError(
+            f"Gemini 接口返回 HTTP {response.status_code}",
+            details={"status": response.status_code},
+        )
+
+
 def _blank_result(provider: str, model: str, base_url: str) -> dict[str, Any]:
     return {
         "ok": False,
@@ -128,11 +148,18 @@ async def probe_channel(
     if client is None:
         client = httpx.AsyncClient()
     try:
-        provider = _build_provider(channel, model, timeout=timeout, client=client)
-        reply = await provider.chat(
-            [ChatMessage(role="user", content=_PROBE_PROMPT)],
-            max_tokens=PROBE_MAX_TOKENS,
-        )
+        if channel.provider == "gemini":
+            # Gemini 原生协议不是 OpenAI wire：用官方 ListModels 校验 Key 与端点，
+            # 不去请求不存在的 /chat/completions（否则会得到误导性的 404）。
+            await _probe_gemini(client, channel)
+            reply_text = "Gemini API Key 可用（ListModels 校验通过）"
+        else:
+            provider = _build_provider(channel, model, timeout=timeout, client=client)
+            reply = await provider.chat(
+                [ChatMessage(role="user", content=_PROBE_PROMPT)],
+                max_tokens=PROBE_MAX_TOKENS,
+            )
+            reply_text = (reply.content or "").strip()[:200]
     except AIOSError as exc:
         result["error_code"] = exc.code
         status = exc.details.get("status") if isinstance(exc.details, dict) else None
@@ -147,7 +174,7 @@ async def probe_channel(
         result["detail"] = str(exc)[:500]
     else:
         result["ok"] = True
-        result["reply"] = (reply.content or "").strip()[:200]
+        result["reply"] = reply_text
     finally:
         if owned:
             await client.aclose()

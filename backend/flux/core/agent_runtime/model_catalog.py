@@ -40,11 +40,16 @@ PROVIDER_DEEPSEEK = "deepseek"
 PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
 PROVIDER_ANTHROPIC = "anthropic"
+#: Google AI Studio 的 Gemini API Key（个人官方路径；不是 Antigravity 订阅登录）
+PROVIDER_GEMINI = "gemini"
+#: 官方 Gemini API 默认端点（原生协议；opencode 用 @ai-sdk/google，不编造地址）
+GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 KEY_PROVIDERS: tuple[str, ...] = (
     PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_ANTHROPIC,
+    PROVIDER_GEMINI,
 )
 
 PROVIDER_TITLES: dict[str, str] = {
@@ -52,6 +57,7 @@ PROVIDER_TITLES: dict[str, str] = {
     PROVIDER_OPENAI: "OpenAI",
     PROVIDER_OPENAI_COMPATIBLE: "OpenAI 兼容",
     PROVIDER_ANTHROPIC: "Anthropic",
+    PROVIDER_GEMINI: "Gemini（Google AI Studio）",
 }
 
 #: 各 runtime 能吃哪些供应商协议的 key。协议层不兼容的一律不展示、不接收。
@@ -253,6 +259,8 @@ def default_base_url(settings: Settings, provider: str) -> str:
         return (settings.openai_base_url or "").strip()
     if provider == PROVIDER_ANTHROPIC:
         return (settings.anthropic_base_url or "").strip()
+    if provider == PROVIDER_GEMINI:
+        return GEMINI_API_BASE_URL
     return ""
 
 
@@ -282,9 +290,11 @@ def vault_models_for_runtime(
 
 
 __all__ = [
+    "GEMINI_API_BASE_URL",
     "KEY_PROVIDERS",
     "PROVIDER_ANTHROPIC",
     "PROVIDER_DEEPSEEK",
+    "PROVIDER_GEMINI",
     "PROVIDER_OPENAI",
     "PROVIDER_OPENAI_COMPATIBLE",
     "PROVIDER_TITLES",

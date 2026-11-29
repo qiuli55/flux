@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -31,6 +32,9 @@ import top.qiuli55.flux.mobile.data.DeviceInfo
 import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.FluxEnv
+import top.qiuli55.flux.mobile.data.GeminiAccountStatus
+import top.qiuli55.flux.mobile.data.GeminiLoginSession
+import top.qiuli55.flux.mobile.data.GeminiSubscriptionApi
 import top.qiuli55.flux.mobile.data.GitHubAccountStatus
 import top.qiuli55.flux.mobile.data.GitHubRepo
 import top.qiuli55.flux.mobile.data.KeyProbeResult
@@ -87,6 +91,11 @@ data class V2AppState(
     val claudeAccount: ClaudeAccountStatus? = null,
     val claudeLogin: ClaudeLoginSession? = null,
     val claudeLoading: Boolean = false,
+    /** Gemini 订阅：企业 Google Cloud OAuth；个人用户走密钥库 API Key。 */
+    val geminiAccount: GeminiAccountStatus? = null,
+    val geminiLogin: GeminiLoginSession? = null,
+    val geminiLoading: Boolean = false,
+    val geminiProjectSaving: Boolean = false,
     /** GitHub 账号（连接器页）；进入连接器页时加载。 */
     val githubAccount: GitHubAccountStatus? = null,
     /** 授权码登录拿到的 GitHub 授权页地址；根容器用内置浏览器打开后清空。 */
@@ -132,6 +141,7 @@ class V2AppViewModel : FluxViewModel() {
     private var pollingJob: Job? = null
     private var codexLoginJob: Job? = null
     private var claudeLoginJob: Job? = null
+    private var geminiLoginJob: Job? = null
     private var connectorsJob: Job? = null
     private var billingJob: Job? = null
     private var foreground = true
@@ -918,6 +928,145 @@ class V2AppViewModel : FluxViewModel() {
                     },
                 )
                 if (!next.isPending) return@launch
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Gemini 订阅（企业 Google Cloud OAuth）
+
+    private suspend fun geminiApi(): GeminiSubscriptionApi =
+        GeminiSubscriptionApi(FluxEnv.configWithFreshToken())
+
+    /** 统一订阅入口打开时读取 Gemini 状态；有进行中的企业登录就继续轮询。 */
+    fun loadGeminiAccount() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(geminiLoading = true)
+            try {
+                val status = geminiApi().status()
+                val active = status.pendingLogin
+                    ?: _state.value.geminiLogin?.takeIf { it.isPending }
+                _state.value = _state.value.copy(
+                    geminiAccount = status,
+                    geminiLogin = active,
+                    geminiLoading = false,
+                )
+                if (active != null) pollGeminiLogin(active.loginId)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(geminiLoading = false, error = readable(e))
+            }
+        }
+    }
+
+    /** 只启动企业 Google Cloud OAuth；个人用户应改用密钥库里的 API Key。 */
+    fun startGeminiLogin() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(geminiLoading = true, error = null)
+            try {
+                val session = geminiApi().startLogin()
+                _state.value = _state.value.copy(geminiLogin = session, geminiLoading = false)
+                if (session.isPending) pollGeminiLogin(session.loginId)
+            } catch (e: Exception) {
+                // 未配置 client / 网络失败都如实展示，绝不把失败标成已连接
+                _state.value = _state.value.copy(geminiLoading = false, error = readable(e))
+            }
+        }
+    }
+
+    fun saveGeminiProject(projectId: String, location: String, onResult: (String?) -> Unit = {}) {
+        if (projectId.isBlank()) {
+            onResult("请填写 Google Cloud 项目 ID")
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(geminiProjectSaving = true, error = null)
+            try {
+                val status = geminiApi().saveProject(projectId, location)
+                _state.value = _state.value.copy(
+                    geminiAccount = status,
+                    geminiProjectSaving = false,
+                    notice = if (status.loggedIn) "Gemini 企业通道已就绪" else status.message,
+                )
+                onResult(null)
+            } catch (e: Exception) {
+                val message = readable(e)
+                _state.value = _state.value.copy(geminiProjectSaving = false, error = message)
+                onResult(message)
+            }
+        }
+    }
+
+    fun logoutGeminiAccount() {
+        geminiLoginJob?.cancel()
+        viewModelScope.launch {
+            _state.value = _state.value.copy(geminiLoading = true, error = null)
+            try {
+                val result = geminiApi().logout()
+                _state.value = _state.value.copy(
+                    geminiAccount = result.status,
+                    geminiLogin = null,
+                    geminiLoading = false,
+                    notice = "已退出 Gemini 企业账号",
+                )
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(geminiLoading = false, error = readable(e))
+            }
+        }
+    }
+
+    /** 企业 OAuth 授权码 10 分钟有效：20 分钟内每 2 秒轮询，成功后刷新状态。
+     *
+     * 与桌面 / Web 对齐：瞬时网络错误忽略后继续轮询，只有终态、超时或取消才结束；
+     * 协程取消（CancellationException）必须结束轮询，不能当成网络错误吞掉。
+     */
+    private fun pollGeminiLogin(loginId: String) {
+        geminiLoginJob?.cancel()
+        geminiLoginJob = viewModelScope.launch {
+            repeat(600) {
+                delay(2000)
+                val current = _state.value.geminiLogin ?: return@launch
+                if (current.loginId != loginId || !current.isPending) return@launch
+
+                var error: Exception? = null
+                val next = try {
+                    geminiApi().loginState(loginId)
+                } catch (e: Exception) {
+                    error = e
+                    null
+                }
+
+                when (GeminiLoginPolling.classify(next, error)) {
+                    GeminiLoginPolling.Next.CANCELLED -> return@launch
+                    GeminiLoginPolling.Next.CONTINUE -> {
+                        // 瞬时错误：保持等待；正常 pending：同步最新会话后继续。
+                        if (next != null) {
+                            _state.value = _state.value.copy(geminiLogin = next)
+                        }
+                    }
+                    GeminiLoginPolling.Next.STOP -> {
+                        val done = next ?: return@launch
+                        val refreshed = if (done.status == "success") {
+                            try {
+                                geminiApi().status()
+                            } catch (e: CancellationException) {
+                                return@launch
+                            } catch (e: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        _state.value = _state.value.copy(
+                            geminiLogin = done,
+                            geminiAccount = refreshed ?: _state.value.geminiAccount,
+                            notice = when {
+                                done.status != "success" -> _state.value.notice
+                                done.needsProject -> "企业账号已授权，请填写 Google Cloud 项目"
+                                else -> "Gemini 企业账号已连接"
+                            },
+                        )
+                        return@launch
+                    }
+                }
             }
         }
     }

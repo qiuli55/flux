@@ -77,7 +77,7 @@ public partial class BrowserView : UserControl
 
         _webView = webView;
         WebHost.Children.Add(webView);
-        webView.Navigate(new Uri(BrowserProxy.HomeUrl));
+        webView.Navigate(vm.TakePendingUri() ?? new Uri(BrowserProxy.HomeUrl));
     }
 
     /// <summary>探测本机浏览器引擎；缺失时不创建 WebView，直接显示安装提示。</summary>
@@ -207,10 +207,19 @@ public partial class BrowserView : UserControl
             return;
         }
 
-        if (BrowserProxy.IsBlocked(request))
+        // 回调截获与内网拦截统一走视图模型：命中则取消公网跳转，
+        // 由订阅页把 code + state POST 回本机 flux-server。
+        if (_viewModel is not null)
+        {
+            if (_viewModel.TryHandleIncomingUri(request))
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+        else if (BrowserProxy.IsBlocked(request))
         {
             e.Cancel = true;
-            _viewModel?.ReportBlocked(request);
             return;
         }
 
@@ -245,16 +254,29 @@ public partial class BrowserView : UserControl
             return;
         }
 
-        if (BrowserProxy.IsBlocked(request))
+        // 新窗口路径复用同一套截获逻辑：Google 若用新窗口跳到回调 URL，
+        // 同样不能再导航到公网回调（也不能误报「已阻止访问本地地址」）。
+        if (_viewModel is not null)
         {
-            _viewModel?.ReportBlocked(request);
+            if (_viewModel.TryHandleIncomingUri(request))
+            {
+                return;
+            }
+        }
+        else if (BrowserProxy.IsBlocked(request))
+        {
             return;
         }
 
         _webView.Navigate(request);
     }
 
-    private void OnNavigateRequested(Uri uri) => _webView?.Navigate(uri);
+    private void OnNavigateRequested(Uri uri)
+    {
+        // 已由现存 WebView 消费，清掉待打开地址，避免下次重建时又跳回授权页。
+        _viewModel?.TakePendingUri();
+        _webView?.Navigate(uri);
+    }
 
     private void OnActionRequested(BrowserAction action)
     {

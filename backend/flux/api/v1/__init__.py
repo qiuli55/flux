@@ -13,6 +13,7 @@ from flux.api.v1 import (
     deliveries,
     designs,
     dsh,
+    gemini,
     git,
     github,
     health,
@@ -55,6 +56,7 @@ api_v1_router.include_router(deliveries.router)
 api_v1_router.include_router(uploads.router)
 api_v1_router.include_router(codex_account.router)
 api_v1_router.include_router(claude_account.router)
+api_v1_router.include_router(gemini.router)
 api_v1_router.include_router(mcp_connectors.router)
 api_v1_router.include_router(supervisor.router)
 

@@ -361,8 +361,23 @@ public partial class MainWindowViewModel : ViewModelBase
         NavItems.Add(new NavItem("assistant", "助理", GroupPlatform, new AssistantViewModel(() => _api), "bot") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("skills", "Skills", GroupPlatform, new SkillsViewModel(() => _api), "puzzle") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("designs", "设计", GroupPlatform, new DesignsViewModel(() => _api), "design") { ActivateCommand = ActivateCommand });
-        NavItems.Add(new NavItem("browser", "浏览器", GroupPlatform, new BrowserViewModel(), "globe") { ActivateCommand = ActivateCommand });
+        var browser = new BrowserViewModel();
+        var subscriptions = new SubscriptionsViewModel(
+            () => _api is null ? null : new SubscriptionsApiClient(_backend.BaseUrl),
+            OpenInternalBrowser,
+            OpenKeyVaultFromSubscriptions,
+            () => ReturnToSubscriptionsFromGemini(browser));
+        // 企业 Google Cloud 的公网回调由订阅页截获并 POST 回本机 flux-server。
+        browser.TryInterceptNavigation = subscriptions.TryHandleGeminiCallback;
+
+        NavItems.Add(new NavItem("browser", "浏览器", GroupPlatform, browser, "globe") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("billing", "成本中心", GroupPlatform, new BillingViewModel(() => _api), "credit") { ActivateCommand = ActivateCommand });
+        NavItems.Add(new NavItem(
+            "subscriptions",
+            "订阅与账号",
+            GroupPlatform,
+            subscriptions,
+            "user") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("diagnostics", "系统诊断", GroupPlatform, new DiagnosticsViewModel(() => _api), "activity") { ActivateCommand = ActivateCommand });
         NavItems.Add(new NavItem("settings", "设置", GroupPlatform, new SettingsViewModel(() => _api, this), "settings") { ActivateCommand = ActivateCommand });
     }
@@ -442,6 +457,9 @@ public partial class MainWindowViewModel : ViewModelBase
             case BillingViewModel billing:
                 _ = billing.RefreshAsync();
                 break;
+            case SubscriptionsViewModel subscriptions:
+                _ = subscriptions.RefreshAsync();
+                break;
             case SettingsViewModel settings:
                 _ = settings.RefreshAsync();
                 break;
@@ -468,6 +486,50 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             Activate(target);
         }
+    }
+
+    /// <summary>用内置浏览器打开外部授权页（订阅页的企业 OAuth / 官方说明）。</summary>
+    private void OpenInternalBrowser(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+
+        NavigateTo("browser");
+        if (NavItems.FirstOrDefault(item => item.Key == "browser")?.Page is BrowserViewModel browser)
+        {
+            browser.OpenUrl(uri);
+        }
+    }
+
+    /// <summary>
+    /// 企业 Google Cloud 回调被内置浏览器截获后：切回「订阅与账号」，
+    /// 让用户立刻看到成功 / 失败文案与项目表单；并复位浏览器页态。
+    /// </summary>
+    private void ReturnToSubscriptionsFromGemini(BrowserViewModel browser)
+    {
+        // 此刻仍在 WebView 的导航事件回调里（e.Cancel 尚未置位）。推迟到事件
+        // 结束后再复位浏览器并切页，避免嵌套导航 / 在事件分发中拆掉 WebView。
+        Dispatcher.UIThread.Post(() =>
+        {
+            browser.ResetToHome();
+            NavigateTo("subscriptions");
+        });
+    }
+
+    /// <summary>从订阅页进入设置里的密钥库，并预选 Gemini 供应商。</summary>
+    private void OpenKeyVaultFromSubscriptions()
+    {
+        NavigateTo("settings");
+        if (NavItems.FirstOrDefault(item => item.Key == "settings")?.Page is not SettingsViewModel settings)
+        {
+            return;
+        }
+
+        settings.SelectTabCommand.Execute("keys");
+        settings.StartCreateKeyCommand.Execute(null);
+        settings.KeyProvider = "gemini";
     }
 
     /// <summary>打开独立的 Flux IDE 窗口（VSCodium 打包产物）；已在运行则切到前台。</summary>

@@ -75,7 +75,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public ObservableCollection<ApiKeyEntry> Keys { get; } = new();
 
-    public string[] ProviderOptions { get; } = new[] { "deepseek", "openai", "openai_compatible", "anthropic" };
+    public string[] ProviderOptions { get; } = new[] { "deepseek", "openai", "openai_compatible", "anthropic", "gemini" };
 
     public string[] WireApiOptions { get; } = new[] { "", "chat", "responses" };
 

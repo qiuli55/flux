@@ -204,6 +204,7 @@ data class ApiKeyEntry(
             "openai" -> "OpenAI"
             "openai_compatible" -> "OpenAI 兼容"
             "anthropic" -> "Anthropic"
+            "gemini" -> "Gemini（Google AI Studio）"
             else -> provider
         }
 }

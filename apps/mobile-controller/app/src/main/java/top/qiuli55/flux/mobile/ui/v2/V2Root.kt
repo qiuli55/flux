@@ -170,6 +170,8 @@ fun FluxV2Root() {
     }
     var settingsOpen by remember { mutableStateOf(false) }
     var keyVaultOpen by remember { mutableStateOf(false) }
+    // 从 Gemini 订阅卡片进入密钥库时预选 gemini 供应商（个人官方路径）。
+    var keyVaultProvider by remember { mutableStateOf<String?>(null) }
     var memoryOpen by remember { mutableStateOf(false) }
     var billingOpen by remember { mutableStateOf(false) }
     var customConnectorOpen by remember { mutableStateOf(false) }
@@ -693,6 +695,7 @@ fun FluxV2Root() {
                             subscriptionCount = listOf(
                                 app.codexAccount?.loggedIn == true,
                                 app.claudeAccount?.loggedIn == true,
+                                app.geminiAccount?.loggedIn == true,
                             ).count { it },
                             extraTop = extraTop,
                             onOpenDevices = { vm.showDevices() },
@@ -700,6 +703,7 @@ fun FluxV2Root() {
                             onOpenSubscriptions = { route = V2Route.Subscriptions },
                             onOpenTerminals = { route = V2Route.Terminals },
                             onOpenKeys = {
+                                keyVaultProvider = null
                                 keyVaultOpen = true
                                 vm.loadKeys()
                             },
@@ -755,12 +759,17 @@ fun FluxV2Root() {
                             claudeAccount = app.claudeAccount,
                             claudeLogin = app.claudeLogin,
                             claudeLoading = app.claudeLoading,
+                            geminiAccount = app.geminiAccount,
+                            geminiLogin = app.geminiLogin,
+                            geminiLoading = app.geminiLoading,
+                            geminiProjectSaving = app.geminiProjectSaving,
                             extraTop = extraTop,
                             showBack = showBack,
                             onBack = { route = V2Route.Profile },
                             onRefresh = {
                                 vm.loadCodexAccount()
                                 vm.loadClaudeAccount()
+                                vm.loadGeminiAccount()
                             },
                             onCodexLogin = { vm.startCodexLogin() },
                             onCodexLogout = { vm.logoutCodexAccount() },
@@ -771,6 +780,17 @@ fun FluxV2Root() {
                                 vm.submitClaudeLoginCode(loginId, code, onResult)
                             },
                             onOpenClaudeUrl = { openInternalBrowser(it) },
+                            onGeminiLogin = { vm.startGeminiLogin() },
+                            onGeminiLogout = { vm.logoutGeminiAccount() },
+                            onOpenGeminiUrl = { openInternalBrowser(it) },
+                            onOpenGeminiApiKey = {
+                                keyVaultProvider = "gemini"
+                                keyVaultOpen = true
+                                vm.loadKeys()
+                            },
+                            onSaveGeminiProject = { projectId, location, onResult ->
+                                vm.saveGeminiProject(projectId, location, onResult)
+                            },
                         )
 
                         V2Route.DesignCanvas -> DesignCanvasScreen(
@@ -1178,6 +1198,7 @@ fun FluxV2Root() {
                             },
                             onOpenKeyVault = {
                                 settingsOpen = false
+                                keyVaultProvider = null
                                 keyVaultOpen = true
                                 vm.loadKeys()
                             },
@@ -1248,6 +1269,7 @@ fun FluxV2Root() {
                         KeyVaultSheet(
                             keys = app.keys,
                             loading = app.keysLoading,
+                            initialProvider = keyVaultProvider,
                             onRefresh = { vm.loadKeys() },
                             onSave = { draft, onResult ->
                                 vm.saveKey(
@@ -1266,7 +1288,10 @@ fun FluxV2Root() {
                                 vm.setKeyEnabled(entry.id, value, onResult)
                             },
                             onDelete = { entry, onResult -> vm.deleteKey(entry.id, onResult) },
-                            onDismiss = { keyVaultOpen = false },
+                            onDismiss = {
+                                keyVaultOpen = false
+                                keyVaultProvider = null
+                            },
                         )
                     }
 
