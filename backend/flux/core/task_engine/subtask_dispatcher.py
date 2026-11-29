@@ -14,6 +14,7 @@ import contextlib
 import uuid
 from typing import Any
 
+from flux.core.agent_runtime.runtimes.service import TaskStartAborted
 from flux.core.context.projection import redacted_message, task_projection
 from flux.core.task_engine.cancellation import (
     TERMINAL_STATUSES,
@@ -264,13 +265,18 @@ class SubtaskDispatcher:
             # 派出后、后台真正启动前可能已被「更换」取消：终态子任务不能再起 Run
             if child.status in TERMINAL_STATUSES:
                 return
-            await container.task_run_service.start(child)
-            # 竞态窗口：start() 期间 / 返回前，子任务可能已被取消或已经结束。
+            result = await container.task_run_service.start(child)
+            # start() 返回的 run_id 是补停的唯一抓手：即使任务行已被删掉，
+            # 也还能用它对上刚拉起的 Run。
+            run_id = _run_id_of(result)
+            # 竞态窗口：start() 期间 / 返回前，子任务可能已被取消、结束或删库。
             # 再取一次，若已是终态就按统一取消语义停掉刚刚拉起的 Run——不能让它
             # 继续改工作区，也不能把已完成 / 已取消的结果覆盖成别的状态。
             try:
                 latest = await container.task_repo.get(child_id)
             except NotFoundError:
+                # 启动窗口内被级联删库：行没了，但 Run 可能已经拉起，必须补停。
+                await _stop_orphan_run(container, run_id, child_id)
                 return
             # 没有 run_id 的终态说明根本没有 Run 可停：保留原终态，别把 failed /
             # completed 覆盖成 cancelled。
@@ -279,6 +285,10 @@ class SubtaskDispatcher:
                     await stop_task(container, latest)
                 except Exception:  # noqa: BLE001 - 收尾失败要留痕，不能静默
                     logger.exception("子任务启动竞态收尾失败 child=%s", child_id)
+        except TaskStartAborted:
+            # start() 在预登记 / 拉起后复查时发现任务已终态或已不存在：它已自行
+            # 收尾（或根本没拉起），保持原终态，绝不能走 _fail_to_start 改成 failed。
+            return
         except Exception as exc:  # noqa: BLE001 - 起不来要如实失败，不能让父对话一直等
             await self._fail_to_start(child_id, exc)
 
@@ -288,8 +298,8 @@ class SubtaskDispatcher:
             child = await container.task_repo.get(child_id)
         except NotFoundError:
             return
-        if child.status == TaskStatus.CANCELLED.value:
-            # 用户已经更换/停掉它：不要用「启动失败」覆盖取消终态
+        if child.status in TERMINAL_STATUSES:
+            # 用户已经更换/停掉/删掉它：不要用「启动失败」覆盖任何终态。
             return
         reason = str(exc)[:300]
         text = _start_failure_text(exc)
@@ -360,6 +370,34 @@ class SubtaskDispatcher:
         logger.info(
             "子任务终态已回写父对话 parent=%s child=%s status=%s", parent.id, child.id, status
         )
+
+
+def _run_id_of(result: Any) -> str:
+    """从 `start()` 的返回值取本次 run_id（测试替身可能只回一个空对象）。"""
+    run_id = str(getattr(result, "run_id", "") or "")
+    if run_id:
+        return run_id
+    task = getattr(result, "task", None)
+    return str(getattr(task, "run_id", "") or "")
+
+
+async def _stop_orphan_run(container: Any, run_id: str, child_id: uuid.UUID) -> None:
+    """任务行已被删除时，用 run_id 补停已经拉起的 Run 并解绑流映射。
+
+    行都没了，不能走 ``stop_task``（那要读写任务状态）；这里直接停 Run。
+    失败如实记日志，不假装已经停干净。
+    """
+    if not run_id:
+        logger.warning("子任务已删除但缺少 run_id，无法补停 child=%s", child_id)
+        return
+    container.task_stream.unbind_run(run_id)
+    try:
+        await container.dsh.cancel(run_id)
+    except NotFoundError:
+        # Run 已不存在：目的（不再有 Agent 改工作区）已经达到。
+        return
+    except Exception:  # noqa: BLE001 - 清理失败要留痕，不能静默
+        logger.exception("子任务已删除，补停 Run 失败 child=%s run=%s", child_id, run_id)
 
 
 def _terminal_text(status: TaskStatus, result: str) -> str:

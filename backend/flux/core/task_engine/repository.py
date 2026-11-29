@@ -22,6 +22,7 @@ from flux.core.context.projection import (
     sanitize_assistant_value,
 )
 from flux.enums import (
+    TERMINAL_TASK_STATUSES,
     DecisionMode,
     DecisionStatus,
     PermissionMode,
@@ -29,7 +30,7 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, InvalidTransitionError, NotFoundError
 from flux.logging import get_logger
 from flux.models.agent_run import AgentRun
 from flux.models.project import Project
@@ -270,14 +271,91 @@ class TaskRepository:
             ]
 
     async def set_status(self, task_id: uuid.UUID, status: TaskStatus) -> Task:
-        """不存在时抛 NotFoundError。"""
+        """不存在时抛 NotFoundError。
+
+        转入 `running` 是唯一受「终态不可逆」约束的转换：任务在取消 / 删除窗口内
+        已经进入终态时，绝不能再被任何路径覆盖回 running（`reopen()` 回到 pending
+        仍是合法路径，故这里只拦 running，不全局禁止写终态）。
+        """
         async with self._session_factory() as session:
-            task = await session.get(Task, task_id)
-            if task is None:
-                raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+            if status is TaskStatus.RUNNING:
+                # 条件 UPDATE 是一次原子检查 + 写入：非终态才允许转 running。
+                result = await session.execute(
+                    update(Task)
+                    .where(
+                        Task.id == task_id,
+                        Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                    )
+                    .values(status=status.value)
+                    .execution_options(synchronize_session=False)
+                )
+                if not int(result.rowcount or 0):
+                    task = await session.get(Task, task_id)
+                    if task is None:
+                        raise NotFoundError(
+                            f"任务 {task_id} 不存在", details={"task_id": str(task_id)}
+                        )
+                    raise InvalidTransitionError(
+                        f"任务 {task_id} 已处于终态 {task.status}，不能回到 running",
+                        details={"task_id": str(task_id), "status": task.status},
+                    )
+                await self._commit(session)
+                updated = await session.get(Task, task_id)
+                assert updated is not None
+                return updated
+            task = await self._require(session, task_id)
             task.status = status.value
             await self._commit(session)
             return task
+
+    async def mark_running(self, task_id: uuid.UUID, run_id: str) -> Task | None:
+        """原子地把「非终态任务」转入 running 并登记本次 run_id。
+
+        返回 None 表示任务已进入终态（取消 / 完成 / 失败）或已不存在——调用方必须
+        放弃启动，不能把终态覆盖回 running，也不能在此时拉起 runtime。
+
+        run_id 与 status 放在同一条条件 UPDATE 里写入：不会出现「run_id 已写下、
+        转 running 却失败」而把 run_id 留在已取消任务上的中间态。
+        """
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                )
+                .values(run_id=run_id, status=TaskStatus.RUNNING.value)
+                .execution_options(synchronize_session=False)
+            )
+            if not int(result.rowcount or 0):
+                return None
+            await self._commit(session)
+            return await session.get(Task, task_id)
+
+    async def rollback_run(
+        self, task_id: uuid.UUID, run_id: str, previous_status: str
+    ) -> Task | None:
+        """起 Run 失败时撤回本次预登记（run_id + running）。
+
+        只在任务仍非终态、且 run_id 还是本次登记的值时才回滚：取消 / 删除发生在
+        启动窗口内时，终态不能被「启动失败」的收尾覆盖；返回 None 表示没有回滚
+        （任务已终态 / 已删除 / 已被别的 Run 接管），调用方不得假装回滚成功。
+        """
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.run_id == run_id,
+                    Task.status.not_in(tuple(TERMINAL_TASK_STATUSES)),
+                )
+                .values(run_id=None, status=previous_status)
+                .execution_options(synchronize_session=False)
+            )
+            if not int(result.rowcount or 0):
+                return None
+            await self._commit(session)
+            return await session.get(Task, task_id)
 
     async def set_decision_mode(self, task_id: uuid.UUID, mode: DecisionMode) -> Task:
         """切换任务级决策策略（文档 §5）：只影响后续遇到的决策点，不改历史记录。"""

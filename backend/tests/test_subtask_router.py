@@ -143,6 +143,22 @@ def test_cancel_lookalikes_are_not_cancel(text: str) -> None:
     assert decision.action is not RouteAction.CANCEL
 
 
+def test_cancel_all_subtasks_phrase_is_not_cancel() -> None:
+    """「取消所有子任务」不再承诺取消全部：实现只停最近一个，故不把它当成取消。
+
+    这一句不含连续子串「取消子任务」，去词后按短句落回快聊；关键是不能误判成
+    CANCEL（超范围承诺），也不能误派成执行类子任务。
+    """
+    decision = route_message("取消所有子任务", has_active_subtask=True)
+    assert decision.action is RouteAction.CHAT
+    assert decision.action not in {
+        RouteAction.CANCEL,
+        RouteAction.DISPATCH,
+        RouteAction.REPLACE,
+        RouteAction.ADD,
+    }
+
+
 def test_project_assistant_cancel_falls_back_to_chat() -> None:
     decision = route_message("取消子任务", allow_dispatch=False)
     assert decision.action is RouteAction.CHAT

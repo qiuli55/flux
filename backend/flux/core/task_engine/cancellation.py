@@ -16,7 +16,7 @@ import contextlib
 import enum
 from typing import Any
 
-from flux.enums import DshRunStatus, TaskStatus
+from flux.enums import TERMINAL_TASK_STATUSES, DshRunStatus, TaskStatus
 from flux.errors import NotFoundError
 from flux.logging import get_logger
 from flux.models.task import Task
@@ -33,13 +33,8 @@ ACTIVE_STATUSES = frozenset(
 )
 
 #: 终态：后台启动协程发现这些状态时不能再起 Run，起过也要停掉。
-TERMINAL_STATUSES = frozenset(
-    {
-        TaskStatus.COMPLETED.value,
-        TaskStatus.FAILED.value,
-        TaskStatus.CANCELLED.value,
-    }
-)
+#: 与 `flux.enums.TERMINAL_TASK_STATUSES` 同源，仓储层的启动 CAS 也复用同一份定义。
+TERMINAL_STATUSES = TERMINAL_TASK_STATUSES
 
 
 class StopOutcome(enum.Enum):

@@ -30,7 +30,12 @@ from flux.core.task_engine.conversation_trace import (
     TRACE_RESUMED_MAX_MESSAGES,
     build_dialogue_trace,
 )
-from flux.enums import AgentInstallStatus, MemoryLayer, TaskMessageRole, TaskStatus
+from flux.enums import (
+    TERMINAL_TASK_STATUSES,
+    AgentInstallStatus,
+    MemoryLayer,
+    TaskMessageRole,
+)
 from flux.errors import AIOSError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.task import Task
@@ -50,11 +55,24 @@ class RunStartResult:
 
     `message` 恒为 None：开始执行不再往对话里落「已开始执行」气泡，
     执行过程改由 `run_started` / `run_event` 流事件呈现。
+    `run_id` 是本次真正拉起（或已预登记）的 Run：调用方在启动窗口内发现任务
+    被删库时，靠它补停已经拉起的 Agent。
     """
 
     task: Task
     run: dict[str, Any]
     message: Any = None
+    run_id: str = ""
+
+
+class TaskStartAborted(ConflictError):
+    """`start()` 发现任务已终态 / 已删除，主动放弃本次启动。
+
+    这是启动竞态（用户在装配或拉起窗口内取消 / 删除）的正常收敛，不是启动失败：
+    调用方（如 `SubtaskDispatcher._start_child`）不得再把它改写成 failed。
+    """
+
+    code = "task_start_aborted"
 
 
 class TaskRunService:
@@ -121,10 +139,18 @@ class TaskRunService:
 
         # 先登记 run_id 与 running，再真正起 Run：倒过来的话，Run 结束事件可能先于登记到达，
         # 任务就永远收不到自己的终态（P0-05）。
+        #
+        # 预登记必须是原子的「非终态才允许转 running」：装配期间用户可能已经取消 / 删除，
+        # 这时绝不能把终态覆盖回 running，更不能拉起一个没人管的 Agent。
         run_id = uuid.uuid4().hex
         previous_status = task.status
-        task = await container.task_repo.set_run_id(task_uuid, run_id)
-        task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+        task = await container.task_repo.mark_running(task_uuid, run_id)
+        if task is None:
+            logger.info("任务 %s 在启动窗口内已结束或删除，放弃起 Run", task_uuid)
+            raise TaskStartAborted(
+                f"任务 {task_uuid} 已结束或已删除，本次启动已放弃",
+                details={"task_id": str(task_uuid), "run_id": run_id},
+            )
         # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
         container.task_stream.bind_run(run_id, str(task_uuid))
         try:
@@ -133,13 +159,39 @@ class TaskRunService:
             launch = await runtime.prepare(
                 task=task, agent=agent, run_id=run_id, instruction=instruction, channel=channel
             )
+            # 装配（prepare）可能耗时：真正拉起前再确认一次任务仍处于非终态。
+            if await _active_task(container, task_uuid) is None:
+                logger.info("任务 %s 在拉起前已结束或删除，放弃起 Run run=%s", task_uuid, run_id)
+                raise TaskStartAborted(
+                    f"任务 {task_uuid} 已结束或已删除，本次启动已放弃",
+                    details={"task_id": str(task_uuid), "run_id": run_id},
+                )
             proc = await runtime.start(launch)
+            # 拉起与登记之间仍有窗口：取消可能刚刚发生（当时 Run 还不存在，stop_task
+            # 只能把任务标成终态）。复查到终态 / 已删库时，必须用本次 run_id 补停，
+            # 让用户「已取消」的承诺成立；但不覆盖终态。
+            if await _active_task(container, task_uuid) is None:
+                logger.warning("任务 %s 拉起后复查已结束或删除，补停 Run run=%s", task_uuid, run_id)
+                await _stop_started_run(container, runtime=runtime, proc=proc, run_id=run_id)
+                raise TaskStartAborted(
+                    f"任务 {task_uuid} 已结束或已删除，刚拉起的 Run 已停止",
+                    details={"task_id": str(task_uuid), "run_id": run_id},
+                )
+        except TaskStartAborted:
+            container.task_stream.unbind_run(run_id)
+            raise
         except AIOSError:
             # 起 Run 失败（未启用 / 令牌签发失败 / patch 写不出 / 装配不齐）时撤回预登记：
             # 否则任务卡在"看起来在跑"，用户既看不到 Agent 也再也点不动「开始执行」。
+            # 只回滚仍属于本次启动的非终态任务：已终态 / 已删除时绝不覆盖、也不假装成功。
             container.task_stream.unbind_run(run_id)
-            await container.task_repo.set_run_id(task_uuid, None)
-            task = await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
+            rolled_back = await container.task_repo.rollback_run(task_uuid, run_id, previous_status)
+            if rolled_back is None:
+                logger.warning(
+                    "起 Run 失败但任务已终态 / 已删除 / 已被别的 Run 接管，跳过回滚 task=%s run=%s",
+                    task_uuid,
+                    run_id,
+                )
             raise
 
         await container.task_stream.publish(
@@ -147,7 +199,7 @@ class TaskRunService:
             "run_started",
             {"run_id": run_id, "runtime": runtime_id},
         )
-        return RunStartResult(task=task, run=proc.snapshot)
+        return RunStartResult(task=task, run=proc.snapshot, run_id=run_id)
 
     async def preview_instruction(self, task: Task) -> str:
         """算出「下一轮开工会收到的执行指令」原文（上下文占用按它统计）。
@@ -221,6 +273,31 @@ class TaskRunService:
                 f"请先运行 `flux agents connect {runtime_id}`",
                 details={"runtime": runtime_id, "installation_status": status},
             )
+
+
+async def _active_task(container: Container, task_uuid: uuid.UUID) -> Task | None:
+    """任务仍存在且未终态时返回最新快照；已删除或已终态返回 None。"""
+    try:
+        latest = await container.task_repo.get(task_uuid)
+    except NotFoundError:
+        return None
+    return None if latest.status in TERMINAL_TASK_STATUSES else latest
+
+
+async def _stop_started_run(container: Container, *, runtime: Any, proc: Any, run_id: str) -> None:
+    """启动竞态收尾：用本次 run_id 停掉刚拉起的 Run，并解绑流映射。
+
+    清理失败只如实记日志：任务终态是用户取消 / 删除的结果，不能因此被覆盖；
+    但也不能假装已经停干净。
+    """
+    container.task_stream.unbind_run(run_id)
+    try:
+        await runtime.cancel(proc)
+    except NotFoundError:
+        # Run 已经不在了：目的（没有 Agent 还在改工作区）已经达到。
+        return
+    except Exception:  # noqa: BLE001 - 清理失败要留痕，不能静默
+        logger.exception("启动竞态补停 Run 失败 run=%s", run_id)
 
 
 def _runtime_of(agent: Any) -> str:
@@ -526,4 +603,4 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-__all__ = ["RunStartResult", "TaskRunService"]
+__all__ = ["RunStartResult", "TaskRunService", "TaskStartAborted"]
