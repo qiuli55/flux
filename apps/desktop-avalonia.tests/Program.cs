@@ -27,6 +27,7 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckGitHubAccountText();
 
         if (_failed == 0)
         {
@@ -306,6 +307,15 @@ internal static class Program
         Equal("直连文案", "直连 · 不使用代理", BrowserProxy.Describe(direct));
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
+    }
+
+    private static void CheckGitHubAccountText()
+    {
+        Equal("GitHub 未连接", "未连接", GitHubAccountFormat.Describe(false, "qiuli55", "Qiuli"));
+        Equal("GitHub 仅 login", "@qiuli55", GitHubAccountFormat.Describe(true, "qiuli55", null));
+        Equal("GitHub 名字与 login 相同", "@qiuli55", GitHubAccountFormat.Describe(true, "qiuli55", "qiuli55"));
+        Equal("GitHub 名字补充", "@qiuli55（Qiuli）", GitHubAccountFormat.Describe(true, "qiuli55", "Qiuli"));
+        Equal("GitHub 缺 login", "已连接", GitHubAccountFormat.Describe(true, "  ", "Qiuli"));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
             "github-link" -> GitHubLinkBus.publish(
                 code = data.getQueryParameter("code").orEmpty(),
                 state = data.getQueryParameter("state").orEmpty(),
+                status = data.getQueryParameter("status").orEmpty(),
             )
         }
     }

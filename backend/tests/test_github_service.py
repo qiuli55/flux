@@ -40,10 +40,16 @@ class _FakeVault:
 
 def _service(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]) -> GitHubService:
     settings = Settings(
+        _env_file=None,
         env="test",
         log_level="WARNING",
         github_client_id="client-test",
         github_account_file=str(tmp_path / "gh" / "account.json"),
+        # 这些是老客户端（自定义 scheme）用例：显式钉住旧回跳地址，别随生产默认值漂移。
+        github_redirect_uri="flux://github-link",
+        # 开发机 / CI 环境可能注入了真实 secret；单测必须显式隔离。
+        github_client_secret=None,
+        cloud_secret_key=None,
     )
     service = GitHubService(settings, _FakeVault())  # type: ignore[arg-type]
     service._client = httpx.AsyncClient(
@@ -80,7 +86,7 @@ async def test_save_token_stores_ciphertext_and_status_never_returns_it(tmp_path
         if os.name == "posix":
             assert (service.account_path.stat().st_mode & 0o777) == 0o600
 
-        removed = service.logout()
+        removed = await service.logout()
         assert removed["removed"] is True
         assert removed["status"]["logged_in"] is False
         assert not service.account_path.exists()
@@ -169,6 +175,33 @@ async def test_oauth_start_builds_authorize_url_with_state_and_pkce(tmp_path: Pa
         assert started["oauth_ready"] is False  # 未配置 secret
         # state 只保留服务端，不把 verifier 下发给客户端
         assert "code_verifier" not in url
+    finally:
+        await service.aclose()
+
+
+async def test_oauth_start_defaults_to_unified_https_callback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """未显式配置时，回跳地址是 Flux 后端的统一 HTTPS 回调，而不是自定义 scheme。"""
+    monkeypatch.delenv("FLUX_GITHUB_REDIRECT_URI", raising=False)
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        log_level="WARNING",
+        github_client_id="client-test",
+        github_account_file=str(tmp_path / "gh" / "account.json"),
+        github_client_secret=None,
+        cloud_secret_key=None,
+    )
+    service = GitHubService(settings, _FakeVault())  # type: ignore[arg-type]
+    try:
+        started = await service.start_oauth(client_kind="mobile")
+        assert (
+            started["redirect_uri"]
+            == "https://flux.qiuli55.top/mobile/api/v1/github/oauth/callback"
+        )
+        assert "redirect_uri=flux" not in started["authorize_url"]
+        assert service.status()["oauth_redirect_uri"] == started["redirect_uri"]
     finally:
         await service.aclose()
 

@@ -1402,6 +1402,19 @@
         "title": "GitHubOAuthCallbackRequest",
         "type": "object"
       },
+      "GitHubOAuthStartRequest": {
+        "description": "发起授权时的来源端；只影响回调结果页（mobile 会尝试拉起 App）。",
+        "properties": {
+          "client_kind": {
+            "default": "desktop",
+            "maxLength": 16,
+            "title": "Client Kind",
+            "type": "string"
+          }
+        },
+        "title": "GitHubOAuthStartRequest",
+        "type": "object"
+      },
       "GitHubPullRequestCreate": {
         "description": "创建 Pull Request。",
         "properties": {
@@ -6105,8 +6118,35 @@
       }
     },
     "/api/v1/github/logout": {
+      "delete": {
+        "description": "退出 GitHub 账号（DELETE 别名，语义与 POST /logout 相同）。",
+        "operationId": "logout_delete_api_v1_github_logout_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Delete Api V1 Github Logout Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Delete",
+        "tags": [
+          "github"
+        ]
+      },
       "post": {
-        "description": "退出 GitHub 账号：删除本地加密登录态。",
+        "description": "退出 GitHub 账号：有云会话时删除云端托管凭据，再清本地加密登录态。",
         "operationId": "logout_api_v1_github_logout_post",
         "responses": {
           "200": {
@@ -6135,7 +6175,7 @@
     },
     "/api/v1/github/oauth/callback": {
       "get": {
-        "description": "浏览器直达的后端 HTTPS 回调（桌面 / 网页以后用）；返回一张结果页。",
+        "description": "GitHub 浏览器统一 HTTPS 回调（免 REST 鉴权）；返回一张中文结果页。",
         "operationId": "complete_oauth_browser_api_v1_github_oauth_callback_get",
         "parameters": [
           {
@@ -6155,6 +6195,26 @@
             "schema": {
               "default": "",
               "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_description",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Error Description",
               "type": "string"
             }
           }
@@ -6181,11 +6241,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
         "summary": "Complete Oauth Browser",
         "tags": [
           "github"
@@ -6241,8 +6296,25 @@
     },
     "/api/v1/github/oauth/start": {
       "post": {
-        "description": "创建 state + PKCE，返回 GitHub 授权页地址（App 用系统浏览器打开）。",
+        "description": "创建 state + PKCE，返回 GitHub 授权页地址（App / 桌面 / 网页打开）。",
         "operationId": "start_oauth_api_v1_github_oauth_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitHubOAuthStartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -6255,6 +6327,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -6737,7 +6819,7 @@
     },
     "/api/v1/github/status": {
       "get": {
-        "description": "当前 GitHub 登录态（不含令牌）。",
+        "description": "当前 GitHub 登录态（不含令牌）；登录账号云时优先云端状态。",
         "operationId": "github_status_api_v1_github_status_get",
         "responses": {
           "200": {

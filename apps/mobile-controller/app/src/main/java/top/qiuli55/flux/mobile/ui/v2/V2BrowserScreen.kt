@@ -415,6 +415,7 @@ fun V2BrowserScreen(
                     GitHubLinkBus.publish(
                         code = target.getQueryParameter("code").orEmpty(),
                         state = target.getQueryParameter("state").orEmpty(),
+                        status = target.getQueryParameter("status").orEmpty(),
                     )
                     return true
                 }
