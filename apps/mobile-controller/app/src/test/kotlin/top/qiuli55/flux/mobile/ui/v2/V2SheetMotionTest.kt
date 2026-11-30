@@ -158,6 +158,67 @@ class V2SheetMotionTest {
         assertEquals(0f, v2SheetConsumedVelocityY(-700f, 0f), .001f)
     }
 
+    @Test
+    fun `sub threshold leftover does not steal upward content scroll`() {
+        // 内容到顶时 1–4px 的下拉残余肉眼不可见，弹层必须当作仍在原位：
+        // 向上滚动时不能先拿它回位，否则列表会先「吃掉」一段手指位移。
+        for (residual in listOf(0f, 1f, 3f, V2_SHEET_REST_EPSILON_PX)) {
+            val result = v2SheetNestedDrag(
+                availableDownPx = -80f,
+                currentOffsetPx = residual,
+                heightPx = height,
+                expanded = false,
+            )
+            assertEquals("residual=$residual", 0f, result.newOffsetPx, .001f)
+            assertEquals("residual=$residual", 0f, result.consumedPx, .001f)
+        }
+    }
+
+    @Test
+    fun `sub threshold drag is normalised away instead of accumulating`() {
+        // 亚阈值残余在真正向下接手时也按 0 起算，避免脏值越滚越大。
+        val result = v2SheetNestedDrag(
+            availableDownPx = 30f,
+            currentOffsetPx = 2f,
+            heightPx = height,
+            expanded = false,
+        )
+        assertEquals(30f, result.newOffsetPx, .001f)
+        assertEquals(30f, result.consumedPx, .001f)
+    }
+
+    @Test
+    fun `drag just past the threshold still returns the sheet one to one`() {
+        val threshold = V2_SHEET_REST_EPSILON_PX
+        val result = v2SheetNestedDrag(
+            availableDownPx = -80f,
+            currentOffsetPx = threshold + 1f,
+            heightPx = height,
+            expanded = false,
+        )
+        assertEquals(0f, result.newOffsetPx, .001f)
+        assertEquals(-(threshold + 1f), result.consumedPx, .001f)
+    }
+
+    @Test
+    fun `sub threshold leftover does not consume content fling velocity`() {
+        for (residual in listOf(0f, 1f, 3f, V2_SHEET_REST_EPSILON_PX)) {
+            assertEquals("down residual=$residual", 0f, v2SheetConsumedVelocityY(900f, residual), .001f)
+            assertEquals("up residual=$residual", 0f, v2SheetConsumedVelocityY(-700f, residual), .001f)
+        }
+        // 真正被拖出后仍然全部吃掉。
+        assertEquals(
+            900f,
+            v2SheetConsumedVelocityY(900f, V2_SHEET_REST_EPSILON_PX + 1f),
+            .001f,
+        )
+        assertEquals(
+            -700f,
+            v2SheetConsumedVelocityY(-700f, V2_SHEET_REST_EPSILON_PX + 1f),
+            .001f,
+        )
+    }
+
     // ------------------------------------------------------------------ 松手判定
 
     @Test
