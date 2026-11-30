@@ -288,6 +288,23 @@ def _expires_at_iso(expires_in: Any) -> str | None:
     return moment.replace(microsecond=0).isoformat()
 
 
+def _https_host(url: str) -> str:
+    """返回 https URL 的主机名；非 https 或缺主机时返回空串。"""
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return ""
+    if parts.scheme.lower() != "https":
+        return ""
+    return (parts.hostname or "").strip().lower()
+
+
+def _token_endpoint_matches_catalog(endpoint: str, catalog_endpoint: str) -> bool:
+    """令牌端点必须与目录固定端点同主机，避免共享应用密钥被发往别处。"""
+    allowed = _https_host(catalog_endpoint)
+    return bool(allowed) and _https_host(endpoint) == allowed
+
+
 class McpConnectorService:
     """MCP 连接器的探测、OAuth、持久化与运行时注入视图。"""
 
@@ -753,7 +770,9 @@ class McpConnectorService:
         final = token_info
 
         if not result.ok and result.auth_required:
-            refreshed, refresh_error = await self._refresh(token_info, resource_url=url)
+            refreshed, refresh_error = await self._refresh(
+                token_info, resource_url=url, connector_id=connector_id
+            )
             if refreshed is not None:
                 final = {**token_info, **refreshed}
                 result = await self._prober.probe(
@@ -814,20 +833,46 @@ class McpConnectorService:
         return self._catalog_item(entry, conn)
 
     async def _refresh(
-        self, token_info: dict[str, Any], *, resource_url: str = ""
+        self,
+        token_info: dict[str, Any],
+        *,
+        resource_url: str = "",
+        connector_id: str = "",
     ) -> tuple[dict[str, Any] | None, str]:
         refresh_token = str(token_info.get("refresh_token") or "").strip()
-        token_endpoint = str(token_info.get("token_endpoint") or "").strip()
-        client_id = str(token_info.get("client_id") or "").strip()
-        client_secret = str(token_info.get("client_secret") or "").strip()
-        connector_id = str(token_info.get("connector_id") or "")
-        if (not client_id or not client_secret) and connector_id:
-            entry = get_entry(connector_id)
-            if entry is not None:
+        connector_id = (connector_id or str(token_info.get("connector_id") or "")).strip()
+        entry = get_entry(connector_id) if connector_id else None
+        is_preregistered = entry is not None and entry.auth_mode == AUTH_MODE_PREREGISTERED
+
+        if is_preregistered:
+            # 预注册项只使用目录共享凭据与固定令牌端点；state / 云端记录里的
+            # client_id、client_secret、token_endpoint 一律不信任。
+            creds = credentials_for(self._settings, entry)
+            if creds is None:
+                return None, "Flux 尚未配置该服务的应用凭据，无法刷新授权，请重新连接。"
+            client_id, client_secret = creds
+            token_endpoint = entry.token_endpoint
+            if not token_endpoint:
+                return None, "该连接器缺少固定的 OAuth 令牌端点，无法安全刷新授权。"
+            if not _token_endpoint_matches_catalog(token_endpoint, entry.token_endpoint):
+                return None, "刷新令牌的端点与官方目录不一致，已阻止发送应用密钥。"
+        else:
+            token_endpoint = str(token_info.get("token_endpoint") or "").strip()
+            client_id = str(token_info.get("client_id") or "").strip()
+            client_secret = str(token_info.get("client_secret") or "").strip()
+            if (not client_id or not client_secret) and entry is not None:
                 creds = credentials_for(self._settings, entry)
                 if creds is not None:
                     client_id = client_id or creds[0]
                     client_secret = client_secret or creds[1]
+            # 目录声明了固定端点时，云端记录不得把密钥引向别的主机。
+            if (
+                entry is not None
+                and entry.token_endpoint
+                and not _token_endpoint_matches_catalog(token_endpoint, entry.token_endpoint)
+            ):
+                return None, "刷新令牌的端点与官方目录不一致，已阻止发送应用密钥。"
+
         if not refresh_token or not token_endpoint or not client_id:
             return None, "授权已失效，且缺少刷新凭据，请重新连接。"
         try:
@@ -867,6 +912,17 @@ class McpConnectorService:
         user_id = token_info.get("user_id")
         if not user_id:
             user_id = await self._cloud_client().current_user_id()
+        entry = get_entry(connector_id)
+        is_preregistered = entry is not None and entry.auth_mode == AUTH_MODE_PREREGISTERED
+        if is_preregistered:
+            # 目录共享凭据只存在于 Flux 配置，绝不写进用户的账号云；令牌端点也固定为目录值。
+            client_id = None
+            client_secret = None
+            token_endpoint = entry.token_endpoint or ""
+        else:
+            client_id = token_info.get("client_id") or None
+            client_secret = token_info.get("client_secret") or None
+            token_endpoint = token_info.get("token_endpoint") or ""
         payload = {
             "user_id": int(user_id),
             "connector_id": connector_id,
@@ -875,9 +931,9 @@ class McpConnectorService:
             "url": url,
             "access_token": str(token_info.get("access_token") or ""),
             "refresh_token": token_info.get("refresh_token") or None,
-            "client_id": token_info.get("client_id") or None,
-            "client_secret": token_info.get("client_secret") or None,
-            "token_endpoint": token_info.get("token_endpoint") or "",
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "token_endpoint": token_endpoint,
             "token_type": token_info.get("token_type") or "bearer",
             "scope": token_info.get("scope") or "",
             "expires_at": token_info.get("expires_at"),
@@ -1162,12 +1218,16 @@ class McpConnectorService:
                 except McpOauthError as exc:
                     raise McpOauthError(str(exc)) from None
 
-        if entry is not None and entry.auth_mode == AUTH_MODE_PREREGISTERED:
-            # 预注册凭据永远只来自 Flux 配置，不使用 state 里的 client_id / secret。
+        is_preregistered = entry is not None and entry.auth_mode == AUTH_MODE_PREREGISTERED
+        if is_preregistered:
+            # 预注册凭据永远只来自 Flux 配置，不使用 state 里的 client_id / secret；
+            # 这些目录共享凭据也绝不写进账号云。
             creds = credentials_for(self._settings, entry)
             if creds is None:
                 raise McpOauthError("Flux 尚未配置该服务的应用凭据，无法完成授权。")
             client_id, client_secret = creds
+            persist_client_id: str | None = None
+            persist_client_secret: str | None = None
         else:
             client_id = str(ctx.get("client_id") or "")
             client_secret = str(ctx.get("client_secret") or "")
@@ -1175,8 +1235,18 @@ class McpConnectorService:
                 creds = credentials_for(self._settings, entry)
                 if creds is not None:
                     client_id, client_secret = creds
+            # 仅 DCR / 自定义连接自己的动态客户端凭据允许写入云端。
+            persist_client_id = client_id or None
+            persist_client_secret = client_secret or None
         if not client_id:
             raise McpOauthError("授权状态缺少客户端标识，请重新发起连接。")
+        # 发送共享密钥前再次确认目标端点就是目录固定端点。
+        if (
+            entry is not None
+            and entry.token_endpoint
+            and not _token_endpoint_matches_catalog(token_endpoint, entry.token_endpoint)
+        ):
+            raise McpOauthError("OAuth 令牌端点与官方目录不一致，已阻止发送应用密钥。")
         redirect_uri = self.redirect_uri
         if not redirect_uri:
             raise McpOauthError("未配置 MCP OAuth 回调地址，请联系管理员。")
@@ -1203,8 +1273,8 @@ class McpConnectorService:
             "user_id": user_id,
             "access_token": token.access_token,
             "refresh_token": token.refresh_token,
-            "client_id": client_id if ctx.get("client_id") else None,
-            "client_secret": client_secret if ctx.get("client_secret") else None,
+            "client_id": persist_client_id,
+            "client_secret": persist_client_secret,
             "token_endpoint": token_endpoint,
             "token_type": token.token_type,
             "scope": token.scope or str(ctx.get("scope") or ""),
@@ -1396,8 +1466,10 @@ class McpConnectorService:
         if expiry is None or expiry > datetime.now(tz=timezone.utc) + timedelta(seconds=60):
             return token_info
 
-        refreshed, reason = await self._refresh(token_info, resource_url=url)
         connector_id = str(conn.get("connector_id") or token_info.get("connector_id") or "")
+        refreshed, reason = await self._refresh(
+            token_info, resource_url=url, connector_id=connector_id
+        )
         if refreshed is not None:
             final = {**token_info, **refreshed}
             try:

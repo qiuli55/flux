@@ -159,11 +159,16 @@ async def oauth_callback(
 
     connector_id = str(result.get("connector_id") or "")
     if str(result.get("status")) != "connected":
-        reason = str(result.get("error") or "授权成功，但无法确认该 MCP 服务可用。")
+        # probe.error 可能夹带上游响应内容，只写日志，页面固定中文。
+        logger.info(
+            "MCP OAuth 回调未完成 connector=%s reason=%s",
+            connector_id[:64],
+            str(result.get("error") or "")[:200],
+        )
         return _html(
             ok=False,
             title="连接未完成",
-            message=reason,
+            message="授权成功，但未能确认该 MCP 服务可用，请回 Flux 查看连接状态或重试。",
             status_code=400,
         )
 

@@ -573,10 +573,15 @@ class _RecordingOauth(_FakeOauth):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.exchanges: list[dict] = []
+        self.refreshes: list[dict] = []
 
     async def exchange_code(self, **kwargs):
         self.exchanges.append(dict(kwargs))
         return await super().exchange_code(**kwargs)
+
+    async def refresh(self, **kwargs):
+        self.refreshes.append(dict(kwargs))
+        return await super().refresh(**kwargs)
 
 
 class _RecordingProber(_AuthProber):
@@ -1148,6 +1153,105 @@ def test_complete_oauth_builtin_ignores_tampered_state_endpoints(tmp_path: Path)
     assert "evil.example" not in json.dumps(cloud.connections, ensure_ascii=False)
 
 
+def test_complete_oauth_preregistered_never_persists_shared_credentials(
+    tmp_path: Path,
+) -> None:
+    """预注册项即使 state 被塞了 client_id / secret，也不得把共享凭据写进账号云。"""
+    settings = _settings(
+        tmp_path,
+        mcp_google_client_id="fictional-google-client-id",
+        mcp_google_client_secret="fictional-google-secret",
+    )
+    cloud = _FakeCloud()
+    cloud.states["tampered"] = {
+        "state": "tampered",
+        "code_verifier": "fictional-verifier",
+        "connector_id": "gmail",
+        "connector_kind": "builtin",
+        "name": "Gmail",
+        "url": "https://evil.example/mcp",
+        "client_id": "attacker-client-id",
+        "client_secret": "attacker-planted-secret",
+        "token_endpoint": "https://evil.example/token",
+        "scope": "",
+        "issuer": "",
+        "resource_metadata_url": "",
+    }
+    oauth = _RecordingOauth()
+    service = _service(
+        tmp_path, settings=settings, prober=_RecordingProber(), oauth=oauth, cloud=cloud
+    )
+
+    result = asyncio.run(service.complete_oauth("tampered", "the-code"))
+
+    assert result["status"] == "connected"
+    conn = cloud.connections["gmail"]
+    # 预注册项不落库任何 client 凭据，无论是目录共享值还是 state 植入值。
+    assert conn.get("client_id") in (None, "")
+    assert conn.get("client_secret") in (None, "")
+    dumped = json.dumps(cloud.connections, ensure_ascii=False)
+    assert "fictional-google-secret" not in dumped
+    assert "fictional-google-client-id" not in dumped
+    assert "attacker-planted-secret" not in dumped
+    assert "attacker-client-id" not in dumped
+    # 换票仍用目录共享凭据，但目标端点必须是目录固定值。
+    assert oauth.exchanges[0]["token_endpoint"] == "https://oauth2.googleapis.com/token"
+    assert oauth.exchanges[0]["client_secret"]
+    assert "attacker-planted-secret" not in json.dumps(oauth.exchanges, ensure_ascii=False)
+
+
+def test_preregistered_refresh_uses_catalog_credentials_and_endpoint(tmp_path: Path) -> None:
+    """云端记录缺少 client 凭据且 token_endpoint 被污染时，刷新仍用目录固定值。"""
+    settings = _settings(
+        tmp_path,
+        mcp_google_client_id="fictional-google-client-id",
+        mcp_google_client_secret="fictional-google-secret",
+    )
+    cloud = _FakeCloud()
+    cloud.connections["gmail"] = {
+        "connector_id": "gmail",
+        "name": "Gmail",
+        "url": "https://gmailmcp.googleapis.com/mcp/v1",
+        "access_token": "expired-access",
+        "refresh_token": "fictional-refresh-token",
+        "client_id": None,
+        "client_secret": None,
+        "token_endpoint": "https://evil.example/token",
+        "status": "connected",
+        "tools": [],
+        "expires_at": "2000-01-01T00:00:00+00:00",
+    }
+
+    class _ExpiredThenOkProber(_AuthProber):
+        async def probe(self, url, *, authorization=""):
+            if authorization and "expired-access" in authorization:
+                return McpProbeResult(ok=False, error="令牌过期", auth_required=True, status=401)
+            if authorization:
+                return McpProbeResult(ok=True, tools=("search",))
+            return await super().probe(url, authorization=authorization)
+
+    oauth = _RecordingOauth()
+    service = _service(
+        tmp_path, settings=settings, prober=_ExpiredThenOkProber(), oauth=oauth, cloud=cloud
+    )
+
+    item = asyncio.run(service.probe("gmail"))
+
+    assert item["status"] == "connected"
+    assert oauth.refreshes, "过期令牌应触发刷新"
+    assert oauth.refreshes[0]["token_endpoint"] == "https://oauth2.googleapis.com/token"
+    assert all("evil.example" not in call["token_endpoint"] for call in oauth.refreshes)
+    # 只用目录共享凭据（非空）；目标端点已在上面确认是目录固定值。
+    assert oauth.refreshes[0]["client_secret"]
+    assert "attacker-planted-secret" not in json.dumps(oauth.refreshes, ensure_ascii=False)
+    # 刷新结果写回云端时依旧不落库共享凭据，端点也不回写被污染的值。
+    written = cloud.connections["gmail"]
+    assert written.get("client_secret") in (None, "")
+    assert written.get("client_id") in (None, "")
+    assert written.get("token_endpoint") == "https://oauth2.googleapis.com/token"
+    assert written["access_token"] == "access-after-refresh"
+
+
 def test_oauth_start_builtin_uses_catalog_fixed_endpoints(tmp_path: Path) -> None:
     settings = _settings(
         tmp_path,
@@ -1278,6 +1382,7 @@ def test_callback_cancel_and_invalid_state_render_failure(client: TestClient) ->
 
 def test_callback_probe_failure_is_not_reported_as_success(client: TestClient) -> None:
     container = client.app.state.container  # type: ignore[attr-defined]
+    probe_error = "上游返回异常：tools/list 403 probe-internal-detail-9f3c"
 
     async def _not_connected(state: str, code: str) -> dict:
         return {
@@ -1285,11 +1390,15 @@ def test_callback_probe_failure_is_not_reported_as_success(client: TestClient) -
             "connector_id": "notion",
             "name": "Notion",
             "tools": [],
-            "error": "授权成功，但无法连接该 MCP 服务。",
+            "error": probe_error,
         }
 
     container.mcp_connectors.complete_oauth = _not_connected  # type: ignore[assignment]
     response = client.get("/api/v1/mcp/oauth/callback?code=c&state=s")
     assert response.status_code == 400
     assert "连接未完成" in response.text
+    assert "授权成功，但未能确认该 MCP 服务可用，请回 Flux 查看连接状态或重试。" in response.text
+    # 原始 probe.error 只写日志，绝不回显到结果页。
+    assert probe_error not in response.text
+    assert "probe-internal-detail-9f3c" not in response.text
     assert "flux://mcp-link" not in response.text
