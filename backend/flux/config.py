@@ -358,6 +358,18 @@ class Settings(BaseSettings):
     cloud_login_required: bool = False
     # 本机云会话（access / refresh token）落盘文件；留空 = ~/.flux/cloud.json。
     cloud_session_file: str | None = None
+    # --- MCP 远程连接 OAuth（自定义 MCP + 第一批官方目录）---
+    # 统一 HTTPS 回调：公网 -> nginx -> flux-server 的 /api/v1/mcp/oauth/callback。
+    # 该 GET 免 Bearer，靠账号云签发、一次性消费的 state 验权。
+    mcp_oauth_redirect_uri: str = "https://flux.qiuli55.top/mobile/api/v1/mcp/oauth/callback"
+    # 预注册应用凭据：留空时对应目录项（Google 三项 / Slack）显示不可用，
+    # 不会发起注定失败的 OAuth。只存在 flux-server 环境，不按用户下发。
+    mcp_google_client_id: str | None = None
+    mcp_google_client_secret: str | None = None
+    mcp_slack_client_id: str | None = None
+    mcp_slack_client_secret: str | None = None
+    # 发现 / 换票 / 刷新的 HTTP 超时（秒）
+    mcp_oauth_timeout_seconds: float = 15.0
     # 登录完成后要回到的 Flux 工作台地址；登录页以 ?next=<它> 携带回跳目标。
     cloud_return_url: str | None = None
     # 运行日志落盘目录（相对路径按仓库根解析）。留空 = 不落盘、也不自动上传。

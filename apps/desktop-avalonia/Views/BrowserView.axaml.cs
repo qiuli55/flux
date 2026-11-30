@@ -77,7 +77,8 @@ public partial class BrowserView : UserControl
 
         _webView = webView;
         WebHost.Children.Add(webView);
-        webView.Navigate(new Uri(BrowserProxy.HomeUrl));
+        // 连接器 OAuth 等场景会在切页前设置 PendingUri；没有则回浏览器首页。
+        webView.Navigate(vm.TakePendingUri());
     }
 
     /// <summary>探测本机浏览器引擎；缺失时不创建 WebView，直接显示安装提示。</summary>

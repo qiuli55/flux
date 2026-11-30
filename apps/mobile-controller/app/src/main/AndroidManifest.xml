@@ -49,6 +49,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="flux" android:host="github-link" />
             </intent-filter>
+            <!-- MCP 授权完成后的刷新回跳（不带 code）：flux://mcp-link?status=&connector_id= -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="flux" android:host="mcp-link" />
+            </intent-filter>
         </activity>
 
         <!-- 更新包通过 FileProvider 交给系统安装器，不暴露应用私有目录的其他文件 -->

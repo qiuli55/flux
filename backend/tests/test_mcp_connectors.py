@@ -26,6 +26,20 @@ from flux.core.mcp_probe import McpProbeResult
 from flux.errors import ConflictError, ValidationError
 
 
+class _StubCloud:
+    """公开连接器没有云端记录：删除请求成功但 removed=false。"""
+
+    def __init__(self) -> None:
+        self.deleted: list[str] = []
+
+    async def list_connections(self) -> list[dict]:
+        return []
+
+    async def delete_connection(self, connector_id: str) -> dict[str, bool]:
+        self.deleted.append(connector_id)
+        return {"removed": False}
+
+
 class _FakeProber:
     def __init__(self, *, ok: bool = True, error: str = "connection refused") -> None:
         self.ok = ok
@@ -53,6 +67,9 @@ def _settings(tmp_path: Path) -> Settings:
         claude_account_home=str(tmp_path / "claude-account"),
         codex_account_home=str(tmp_path / "codex-account"),
         dsh_mcp_url="http://127.0.0.1:8000/mcp",
+        cloud_session_file=str(tmp_path / "cloud.json"),
+        cloud_secret_key=None,
+        mcp_oauth_redirect_uri="https://example.com/api/v1/mcp/oauth/callback",
     )
 
 
@@ -130,16 +147,21 @@ def test_probe_failure_marks_error_and_removes_from_injection(tmp_path: Path) ->
 
 
 def test_remove_custom_connector(tmp_path: Path) -> None:
+    cloud = _StubCloud()
     service = McpConnectorService(
         _settings(tmp_path),
         prober=_FakeProber(ok=True),  # type: ignore[arg-type]
+        cloud=cloud,  # type: ignore[arg-type]
     )
     item = asyncio.run(service.add("demo", "https://example.com/mcp"))
-    assert service.remove(item["id"])["removed"] is True
+    result = asyncio.run(service.remove(item["id"]))
+    assert result["removed"] is True
+    assert result["cloud_removed"] is False
+    assert cloud.deleted == [item["id"]]
     assert service.list_custom() == []
 
 
-def test_list_all_includes_github_and_coming_soon(tmp_path: Path) -> None:
+def test_list_all_includes_github_and_official_catalog(tmp_path: Path) -> None:
     service = McpConnectorService(_settings(tmp_path), prober=_FakeProber())  # type: ignore[arg-type]
     items = service.list_all({"logged_in": True, "login": "qiuli55", "scopes": "repo, read:org"})[
         "items"
@@ -147,9 +169,20 @@ def test_list_all_includes_github_and_coming_soon(tmp_path: Path) -> None:
     github = next(item for item in items if item["id"] == "github")
     assert github["status"] == "connected"
     assert github["account"] == "qiuli55"
+    # Figma 不再是 coming_soon：明确不可用，且不提供主路径连接
     figma = next(item for item in items if item["id"] == "figma")
-    assert figma["status"] == "coming_soon"
+    assert figma["status"] == "unavailable"
     assert figma["available"] is False
+    assert "尚未获准" in (figma["error"] or "")
+    # 未配置 Google / Slack 应用凭据时同样不可用
+    for connector_id in ("gmail", "google-calendar", "google-drive", "slack"):
+        item = next(entry for entry in items if entry["id"] == connector_id)
+        assert item["status"] == "unavailable"
+        assert "应用凭据" in (item["error"] or "")
+    # 可 DCR 的目录项在未连接时是 disconnected，而不是 coming_soon
+    notion = next(item for item in items if item["id"] == "notion")
+    assert notion["status"] == "disconnected"
+    assert notion["available"] is True
 
 
 def test_github_missing_repo_scope_needs_reconnect(tmp_path: Path) -> None:
@@ -166,6 +199,7 @@ def test_github_missing_repo_scope_needs_reconnect(tmp_path: Path) -> None:
 def test_api_add_probe_and_delete(client: TestClient) -> None:
     container: Container = client.app.state.container  # type: ignore[attr-defined]
     container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    container.mcp_connectors._cloud = _StubCloud()  # type: ignore[assignment]
 
     listing = client.get("/api/v1/mcp-connectors")
     assert listing.status_code == 200
@@ -295,3 +329,78 @@ def test_claude_config_gets_custom_mcp_without_flux_token(tmp_path: Path) -> Non
         "type": "http",
         "url": "https://example.com/mcp",
     }
+
+
+def test_async_runtime_loader_uses_token_view() -> None:
+    from flux.core.agent_runtime.runtimes.cli import _custom_mcp_servers_async
+
+    class _TokenService:
+        def servers(self) -> dict[str, dict[str, str]]:
+            return {"public": {"url": "https://public.example.com/mcp"}}
+
+        async def servers_with_tokens(self) -> dict[str, dict[str, object]]:
+            return {
+                "public": {"url": "https://public.example.com/mcp"},
+                "Notion": {
+                    "url": "https://mcp.notion.com/mcp",
+                    "headers": {"Authorization": "Bearer test-token-value"},
+                },
+            }
+
+    view = asyncio.run(_custom_mcp_servers_async(SimpleNamespace(mcp_connectors=_TokenService())))
+    assert view["public"] == {"url": "https://public.example.com/mcp"}
+    assert view["Notion"]["headers"]["Authorization"].startswith("Bearer ")
+
+
+def test_oauth_mcp_headers_are_injected_into_isolated_configs(tmp_path: Path) -> None:
+    """OAuth 连接器由 flux-server 写入 0600 隔离配置，令牌不下发到客户端界面。"""
+    token = "oauth-access-token-for-injection-test"
+    servers = {
+        "Notion": {
+            "url": "https://mcp.notion.com/mcp",
+            "headers": {"Authorization": f"Bearer {token}"},
+        }
+    }
+
+    _write_config_with_servers(tmp_path, RUNTIME_CLAUDE_CODE, servers)
+    claude_payload = json.loads(
+        (tmp_path / "claude-run" / "claude-mcp.json").read_text(encoding="utf-8")
+    )
+    notion = claude_payload["mcpServers"]["Notion"]
+    assert notion["url"] == "https://mcp.notion.com/mcp"
+    assert notion["headers"]["Authorization"].startswith("Bearer ")
+    assert notion["headers"]["Authorization"].endswith(token[-8:])
+
+    _write_config_with_servers(tmp_path, RUNTIME_CODEX, servers)
+    codex_text = (tmp_path / "codex-run" / "codex-home" / "config.toml").read_text(encoding="utf-8")
+    assert "[mcp_servers.Notion]" in codex_text
+    assert "http_headers" in codex_text
+    assert "Bearer " in codex_text
+
+    _write_config_with_servers(tmp_path, "opencode", servers)
+    opencode_payload = json.loads(
+        (tmp_path / "opencode-run" / "opencode.json").read_text(encoding="utf-8")
+    )
+    assert opencode_payload["mcp"]["Notion"]["headers"]["Authorization"].startswith("Bearer ")
+
+
+def _write_config_with_servers(tmp_path: Path, runtime_id: str, servers: dict) -> None:
+    from flux.core.agent_runtime.runtimes.cli import RUNTIME_OPENCODE
+
+    settings = _settings(tmp_path)
+    run_map = {
+        RUNTIME_CLAUDE_CODE: "claude-run",
+        RUNTIME_CODEX: "codex-run",
+        RUNTIME_OPENCODE: "opencode-run",
+    }
+    run_dir = tmp_path / run_map[runtime_id]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    runtime = CliRuntime(
+        runtime_id=runtime_id,
+        adapter=SimpleNamespace(),
+        settings=settings,
+        supervisor=SimpleNamespace(),
+        container=SimpleNamespace(mcp_connectors=_FakeMcpService()),
+    )
+    runtime._write_runtime_config(run_dir, "flux-token", "run-1", custom_mcp=servers)
+    return run_dir

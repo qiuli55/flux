@@ -15,6 +15,7 @@ import { IdePage } from "../pages/IdePage";
 import { SoloPage } from "../pages/SoloPage";
 import { AssistantPage } from "../pages/AssistantPage";
 import { BillingPage } from "../pages/BillingPage";
+import { ConnectorsPage } from "../pages/ConnectorsPage";
 import { DiagnosticsPage } from "../pages/DiagnosticsPage";
 import { OverviewPage } from "../pages/OverviewPage";
 import { SettingsPage } from "../pages/SettingsPage";
@@ -187,6 +188,7 @@ function Content({ view, navigate }: { view: View; navigate: (v: View) => void }
         {view === "assistant" ? <AssistantPage /> : null}
         {view === "tasks" ? <TasksPage navigate={navigate} /> : null}
         {view === "skills" ? <SkillsPage /> : null}
+        {view === "connectors" ? <ConnectorsPage /> : null}
         {view === "billing" ? <BillingPage /> : null}
         {view === "diagnostics" ? <DiagnosticsPage /> : null}
         {view === "settings" ? <SettingsPage /> : null}

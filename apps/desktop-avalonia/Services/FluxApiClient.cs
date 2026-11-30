@@ -812,6 +812,66 @@ public sealed class FluxApiClient : IDisposable
         }
     }
 
+    // --- MCP 连接器（自定义 MCP + 官方远程目录） ---
+
+    public Task<ApiEnvelope<McpConnectorList>?> GetMcpConnectorsAsync(CancellationToken ct = default)
+        => GetAsync<McpConnectorList>("/api/v1/mcp-connectors", ct);
+
+    public Task<ApiEnvelope<McpConnector>?> AddMcpConnectorAsync(
+        string name,
+        string url,
+        string? accessToken = null,
+        string authMode = "",
+        string clientKind = "desktop",
+        CancellationToken ct = default)
+        => PostAsync<McpConnector>(
+            "/api/v1/mcp-connectors",
+            new
+            {
+                name,
+                url,
+                auth_mode = string.IsNullOrWhiteSpace(accessToken) ? authMode : "manual",
+                access_token = accessToken,
+                client_kind = clientKind,
+            },
+            ct);
+
+    public Task<ApiEnvelope<McpOauthStart>?> StartMcpOauthAsync(
+        string connectorId,
+        string clientKind = "desktop",
+        CancellationToken ct = default)
+        => PostAsync<McpOauthStart>(
+            "/api/v1/mcp-connectors/oauth/start",
+            new { connector_id = connectorId, client_kind = clientKind },
+            ct);
+
+    public Task<ApiEnvelope<McpConnector>?> ProbeMcpConnectorAsync(
+        string connectorId,
+        CancellationToken ct = default)
+        => PostAsync<McpConnector>(
+            $"/api/v1/mcp-connectors/{Uri.EscapeDataString(connectorId)}/probe",
+            new { },
+            ct);
+
+    public async Task<ApiEnvelope<JsonObject>?> DeleteMcpConnectorAsync(
+        string connectorId,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var res = await _http
+                .DeleteAsync($"/api/v1/mcp-connectors/{Uri.EscapeDataString(connectorId)}", ct)
+                .ConfigureAwait(false);
+            var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return FailAsNull(JsonSerializer.Deserialize<ApiEnvelope<JsonObject>>(body, JsonOptions));
+        }
+        catch (Exception ex)
+        {
+            DebugLog($"DELETE mcp-connector -> {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         _aiHttp.Dispose();

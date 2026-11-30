@@ -686,13 +686,39 @@ class FluxApi(
 
     suspend fun listMcpConnectors(): McpConnectorList = get("api/v1/mcp-connectors")
 
-    /** 新增自定义 MCP 服务器；后端探测通过才保存，失败会抛出带原因的 FluxApiException。 */
-    suspend fun addMcpConnector(name: String, url: String): McpConnector =
+    /** 新增自定义 MCP 服务器；公开可用才保存为 connected，需要 OAuth 时返回 needs_auth。 */
+    suspend fun addMcpConnector(
+        name: String,
+        url: String,
+        accessToken: String? = null,
+        authMode: String = "",
+        clientKind: String = "mobile",
+    ): McpConnector =
         post(
             "api/v1/mcp-connectors",
             buildJsonObject {
                 put("name", name)
                 put("url", url)
+                if (!accessToken.isNullOrBlank()) {
+                    put("access_token", accessToken)
+                    put("auth_mode", "manual")
+                } else if (authMode.isNotBlank()) {
+                    put("auth_mode", authMode)
+                }
+                put("client_kind", clientKind)
+            },
+        )
+
+    /** 发起 MCP OAuth：后端生成 state + PKCE 并登记到账号云，返回第三方授权页地址。 */
+    suspend fun startMcpOauth(
+        connectorId: String,
+        clientKind: String = "mobile",
+    ): McpOauthStart =
+        post(
+            "api/v1/mcp-connectors/oauth/start",
+            buildJsonObject {
+                put("connector_id", connectorId)
+                put("client_kind", clientKind)
             },
         )
 

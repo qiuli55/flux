@@ -50,6 +50,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,7 +83,10 @@ internal fun connectorSections(items: List<McpConnector>, query: String): Connec
     }
     val needs = visible.filter { it.status == "needs_reauth" || it.status == "error" }
     val connected = visible.filter { it.status == "connected" } + needs
-    val featured = visible.filter { it.status == "disconnected" || it.status == "coming_soon" }
+    val featured = visible.filter {
+        it.status == "disconnected" || it.status == "coming_soon" ||
+            it.status == "needs_auth" || it.status == "unavailable"
+    }
     return ConnectorSections(needs, connected, featured)
 }
 
@@ -95,16 +99,30 @@ internal fun connectorSubtitle(item: McpConnector): String = when (item.status) 
     }
     "needs_reauth" -> item.error?.takeIf { it.isNotBlank() } ?: "授权已失效，需要重新连接"
     "error" -> item.error?.takeIf { it.isNotBlank() } ?: "连接不可用，需要重新连接"
+    "needs_auth" -> item.error?.takeIf { it.isNotBlank() } ?: "需要完成授权后才能使用"
+    "unavailable" -> item.error?.takeIf { it.isNotBlank() }
+        ?: item.unavailableReason?.takeIf { it.isNotBlank() }
+        ?: "当前不可用"
     "coming_soon" -> "即将支持"
     else -> item.description.takeIf { it.isNotBlank() } ?: "未连接"
 }
 
 internal fun connectorActionLabel(item: McpConnector): String? = when (item.status) {
     "needs_reauth", "error" -> "重新连接"
-    "disconnected" -> "连接"
+    "disconnected", "needs_auth" -> "连接"
     "coming_soon" -> "即将支持"
+    // 不可用项不能假装可连接（Figma 等）：UI 只展示原因，不提供连接按钮。
+    "unavailable" -> null
     else -> null
 }
+
+/** 目录 / 自定义连接器是否走 OAuth 主路径（而不是公开探测）。 */
+internal fun connectorRequiresOAuth(item: McpConnector): Boolean =
+    item.authMode == "oauth" || item.authMode == "dcr" || item.authMode == "preregistered"
+
+/** 手动令牌入口：仅未连接、且后端确认 OAuth 发现不可用时展示。 */
+internal fun connectorManualEntryAllowed(item: McpConnector): Boolean =
+    item.status != "connected" && item.manualTokenAllowed
 
 internal fun connectorErrorText(item: McpConnector): String? =
     if (item.status == "error" || item.status == "needs_reauth") {
@@ -532,6 +550,104 @@ fun CustomConnectorSheet(
                             } else {
                                 form.withFailure(error)
                             }
+                        }
+                    }
+                },
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/**
+ * 手动填写访问令牌：**非推荐**次要入口。
+ *
+ * 只在后端确认「OAuth 发现不可用」（`manualTokenAllowed=true`）时展示；令牌由
+ * 后端加密托管到账号云，不出现在连接器列表响应里。
+ */
+@Composable
+fun ManualTokenSheet(
+    item: McpConnector,
+    onDismiss: () -> Unit,
+    onSubmit: (name: String, url: String, token: String, onResult: (String?) -> Unit) -> Unit,
+) {
+    var token by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .86f) {
+        SheetHeader(
+            title = "手动填写访问令牌（不推荐）",
+            subtitle = "该服务无法自动完成 OAuth 发现",
+            onClose = onDismiss,
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Label(
+                "${item.name} · ${item.url.orEmpty()}",
+                11f,
+                V2Colors.ink(.46f),
+                maxLines = 2,
+            )
+            Spacer(Modifier.height(12.dp))
+            Label(
+                "手动令牌不是推荐路径：优先在服务方完成标准 OAuth。令牌会加密保存到你的 " +
+                    "Flux 账号，不会出现在连接器列表里。",
+                10.5f,
+                V2Colors.ink(.42f),
+            )
+            Spacer(Modifier.height(16.dp))
+            ConnectorFieldLabel("访问令牌")
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(V2Colors.surface(.72f))
+                    .border(1.dp, V2Colors.line, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    value = token,
+                    onValueChange = { token = it; error = null },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    textStyle = TextStyle(fontSize = 13.sp, color = V2Colors.ink(.88f)),
+                    cursorBrush = SolidColor(V2Colors.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            error?.let { message ->
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(V2Colors.rose.copy(alpha = .08f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Label(message, 10.5f, V2Colors.rose700)
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            PrimaryButton(
+                text = if (busy) "正在验证…" else "保存令牌并连接",
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    if (token.isBlank()) {
+                        error = "请填写访问令牌"
+                    } else {
+                        busy = true
+                        onSubmit(item.name, item.url.orEmpty(), token.trim()) { failure ->
+                            busy = false
+                            error = failure
                         }
                     }
                 },

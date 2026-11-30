@@ -18,6 +18,9 @@ class V2ConnectorLogicTest {
         tools: List<String> = emptyList(),
         error: String? = null,
         available: Boolean = true,
+        authMode: String = "none",
+        manualTokenAllowed: Boolean = false,
+        unavailableReason: String? = null,
     ) = McpConnector(
         id = id,
         name = name,
@@ -29,6 +32,9 @@ class V2ConnectorLogicTest {
         tools = tools,
         account = if (id == "github" && status == "connected") "qiuli55" else null,
         error = error,
+        authMode = authMode,
+        manualTokenAllowed = manualTokenAllowed,
+        unavailableReason = unavailableReason,
     )
 
     @Test
@@ -139,6 +145,46 @@ class V2ConnectorLogicTest {
         assertEquals("https://example.com/mcp", failed.url)
         assertFalse(failed.busy)
         assertEquals("连接超时（8 秒），服务器没有响应 MCP 握手。", failed.error)
+    }
+
+    @Test
+    fun `unavailable catalog items stay in featured with a reason and no connect action`() {
+        val figma = item(
+            "figma",
+            "unavailable",
+            available = false,
+            error = "Figma 远程 MCP 只允许官方目录内客户端，Flux 尚未获准。",
+        )
+        val sections = connectorSections(listOf(figma, item("notion", "disconnected", authMode = "dcr")), "")
+
+        assertEquals(listOf("figma", "notion"), sections.featured.map { it.id })
+        assertTrue(connectorSubtitle(figma).contains("尚未获准"))
+        assertNull(connectorActionLabel(figma))
+    }
+
+    @Test
+    fun `oauth and manual entry conditions are explicit`() {
+        val notion = item("notion", "disconnected", authMode = "dcr")
+        val gmail = item("gmail", "disconnected", authMode = "preregistered")
+        val publicCustom = item("mine", "needs_auth", kind = "custom", authMode = "oauth")
+        val manual = item(
+            "manual",
+            "needs_auth",
+            kind = "custom",
+            authMode = "oauth",
+            manualTokenAllowed = true,
+        )
+
+        assertTrue(connectorRequiresOAuth(notion))
+        assertTrue(connectorRequiresOAuth(gmail))
+        assertTrue(connectorRequiresOAuth(publicCustom))
+        assertFalse(connectorRequiresOAuth(item("github", "connected")))
+        assertTrue(connectorManualEntryAllowed(manual))
+        assertFalse(connectorManualEntryAllowed(publicCustom))
+        assertFalse(
+            connectorManualEntryAllowed(manual.copy(status = "connected")),
+        )
+        assertEquals("连接", connectorActionLabel(publicCustom))
     }
 
     @Test

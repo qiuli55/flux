@@ -15,6 +15,7 @@ from flux.api.errors import register_exception_handlers
 from flux.api.internal_tap import router as llm_tap_router
 from flux.api.v1 import api_v1_router, ide, supervisor_webhook, terminal
 from flux.api.v1 import cloud as cloud_api
+from flux.api.v1 import mcp_oauth as mcp_oauth_api
 from flux.cloud.uploader import upload_previous_run
 from flux.config import Settings, get_settings
 from flux.container import Container
@@ -132,6 +133,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 账号云接入面单独挂载（不经 require_rest_auth）：浏览器在未登录时也要能读到
     # 登录入口、并用一次性 code 换本机会话——这正是"先有鸡还是先有蛋"的那一步。
     app.include_router(cloud_api.router, prefix=app_settings.api_v1_prefix)
+    # MCP OAuth 统一回调：浏览器跳转带不上 Bearer，安全性由账号云签发、一次性消费的
+    # state 保证（与 /cloud/* 同理单独挂载，不经 require_rest_auth）。
+    app.include_router(mcp_oauth_api.router, prefix=app_settings.api_v1_prefix)
     # 助理的平台回调（飞书事件订阅）同样免 REST 鉴权：平台服务器没有本机令牌，
     # 安全性由回调体里的 verification token 把关（未配置时 fail-closed）。
     app.include_router(supervisor_webhook.router, prefix=app_settings.api_v1_prefix)

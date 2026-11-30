@@ -29,6 +29,38 @@ public sealed partial class BrowserViewModel : ViewModelBase
     /// <summary>请求视图导航到目标地址。</summary>
     public event Action<Uri>? NavigateRequested;
 
+    /// <summary>
+    /// 切页后立刻要打开的地址（例如连接器页发起的 OAuth 授权页）。
+    /// 视图还没创建时由 BrowserView 在创建 WebView 后消费。
+    /// </summary>
+    public Uri? PendingUri { get; private set; }
+
+    /// <summary>从其他页面请求用内置浏览器打开一个地址。</summary>
+    public void OpenExternal(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+        if (BrowserProxy.IsBlocked(uri))
+        {
+            ReportBlocked(uri);
+            return;
+        }
+        PendingUri = uri;
+        Address = uri.ToString();
+        Notice = "";
+        NavigateRequested?.Invoke(uri);
+    }
+
+    /// <summary>视图创建 WebView 时取出待打开地址；没有则回首页。</summary>
+    public Uri TakePendingUri()
+    {
+        var pending = PendingUri;
+        PendingUri = null;
+        return pending ?? new Uri(BrowserProxy.HomeUrl);
+    }
+
     /// <summary>请求视图执行工具栏动作。</summary>
     public event Action<BrowserAction>? ActionRequested;
 

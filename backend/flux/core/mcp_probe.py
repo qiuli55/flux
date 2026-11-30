@@ -37,6 +37,13 @@ class McpProbeResult:
     protocol_version: str = ""
     server_name: str = ""
     error: str = ""
+    #: 服务器要求 OAuth / 认证（401/403 或带 WWW-Authenticate）
+    auth_required: bool = False
+    #: 触发认证要求的 HTTP 状态码
+    status: int | None = None
+    www_authenticate: str = ""
+    #: 从 WWW-Authenticate 解析出的 RFC 9728 元数据地址
+    resource_metadata: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
@@ -46,10 +53,17 @@ class McpProbeResult:
             "protocol_version": self.protocol_version,
             "server_name": self.server_name,
             "error": self.error,
+            "auth_required": self.auth_required,
+            "status": self.status,
+            "resource_metadata": self.resource_metadata,
         }
 
 
-def _headers(session_id: str = "", protocol_version: str = "") -> dict[str, str]:
+def _headers(
+    session_id: str = "",
+    protocol_version: str = "",
+    authorization: str = "",
+) -> dict[str, str]:
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
@@ -58,7 +72,37 @@ def _headers(session_id: str = "", protocol_version: str = "") -> dict[str, str]
         headers["Mcp-Session-Id"] = session_id
     if protocol_version:
         headers["MCP-Protocol-Version"] = protocol_version
+    if authorization:
+        headers["Authorization"] = authorization
     return headers
+
+
+def _challenge_resource_metadata(headers: httpx.Headers) -> str:
+    from flux.core.mcp_oauth import resource_metadata_from_header
+
+    return resource_metadata_from_header(headers.get("www-authenticate") or "")
+
+
+def _auth_failure(status: int, headers: httpx.Headers) -> McpProbeResult:
+    """401/403 或带 OAuth 挑战：交给 OAuth 流程，文案不再声称「只支持无需鉴权」。"""
+    from flux.core.mcp_oauth import resource_metadata_from_header
+
+    challenge = headers.get("www-authenticate") or ""
+    if status in (401, 403):
+        error = (
+            f"服务器要求认证（HTTP {status}）。该 MCP 端点需要 OAuth 授权后才能使用；"
+            "请完成授权后重试。"
+        )
+    else:
+        error = "服务器要求 OAuth 授权后才能使用；请完成授权后重试。"
+    return McpProbeResult(
+        ok=False,
+        error=error,
+        auth_required=True,
+        status=status,
+        www_authenticate=challenge,
+        resource_metadata=resource_metadata_from_header(challenge),
+    )
 
 
 def _message_of(text: str) -> dict[str, Any] | None:
@@ -106,8 +150,8 @@ async def _read_rpc(resp: httpx.Response) -> dict[str, Any] | None:
 def _http_reason(status: int) -> str:
     if status in (401, 403):
         return (
-            f"服务器要求认证（HTTP {status}）。当前自定义连接器只支持无需额外鉴权的 "
-            "MCP 端点；请先在服务器侧放开访问，或改用在 URL 中自带凭据的服务。"
+            f"服务器要求认证（HTTP {status}）。该 MCP 端点需要 OAuth 授权后才能使用；"
+            "请完成授权后重试。"
         )
     if status == 404:
         return "服务器没有这个 MCP 端点（HTTP 404），请检查 URL 路径是否正确。"
@@ -140,15 +184,19 @@ class McpProbeClient:
         self._timeout = timeout
         self._transport = transport
 
-    async def probe(self, url: str) -> McpProbeResult:
-        """执行 initialize → initialized → tools/list。"""
+    async def probe(self, url: str, *, authorization: str = "") -> McpProbeResult:
+        """执行 initialize → initialized → tools/list。
+
+        `authorization` 非空时带上 `Authorization` 头做「已授权探测」；只有
+        initialize 与 tools/list 都成功才返回 ok=True。
+        """
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
                 transport=self._transport,
                 follow_redirects=True,
             ) as client:
-                return await self._probe(client, url)
+                return await self._probe(client, url, authorization=authorization)
         except httpx.TimeoutException:
             return McpProbeResult(
                 ok=False, error=f"连接超时（{self._timeout:g} 秒），服务器没有响应 MCP 握手。"
@@ -159,7 +207,13 @@ class McpProbeClient:
         except OSError as exc:
             return McpProbeResult(ok=False, error=f"无法连接服务器：{exc}")
 
-    async def _probe(self, client: httpx.AsyncClient, url: str) -> McpProbeResult:
+    async def _probe(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        authorization: str = "",
+    ) -> McpProbeResult:
         initialize = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -171,10 +225,17 @@ class McpProbeClient:
             },
         }
         try:
-            async with client.stream("POST", url, json=initialize, headers=_headers()) as resp:
+            async with client.stream(
+                "POST", url, json=initialize, headers=_headers(authorization=authorization)
+            ) as resp:
                 status = resp.status_code
                 if status >= 400:
-                    return McpProbeResult(ok=False, error=_http_reason(status))
+                    if status in (401, 403) or _challenge_resource_metadata(resp.headers):
+                        return _auth_failure(status, resp.headers)
+                    return McpProbeResult(ok=False, error=_http_reason(status), status=status)
+                # 200 但明确带 OAuth 挑战：也不当作公开可用。
+                if _challenge_resource_metadata(resp.headers):
+                    return _auth_failure(status, resp.headers)
                 session_id = resp.headers.get("mcp-session-id") or ""
                 message = await _read_rpc(resp)
         except httpx.TimeoutException:
@@ -204,7 +265,7 @@ class McpProbeClient:
                 "POST",
                 url,
                 json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                headers=_headers(session_id, protocol_version),
+                headers=_headers(session_id, protocol_version, authorization),
             ):
                 # 通知没有响应体；拿到状态即关闭，避免 SSE 长连接把探测拖到超时。
                 pass
@@ -222,11 +283,13 @@ class McpProbeClient:
                 "POST",
                 url,
                 json=tools_payload,
-                headers=_headers(session_id, protocol_version),
+                headers=_headers(session_id, protocol_version, authorization),
             ) as resp:
                 status = resp.status_code
                 if status >= 400:
-                    return McpProbeResult(ok=False, error=_http_reason(status))
+                    if status in (401, 403) or _challenge_resource_metadata(resp.headers):
+                        return _auth_failure(status, resp.headers)
+                    return McpProbeResult(ok=False, error=_http_reason(status), status=status)
                 tools_message = await _read_rpc(resp)
         except httpx.TimeoutException:
             raise

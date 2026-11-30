@@ -619,7 +619,23 @@ class ClaudeLoginCodeRequest(BaseModel):
 
 
 class McpConnectorCreateRequest(BaseModel):
-    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。"""
+    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。
+
+    OAuth 是主路径；`auth_mode=manual` + `access_token` 只在自动发现不可用时
+    作为非推荐次要入口，令牌同样只加密保存在账号云。
+    """
 
     name: str = Field(min_length=1, max_length=64)
     url: str = Field(min_length=1, max_length=2048)
+    auth_mode: Literal["", "oauth", "manual"] = ""
+    access_token: str | None = Field(default=None, max_length=8192)
+    client_kind: Literal["mobile", "desktop", "web"] = "web"
+
+
+class McpOauthStartRequest(BaseModel):
+    """发起 MCP OAuth：内置目录 id 或自定义连接器 id；也支持 name + url。"""
+
+    connector_id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=64)
+    url: str = Field(default="", max_length=2048)
+    client_kind: Literal["mobile", "desktop", "web"] = "web"

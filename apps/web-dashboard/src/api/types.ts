@@ -5,6 +5,40 @@
  * 统一响应体为 {success, code, message, data, metadata}（主规格 §12.10 裁决 A6）。
  */
 
+/** 连接器设置页的一项（GET /api/v1/mcp-connectors）。 */
+export interface McpConnector {
+  id: string;
+  name: string;
+  kind: "builtin" | "custom" | string;
+  status: string;
+  description: string;
+  available: boolean;
+  url?: string | null;
+  tools: string[];
+  account?: string | null;
+  error?: string | null;
+  featured?: boolean;
+  action?: string;
+  auth_mode?: string;
+  manual_token_allowed?: boolean;
+  unavailable_reason?: string | null;
+  created_at?: string | null;
+  last_checked_at?: string | null;
+}
+
+export interface McpConnectorList {
+  items: McpConnector[];
+}
+
+/** POST /api/v1/mcp-connectors/oauth/start：授权 URL，不含 verifier。 */
+export interface McpOauthStart {
+  status: string;
+  connector_id: string;
+  connector_kind: string;
+  authorization_url: string;
+  expires_in: number;
+}
+
 /** 后端统一响应体。 */
 export interface Envelope<T> {
   success: boolean;

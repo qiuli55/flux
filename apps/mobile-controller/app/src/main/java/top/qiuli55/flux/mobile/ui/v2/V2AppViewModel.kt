@@ -98,6 +98,10 @@ data class V2AppState(
     val connectors: List<McpConnector> = emptyList(),
     val connectorsLoading: Boolean = false,
     val connectorsError: String? = null,
+    /** MCP OAuth 授权页地址；根容器用内置浏览器打开后清空。 */
+    val mcpAuthorizeUrl: String? = null,
+    /** OAuth 自动发现不可用时，展示「手动填写访问令牌（不推荐）」的目标项。 */
+    val mcpManualTarget: McpConnector? = null,
     /** 套餐额度（成本中心）；进首页时加载，失败不影响任务主流程。 */
     val billing: BillingOverview? = null,
     /** 官方 API 价目表；与额度一起加载，失败只是不展示。 */
@@ -133,6 +137,7 @@ class V2AppViewModel : FluxViewModel() {
     private var codexLoginJob: Job? = null
     private var claudeLoginJob: Job? = null
     private var connectorsJob: Job? = null
+    private var connectorOauthPollJob: Job? = null
     private var billingJob: Job? = null
     private var foreground = true
 
@@ -953,13 +958,128 @@ class V2AppViewModel : FluxViewModel() {
     fun addConnector(name: String, url: String, onResult: (String?) -> Unit) {
         viewModelScope.launch {
             try {
-                val item = api().addMcpConnector(name.trim(), url.trim())
+                val item = api().addMcpConnector(
+                    name.trim(),
+                    url.trim(),
+                    clientKind = "mobile",
+                )
                 loadConnectors(quiet = true)
-                _state.value = _state.value.copy(notice = "${item.name} 已连接")
+                when {
+                    item.status == "needs_auth" && item.manualTokenAllowed -> {
+                        _state.value = _state.value.copy(
+                            mcpManualTarget = item,
+                            notice = "无法自动完成 OAuth 发现，可手动填写访问令牌（不推荐）",
+                        )
+                        onResult(null)
+                    }
+                    item.status == "needs_auth" -> {
+                        onResult(null)
+                        startConnectorOAuth(item.id)
+                    }
+                    else -> {
+                        _state.value = _state.value.copy(notice = "${item.name} 已连接")
+                        onResult(null)
+                    }
+                }
+            } catch (e: Exception) {
+                onResult(readable(e))
+            }
+        }
+    }
+
+    /** 手动令牌次要入口：仅在后端确认 OAuth 发现不可用时由 UI 展示。 */
+    fun addConnectorManual(
+        name: String,
+        url: String,
+        accessToken: String,
+        onResult: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val item = api().addMcpConnector(
+                    name.trim(),
+                    url.trim(),
+                    accessToken = accessToken.trim(),
+                    clientKind = "mobile",
+                )
+                _state.value = _state.value.copy(
+                    mcpManualTarget = null,
+                    notice = "${item.name} 已连接",
+                )
+                loadConnectors(quiet = true)
                 onResult(null)
             } catch (e: Exception) {
                 onResult(readable(e))
             }
+        }
+    }
+
+    fun dismissMcpManualTarget() {
+        _state.value = _state.value.copy(mcpManualTarget = null)
+    }
+
+    /** 手动令牌连接失效时，重新打开令牌录入（而不是去走不存在的 OAuth）。 */
+    fun openManualTokenEntry(item: McpConnector) {
+        _state.value = _state.value.copy(
+            mcpManualTarget = item.copy(manualTokenAllowed = true),
+        )
+    }
+
+    /** 官方目录 / 自定义连接器点「连接」：后端发起 OAuth，App 用内置浏览器打开。 */
+    fun startConnectorOAuth(connectorId: String, onResult: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val start = api().startMcpOauth(connectorId, clientKind = "mobile")
+                if (start.authorizationUrl.isBlank()) {
+                    onResult("服务端没有返回授权地址，请稍后重试")
+                    return@launch
+                }
+                _state.value = _state.value.copy(
+                    mcpAuthorizeUrl = start.authorizationUrl,
+                    notice = "请在浏览器中完成授权",
+                )
+                onResult(null)
+                pollConnectorUntilConnected(start.connectorId.ifBlank { connectorId })
+            } catch (e: Exception) {
+                onResult(readable(e))
+            }
+        }
+    }
+
+    /** 授权页已打开：清掉一次性地址，避免重组时重复跳转。 */
+    fun clearMcpAuthorizeUrl() {
+        _state.value = _state.value.copy(mcpAuthorizeUrl = null)
+    }
+
+    /** `flux://mcp-link` 回跳：授权已在服务端完成，只刷新状态。 */
+    fun refreshAfterMcpLink() {
+        loadConnectors(quiet = true)
+    }
+
+    /** 桌面 / Web 是轮询连接器列表；手机授权回跳后也做同样的事。 */
+    private fun pollConnectorUntilConnected(connectorId: String) {
+        connectorOauthPollJob?.cancel()
+        connectorOauthPollJob = viewModelScope.launch {
+            repeat(30) {
+                delay(2_000)
+                if (!isActive) return@launch
+                val items = runCatching { api().listMcpConnectors().items }.getOrNull() ?: return@repeat
+                _state.value = _state.value.copy(connectors = items)
+                val current = items.firstOrNull { it.id == connectorId }
+                if (current?.status == "connected") {
+                    _state.value = _state.value.copy(notice = "${current.name} 已连接")
+                    return@launch
+                }
+                if (current?.status == "needs_reauth" || current?.status == "error") {
+                    _state.value = _state.value.copy(
+                        notice = current.error ?: "授权未完成，请重试",
+                    )
+                    return@launch
+                }
+            }
+            _state.value = _state.value.copy(
+                notice = "授权尚未完成；如果已在浏览器里完成，请下拉刷新连接器列表",
+            )
         }
     }
 
