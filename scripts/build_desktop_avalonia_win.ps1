@@ -17,9 +17,10 @@
     apps/desktop-avalonia/release/Flux-Setup-win-x64.exe     （可选；有 iscc 且编译成功时；失败只警告）
     apps/desktop-avalonia/release/SHA256SUMS                 （交付包哈希清单）
 
-  供应链：embeddable Python 与 get-pip.py 的 URL / SHA-256 钉死在
-  scripts/desktop_win_supply_chain.json；后端运行时依赖钉死在
+  供应链：embeddable Python 与 pip 引导 wheel（pip / setuptools / wheel）的
+  URL / SHA-256 钉死在 scripts/desktop_win_supply_chain.json；后端运行时依赖钉死在
   backend/requirements-win-lock.txt（pip --require-hashes）。下载与缓存复用都校验哈希。
+  pip 引导不再执行 get-pip.py，而是用固定版 wheel 从 pip wheel 内部离线安装。
 
   版本：FLUX_APP_VERSION 必须由 CI / 调用方从
   apps/mobile-controller/app/build.gradle.kts 的 versionName 读取后注入；
@@ -115,6 +116,36 @@ function Get-VerifiedDownload([string]$Url, [string]$Destination, [string]$Sha25
         Write-Step "复用缓存 $Label（校验 SHA-256）"
     }
     Assert-FileSha256 -Path $Destination -Expected $Sha256 -Label $Label
+}
+
+# ---------------------------------------------------------------------------
+# pip 引导清单校验：每个 wheel 必须是固定文件名 + 64 位十六进制 SHA-256，
+# 且 URL 末段与文件名一致，避免把哈希和下载目标配错。
+# ---------------------------------------------------------------------------
+function Assert-WheelPin($Wheel, [string]$Label) {
+    foreach ($field in @("name", "version", "filename", "url", "sha256")) {
+        if (-not $Wheel -or -not $Wheel.$field) {
+            throw "$Label 缺少 $field 字段，拒绝在供应链信息不完整时继续。"
+        }
+    }
+    if (([string]$Wheel.sha256) -notmatch '^[0-9a-f]{64}$') {
+        throw "$Label 的 sha256 不是 64 位小写十六进制：$($Wheel.sha256)"
+    }
+    if (([string]$Wheel.filename) -notmatch '\.whl$') {
+        throw "$Label 的 filename 必须是 .whl：$($Wheel.filename)"
+    }
+    if (-not ([string]$Wheel.url).EndsWith("/" + $Wheel.filename, [StringComparison]::Ordinal)) {
+        throw "$Label 的 url 与 filename 不匹配：$($Wheel.url) vs $($Wheel.filename)"
+    }
+}
+
+# 生成 --require-hashes 用的引导 requirements（只含已钉死的 wheel）。
+function New-PipBootstrapRequirements([object[]]$Wheels) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($wheel in $Wheels) {
+        $lines.Add("$($wheel.name)==$($wheel.version) --hash=sha256:$($wheel.sha256)")
+    }
+    return $lines.ToArray()
 }
 
 # ---------------------------------------------------------------------------
@@ -234,13 +265,30 @@ function Invoke-SelfTest {
         Assert-SelfTest (-not (Test-Throws { Assert-FileSha256 -Path $hashFile -Expected $expectedHash -Label "夹具" })) "正确 SHA-256 应通过"
         Set-Content -LiteralPath $hashFile -Value "tampered"
         Assert-SelfTest (Test-Throws { Assert-FileSha256 -Path $hashFile -Expected $expectedHash -Label "夹具" }) "被篡改文件必须校验失败"
+
+        # pip 引导：供应链清单必须都是固定版本 wheel + 官方 SHA-256，且能生成哈希 requirements。
+        $supplyFile = Join-Path $PSScriptRoot "desktop_win_supply_chain.json"
+        $supply = Get-Content -LiteralPath $supplyFile -Raw | ConvertFrom-Json
+        Assert-SelfTest ($null -ne $supply.pip_bootstrap) "供应链锁缺少 pip_bootstrap 段"
+        $bootstrapWheels = @($supply.pip_bootstrap.wheels)
+        Assert-SelfTest ($bootstrapWheels.Count -ge 3) "pip 引导至少需要 pip / setuptools / wheel 三个 wheel"
+        foreach ($wheel in $bootstrapWheels) {
+            Assert-SelfTest (-not (Test-Throws { Assert-WheelPin -Wheel $wheel -Label $wheel.name })) "供应链 wheel 钉死信息应合法：$($wheel.name)"
+        }
+        Assert-SelfTest (@($bootstrapWheels | Where-Object { $_.name -eq "pip" }).Count -eq 1) "pip 引导必须且只能有一个 pip wheel"
+        $reqLines = @(New-PipBootstrapRequirements -Wheels $bootstrapWheels)
+        Assert-SelfTest ($reqLines.Count -eq $bootstrapWheels.Count) "引导 requirements 行数应与 wheel 数一致"
+        Assert-SelfTest (@($reqLines | Where-Object { $_ -match '^pip==\S+ --hash=sha256:[0-9a-f]{64}$' }).Count -eq 1) "引导 requirements 的 pip 行必须带 SHA-256"
+        Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.whl"; url = "https://e/x.whl"; sha256 = "abc" }) -Label "坏哈希" }) "短哈希必须被拒绝"
+        Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.tar.gz"; url = "https://e/x.tar.gz"; sha256 = ("a" * 64) }) -Label "非 wheel" }) "非 .whl 必须被拒绝"
+        Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.whl"; url = "https://e/y.whl"; sha256 = ("a" * 64) }) -Label "url 不匹配" }) "url 与 filename 不一致必须被拒绝"
     }
     finally {
         Remove-PathIfExists $dirty
         Remove-PathIfExists $clean
     }
 
-    Write-Host "自检通过：版本号拒绝规则、SHA-256 校验与敏感文件扫描均符合预期。"
+    Write-Host "自检通过：版本号拒绝规则、SHA-256 校验、pip 引导清单与敏感文件扫描均符合预期。"
 }
 
 if ($SelfTest) {
@@ -277,7 +325,6 @@ if (-not (Test-Path -LiteralPath $RuntimeLockFile)) {
 
 $SupplyChain = Get-Content -LiteralPath $SupplyChainFile -Raw | ConvertFrom-Json
 $PyPin = $SupplyChain.python
-$GetPipPin = $SupplyChain.get_pip
 
 if ($PyPin.version -ne $PythonVersion) {
     throw "便携 Python 版本与供应链锁不一致：参数 $PythonVersion，锁文件 $($PyPin.version)。"
@@ -395,14 +442,63 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
-# get-pip.py 钉死 pypa/get-pip 的固定 commit（不用浮动的 bootstrap.pypa.io 地址）。
-$GetPip = Join-Path $Cache "get-pip-$($GetPipPin.commit).py"
-Get-VerifiedDownload -Url $GetPipPin.url -Destination $GetPip -Sha256 $GetPipPin.sha256 -Label "get-pip.py（tag $($GetPipPin.tag)）"
+# 便携 Python 出厂不带 pip。get-pip.py（tag 26.3）在 Windows embeddable 上会触发
+# pip 26.3 的「请用 python -m pip 修改 pip」保护而以退出码 1 失败，因此改为：
+# 下载固定版本的 pip / setuptools / wheel wheel（PyPI 官方 SHA-256 钉死），
+# 从 pip wheel 内部直接启动 pip，离线安装到便携环境。全程不执行 get-pip.py、不联网。
+$BootstrapPin = $SupplyChain.pip_bootstrap
+if ($null -eq $BootstrapPin -or $null -eq $BootstrapPin.wheels) {
+    throw "供应链锁缺少 pip_bootstrap.wheels，无法为便携 Python 引导 pip。"
+}
+$BootstrapWheels = @($BootstrapPin.wheels)
+if ($BootstrapWheels.Count -eq 0) {
+    throw "供应链锁的 pip_bootstrap.wheels 为空，无法为便携 Python 引导 pip。"
+}
+foreach ($wheel in $BootstrapWheels) {
+    Assert-WheelPin -Wheel $wheel -Label "pip_bootstrap wheel $($wheel.name)"
+}
+$PipWheelPin = @($BootstrapWheels | Where-Object { $_.name -eq "pip" })
+if ($PipWheelPin.Count -ne 1) {
+    throw "供应链锁的 pip_bootstrap.wheels 必须且只能包含一个 pip wheel，当前 $($PipWheelPin.Count) 个。"
+}
+$PipWheelPin = $PipWheelPin[0]
 
-Write-Step "为便携 Python 安装 pip"
-& $PythonExe -X utf8 $GetPip --no-warn-script-location --disable-pip-version-check
+$BootstrapDir = Join-Path $Cache "pip-bootstrap"
+New-Item -ItemType Directory -Force -Path $BootstrapDir | Out-Null
+foreach ($wheel in $BootstrapWheels) {
+    $target = Join-Path $BootstrapDir $wheel.filename
+    Get-VerifiedDownload -Url $wheel.url -Destination $target -Sha256 $wheel.sha256 -Label "pip 引导 wheel $($wheel.filename)"
+}
+
+$BootstrapReq = Join-Path $Cache "pip-bootstrap-requirements.txt"
+Set-Content -LiteralPath $BootstrapReq -Value (New-PipBootstrapRequirements -Wheels $BootstrapWheels) -Encoding ASCII
+
+$PipWheel = Join-Path $BootstrapDir $PipWheelPin.filename
+Write-Step "为便携 Python 离线安装 pip / setuptools / wheel（固定版本 + SHA-256）"
+# "$PipWheel/pip" 是 pip 官方文档的引导姿势：让解释器通过 zipimport 直接执行
+# wheel 里的 pip 包。目标环境此时还没有 pip，因此不会去「升级一个正在运行的 pip」，
+# 也就避开了 get-pip.py 在 pip 26.3 上撞到的保护错误。
+# 用参数数组交给 & 调用，路径含空格 / 中文时不会被拆成多个参数。
+$BootstrapInstallArgs = @(
+    "-X", "utf8",
+    "$PipWheel/pip",
+    "install",
+    "--no-index",
+    "--find-links", $BootstrapDir,
+    "--require-hashes",
+    "--no-warn-script-location",
+    "--disable-pip-version-check",
+    "-r", $BootstrapReq
+)
+& $PythonExe @BootstrapInstallArgs
 if ($LASTEXITCODE -ne 0) {
-    throw "安装 pip 失败（退出码 $LASTEXITCODE）"
+    throw "安装 pip 引导 wheel 失败（退出码 $LASTEXITCODE）"
+}
+
+Write-Step "校验便携 Python 的 pip 可用"
+& $PythonExe -X utf8 -m pip --version
+if ($LASTEXITCODE -ne 0) {
+    throw "便携 Python 的 pip 不可用（退出码 $LASTEXITCODE）"
 }
 
 Write-Step "安装后端运行时依赖（--require-hashes，Windows 锁定清单）"
