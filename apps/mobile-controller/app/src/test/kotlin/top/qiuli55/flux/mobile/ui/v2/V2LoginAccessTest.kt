@@ -1,0 +1,145 @@
+package top.qiuli55.flux.mobile.ui.v2
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.IOException
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import top.qiuli55.flux.mobile.data.AccountSession
+import top.qiuli55.flux.mobile.data.CloudAuthApi
+import top.qiuli55.flux.mobile.ui.auth.LoginViewModel
+
+/**
+ * V2 登录页：按账号云发信能力露出「注册」「忘记密码」。
+ *
+ * 只锁入口是否出现与注册面板能打开；真正的注册 / 重置流程由
+ * [top.qiuli55.flux.mobile.ui.auth.LoginAccessViewModelTest] 覆盖。
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [33], qualifiers = "w400dp-h800dp-mdpi")
+class V2LoginAccessTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    private class FakeCloudAuth(
+        private val mailEnabled: Boolean,
+        var mailFails: Boolean = false,
+    ) : CloudAuthApi {
+        override fun oauthStartUrl(
+            provider: String,
+            redirect: String,
+            codeChallenge: String,
+        ): String = "https://cloud.test/oauth"
+
+        override suspend fun login(identifier: String, password: String): AccountSession =
+            AccountSession(accessToken = "a", refreshToken = "r")
+
+        override suspend fun exchange(code: String, codeVerifier: String): AccountSession =
+            AccountSession(accessToken = "a", refreshToken = "r")
+
+        override suspend fun mailStatus(): Boolean {
+            if (mailFails) throw IOException("mail status probe failed")
+            return mailEnabled
+        }
+
+        override suspend fun sendRegisterCode(email: String) = Unit
+
+        override suspend fun register(
+            email: String,
+            username: String,
+            password: String,
+            code: String?,
+        ): AccountSession = AccountSession(accessToken = "a", refreshToken = "r")
+
+        override suspend fun forgotPassword(email: String) = Unit
+
+        override suspend fun resetPassword(
+            email: String,
+            code: String,
+            newPassword: String,
+        ): String = ""
+    }
+
+    private fun render(
+        mailEnabled: Boolean,
+        mailFails: Boolean = false,
+    ): Pair<LoginViewModel, FakeCloudAuth> {
+        val cloud = FakeCloudAuth(mailEnabled, mailFails)
+        val vm = LoginViewModel(cloud) {}
+        rule.setContent {
+            V2LoginScreen(
+                onSignedIn = {},
+                onManualConnected = {},
+                vm = vm,
+            )
+        }
+        rule.waitForIdle()
+        return vm to cloud
+    }
+
+    @Test
+    fun `mail enabled shows register and forgot password entries`() {
+        render(mailEnabled = true)
+
+        rule.onNodeWithText("注册").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("忘记密码").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `mail disabled hides forgot password but keeps register`() {
+        render(mailEnabled = false)
+
+        rule.onNodeWithText("注册").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("忘记密码").assertDoesNotExist()
+    }
+
+    @Test
+    fun `register entry opens the register sheet`() {
+        render(mailEnabled = true)
+
+        rule.onNodeWithText("注册").performScrollTo().performClick()
+        rule.onNodeWithText("注册并登录").assertIsDisplayed()
+    }
+
+    @Test
+    fun `mail probe failure says network error and can be retried`() {
+        val (vm, cloud) = render(mailEnabled = true, mailFails = true)
+
+        assertTrue(vm.state.value.mailProbeFailed)
+        assertFalse(vm.state.value.mailEnabled)
+        rule.onNodeWithText(LoginViewModel.MAIL_PROBE_FAILED_HINT)
+            .performScrollTo()
+            .assertIsDisplayed()
+        rule.onNodeWithText("重试").performScrollTo().assertIsDisplayed()
+        // 失败态不能提供忘记密码，也不能说成「邮件服务未开启」
+        rule.onNodeWithText("忘记密码").assertDoesNotExist()
+
+        cloud.mailFails = false
+        rule.onNodeWithText("重试").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        assertFalse(vm.state.value.mailProbeFailed)
+        assertTrue(vm.state.value.mailEnabled)
+        rule.onNodeWithText("忘记密码").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `register sheet on probe failure asks for retry instead of disabled mail`() {
+        render(mailEnabled = true, mailFails = true)
+
+        rule.onNodeWithText("注册").performScrollTo().performClick()
+
+        rule.onNodeWithText("网络异常，无法确认邮件服务是否开启，请返回重试")
+            .assertIsDisplayed()
+        rule.onNodeWithText("当前邮件服务未开启，可直接注册").assertDoesNotExist()
+    }
+}

@@ -190,6 +190,34 @@ class V2BrowserPolishTest {
     }
 
     @Test
+    fun `one time web session handoff url is not recorded in history`() {
+        val enter = "https://flux.qiuli55.top/api/auth/web-session/enter?code=abc"
+        assertFalse(shouldRecordHistory(SITE_BROWSER_POLICY, enter))
+        // 带其它参数、code 不在第一位也按一次性地址处理
+        assertFalse(
+            shouldRecordHistory(
+                SITE_BROWSER_POLICY,
+                "https://flux.qiuli55.top/api/auth/web-session/enter?next=%2Faccount&code=abc",
+            ),
+        )
+        // 重定向后的普通账号页仍然记历史
+        assertTrue(shouldRecordHistory(SITE_BROWSER_POLICY, "https://flux.qiuli55.top/account"))
+        // 同路径但没有 code 的不是一次性交接
+        assertTrue(
+            shouldRecordHistory(
+                SITE_BROWSER_POLICY,
+                "https://flux.qiuli55.top/api/auth/web-session/enter",
+            ),
+        )
+        // 普通站点带 code 参数不受影响
+        assertTrue(shouldRecordHistory(SITE_BROWSER_POLICY, "https://example.com/page?code=1"))
+        // 判定只看账号云交接路径 + code，不做主机白名单（策略层不依赖账号云配置）
+        assertTrue(isOneTimeWebSessionUrl(enter))
+        assertFalse(isOneTimeWebSessionUrl("about:blank"))
+        assertFalse(isOneTimeWebSessionUrl(null))
+    }
+
+    @Test
     fun `permission labels describe camera microphone and unknown requests`() {
         assertEquals(
             "摄像头、麦克风",

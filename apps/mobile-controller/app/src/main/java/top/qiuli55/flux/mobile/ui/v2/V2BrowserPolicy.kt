@@ -313,9 +313,29 @@ internal fun webPermissionLabel(resources: Array<out String>?): String {
     return if (names.isEmpty()) "页面请求的权限" else names.joinToString("、")
 }
 
-/** 站点历史只记录真实网页；离线预览、about:blank、file/data 都不写。 */
+/**
+ * 账号云的一次性网页交接地址：`/api/auth/web-session/enter?code=...`。
+ *
+ * 这个 code 用一次就失效，但把它留在「最近访问」里会暴露在界面上；
+ * 重定向后的普通账号页（如 `/account`）仍按普通网页记录。
+ */
+internal fun isOneTimeWebSessionUrl(url: String?): Boolean {
+    val text = url?.trim().orEmpty()
+    if (text.isEmpty()) return false
+    val uri = runCatching { URI(text) }.getOrNull() ?: return false
+    if (!isWebPageScheme(uri.scheme)) return false
+    val path = (uri.rawPath ?: uri.path).orEmpty().trimEnd('/')
+    if (path != WEB_SESSION_ENTER_PATH) return false
+    val query = uri.rawQuery ?: return false
+    return query.split('&').any { it.substringBefore('=') == "code" }
+}
+
+private const val WEB_SESSION_ENTER_PATH = "/api/auth/web-session/enter"
+
+/** 站点历史只记录真实网页；离线预览、about:blank、file/data 与一次性交接页都不写。 */
 internal fun shouldRecordHistory(policy: V2BrowserPolicy, url: String?): Boolean {
     if (!policy.persistsCookies) return false
     val host = httpUrlHost(url) ?: return false
-    return host != PREVIEW_HOST
+    if (host == PREVIEW_HOST) return false
+    return !isOneTimeWebSessionUrl(url)
 }

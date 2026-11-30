@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -134,6 +135,7 @@ class V2AppViewModel : FluxViewModel() {
     private var claudeLoginJob: Job? = null
     private var connectorsJob: Job? = null
     private var billingJob: Job? = null
+    private var accountSecurityJob: Job? = null
     private var foreground = true
 
     private val _state = MutableStateFlow(V2AppState())
@@ -271,6 +273,62 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
+    /**
+     * 「账号与安全」：先用当前登录态换一次性网页地址，再交给内置浏览器。
+     *
+     * access token 即将过期时先续期，并把新的 refresh / access token 合并写回，
+     * 保留已选设备信息；失败只回调中文错误，不打开会落到未登录页的裸地址。
+     */
+    fun openAccountSecurity(onOpen: (String) -> Unit, onError: (String) -> Unit) {
+        val session = _state.value.account
+        when (
+            decideAccountSecurityStart(
+                signedIn = session?.isSignedIn == true,
+                inFlight = accountSecurityJob?.isActive == true,
+            )
+        ) {
+            AccountSecurityStart.SIGN_IN_REQUIRED -> {
+                onError("请先登录 Flux 账号后再管理账号与安全")
+                return
+            }
+            // 连点：第一次请求还在等 refresh / webSession，不要并发打开多个浏览器。
+            AccountSecurityStart.ALREADY_RUNNING -> return
+            AccountSecurityStart.START -> Unit
+        }
+        val activeSession = session ?: return
+        accountSecurityJob = viewModelScope.launch {
+            try {
+                var active = activeSession
+                if (active.isExpiringSoon && active.refreshToken.isNotBlank()) {
+                    // 不用 runCatching：它会吞掉 CancellationException，取消后仍可能
+                    // 继续去 webSession / onOpen。只有续期请求本身失败才回退到当前 token。
+                    val refreshed = try {
+                        val fresh = CloudApi(active.cloudUrl).refresh(active.refreshToken)
+                        fresh.copy(deviceId = active.deviceId, deviceName = active.deviceName)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (refreshed != null) {
+                        active = refreshed
+                        FluxEnv.settings.saveAccount(refreshed)
+                        if (refreshed.hasDevice) {
+                            FluxEnv.settings.save(refreshed.proxyBaseUrl, refreshed.accessToken)
+                        }
+                        _state.value = _state.value.copy(account = refreshed)
+                    }
+                }
+                val url = CloudApi(active.cloudUrl).webSession(active.accessToken)
+                onOpen(url)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(readable(e))
+            }
+        }
+    }
+
     fun showDevices() {
         if (_state.value.account == null) {
             _state.value = _state.value.copy(boot = V2Boot.LOGIN)
@@ -281,6 +339,9 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun logout() {
+        // 退出登录后不再让迟到的 webSession 回调打开内置浏览器。
+        accountSecurityJob?.cancel()
+        accountSecurityJob = null
         viewModelScope.launch {
             runCatching {
                 FluxEnv.settings.clearAccount()
@@ -1416,4 +1477,18 @@ internal fun relativeTime(raw: String?): String {
         diff < 86_400 * 7 -> "${diff / 86_400} 天前"
         else -> SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(epoch * 1000))
     }
+}
+
+// ---------------------------------------------------------------- 账号与安全入口
+
+/** 打开「账号与安全」前的决策：未登录优先于「已有请求在途」。 */
+internal enum class AccountSecurityStart { SIGN_IN_REQUIRED, ALREADY_RUNNING, START }
+
+internal fun decideAccountSecurityStart(
+    signedIn: Boolean,
+    inFlight: Boolean,
+): AccountSecurityStart = when {
+    !signedIn -> AccountSecurityStart.SIGN_IN_REQUIRED
+    inFlight -> AccountSecurityStart.ALREADY_RUNNING
+    else -> AccountSecurityStart.START
 }

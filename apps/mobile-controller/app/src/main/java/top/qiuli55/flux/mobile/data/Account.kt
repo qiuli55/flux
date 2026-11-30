@@ -1,5 +1,6 @@
 package top.qiuli55.flux.mobile.data
 
+import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +68,17 @@ data class CloudTokenResponse(
 )
 
 @Serializable
+data class MailStatus(
+    @SerialName("enabled") val enabled: Boolean = false,
+)
+
+@Serializable
+data class WebSessionResponse(
+    val url: String = "",
+    @SerialName("expires_in") val expiresIn: Int = 0,
+)
+
+@Serializable
 data class DeviceInfo(
     @SerialName("device_id") val deviceId: String = "",
     val name: String = "",
@@ -91,8 +103,104 @@ class CloudApiException(
     override val message: String,
 ) : Exception(message)
 
-/** 账号云 REST 客户端：登录 / 换取 / 续期 / 设备列表。 */
-class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
+/**
+ * 账号云登录相关接口。
+ *
+ * 抽成接口只是为了让登录页能在 JVM 测试里注入假实现；生产环境仍然只用 [CloudApi]。
+ */
+interface CloudAuthApi {
+    fun oauthStartUrl(
+        provider: String,
+        redirect: String = "flux://auth",
+        codeChallenge: String = "",
+    ): String
+
+    suspend fun login(identifier: String, password: String): AccountSession
+
+    suspend fun exchange(code: String, codeVerifier: String = ""): AccountSession
+
+    /** 账号云当前是否允许发送邮件；网络失败由调用方按「不可用」处理。 */
+    suspend fun mailStatus(): Boolean
+
+    suspend fun sendRegisterCode(email: String)
+
+    /** 注册并直接换回会话；邮件服务关闭时 [code] 可以省略。 */
+    suspend fun register(
+        email: String,
+        username: String,
+        password: String,
+        code: String? = null,
+    ): AccountSession
+
+    suspend fun forgotPassword(email: String)
+
+    /** 重置密码只返回服务端消息，不会带来登录态。 */
+    suspend fun resetPassword(email: String, code: String, newPassword: String): String
+}
+
+internal const val INVALID_WEB_SESSION_URL = "账号云返回的登录链接无效"
+
+private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
+
+private fun webSessionHost(uri: URI): String? =
+    uri.host?.trim()
+        ?.removeSurrounding("[", "]")
+        ?.lowercase()
+        ?.takeIf { it.isNotEmpty() }
+
+private fun effectivePort(uri: URI): Int = when {
+    uri.port != -1 -> uri.port
+    uri.scheme?.lowercase() == "https" -> 443
+    else -> 80
+}
+
+/**
+ * 校验账号云 `webSession` 返回的网页地址。
+ *
+ * 生产环境只接受与 [cloudUrl] 同主机、同端口（默认端口规范化）的 https；
+ * 本地 / 测试用 `http://127.0.0.1:<port>` 起假账号云时，允许同主机的 http。
+ * 其它协议（`javascript:` / `data:` / `file:` 等）与跨主机跳转一律拒绝。
+ *
+ * 纯函数，方便 JVM 单测；错误文案不包含 token / code。
+ */
+internal fun validateWebSessionUrl(raw: String, cloudUrl: String): String {
+    val text = raw.trim()
+    val target = text.takeIf { it.isNotEmpty() }
+        ?.let { runCatching { URI(it) }.getOrNull() }
+    val cloud = cloudUrl.trim().takeIf { it.isNotEmpty() }
+        ?.let { runCatching { URI(it) }.getOrNull() }
+    if (target == null || cloud == null) {
+        throw CloudApiException("invalid_response", INVALID_WEB_SESSION_URL)
+    }
+
+    val targetScheme = target.scheme?.lowercase()
+    val cloudScheme = cloud.scheme?.lowercase()
+    val targetHost = webSessionHost(target)
+    val cloudHost = webSessionHost(cloud)
+    val validScheme = (targetScheme == "http" || targetScheme == "https") &&
+        (cloudScheme == "http" || cloudScheme == "https")
+    val sameHost = targetHost != null && targetHost == cloudHost
+
+    val allowed = validScheme && sameHost && when (cloudScheme) {
+        "https" -> targetScheme == "https" && effectivePort(target) == effectivePort(cloud)
+        else -> {
+            // http 账号云只用于本机 / 测试；生产不会把归档地址放在裸 http 上。
+            cloudHost in LOOPBACK_HOSTS && when (targetScheme) {
+                "http" -> effectivePort(target) == effectivePort(cloud)
+                // 回环 http 允许升级到同主机 https。
+                "https" -> true
+                else -> false
+            }
+        }
+    }
+    if (!allowed) {
+        throw CloudApiException("invalid_response", INVALID_WEB_SESSION_URL)
+    }
+    return text
+}
+
+/** 账号云 REST 客户端：登录 / 换取 / 续期 / 设备列表 / 注册与找回密码。 */
+class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) : CloudAuthApi {
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
@@ -104,7 +212,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    suspend fun login(identifier: String, password: String): AccountSession =
+    override suspend fun login(identifier: String, password: String): AccountSession =
         toSession(
             postJson(
                 "api/auth/login/token",
@@ -115,7 +223,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
             ),
         )
 
-    suspend fun exchange(code: String, codeVerifier: String = ""): AccountSession =
+    override suspend fun exchange(code: String, codeVerifier: String): AccountSession =
         toSession(
             postJson(
                 "api/auth/exchange",
@@ -125,6 +233,75 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
                 }.toString(),
             ),
         )
+
+    override suspend fun mailStatus(): Boolean =
+        json.decodeFromString<MailStatus>(getJson("api/auth/mail-status")).enabled
+
+    override suspend fun sendRegisterCode(email: String) {
+        postJson(
+            "api/auth/register/send-code",
+            buildJsonObject { put("email", email.trim()) }.toString(),
+        )
+    }
+
+    override suspend fun register(
+        email: String,
+        username: String,
+        password: String,
+        code: String?,
+    ): AccountSession = toSession(
+        postJson(
+            "api/auth/register/token",
+            buildJsonObject {
+                put("email", email.trim())
+                put("username", username.trim())
+                put("password", password)
+                if (!code.isNullOrBlank()) put("code", code.trim())
+            }.toString(),
+        ),
+    )
+
+    override suspend fun forgotPassword(email: String) {
+        postJson(
+            "api/auth/password/forgot",
+            buildJsonObject { put("email", email.trim()) }.toString(),
+        )
+    }
+
+    override suspend fun resetPassword(
+        email: String,
+        code: String,
+        newPassword: String,
+    ): String = postJson(
+        "api/auth/password/reset",
+        buildJsonObject {
+            put("email", email.trim())
+            put("code", code.trim())
+            put("new_password", newPassword)
+        }.toString(),
+    )
+
+    /**
+     * 用当前 access token 换一次性网页登录地址（内置浏览器打开）。
+     *
+     * 账号云约定是 `POST /api/auth/web-session`（需 Bearer），不是 GET；
+     * 空 body 用 `{}` 满足 JSON 请求体校验。
+     */
+    suspend fun webSession(accessToken: String): String {
+        val text = postJson("api/auth/web-session", "{}", accessToken)
+        val dto = try {
+            json.decodeFromString<WebSessionResponse>(text)
+        } catch (_: Exception) {
+            throw CloudApiException("invalid_response", "账号云返回的登录链接无法解析")
+        }
+        val url = dto.url.trim()
+        if (url.isBlank()) {
+            throw CloudApiException("invalid_response", "账号云没有返回有效的登录链接")
+        }
+        // 进入内置浏览器前校验来源：只接受与账号云同主机（含默认端口规范化）的 http(s)，
+        // 避免账号云被攻破或配置错误时把一次性 code 带去别的站点 / 非网页协议。
+        return validateWebSessionUrl(url, baseUrl)
+    }
 
     suspend fun refresh(refreshToken: String): AccountSession =
         toSession(
@@ -144,10 +321,10 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
         json.decodeFromString(execute(request))
     }
 
-    fun oauthStartUrl(
+    override fun oauthStartUrl(
         provider: String,
-        redirect: String = "flux://auth",
-        codeChallenge: String = "",
+        redirect: String,
+        codeChallenge: String,
     ): String {
         val base = "${baseUrl.trimEnd('/')}/api/auth/oauth/$provider/start?next=" +
             URLEncoder.encode(redirect, "UTF-8")
@@ -170,31 +347,50 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) {
         )
     }
 
-    private suspend fun postJson(path: String, body: String): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
+    private suspend fun postJson(
+        path: String,
+        body: String,
+        accessToken: String = "",
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/$path")
             .header("Accept", "application/json")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        execute(request)
+        if (accessToken.isNotBlank()) {
+            builder.header("Authorization", "Bearer $accessToken")
+        }
+        execute(builder.build())
     }
+
+    private suspend fun getJson(path: String, accessToken: String = ""): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/$path")
+                .header("Accept", "application/json")
+                .get()
+            if (accessToken.isNotBlank()) {
+                builder.header("Authorization", "Bearer $accessToken")
+            }
+            execute(builder.build())
+        }
 
     private fun execute(request: Request): String {
         val response = client.newCall(request).execute()
         response.use {
             val text = it.body?.string().orEmpty()
             if (it.isSuccessful) return text
-            val detail = runCatching {
-                json.decodeFromString<Map<String, String>>(text)["detail"]
-            }.getOrNull()
-            val code = when (it.code) {
-                401 -> "unauthenticated"
-                403 -> "forbidden"
-                else -> "http_${it.code}"
-            }
-            throw CloudApiException(code, detail ?: "请求失败（HTTP ${it.code}）")
+            throw parseCloudError(text, it.code)
         }
     }
+}
+
+/**
+ * 账号云错误体解析：复用 FluxApi 的严格解析，兼容
+ * `{"detail":"中文"}`、`{"detail":[{"msg":"中文"}]}` 与 `{"message":"中文"}`。
+ */
+internal fun parseCloudError(text: String, status: Int): CloudApiException {
+    val info = parseApiError(text, status)
+    return CloudApiException(info.code, info.message)
 }
 
 /** OAuth 回跳（flux://auth?code=...）把授权码交给登录页。 */
