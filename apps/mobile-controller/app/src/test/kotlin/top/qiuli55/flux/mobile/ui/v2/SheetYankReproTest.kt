@@ -1,8 +1,10 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,6 +93,107 @@ class SheetYankReproTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    // ------------------------------------------------------ 滑到底再回顶后的继续滚动
+
+    /** 与「模型与密钥」同构：可点击整行 + 右侧开关，外层是一整块 verticalScroll。 */
+    private val sheetScroll = ScrollState(0)
+
+    private fun renderKeyVaultLikeSheet() {
+        open.value = true
+        leakedDownScroll = 0f
+        leakedDownFling = 0f
+        rule.setContent {
+            Box(Modifier.fillMaxSize().nestedScroll(rememberLeakSpy())) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(parentScroll)
+                        .testTag(PARENT),
+                ) {
+                    repeat(20) { Box(Modifier.fillMaxWidth().height(120.dp)) }
+                }
+                if (open.value) {
+                    SheetFrame(
+                        onDismiss = { open.value = false },
+                        maxHeightFraction = .93f,
+                    ) {
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(sheetScroll)
+                                .testTag(SHEET),
+                        ) {
+                            repeat(30) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(80.dp)
+                                        .clickable { },
+                                ) {
+                                    Box(Modifier.weight(1f).height(80.dp))
+                                    LightSwitch(checked = true, onChange = {})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun `content still scrolls from a clickable row after bottom then back to top`() {
+        renderKeyVaultLikeSheet()
+        val sheetNode = rule.onNodeWithTag(SHEET)
+
+        // 1) 先滑到底（模拟打开「添加密钥」后滚到表单底部）。
+        repeat(6) {
+            sheetNode.performTouchInput {
+                swipe(
+                    start = Offset(centerX, bottom - 140.dp.toPx()),
+                    end = Offset(centerX, top + 120.dp.toPx()),
+                    durationMillis = 300,
+                )
+            }
+        }
+        assertTrue("应能滚到底部，实际 ${sheetScroll.value}", sheetScroll.value > 0)
+
+        // 2) 再慢慢滑回顶部；最后一次会撞到顶部，留下几像素的 overscroll 残余。
+        //    时长放长，避免松手速度触发关闭/收起。
+        repeat(10) {
+            sheetNode.performTouchInput {
+                swipe(
+                    start = Offset(centerX, top + 160.dp.toPx()),
+                    end = Offset(centerX, top + 420.dp.toPx()),
+                    durationMillis = 1600,
+                )
+            }
+        }
+        rule.mainClock.advanceTimeBy(800)
+        rule.waitForIdle()
+        assertEquals("回到顶部", 0, sheetScroll.value)
+        assertTrue("回顶过程中不能误关弹层", open.value)
+
+        // 3) 紧接着从可点击的列表行起势向上滑：内容必须继续滚，弹层保持打开。
+        sheetNode.performTouchInput {
+            swipe(
+                start = Offset(centerX, top + 200.dp.toPx()),
+                end = Offset(centerX, top + 80.dp.toPx()),
+                durationMillis = 250,
+            )
+        }
+        rule.mainClock.advanceTimeBy(1500)
+        rule.waitForIdle()
+
+        assertTrue("顶部继续上滑时内容应能滚动，实际 ${sheetScroll.value}", sheetScroll.value > 0)
+        assertTrue("弹层应保持打开", open.value)
+        assertEquals("父列表不能被滚动", 0, parentScroll.value)
+        assertEquals("父级不能收到向下的剩余位移", 0f, leakedDownScroll, .001f)
+        assertEquals("父级不能收到向下的剩余速度", 0f, leakedDownFling, .001f)
     }
 
     @Test

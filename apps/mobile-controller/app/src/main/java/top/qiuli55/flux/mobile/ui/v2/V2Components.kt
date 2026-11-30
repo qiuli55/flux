@@ -105,7 +105,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -678,7 +680,6 @@ fun SheetFrame(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetMaxWidth = LocalSheetMaxWidth.current
-    val interaction = remember { MutableInteractionSource() }
     val scope = rememberCoroutineScope()
     val haptics = LocalV2Haptics.current
     val reduce = LocalReduceMotion.current
@@ -701,6 +702,13 @@ fun SheetFrame(
     var dismissing by remember { mutableStateOf(false) }
     /** 当前还按在弹层上的手指数：移除弹层前必须归零。 */
     var pointersDown by remember { mutableIntStateOf(0) }
+    /**
+     * 唯一驱动 [offsetY] 的任务：跟手吸附与松手回位共用，新的 mutation 先取消旧的，
+     * 不让多次 `snapTo` 与 `animateTo` 在 Animatable 的 MutatorMutex 上互相打架。
+     */
+    var motionJob by remember { mutableStateOf<Job?>(null) }
+    /** 手势序号：新手势开始时递增，旧手势留下的回位动画不得再清理新状态。 */
+    var gestureSerial by remember { mutableIntStateOf(0) }
     val fraction by animateFloatAsState(
         targetValue = if (expanded) 1f else maxHeightFraction,
         animationSpec = if (reduce) {
@@ -722,11 +730,32 @@ fun SheetFrame(
         latestDismiss.value()
     }
 
+    /** 取消尚未走完的跟手吸附 / 回位动画。 */
+    fun cancelMotion() {
+        motionJob?.cancel()
+        motionJob = null
+    }
+
+    /**
+     * 把弹层同步吸附到 [target]（跟手拖动或 nested scroll 接手）。
+     * 先取消上一次 mutation，保证同一时刻只有一个任务在驱动 [offsetY]。
+     */
+    fun snapOffsetTo(target: Float) {
+        if (dismissing) return
+        cancelMotion()
+        motionJob = scope.launch { offsetY.snapTo(target) }
+    }
+
     /** 松手后的统一出口：手势拖动与 nested scroll 共用同一套判定与动画。 */
     fun releaseSheet(velocityY: Float) {
         if (releaseHandled || dismissing) return
         releaseHandled = true
-        val release = if (abs(dragPx) < 4f && abs(velocityY) < 4f) {
+        // 捕获当前手势序号：回位动画若被新手势打断，finally 不能再清理新手势的状态。
+        val serial = gestureSerial
+        val release = if (
+            abs(dragPx) <= V2_SHEET_REST_EPSILON_PX &&
+            abs(velocityY) <= V2_SHEET_REST_EPSILON_PX
+        ) {
             V2SheetRelease.Settle
         } else {
             v2SheetReleaseAction(
@@ -756,20 +785,28 @@ fun SheetFrame(
             reduceMotion = latestReduceMotion.value,
         )
         if (release == V2SheetRelease.Dismiss) dismissing = true
-        scope.launch {
-            offsetY.animateTo(
-                targetValue = plan.targetOffsetPx,
-                animationSpec = plan.spec,
-                initialVelocity = plan.initialVelocity,
-            )
-            if (release == V2SheetRelease.Dismiss) {
-                // 关闭动画走完、剩余速度清零、且手指全部抬起之后才移除弹层，
-                // 不会出现拦截层先拆、指针落到背后的情况。
-                offsetY.stop()
-                dismissWhenPointersUp()
-            } else {
-                dragPx = 0f
-                releaseHandled = false
+        cancelMotion()
+        motionJob = scope.launch {
+            try {
+                offsetY.animateTo(
+                    targetValue = plan.targetOffsetPx,
+                    animationSpec = plan.spec,
+                    initialVelocity = plan.initialVelocity,
+                )
+            } finally {
+                // 被新手势取消时（`isActive == false` 或序号已变）绝不覆盖新状态；
+                // 正常走完才负责清理，保证 dragPx / releaseHandled 不会一直带着脏值。
+                if (isActive && serial == gestureSerial) {
+                    if (release == V2SheetRelease.Dismiss) {
+                        // 关闭动画走完、剩余速度清零、且手指全部抬起之后才移除弹层，
+                        // 不会出现拦截层先拆、指针落到背后的情况。
+                        offsetY.stop()
+                        dismissWhenPointersUp()
+                    } else {
+                        dragPx = 0f
+                        releaseHandled = false
+                    }
+                }
             }
         }
     }
@@ -777,6 +814,9 @@ fun SheetFrame(
     val nestedConnection = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // 只处理手指拖动：fling 阶段的位移不能拿残余 dragPx 去抢。
+                if (source != NestedScrollSource.Drag) return Offset.Zero
+                if (dismissing) return Offset.Zero
                 // 只处理向上的位移：向下的先交给内容自己滚，到顶后的剩余在 onPostScroll 接手。
                 if (available.y >= 0f) return Offset.Zero
                 val result = v2SheetNestedDrag(
@@ -785,9 +825,9 @@ fun SheetFrame(
                     heightPx = heightPx,
                     expanded = expanded,
                 )
-                if (result.consumedPx == 0f) return Offset.Zero
                 dragPx = result.newOffsetPx
-                scope.launch { offsetY.snapTo(result.newOffsetPx) }
+                if (result.consumedPx == 0f) return Offset.Zero
+                snapOffsetTo(result.newOffsetPx)
                 return Offset(0f, result.consumedPx)
             }
 
@@ -796,8 +836,14 @@ fun SheetFrame(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (source != NestedScrollSource.Drag) return Offset.Zero
+                if (dismissing) return Offset.Zero
                 if (available.y <= 0f) return Offset.Zero
+                if (source != NestedScrollSource.Drag) {
+                    // 内容已经到顶，向下的剩余位移没有内容能消费。
+                    // 即使它来自手指松开后的惯性（Fling/SideEffect），也必须在这里吃掉，
+                    // 否则会沿 nested scroll 冒泡给背后页面。弹层本身不动，避免被惯性拖着走。
+                    return Offset(0f, available.y)
+                }
                 // 内容已经到顶，剩下的下拉由弹层接手；全部消费，绝不冒泡给祖先。
                 // 即使弹层已经拖到高度上限，位移不再增加，也要把本次 available 全部吃掉，
                 // 否则差额会沿 nested scroll 冒泡给背后页面。
@@ -809,12 +855,14 @@ fun SheetFrame(
                     expanded = expanded,
                 )
                 dragPx = result.newOffsetPx
-                scope.launch { offsetY.snapTo(result.newOffsetPx) }
+                snapOffsetTo(result.newOffsetPx)
                 return Offset(0f, available.y)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                // 弹层被拖出后，松手速度全部由弹层消化，交给同一套回位/关闭判定。
+                // 弹层真的被拖出后，松手速度全部由弹层消化，交给同一套回位/关闭判定。
+                // 亚阈值残余按「仍在原位」处理，不抢内容自己的 fling。
+                if (dismissing) return Velocity.Zero
                 val consumed = v2SheetConsumedVelocityY(available.y, dragPx)
                 if (consumed == 0f) return Velocity.Zero
                 releaseSheet(consumed)
@@ -823,7 +871,7 @@ fun SheetFrame(
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 // 兜底：弹层参与的这次手势，任何没被 pre 吃掉的向下速度都在这里清零。
-                return if ((dragPx > 0f || nestedDragging) && available.y > 0f) {
+                return if ((dragPx > V2_SHEET_REST_EPSILON_PX || nestedDragging) && available.y > 0f) {
                     Velocity(0f, available.y)
                 } else {
                     Velocity.Zero
@@ -836,14 +884,14 @@ fun SheetFrame(
         Modifier
             .fillMaxSize()
             .nestedScroll(nestedConnection)
-            // 根层兜底：主 pass 之后剩余的指针事件一律吃掉，不让任何残留位移落到背后页面；
-            // 同时记录还按着的手指，供移除前等待。
+            // 根层只记录还按着的手指（移除弹层前要等它们抬起）。
+            // 不能在这里 Final pass 上无差别 consume：那会和内容 verticalScroll 的
+            // 手势检测抢同一条指针流，内容到边界后往下滑会被整条吞掉，列表纹丝不动。
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         val changes = awaitPointerEvent(PointerEventPass.Final).changes
                         pointersDown = changes.count { it.pressed }
-                        changes.forEach { it.consume() }
                     }
                 }
             },
@@ -855,16 +903,27 @@ fun SheetFrame(
                 .graphicsLayer {
                     alpha = 1f - (offsetY.value / heightPx.coerceAtLeast(1f)).coerceIn(0f, .55f)
                 }
-                .clickable(interactionSource = interaction, indication = null) {
-                    if (!dismissing) {
-                        dismissing = true
-                        scope.launch { dismissWhenPointersUp() }
-                    }
-                }
                 .pointerInput(Unit) {
-                    awaitPointerEventScope {
+                    // 遮罩自己判定「点击关闭 / 拖动忽略」：拖动全程消费指针，
+                    // 既不穿透到背后页面，也不会像 clickable 那样把拖动当点击。
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        var dragged = false
                         while (true) {
-                            awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() }
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if ((change.position - down.position).getDistance() >
+                                viewConfiguration.touchSlop
+                            ) {
+                                dragged = true
+                            }
+                            change.consume()
+                        }
+                        if (!dragged && !dismissing) {
+                            dismissing = true
+                            scope.launch { dismissWhenPointersUp() }
                         }
                     }
                 },
@@ -896,17 +955,27 @@ fun SheetFrame(
                     // 内容区在顶部时的下拉由 nestedScroll 驱动，这里只负责松手判定。
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // 关闭动画期间的指针不再开启新手势，避免和关闭流程抢 offset。
+                        if (dismissing) return@awaitEachGesture
+                        // 跟踪发起手势的这根手指：多指/连续滑动时不能拿 changes.first() 误判抬手，
+                        // 否则手势循环不退出，dragPx / nestedDragging 会跨手势残留。
+                        val pointerId = down.id
                         val inHandle = down.position.y <= handleZone
                         var total = 0f
                         var moved = false
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
+                        // 新手势接管：取消上一次没走完的回位动画，并把 drag 状态校正到当前视觉位置。
+                        gestureSerial += 1
+                        cancelMotion()
+                        dragPx = offsetY.value
+                            .coerceAtLeast(0f)
+                            .let { if (it <= V2_SHEET_REST_EPSILON_PX) 0f else it }
                         nestedDragging = false
                         releaseHandled = false
-                        if (!offsetY.isRunning) dragPx = offsetY.value.coerceAtLeast(0f)
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             if (!change.pressed) break
                             val dy = change.position.y - change.previousPosition.y
                             tracker.addPosition(change.uptimeMillis, change.position)
@@ -914,20 +983,28 @@ fun SheetFrame(
                             // nested scroll 接手时把手也让出去，避免同一段位移被算两次。
                             if (inHandle && !change.isConsumed && !nestedDragging) {
                                 total += dy
-                                if (abs(total) > 4f) moved = true
+                                if (abs(total) > V2_SHEET_REST_EPSILON_PX) moved = true
                                 dragPx = total
                                 // 上限内 1:1 跟手，向上越界走橡胶带，不再硬 clamp。
-                                scope.launch {
-                                    offsetY.snapTo(v2SheetDragOffset(total, heightPx, expanded))
-                                }
+                                snapOffsetTo(v2SheetDragOffset(total, heightPx, expanded))
                                 change.consume()
                             }
                         }
                         val velocity = tracker.calculateVelocity().y
+                        // 只有弹层真的离开了原位才做松手判定：
+                        // 亚阈值残余不能拿内容的 fling 去展开/关闭弹层。
+                        val displaced = abs(dragPx) > V2_SHEET_REST_EPSILON_PX
                         when {
-                            nestedDragging -> releaseSheet(velocity)
+                            displaced -> releaseSheet(velocity)
                             inHandle && moved -> releaseSheet(velocity)
-                            else -> Unit
+                            else -> {
+                                // 亚阈值残余不参与判定，但要把肉眼看不见的偏移收回原位，
+                                // 免得弹层一直停在这几像素上。
+                                dragPx = 0f
+                                if (!dismissing && offsetY.value != 0f) {
+                                    snapOffsetTo(0f)
+                                }
+                            }
                         }
                         nestedDragging = false
                     }
