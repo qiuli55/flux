@@ -20,7 +20,8 @@
   供应链：embeddable Python 与 pip 引导 wheel（pip / setuptools / wheel）的
   URL / SHA-256 钉死在 scripts/desktop_win_supply_chain.json；后端运行时依赖钉死在
   backend/requirements-win-lock.txt（pip --require-hashes）。下载与缓存复用都校验哈希。
-  pip 引导不再执行 get-pip.py，而是用固定版 wheel 从 pip wheel 内部离线安装。
+  pip 引导不再执行 get-pip.py，也不从 pip wheel 内部直接启动 pip：先把已校验的
+  pip wheel 解压到便携环境 Lib\site-packages，再用 python -m pip 离线安装。
 
   版本：FLUX_APP_VERSION 必须由 CI / 调用方从
   apps/mobile-controller/app/build.gradle.kts 的 versionName 读取后注入；
@@ -146,6 +147,34 @@ function New-PipBootstrapRequirements([object[]]$Wheels) {
         $lines.Add("$($wheel.name)==$($wheel.version) --hash=sha256:$($wheel.sha256)")
     }
     return $lines.ToArray()
+}
+
+# 生成 `python -m pip install` 的参数数组。
+# pip 26.3 只允许通过 `python -m pip` 安装 / 修改 pip 自身；从 get-pip.py 或
+# `python <wheel>/pip` 启动都会触发「To modify pip, please run ... python -m pip」
+# 保护并以退出码 1 失败。因此目标环境里必须已有一个可导入的 pip。
+# 用参数数组而不是拼字符串，路径含空格 / 中文时不会被拆成多个参数。
+function New-PipModuleInstallArgs([string]$BootstrapDir, [string]$RequirementsPath) {
+    return @(
+        "-X", "utf8",
+        "-m", "pip", "install",
+        "--no-index",
+        "--find-links", $BootstrapDir,
+        "--require-hashes",
+        "--no-warn-script-location",
+        "--disable-pip-version-check",
+        "-r", $RequirementsPath
+    )
+}
+
+# 把已校验 SHA-256 的 wheel 解压到便携环境的 site-packages。
+# 用便携解释器自带的 zipfile（pythonXY.zip 里）即可，不依赖构建机上的 unzip / .NET 版本。
+# -I（isolated）避免把当前目录加进 sys.path，防止被同名模块劫持。
+function Expand-VerifiedWheel([string]$PythonExe, [string]$WheelPath, [string]$SitePackages) {
+    & $PythonExe -I -X utf8 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $WheelPath $SitePackages
+    if ($LASTEXITCODE -ne 0) {
+        throw "解压 wheel 失败（退出码 $LASTEXITCODE）：$WheelPath -> $SitePackages"
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -279,6 +308,15 @@ function Invoke-SelfTest {
         $reqLines = @(New-PipBootstrapRequirements -Wheels $bootstrapWheels)
         Assert-SelfTest ($reqLines.Count -eq $bootstrapWheels.Count) "引导 requirements 行数应与 wheel 数一致"
         Assert-SelfTest (@($reqLines | Where-Object { $_ -match '^pip==\S+ --hash=sha256:[0-9a-f]{64}$' }).Count -eq 1) "引导 requirements 的 pip 行必须带 SHA-256"
+
+        # pip 26.3 只允许 `python -m pip` 修改 pip；安装阶段必须走 -m pip，且路径按单参数传递。
+        $bootstrapDirWithSpaces = Join-Path ([IO.Path]::GetTempPath()) "flux bootstrap 中文 目录"
+        $installArgs = @(New-PipModuleInstallArgs -BootstrapDir $bootstrapDirWithSpaces -RequirementsPath (Join-Path $bootstrapDirWithSpaces "req.txt"))
+        Assert-SelfTest ($installArgs[0] -eq "-X" -and $installArgs[1] -eq "utf8") "引导安装必须显式 UTF-8"
+        Assert-SelfTest ($installArgs[2] -eq "-m" -and $installArgs[3] -eq "pip" -and $installArgs[4] -eq "install") "引导安装必须用 python -m pip"
+        Assert-SelfTest ($installArgs -contains "--require-hashes") "引导安装必须启用 --require-hashes"
+        Assert-SelfTest (@($installArgs | Where-Object { $_ -eq $bootstrapDirWithSpaces }).Count -eq 1) "含空格 / 中文的目录必须作为单个参数传递"
+        Assert-SelfTest (-not (@($installArgs | Where-Object { $_ -match '[\\/]pip$' }).Count)) "引导安装不得再从 wheel 内部直接启动 pip"
         Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.whl"; url = "https://e/x.whl"; sha256 = "abc" }) -Label "坏哈希" }) "短哈希必须被拒绝"
         Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.tar.gz"; url = "https://e/x.tar.gz"; sha256 = ("a" * 64) }) -Label "非 wheel" }) "非 .whl 必须被拒绝"
         Assert-SelfTest (Test-Throws { Assert-WheelPin -Wheel ([pscustomobject]@{ name = "x"; version = "1"; filename = "x.whl"; url = "https://e/y.whl"; sha256 = ("a" * 64) }) -Label "url 不匹配" }) "url 与 filename 不一致必须被拒绝"
@@ -445,7 +483,8 @@ $env:PYTHONIOENCODING = "utf-8"
 # 便携 Python 出厂不带 pip。get-pip.py（tag 26.3）在 Windows embeddable 上会触发
 # pip 26.3 的「请用 python -m pip 修改 pip」保护而以退出码 1 失败，因此改为：
 # 下载固定版本的 pip / setuptools / wheel wheel（PyPI 官方 SHA-256 钉死），
-# 从 pip wheel 内部直接启动 pip，离线安装到便携环境。全程不执行 get-pip.py、不联网。
+# 先把已校验的 pip wheel 解压到 site-packages，再用 python -m pip 离线安装。
+# 全程不执行 get-pip.py、不联网。
 $BootstrapPin = $SupplyChain.pip_bootstrap
 if ($null -eq $BootstrapPin -or $null -eq $BootstrapPin.wheels) {
     throw "供应链锁缺少 pip_bootstrap.wheels，无法为便携 Python 引导 pip。"
@@ -474,22 +513,25 @@ $BootstrapReq = Join-Path $Cache "pip-bootstrap-requirements.txt"
 Set-Content -LiteralPath $BootstrapReq -Value (New-PipBootstrapRequirements -Wheels $BootstrapWheels) -Encoding ASCII
 
 $PipWheel = Join-Path $BootstrapDir $PipWheelPin.filename
-Write-Step "为便携 Python 离线安装 pip / setuptools / wheel（固定版本 + SHA-256）"
-# "$PipWheel/pip" 是 pip 官方文档的引导姿势：让解释器通过 zipimport 直接执行
-# wheel 里的 pip 包。目标环境此时还没有 pip，因此不会去「升级一个正在运行的 pip」，
-# 也就避开了 get-pip.py 在 pip 26.3 上撞到的保护错误。
-# 用参数数组交给 & 调用，路径含空格 / 中文时不会被拆成多个参数。
-$BootstrapInstallArgs = @(
-    "-X", "utf8",
-    "$PipWheel/pip",
-    "install",
-    "--no-index",
-    "--find-links", $BootstrapDir,
-    "--require-hashes",
-    "--no-warn-script-location",
-    "--disable-pip-version-check",
-    "-r", $BootstrapReq
-)
+Write-Step "为便携 Python 离线引导 pip / setuptools / wheel（固定版本 + SHA-256）"
+# pip 26.3 的保护规则是「只要不是 `python -m pip`，就不允许安装 / 修改 pip」，
+# 与是否从 get-pip.py 启动无关：`python <wheel>/pip install ...` 同样会报
+# 「To modify pip, please run the following command: ... -m pip install ...」。
+# 而目标环境此时还没有 site-packages 里的 pip，不能直接 `-m pip`，因此先手工把
+# **已校验 SHA-256** 的 pip wheel 解压进 Lib\site-packages，让 `-m pip` 能导入它，
+# 再用 pip 以 --require-hashes 把 pip（连同 setuptools / wheel）装到最终位置。
+$SitePackages = Join-Path $PyDir "Lib\site-packages"
+New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
+
+Write-Step "解压已校验的 pip wheel 到便携环境 site-packages（供 python -m pip 引导）"
+# 下载阶段已校验过；这里再校验一次，确保解压的就是钉死哈希的那个文件。
+Assert-FileSha256 -Path $PipWheel -Expected $PipWheelPin.sha256 -Label "pip 引导 wheel（解压前复核）"
+Expand-VerifiedWheel -PythonExe $PythonExe -WheelPath $PipWheel -SitePackages $SitePackages
+
+# 此时 ._pth 已包含 Lib\site-packages 与 import site，`-m pip` 能找到刚解压的 pip；
+# 由 pip 自己安装 pip 属于官方支持路径，不再触发 26.3 的保护错误。
+Write-Step "用 python -m pip 离线安装 pip / setuptools / wheel（固定版本 + SHA-256）"
+$BootstrapInstallArgs = New-PipModuleInstallArgs -BootstrapDir $BootstrapDir -RequirementsPath $BootstrapReq
 & $PythonExe @BootstrapInstallArgs
 if ($LASTEXITCODE -ne 0) {
     throw "安装 pip 引导 wheel 失败（退出码 $LASTEXITCODE）"
