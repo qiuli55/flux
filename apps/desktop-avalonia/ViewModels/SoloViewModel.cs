@@ -19,12 +19,12 @@ namespace Flux.Desktop.ViewModels;
 /// </summary>
 public partial class SoloViewModel : ViewModelBase
 {
-    private static readonly IBrush Brand = new SolidColorBrush(Color.Parse("#3DF5A8"));
-    private static readonly IBrush Orange = new SolidColorBrush(Color.Parse("#E8B25E"));
-    private static readonly IBrush Danger = new SolidColorBrush(Color.Parse("#FF7A6E"));
-    private static readonly IBrush Info = new SolidColorBrush(Color.Parse("#7FB6E0"));
-    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#6C7674"));
-    private static readonly IBrush Text2 = new SolidColorBrush(Color.Parse("#B9C1BE"));
+    private static readonly IBrush Brand = UiPalette.Accent;
+    private static readonly IBrush Orange = UiPalette.Warning;
+    private static readonly IBrush Danger = UiPalette.Danger;
+    private static readonly IBrush Info = UiPalette.Info;
+    private static readonly IBrush Muted = UiPalette.Muted;
+    private static readonly IBrush Text2 = UiPalette.TextSecondary;
 
     private readonly Func<FluxApiClient?> _api;
     private readonly Action<string> _navigate;
@@ -1435,11 +1435,11 @@ public partial class TaskRow : ObservableObject
     private static IBrush ToneBrush(string tone)
         => tone switch
         {
-            "run" => new SolidColorBrush(Color.Parse("#7FB6E0")),
-            "wait" => new SolidColorBrush(Color.Parse("#E8B25E")),
-            "ok" => new SolidColorBrush(Color.Parse("#3DF5A8")),
-            "fail" => new SolidColorBrush(Color.Parse("#FF7A6E")),
-            _ => new SolidColorBrush(Color.Parse("#6C7674")),
+            "run" => UiPalette.Info,
+            "wait" => UiPalette.Warning,
+            "ok" => UiPalette.Success,
+            "fail" => UiPalette.Danger,
+            _ => UiPalette.Muted,
         };
 }
 
@@ -1454,15 +1454,15 @@ public sealed class FlowStepRow
         IsActive = state == "active";
         DotBrush = state switch
         {
-            "done" => new SolidColorBrush(Color.Parse("#3DF5A8")),
-            "active" => new SolidColorBrush(Color.Parse("#7FB6E0")),
-            _ => new SolidColorBrush(Color.Parse("#39413F")),
+            "done" => UiPalette.Success,
+            "active" => UiPalette.Accent,
+            _ => UiPalette.LineStrong,
         };
         TextBrush = state switch
         {
-            "done" => new SolidColorBrush(Color.Parse("#B9C1BE")),
-            "active" => new SolidColorBrush(Color.Parse("#EAF0EE")),
-            _ => new SolidColorBrush(Color.Parse("#6C7674")),
+            "done" => UiPalette.TextSecondary,
+            "active" => UiPalette.Text,
+            _ => UiPalette.Muted,
         };
     }
 
@@ -1635,7 +1635,7 @@ public partial class ChangeRow : ObservableObject
     private string _stateText = "待审核";
 
     [ObservableProperty]
-    private IBrush _stateBrush = new SolidColorBrush(Color.Parse("#E8B25E"));
+    private IBrush _stateBrush = UiPalette.Warning;
 
     [ObservableProperty]
     private string _actionText = "批准";
@@ -1656,9 +1656,9 @@ public partial class ChangeRow : ObservableObject
         };
         StateBrush = change.Status switch
         {
-            "applied" => new SolidColorBrush(Color.Parse("#3DF5A8")),
-            "failed" => new SolidColorBrush(Color.Parse("#FF7A6E")),
-            _ => new SolidColorBrush(Color.Parse("#E8B25E")),
+            "applied" => UiPalette.Success,
+            "failed" => UiPalette.Danger,
+            _ => UiPalette.Warning,
         };
         ActionText = change.Status == "applied" ? "回滚" : "批准";
         if (Lines.Count == 0)
@@ -1691,15 +1691,15 @@ public sealed class DiffLineRow
         var kind = SoloRules.DiffKind(text);
         Foreground = kind switch
         {
-            "ins" => new SolidColorBrush(Color.Parse("#8CE8BE")),
-            "del" => new SolidColorBrush(Color.Parse("#FFA79E")),
-            "hunk" => new SolidColorBrush(Color.Parse("#7FB6E0")),
-            _ => new SolidColorBrush(Color.Parse("#A8B0AE")),
+            "ins" => UiPalette.Success,
+            "del" => UiPalette.Danger,
+            "hunk" => UiPalette.Info,
+            _ => UiPalette.TextSecondary,
         };
         Background = kind switch
         {
-            "ins" => new SolidColorBrush(Color.Parse("#16302A")),
-            "del" => new SolidColorBrush(Color.Parse("#33201E")),
+            "ins" => UiPalette.SuccessSoft,
+            "del" => UiPalette.DangerSoft,
             _ => Brushes.Transparent,
         };
     }

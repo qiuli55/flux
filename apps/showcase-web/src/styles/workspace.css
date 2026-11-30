@@ -1,0 +1,20 @@
+/* Consistent secondary surfaces while preserving demo interactions. */
+.fx-auth-aside { background:var(--bg-2);border-right:1px solid var(--line); }
+.fx-auth-grid { background-image:none; }
+.fx-auth-copy h1 em { color:var(--brand);background:none;-webkit-text-fill-color:currentColor; }
+.avatar,.avatar.alt,.avatar.alt2 { background:var(--panel-3);color:var(--text-2); }
+.btn.primary,.btn.brand { color:var(--tn-on-accent); }
+:focus-visible { outline:2px solid var(--brand);outline-offset:3px; }
+* { scrollbar-color:var(--line-strong) transparent; }
+*::-webkit-scrollbar-thumb { background:var(--line-strong); }
+.page-head { margin-bottom:28px; }.page-title { font-size:26px;letter-spacing:-.7px; }
+.card { border-radius:12px;box-shadow:none; }.card.pad { padding:24px; }
+.rail,.fx-rail { background:var(--bg-2); }.nav-item,.fx-nav { min-height:40px;border-radius:7px; }.nav-item.active,.fx-nav.active { background:var(--panel);color:var(--brand); }
+.fx-main { background:var(--bg); }
+.fx-topbar,.fx-statusbar { background:var(--bg);backdrop-filter:none; }
+.fx-auth-aside,.ov-hero { background:var(--panel); }
+.term { background:var(--panel);color:var(--text); }
+.code .kw,.code .tag { color:var(--brand); }
+.code .str { color:var(--green); }
+.code .num { color:var(--orange); }
+.avatar,.avatar.alt,.avatar.alt2 { background-image:none; }

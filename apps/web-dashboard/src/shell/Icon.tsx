@@ -5,6 +5,8 @@
 import type { SVGProps } from "react";
 
 const PATHS: Record<string, string[]> = {
+  moon: ["M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"],
+  sun: ["M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"],
   home: ["M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"],
   grid: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"],
   files: ["M4 4h6l2 2h8v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"],

@@ -1,52 +1,43 @@
-/* ============================================================
-   Flux · Terminal Noir —— 设计令牌（唯一真源）
-   近黑基底 + 发丝线 + 单色电光青绿 + 柔和圆角
-   等宽只用在数据面（代码 / ID / 时间戳 / 地址），正文改用无衬线，中文更耐读
-   零阴影 / 零渐变 / 零辉光（仅少量浮层允许描边 + 轻微投影）
-   其余样式文件的旧令牌统一在 index.css 内做别名映射指向本文件。
-   ============================================================ */
+/* Flux / Paper & Graphite. Semantic colors are independent from the brand. */
 :root {
-  color-scheme: dark;
-
-  /* ---------- 色板 ---------- */
-  --tn-bg: #050608;
-  --tn-bg-2: #090b0d;
-  --tn-panel: #0b0e11;
-  --tn-panel-2: #101418;
-  --tn-panel-3: #161a1e;
-  --tn-line: #1b2024;
-  --tn-line-soft: #14181c;
-  --tn-line-strong: #2b3238;
-  --tn-text: #e7ecea;
-  --tn-text-2: #9ca6a4;
-  --tn-text-3: #6c7674;
-  --tn-text-4: #49514f;
-  --tn-accent: #3df5a8;
-  --tn-accent-2: #22c98a;
-  --tn-accent-soft: rgba(61, 245, 168, 0.12);
-  --tn-accent-line: rgba(61, 245, 168, 0.38);
-  --tn-warn: #e8b25e;
-  --tn-warn-soft: rgba(232, 178, 94, 0.15);
-  --tn-danger: #ff7a6e;
-  --tn-danger-soft: rgba(255, 122, 110, 0.14);
-  --tn-info: #7fb6e0;
-
-  /* ---------- 圆角：收一档的柔和圆角（不再一味直角） ---------- */
-  --tn-r-xs: 3px;
-  --tn-r-sm: 4px;
-  --tn-r: 6px;
-  --tn-r-lg: 10px;
+  color-scheme: light;
+  --tn-bg: #f6f4ef;
+  --tn-bg-2: #edeae3;
+  --tn-panel: #ffffff;
+  --tn-panel-2: #f3f1ec;
+  --tn-panel-3: #e9e5dc;
+  --tn-line: #ded9d0;
+  --tn-line-soft: #ebe7df;
+  --tn-line-strong: #b9b1a4;
+  --tn-text: #292724;
+  --tn-text-2: #57524b;
+  --tn-text-3: #716b62;
+  --tn-text-4: #7b746a;
+  --tn-accent: #b54832;
+  --tn-accent-2: #963a28;
+  --tn-accent-soft: #f7e9e2;
+  --tn-accent-line: #d7a797;
+  --tn-on-accent: #ffffff;
+  --tn-success: #3f6b52;
+  --tn-success-soft: #edf4ee;
+  --tn-warn: #8b621e;
+  --tn-warn-soft: #f8f0df;
+  --tn-danger: #b33736;
+  --tn-danger-soft: #fbebea;
+  --tn-info: #3e647b;
+  --tn-info-soft: #eaf0f4;
+  --tn-scrim: #29272466;
+  --tn-r-xs: 4px;
+  --tn-r-sm: 6px;
+  --tn-r: 8px;
+  --tn-r-lg: 12px;
   --tn-r-full: 999px;
-
-  /* ---------- 线 / 影：默认零阴影；--tn-shadow-pop 仅供浮层 ---------- */
   --tn-border: 1px solid var(--tn-line);
-  --tn-shadow: none;
-  --tn-shadow-1: none;
-  --tn-shadow-2: none;
-  --tn-shadow-3: none;
-  --tn-shadow-pop: 0 18px 50px -16px rgba(0, 0, 0, 0.72);
-
-  /* ---------- 间距 ---------- */
+  --tn-shadow: 0 2px 8px #29272406;
+  --tn-shadow-1: 0 1px 3px #29272408;
+  --tn-shadow-2: 0 6px 24px #2927240d;
+  --tn-shadow-3: 0 16px 56px #2927241a;
+  --tn-shadow-pop: 0 20px 64px #29272426;
   --tn-s1: 4px;
   --tn-s2: 8px;
   --tn-s3: 12px;
@@ -56,41 +47,80 @@
   --tn-s7: 48px;
   --tn-s8: 64px;
   --tn-pad-card: 24px;
-  --tn-pad-page: 32px 40px;
-  --tn-gap-block: 16px;
+  --tn-pad-page: 36px 40px;
+  --tn-gap-block: 20px;
   --tn-gap-row: 8px;
-
-  /* ---------- 密度 ---------- */
-  --tn-rail: 68px;
-  --tn-rail-wide: 248px;
-  --tn-topbar: 56px;
-  --tn-statusbar: 30px;
-  --tn-row: 34px;
+  --tn-rail: 72px;
+  --tn-rail-wide: 232px;
+  --tn-topbar: 64px;
+  --tn-statusbar: 28px;
+  --tn-row: 36px;
   --tn-tab: 42px;
-
-  /* ---------- 字体：正文用无衬线（中文耐读）；数据面用等宽 ---------- */
-  --tn-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", "Source Han Sans SC", "Noto Sans CJK SC", Roboto, "Helvetica Neue", Arial,
+  --tn-font-ui:
+    "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui,
     sans-serif;
-  --tn-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "Fira Code", "SFMono-Regular",
-    Consolas, "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono",
-    "WenQuanYi Micro Hei Mono", "Microsoft YaHei", ui-monospace, monospace;
+  --tn-mono:
+    "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas,
+    "DejaVu Sans Mono", monospace;
   --tn-fs-xs: 11px;
   --tn-fs-sm: 12px;
   --tn-fs: 13px;
   --tn-fs-md: 14px;
   --tn-fs-lg: 16px;
-  --tn-fs-xl: 20px;
-  --tn-fs-2xl: 26px;
-  --tn-lh: 1.75;
-  --tn-lh-tight: 1.35;
-  --tn-lh-ui: 1.65;
-  --tn-ls: 0.015em;
-  --tn-ls-caps: 0.16em;
-
-  /* ---------- 动效（只动 opacity / transform / 颜色） ---------- */
-  --tn-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tn-fs-xl: 24px;
+  --tn-fs-2xl: 30px;
+  --tn-lh: 1.7;
+  --tn-lh-tight: 1.3;
+  --tn-lh-ui: 1.5;
+  --tn-ls: 0.01em;
+  --tn-ls-caps: 0.08em;
+  --tn-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --tn-dur-1: 120ms;
-  --tn-dur-2: 200ms;
-  --tn-dur-3: 320ms;
+  --tn-dur-2: 180ms;
+  --tn-dur-3: 240ms;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --tn-bg: #242321;
+  --tn-bg-2: #1e1d1b;
+  --tn-panel: #2b2926;
+  --tn-panel-2: #32302c;
+  --tn-panel-3: #3c3933;
+  --tn-line: #474239;
+  --tn-line-soft: #38352f;
+  --tn-line-strong: #746b5d;
+  --tn-text: #f0ece4;
+  --tn-text-2: #c6bfb3;
+  --tn-text-3: #b0a698;
+  --tn-text-4: #a79d8e;
+  --tn-accent: #eaa18a;
+  --tn-accent-2: #f4b6a1;
+  --tn-on-accent: #382218;
+  --tn-accent-soft: #48312a;
+  --tn-accent-line: #956553;
+  --tn-success: #a1c4ac;
+  --tn-success-soft: #2c3b30;
+  --tn-warn: #dbbd88;
+  --tn-warn-soft: #443923;
+  --tn-danger: #eea09b;
+  --tn-danger-soft: #492f2d;
+  --tn-info: #a7c5d5;
+  --tn-info-soft: #2b3941;
+  --tn-scrim: #141311a6;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+.fx-reduce-motion *,
+.fx-reduce-motion *::before,
+.fx-reduce-motion *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
 }

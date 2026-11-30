@@ -1,230 +1,323 @@
-/**
- * 全局外壳：左侧导航 + 模式切换 + 顶部工具栏 + 内容区 + 底部状态栏。
- * 承载所有路由视图；Solo / IDE 的真实页面作为「嵌入视图」放进内容区（fx-embed 收敛其自带导航）。
- * 状态栏轮询后端健康与 DSH 运行时，展示引擎 / 模型 / 工作区（组件卸载即清理定时器）。
- */
-import { useCallback, useEffect, useState } from "react";
-
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 import { api } from "../api/client";
-import type { DshStatus, HealthData } from "../api/types";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
+import { platform } from "../app/platform";
 import type { View } from "../app/router";
 import { queueSoloIntent } from "../app/soloIntent";
 import { openTerminalWindow } from "../app/terminalWindow";
-import { IdePage } from "../pages/IdePage";
-import { SoloPage } from "../pages/SoloPage";
-import { AssistantPage } from "../pages/AssistantPage";
-import { BillingPage } from "../pages/BillingPage";
-import { DiagnosticsPage } from "../pages/DiagnosticsPage";
-import { OverviewPage } from "../pages/OverviewPage";
-import { SettingsPage } from "../pages/SettingsPage";
-import { SkillsPage } from "../pages/SkillsPage";
-import { TasksPage } from "../pages/TasksPage";
 import { Icon } from "./Icon";
-import { NAV_GROUPS, NAV_MODES, VIEW_GROUP, VIEW_LABEL } from "./nav";
+import {
+  NAV_GROUPS,
+  NAV_MODES,
+  VIEW_GROUP,
+  VIEW_LABEL,
+  type NavItem,
+} from "./nav";
 import { setPref, usePrefs } from "./prefs";
-import { Tip } from "./ui";
+import { WorkspaceContent } from "./WorkspaceContent";
+import { WorkspacePicker } from "../components/workspace/WorkspacePicker";
+import { BrandMark } from "../brand/BrandMark";
 
-/* ---------------- 侧栏 ---------------- */
-
-/** 当前模式专属工具：IDE 模式是工作台侧栏面板，Solo 模式是任务台入口。 */
-interface ModeTool {
-  id: string;
-  label: string;
-  icon: string;
-  run: () => void;
-}
-
-function modeTools(view: View, navigate: (v: View) => void): ModeTool[] {
-  if (view === "ide") {
-    return [
-      { id: "files", label: "文件资源管理器", icon: "files", run: () => queueIdeIntent("files") },
-      { id: "search", label: "搜索", icon: "search", run: () => queueIdeIntent("search") },
-      { id: "git", label: "源代码管理", icon: "git", run: () => queueIdeIntent("git") },
-      { id: "debug", label: "运行和调试", icon: "debug", run: () => queueIdeIntent("debug") },
-      { id: "ext", label: "扩展", icon: "grid", run: () => queueIdeIntent("ext") },
-    ];
-  }
-  if (view === "solo") {
-    return [
-      { id: "projects", label: "项目列表", icon: "folder", run: () => queueSoloIntent("projects") },
-      { id: "workspace", label: "工作区 · 打开 IDE", icon: "code", run: () => navigate("ide") },
-      { id: "terminal", label: "Agent Terminal", icon: "terminal", run: () => openTerminalWindow() },
-      { id: "agents", label: "Agent 面板", icon: "bot", run: () => queueSoloIntent("agents") },
-    ];
-  }
-  return [];
-}
-
-function Rail({ view, navigate, wide, onToggleWide }: { view: View; navigate: (v: View) => void; wide: boolean; onToggleWide: () => void }) {
-  const tools = modeTools(view, navigate);
-  return (
-    <aside className="fx-rail">
-      <div className="fx-rail-brand">
-        <span className="fx-logo">F</span>
-        <div className="fx-brand-text">
-          <div className="fx-brand-name">Flux</div>
-          <div className="fx-brand-sub">AI 研发工作台</div>
-        </div>
-      </div>
-      <div className="fx-mode">
-        <div className="fx-mode-lbl">模式</div>
-        <div className="fx-mode-seg">
-          {NAV_MODES.map((mode) => (
-            <button
-              key={mode.id}
-              className={["fx-mode-b", mode.id === view && "fx-active"].filter(Boolean).join(" ")}
-              onClick={() => navigate(mode.id)}
-              title={wide ? undefined : mode.label}
-            >
-              <Icon name={mode.icon} />
-              <span>{mode.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <nav className="fx-rail-scroll">
-        {tools.length > 0 ? (
-          <div className="fx-rail-group">
-            <div className="fx-rail-label">{view === "ide" ? "IDE 面板" : "Solo 入口"}</div>
-            {tools.map((tool) => (
-              <button
-                key={tool.id}
-                className="fx-nav"
-                onClick={tool.run}
-                title={wide ? undefined : tool.label}
-              >
-                <Icon name={tool.icon} />
-                <span>{tool.label}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-        {NAV_GROUPS.map((group, gi) => (
-          <div className="fx-rail-group" key={group.label || gi}>
-            {group.label ? <div className="fx-rail-label">{group.label}</div> : null}
-            {group.items.map((item) => (
-              <button
-                key={item.id}
-                className={["fx-nav", item.id === view && "fx-active"].filter(Boolean).join(" ")}
-                onClick={() => navigate(item.id)}
-                title={wide ? undefined : item.label}
-              >
-                <Icon name={item.icon} />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
-      <div className="fx-rail-foot">
-        <button
-          type="button"
-          className="fx-nav"
-          onClick={onToggleWide}
-          title={wide ? "收起侧栏" : "展开侧栏"}
-        >
-          <Icon name={wide ? "chevron" : "grid"} />
-          <span>{wide ? "收起侧栏" : "展开侧栏"}</span>
-        </button>
-        <div className="fx-user" title="本地单用户模式">
-          <span className="fx-avatar fx-sm">本</span>
-          <div className="fx-user-meta">
-            <div className="fx-user-name">本地工作区</div>
-            <div className="fx-user-plan">单用户 · 共享 Token</div>
-          </div>
-        </div>
-      </div>
-    </aside>
-  );
-}
-
-/* ---------------- 顶栏 ---------------- */
-function Topbar({ view, wide, dsh, onToggleWide }: { view: View; wide: boolean; dsh: DshStatus | null; onToggleWide: () => void }) {
-  return (
-    <header className="fx-topbar">
-      <div className="fx-crumb">
-        <span className="fx-root-name">{VIEW_GROUP[view]}</span>
-        <span className="fx-sep">/</span>
-        <span className="fx-cur">{VIEW_LABEL[view]}</span>
-      </div>
-      <button className="fx-searchbox" onClick={() => openCommandPalette()}>
-        <Icon name="search" className="fx-icon-sm" />
-        <span>搜索命令或页面…</span>
-        <kbd className="fx-kbd">Ctrl K</kbd>
-      </button>
-      <div className="fx-topbar-actions">
-        {dsh ? <span className="fx-engine">引擎 <b>{dsh.provider}/{dsh.model}</b></span> : null}
-        <Tip text="收起 / 展开侧栏"><button className="fx-iconbtn" onClick={onToggleWide} aria-label="侧栏宽度"><Icon name={wide ? "chevron" : "grid"} /></button></Tip>
-      </div>
-    </header>
-  );
-}
-
-/* ---------------- 状态栏 ---------------- */
-function StatusBar({ health, dsh }: { health: HealthData | null; dsh: DshStatus | null }) {
-  const online = health !== null;
-  return (
-    <footer className="fx-status">
-      <span className={["fx-sitem", online && "fx-ok"].filter(Boolean).join(" ")}>
-        <i className={["fx-pulse", online ? "fx-ok" : "fx-warn"].filter(Boolean).join(" ")} />
-        {online ? `后端正常 · ${health?.env}` : "后端未连接"}
-      </span>
-      {dsh ? <span className="fx-sitem">引擎 {dsh.provider}/{dsh.model}</span> : null}
-      {dsh ? <span className="fx-sitem"><Icon name="folder" className="fx-icon-sm" />{dsh.workspace}</span> : null}
-      <span className="fx-sitem fx-push">Flux Console · Terminal Noir</span>
-    </footer>
-  );
-}
-
-/* ---------------- 内容区 ---------------- */
-function Content({ view, navigate }: { view: View; navigate: (v: View) => void }) {
-  const embed = view === "solo" || view === "ide";
-  return (
-    <div className={["fx-content", embed ? "fx-nopad" : "fx-pad"].join(" ")}>
-      <div className="fx-view-enter" key={view}>
-        {view === "overview" ? <OverviewPage navigate={navigate} /> : null}
-        {view === "assistant" ? <AssistantPage /> : null}
-        {view === "tasks" ? <TasksPage navigate={navigate} /> : null}
-        {view === "skills" ? <SkillsPage /> : null}
-        {view === "billing" ? <BillingPage /> : null}
-        {view === "diagnostics" ? <DiagnosticsPage /> : null}
-        {view === "settings" ? <SettingsPage /> : null}
-        {view === "solo" ? <div className="fx-embed"><SoloPage onOpenWorkspace={() => navigate("ide")} /></div> : null}
-        {view === "ide" ? <div className="fx-embed"><IdePage onBackToSolo={() => navigate("solo")} /></div> : null}
-      </div>
-    </div>
-  );
-}
-
-/* ---------------- 外壳 ---------------- */
-export function Shell({ view, navigate }: { view: View; navigate: (v: View) => void }) {
+export function Shell({
+  view,
+  navigate,
+}: {
+  view: View;
+  navigate: (v: View) => void;
+}) {
   const prefs = usePrefs();
-  const [health, setHealth] = useState<HealthData | null>(null);
-  const [dsh, setDsh] = useState<DshStatus | null>(null);
-
-  const toggleWide = useCallback(() => setPref("wide", !prefs.wide), [prefs.wide]);
+  const location = useLocation();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const navigationRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  const health = useQuery({
+    queryKey: ["health"],
+    queryFn: api.health,
+    refetchInterval: 30_000,
+  });
+  const dsh = useQuery({
+    queryKey: ["dsh-status"],
+    queryFn: api.dshStatus,
+    refetchInterval: 30_000,
+  });
 
   useEffect(() => {
-    let alive = true;
-    const poll = async () => {
-      try { const data = await api.health(); if (alive) setHealth(data); }
-      catch { if (alive) setHealth(null); }
-      try { const data = await api.dshStatus(); if (alive) setDsh(data); }
-      catch { if (alive) setDsh(null); }
+    setMobileOpen(false);
+    document.title = `${VIEW_LABEL[view]} · Flux`;
+  }, [view]);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
     };
-    void poll();
-    const timer = window.setInterval(poll, 30_000);
-    return () => { alive = false; window.clearInterval(timer); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
   }, []);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const navigation = navigationRef.current;
+    const controls = () => [
+      ...(navigation?.querySelectorAll<HTMLButtonElement>(
+        "button:not(:disabled)",
+      ) ?? []),
+    ];
+    controls()[0]?.focus();
+    const containFocus = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const buttons = controls();
+      const first = buttons[0],
+        last = buttons[buttons.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    window.addEventListener("keydown", containFocus);
+    return () => {
+      window.removeEventListener("keydown", containFocus);
+      if (navigation?.contains(document.activeElement))
+        menuRef.current?.focus();
+    };
+  }, [mobileOpen]);
+  useEffect(() => {
+    document.getElementById("workspace-content")?.scrollTo(0, 0);
+    document
+      .getElementById("workspace-content")
+      ?.focus({ preventScroll: true });
+  }, [location.pathname, location.search]);
 
+  const go = (next: View) => {
+    setMobileOpen(false);
+    navigate(next);
+  };
+  const navButton = (item: NavItem) => (
+    <button
+      key={item.id}
+      type="button"
+      className={`flx-nav ${view === item.id ? "is-current" : ""}`}
+      aria-current={view === item.id ? "page" : undefined}
+      title={item.label}
+      onClick={() => go(item.id)}
+    >
+      <Icon name={item.icon} />
+      <span>{item.label}</span>
+      {view === item.id ? <i /> : null}
+    </button>
+  );
+  const embedded = view === "solo" || view === "ide";
   return (
-    <div className={["fx-root", "fx-shell", prefs.wide && "fx-wide"].filter(Boolean).join(" ")}>
-      <Rail view={view} navigate={navigate} wide={prefs.wide} onToggleWide={toggleWide} />
-      <div className="fx-main">
-        <Topbar view={view} wide={prefs.wide} dsh={dsh} onToggleWide={toggleWide} />
-        <Content view={view} navigate={navigate} />
-        {prefs.statusbar ? <StatusBar health={health} dsh={dsh} /> : null}
+    <div
+      className={`fx-root flx-app ${prefs.wide ? "is-wide" : "is-compact"} ${mobileOpen ? "nav-open" : ""}`}
+    >
+      <a className="flx-skip" href="#workspace-content">
+        跳到主要内容
+      </a>
+      {mobileOpen ? (
+        <button
+          className="flx-nav-scrim"
+          aria-label="关闭导航"
+          onClick={() => setMobileOpen(false)}
+        />
+      ) : null}
+      <aside
+        ref={navigationRef}
+        className="flx-sidebar"
+        aria-label="主导航"
+        role={mobileOpen ? "dialog" : undefined}
+        aria-modal={mobileOpen || undefined}
+      >
+        <button
+          className="flx-brand"
+          onClick={() => go("overview")}
+          aria-label="Flux 工作概览"
+        >
+          <span className="flx-mark">
+            <BrandMark />
+          </span>
+          <span className="flx-brand-name">
+            flux<span>WORKSPACE</span>
+          </span>
+        </button>
+        <div className="flx-workspace-id">
+          <Icon name="folder" />
+          <span>
+            我的工作空间<small>项目 · 任务 · 变更</small>
+          </span>
+        </div>
+        <nav className="flx-navigation">
+          <div className="flx-nav-group">
+            <div className="flx-nav-caption">开始工作</div>
+            {NAV_MODES.map(navButton)}
+          </div>
+          {NAV_GROUPS.map((group) => (
+            <div className="flx-nav-group" key={group.label}>
+              <div className="flx-nav-caption">{group.label}</div>
+              {group.items.map(navButton)}
+            </div>
+          ))}
+        </nav>
+        <div className="flx-sidebar-foot">
+          <button
+            className="flx-nav"
+            onClick={() => setPref("wide", !prefs.wide)}
+            aria-label={prefs.wide ? "收起侧栏" : "展开侧栏"}
+          >
+            <Icon name="grid" />
+            <span>收起导航</span>
+          </button>
+          <div className="flx-instance">
+            <span className="flx-instance-avatar"><BrandMark /></span>
+            <span>
+              Flux 工作台
+              <small>
+                {platform.label} ·{" "}
+                {health.data
+                  ? "已连接"
+                  : health.isPending
+                    ? "正在连接"
+                    : "连接中断"}
+              </small>
+            </span>
+            <i className={health.data ? "is-online" : ""} />
+          </div>
+        </div>
+      </aside>
+      <div className="flx-body" inert={mobileOpen}>
+        <header className="flx-topbar">
+          <button
+            ref={menuRef}
+            className="flx-mobile-menu fx-iconbtn"
+            aria-label="打开导航"
+            aria-expanded={mobileOpen}
+            onClick={() => setMobileOpen(!mobileOpen)}
+          >
+            <Icon name="grid" />
+          </button>
+          <div className="flx-breadcrumb">
+            <span>{VIEW_GROUP[view]}</span>
+            <Icon name="chevron" />
+            <strong>{VIEW_LABEL[view]}</strong>
+          </div>
+          <button className="flx-search" onClick={openCommandPalette}>
+            <Icon name="search" />
+            <span>搜索页面或命令</span>
+            <kbd>{platform.modifier} K</kbd>
+          </button>
+          <button
+            className="fx-iconbtn"
+            aria-label="打开 Agent 终端"
+            title="Agent 终端"
+            onClick={openTerminalWindow}
+          >
+            <Icon name="terminal" />
+          </button>
+          <button
+            className="fx-iconbtn"
+            aria-label={
+              prefs.theme === "light" ? "切换深色主题" : "切换浅色主题"
+            }
+            title="切换主题"
+            onClick={() =>
+              setPref("theme", prefs.theme === "light" ? "dark" : "light")
+            }
+          >
+            <Icon name={prefs.theme === "light" ? "moon" : "sun"} />
+          </button>
+        </header>
+        {embedded ? (
+          <div className="flx-contextbar">
+            <div className="flx-context-title">
+              {view === "ide" ? (
+                <WorkspacePicker />
+              ) : (
+                <>
+                  <Icon name="play" />
+                  <strong>任务工作区</strong>
+                  <span>从需求到可审查的变更</span>
+                </>
+              )}
+            </div>
+            <div className="flx-context-actions">
+              {view === "solo" ? (
+                <>
+                  <button onClick={() => queueSoloIntent("projects")}>
+                    <Icon name="folder" />
+                    项目
+                  </button>
+                  <button onClick={() => queueSoloIntent("agents")}>
+                    <Icon name="bot" />
+                    Agents
+                  </button>
+                  <button
+                    title="工具与上下文"
+                    onClick={() => queueSoloIntent("tools")}
+                  >
+                    <Icon name="layers" />
+                    工具
+                  </button>
+                  <button onClick={() => go("ide")}>
+                    <Icon name="code" />
+                    查看代码
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button onClick={() => queueIdeIntent("files")}>
+                    <Icon name="files" />
+                    文件
+                  </button>
+                  <button onClick={() => queueIdeIntent("search")}>
+                    <Icon name="search" />
+                    搜索
+                  </button>
+                  <button onClick={() => queueIdeIntent("changes")}>
+                    <Icon name="diff" />
+                    变更
+                  </button>
+                  <button onClick={() => queueIdeIntent("git")}>
+                    <Icon name="git" />
+                    Git
+                  </button>
+                  <button onClick={() => queueIdeIntent("bottom")}>
+                    <Icon name="terminal" />
+                    面板
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+        <main
+          id="workspace-content"
+          tabIndex={-1}
+          className={`fx-content ${embedded ? "fx-nopad" : "flx-page"}`}
+        >
+          <WorkspaceContent view={view} navigate={navigate} />
+        </main>
+        {prefs.statusbar ? (
+          <footer className="flx-status">
+            <span>
+              <i className={health.data ? "is-online" : "is-warning"} />
+              {health.data
+                ? `后端正常 · ${health.data.env}`
+                : health.isPending
+                  ? "正在连接后端…"
+                  : "后端未连接"}
+            </span>
+            {dsh.data ? (
+              <span className="flx-status-model">
+                {dsh.data.provider} / {dsh.data.model}
+              </span>
+            ) : null}
+            <span className="flx-status-path" title={dsh.data?.workspace}>
+              {dsh.data?.workspace || "Flux Workspace"}
+            </span>
+          </footer>
+        ) : null}
       </div>
     </div>
   );

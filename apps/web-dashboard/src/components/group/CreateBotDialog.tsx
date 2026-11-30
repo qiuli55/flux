@@ -119,7 +119,7 @@ export function CreateBotDialog({
             placeholder="例如：小红书发布官"
             onChange={(event) => setName(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void create();
               }
@@ -143,6 +143,7 @@ export function CreateBotDialog({
                   key={item}
                   type="button"
                   title={item}
+                  aria-pressed={active}
                   onClick={() => setShape(item)}
                   style={{
                     display: "flex",
@@ -173,6 +174,7 @@ export function CreateBotDialog({
                   type="button"
                   title={item}
                   aria-label={item}
+                  aria-pressed={active}
                   onClick={() => setColor(item)}
                   style={{
                     width: 26,
@@ -182,7 +184,7 @@ export function CreateBotDialog({
                     cursor: "pointer",
                     background: avatarColorHex(item),
                     border: `2px solid ${active ? "var(--tn-text)" : "transparent"}`,
-                    boxShadow: active ? "0 0 0 2px rgba(61,245,168,0.35)" : "none",
+                    boxShadow: active ? "0 0 0 2px var(--tn-accent-line)" : "none",
                   }}
                 />
               );

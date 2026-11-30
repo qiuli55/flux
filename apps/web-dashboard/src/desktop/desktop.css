@@ -1,0 +1,140 @@
+.flux-desktop-status {
+  position: fixed;
+  z-index: 10000;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 40px));
+  padding: 12px 16px;
+  background: var(--tn-panel);
+  color: var(--tn-text);
+  border: 1px solid var(--tn-warn);
+  border-radius: 8px;
+  box-shadow: var(--tn-shadow-pop);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.flux-desktop-status button {
+  border: 1px solid var(--tn-line-strong);
+  background: var(--tn-panel);
+  color: inherit;
+  padding: 7px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+.flux-desktop-status button:disabled,
+.flux-desktop-login button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+.flux-desktop-status details {
+  width: 100%;
+}
+.flux-desktop-status pre {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.flux-desktop-login {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(400px, 1fr);
+  background: var(--tn-bg);
+  color: var(--tn-text);
+}
+.flux-login-aside {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 60px;
+  background: var(--tn-bg-2);
+  border-right: 1px solid var(--tn-line);
+}
+.flux-login-wordmark {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -1px;
+}
+.flux-login-wordmark img {
+  width: 42px;
+  height: 42px;
+}
+.flux-login-aside h2 {
+  max-width: 460px;
+  font-size: 44px;
+  font-weight: 500;
+  letter-spacing: -1.5px;
+  line-height: 1.4;
+}
+.flux-login-aside small {
+  color: var(--tn-text-3);
+  font-size: 11px;
+}
+.flux-login-form {
+  align-self: center;
+  justify-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: min(400px, 100%);
+  padding: 40px;
+}
+.flux-desktop-login h1 {
+  font-size: 28px;
+  letter-spacing: -0.6px;
+  margin: 0;
+  font-weight: 600;
+}
+.flux-desktop-login p {
+  color: var(--tn-text-3);
+  font-size: 13px;
+  line-height: 1.9;
+  margin: 0;
+}
+.flux-desktop-login button {
+  padding: 12px 20px;
+  background: var(--tn-accent);
+  color: var(--tn-on-accent);
+  border: 1px solid var(--tn-accent);
+  border-radius: 7px;
+  font: 500 13px var(--tn-font-ui);
+}
+.flux-login-form .flux-login-note {
+  font-size: 11px;
+  border-top: 1px solid var(--tn-line);
+  padding-top: 20px;
+}
+.flux-login-error {
+  color: var(--tn-danger) !important;
+}
+@media (max-width: 800px) {
+  .flux-desktop-login {
+    grid-template-columns: 1fr;
+  }
+  .flux-login-aside {
+    padding: 28px;
+    border-right: 0;
+    border-bottom: 1px solid var(--tn-line);
+  }
+  .flux-login-aside h2 {
+    font-size: 25px;
+    margin: 30px 0;
+  }
+  .flux-login-aside small {
+    display: none;
+  }
+  .flux-login-form {
+    width: 100%;
+    max-width: 480px;
+    padding: 32px;
+  }
+}

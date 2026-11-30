@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { StrictMode } from "react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { DesktopChrome } from "./src/desktop/DesktopChrome";
+
+const source = readFileSync(resolve(process.cwd(), "../desktop/resources/chrome.js"), "utf8");
+
+function bridge(platform = "win32") {
+  const native: NonNullable<Window["fluxDesktop"]> = {
+    isDesktop: true, platform, showAppMenu: vi.fn().mockResolvedValue(undefined),
+    setChromeTheme: vi.fn().mockResolvedValue(undefined), getState: vi.fn(), restartBackend: vi.fn(),
+    beginLogin: vi.fn(), chooseWorkspaceRoot: vi.fn(), onWorkspaceChanged: vi.fn(), onStateChanged: vi.fn(),
+  };
+  window.fluxDesktop = native;
+  return native;
+}
+function mountBar() {
+  if (customElements.get("flux-window-bar")) document.body.prepend(document.createElement("flux-window-bar"));
+  else window.eval(source);
+  return document.querySelector("flux-window-bar")!;
+}
+afterEach(() => {
+  cleanup();
+  document.querySelector("flux-window-bar")?.remove();
+  document.querySelectorAll("#flux-chrome-script, #flux-chrome-style").forEach((item) => item.remove());
+  delete window.fluxDesktop;
+  delete document.documentElement.dataset.theme;
+  document.title = "";
+});
+it("adds no window controls or desktop resources in a browser or on macOS", () => {
+  render(<DesktopChrome />);
+  expect(document.querySelector("#flux-chrome-script")).toBeNull();
+  bridge("darwin");
+  render(<DesktopChrome />);
+  expect(document.querySelector("#flux-chrome-script")).toBeNull();
+});
+it("loads shared chrome once despite React strict-mode effect replay", () => {
+  bridge();
+  render(<StrictMode><DesktopChrome /></StrictMode>);
+  expect(document.querySelectorAll("#flux-chrome-script")).toHaveLength(1);
+  expect(document.querySelectorAll("#flux-chrome-style")).toHaveLength(1);
+});
+it("keeps the four menus, navigates them with the keyboard, and restores content focus", () => {
+  bridge();
+  const input = document.createElement("input"); document.body.append(input); input.focus();
+  const bar = mountBar();
+  const buttons = bar.querySelectorAll("button");
+  expect(buttons).toHaveLength(4);
+  fireEvent.keyDown(window, { key: "F10" });
+  expect(document.activeElement).toBe(buttons[0]);
+  fireEvent.keyDown(buttons[0]!, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(buttons[1]);
+  fireEvent.keyDown(buttons[1]!, { key: "End" });
+  expect(document.activeElement).toBe(buttons[3]);
+  fireEvent.keyDown(buttons[3]!, { key: "Escape" });
+  expect(document.activeElement).toBe(input);
+  input.remove();
+});
+it("opens the native menu once, reports failures and allows retry", async () => {
+  const native = bridge();
+  vi.mocked(native.showAppMenu).mockRejectedValueOnce(new Error("unavailable"));
+  const bar = mountBar();
+  const file = bar.querySelector("button")!;
+  fireEvent.click(file); fireEvent.click(file);
+  expect(native.showAppMenu).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(bar.querySelector('[role="status"]')?.textContent).toContain("请重试"));
+  expect(file.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.keyDown(window, { key: "f", altKey: true });
+  await waitFor(() => expect(native.showAppMenu).toHaveBeenCalledTimes(2));
+  expect(native.showAppMenu).toHaveBeenLastCalledWith("file", { x: 0, y: 3 });
+});
+it("updates title and native caption theme without rebuilding the page", async () => {
+  const native = bridge();
+  const bar = mountBar();
+  document.title = "工作概览 · Flux";
+  document.documentElement.dataset.theme = "dark";
+  await waitFor(() => expect(bar.querySelector(".flux-chrome-title")?.textContent).toBe("工作概览"));
+  expect(native.setChromeTheme).toHaveBeenLastCalledWith("dark");
+  bar.remove();
+  expect(document.documentElement.classList.contains("flux-has-chrome")).toBe(false);
+});

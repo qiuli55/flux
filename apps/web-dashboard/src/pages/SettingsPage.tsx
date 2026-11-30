@@ -8,8 +8,16 @@ import { API_BASE, api, ApiError } from "../api/client";
 import { toast } from "../app/toast";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
 import { Icon } from "../shell/Icon";
-import { setPref, usePrefs } from "../shell/prefs";
-import { Button, Card, PageHead, SectionTitle, Switch } from "../shell/ui";
+import { resetPrefs, setPref, usePrefs } from "../shell/prefs";
+import { useSection } from "../app/router";
+import {
+  Button,
+  Card,
+  PageHead,
+  SectionTitle,
+  Switch,
+  Segmented,
+} from "../shell/ui";
 import { Modal } from "../shell/Overlay";
 
 type Tab = "appearance" | "workspace" | "keys" | "about";
@@ -21,7 +29,15 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "about", label: "关于", icon: "book" },
 ];
 
-function Row({ title, desc, children }: { title: string; desc: string; children: ReactNode }) {
+function Row({
+  title,
+  desc,
+  children,
+}: {
+  title: string;
+  desc: string;
+  children: ReactNode;
+}) {
   return (
     <div className="fx-set-row">
       <div className="fx-info">
@@ -37,33 +53,51 @@ function Kv({ k, v }: { k: string; v: string }) {
   return (
     <>
       <span className="fx-k">{k}</span>
-      <span className="fx-v fx-ellipsis" title={v}>{v}</span>
+      <span className="fx-v fx-ellipsis" title={v}>
+        {v}
+      </span>
     </>
   );
 }
 
 export function SettingsPage() {
-  const [tab, setTab] = useState<Tab>("appearance");
+  const [tab, setTab] = useSection<Tab>(
+    ["appearance", "workspace", "keys", "about"],
+    "appearance",
+  );
   const [root, setRoot] = useState<string>("—");
   const [confirmReset, setConfirmReset] = useState(false);
   const prefs = usePrefs();
 
   useEffect(() => {
     void (async () => {
-      try { const data = await api.getWorkspaceRoot(); setRoot(data.root); }
-      catch (e) { if (e instanceof ApiError) setRoot(`获取失败：${e.message}`); }
+      try {
+        const data = await api.getWorkspaceRoot();
+        setRoot(data.root);
+      } catch (e) {
+        if (e instanceof ApiError) setRoot(`获取失败：${e.message}`);
+      }
     })();
   }, []);
 
   return (
     <>
-      <PageHead title="设置" desc="界面偏好即时生效并保存在本机；工作区信息来自后端，只读。" />
+      <PageHead
+        title="设置"
+        desc="界面偏好即时生效并保存在本机；工作区信息来自后端，只读。"
+      />
 
       <div className="fx-settings-wrap">
         <div className="fx-set-nav">
           {TABS.map((t) => (
-            <button key={t.id} className={t.id === tab ? "fx-active" : ""} onClick={() => setTab(t.id)}>
-              <Icon name={t.icon} className="fx-icon-sm" />{t.label}
+            <button
+              key={t.id}
+              aria-current={t.id === tab ? "page" : undefined}
+              className={t.id === tab ? "fx-active" : ""}
+              onClick={() => setTab(t.id)}
+            >
+              <Icon name={t.icon} className="fx-icon-sm" />
+              {t.label}
             </button>
           ))}
         </div>
@@ -73,16 +107,46 @@ export function SettingsPage() {
             <Card pad>
               <div className="fx-set-group-head">
                 <SectionTitle>外观</SectionTitle>
-                <div className="fx-section-sub">这些选项会立即作用到当前界面。</div>
+                <div className="fx-section-sub">
+                  这些选项会立即作用到当前界面。
+                </div>
               </div>
+              <Row title="界面主题" desc="工作区、编辑器和终端同步切换。">
+                <Segmented
+                  value={prefs.theme}
+                  options={[
+                    { value: "light", label: "浅色" },
+                    { value: "dark", label: "深色" },
+                  ]}
+                  onChange={(v) => setPref("theme", v)}
+                />
+              </Row>
               <Row title="展开侧栏" desc="显示导航项文字；关闭则只显示图标。">
-                <Switch on={prefs.wide} onChange={(v) => setPref("wide", v)} />
+                <Switch
+                  label="展开侧栏"
+                  on={prefs.wide}
+                  onChange={(v) => setPref("wide", v)}
+                />
               </Row>
-              <Row title="显示底部状态栏" desc="展示后端健康、引擎模型与工作区路径。">
-                <Switch on={prefs.statusbar} onChange={(v) => setPref("statusbar", v)} />
+              <Row
+                title="显示底部状态栏"
+                desc="展示后端健康、引擎模型与工作区路径。"
+              >
+                <Switch
+                  label="显示底部状态栏"
+                  on={prefs.statusbar}
+                  onChange={(v) => setPref("statusbar", v)}
+                />
               </Row>
-              <Row title="减少动效" desc="关闭淡入、脉冲等动画，适合弱设备或晕动敏感。">
-                <Switch on={prefs.reduceMotion} onChange={(v) => setPref("reduceMotion", v)} />
+              <Row
+                title="减少动效"
+                desc="关闭淡入、脉冲等动画，适合弱设备或晕动敏感。"
+              >
+                <Switch
+                  label="减少动效"
+                  on={prefs.reduceMotion}
+                  onChange={(v) => setPref("reduceMotion", v)}
+                />
               </Row>
             </Card>
           ) : null}
@@ -91,7 +155,9 @@ export function SettingsPage() {
             <Card pad>
               <div className="fx-set-group-head">
                 <SectionTitle>工作区</SectionTitle>
-                <div className="fx-section-sub">由后端环境变量决定，前端只读。</div>
+                <div className="fx-section-sub">
+                  由后端环境变量决定，前端只读。
+                </div>
               </div>
               <div className="fx-kv" style={{ marginTop: 12 }}>
                 <Kv k="工作区根" v={root} />
@@ -107,20 +173,36 @@ export function SettingsPage() {
             <Card pad>
               <div className="fx-set-group-head">
                 <SectionTitle>关于</SectionTitle>
-                <div className="fx-section-sub">Flux · AI 研发工作台（web-dashboard / 全局外壳 v2）。</div>
+                <div className="fx-section-sub">
+                  Flux · 从任务到代码审查的研发工作空间。
+                </div>
               </div>
-              <div className="fx-kv" style={{ marginTop: 12, marginBottom: 16 }}>
-                <Kv k="界面" v="Flux Console v2" />
-                <Kv k="前端" v="React + Vite" />
-                <Kv k="默认视图" v="概览 / Solo 执行 / IDE 工作台 / 任务 / Skills / 系统诊断" />
+              <div
+                className="fx-kv"
+                style={{ marginTop: 12, marginBottom: 16 }}
+              >
+                <Kv k="界面" v="Flux Workspace" />
+                <Kv k="前端" v="React + TypeScript + Vite / Electron" />
+                <Kv
+                  k="默认视图"
+                  v="概览 / Solo 执行 / IDE 工作台 / 任务 / Skills / 系统诊断"
+                />
               </div>
               <div className="fx-set-row">
                 <div className="fx-info">
                   <div className="fx-t">重置本地界面偏好</div>
-                  <div className="fx-d">清除本机保存的侧栏宽度、状态栏与动效设置，恢复默认。</div>
+                  <div className="fx-d">
+                    清除本机保存的主题、侧栏宽度、状态栏与动效设置，恢复默认。不影响任务和项目数据。
+                  </div>
                 </div>
                 <div className="fx-ctl">
-                  <Button variant="danger" icon="trash" onClick={() => setConfirmReset(true)}>重置</Button>
+                  <Button
+                    variant="danger"
+                    icon="trash"
+                    onClick={() => setConfirmReset(true)}
+                  >
+                    重置
+                  </Button>
                 </div>
               </div>
             </Card>
@@ -138,10 +220,7 @@ export function SettingsPage() {
             <Button
               variant="danger"
               onClick={() => {
-                localStorage.removeItem("flux.fx.prefs");
-                setPref("wide", false);
-                setPref("statusbar", true);
-                setPref("reduceMotion", false);
+                resetPrefs();
                 setConfirmReset(false);
                 toast("已恢复默认界面设置");
               }}

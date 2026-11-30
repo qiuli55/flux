@@ -49,6 +49,11 @@ out/
 # TypeScript 增量构建缓存（tsc --incremental 产物，不入库）
 *.tsbuildinfo
 
+# Cross-platform Electron desktop build/runtime and local caches
+.cache/
+apps/desktop/runtime/
+apps/desktop/release/
+
 # --- 编辑器与系统 ---
 .idea/
 .vscode/

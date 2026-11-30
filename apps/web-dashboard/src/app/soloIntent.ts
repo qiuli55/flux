@@ -5,7 +5,7 @@
  * 未挂载时先排队，待其挂载后取走执行。这样全局导航收敛成一套后，
  * 「项目列表」「Agent 面板」两个 Solo 独有入口仍可从外壳触发。
  */
-export type SoloIntent = "projects" | "agents";
+export type SoloIntent = "projects" | "agents" | "tools" | "new-task" | `open-task:${string}`;
 
 let handler: ((intent: SoloIntent) => void) | null = null;
 let pending: SoloIntent[] = [];

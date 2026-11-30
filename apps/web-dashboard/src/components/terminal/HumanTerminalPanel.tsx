@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
 import { API_BASE, api } from "../../api/client";
+import { usePrefs } from "../../shell/prefs";
 import type { TerminalSession } from "../../api/types";
 import "../../styles/human-terminal.css";
 import "../../styles/human-terminal-xterm.css";
@@ -57,7 +58,18 @@ async function createHumanSession(): Promise<TerminalSession> {
   return api.createHumanTerminalSession();
 }
 
+function terminalTheme() {
+  const style = getComputedStyle(document.documentElement);
+  const color = (name: string) => style.getPropertyValue(`--tn-${name}`).trim();
+  return { background: color("panel"), foreground: color("text"), cursor: color("accent"), cursorAccent: color("panel"),
+    selectionBackground: color("accent-soft"), black: color("text"), red: color("danger"), green: color("success"),
+    yellow: color("warn"), blue: color("info"), magenta: color("accent"), cyan: color("info"), white: color("text-2"),
+    brightBlack: color("text-3"), brightRed: color("danger"), brightGreen: color("success"), brightYellow: color("warn"),
+    brightBlue: color("info"), brightMagenta: color("accent"), brightCyan: color("info"), brightWhite: color("text") };
+}
+
 export function HumanTerminalPanel() {
+  const prefs = usePrefs();
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [active, setActive] = useState(false);
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
@@ -76,6 +88,9 @@ export function HumanTerminalPanel() {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; sessionId: string; hasSelection: boolean } | null>(null);
   const hostsRef = useRef<Record<string, HTMLDivElement | null>>({});
   const runtimesRef = useRef<Record<string, TerminalRuntime>>({});
+  useEffect(() => {
+    for (const runtime of Object.values(runtimesRef.current)) runtime.terminal.options.theme = terminalTheme();
+  }, [prefs.theme]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -202,8 +217,8 @@ export function HumanTerminalPanel() {
     const existing = runtimesRef.current[session.id];
     if (existing) return existing;
     const terminal = new Terminal({
-      cursorBlink: true, cursorStyle: "block", fontFamily: "var(--tn-mono)", fontSize: 13, lineHeight: 1.15, scrollback: 5000,
-      theme: { background: "#050608", foreground: "#e7ecea", cursor: "#3df5a8", selectionBackground: "rgba(61,245,168,.22)" },
+      cursorBlink: true, cursorStyle: "block", fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--tn-mono").trim(), fontSize: 13, lineHeight: 1.3, scrollback: 5000,
+      theme: terminalTheme(),
     });
     const fit = new FitAddon();
     terminal.loadAddon(fit);

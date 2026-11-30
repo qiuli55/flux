@@ -2,7 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Flux.Desktop.App"
              xmlns:local="using:Flux.Desktop"
-             RequestedThemeVariant="Dark">
+             RequestedThemeVariant="Light">
 
     <Application.DataTemplates>
         <local:ViewLocator />
@@ -11,30 +11,33 @@
     <Application.Resources>
         <ResourceDictionary>
             <!-- 设计令牌：与 web 端 apps/web-dashboard/src/styles/tokens.css 的 tn 变量一一对应。
-                 近黑基底 + 发丝线 + 单色电光青绿；零阴影 / 零渐变 / 零辉光。 -->
-            <SolidColorBrush x:Key="TnBg" Color="#050608" />
-            <SolidColorBrush x:Key="TnBg2" Color="#090B0D" />
-            <SolidColorBrush x:Key="TnPanel" Color="#0B0E11" />
-            <SolidColorBrush x:Key="TnPanel2" Color="#101418" />
-            <SolidColorBrush x:Key="TnPanel3" Color="#161A1E" />
-            <SolidColorBrush x:Key="TnLine" Color="#1B2024" />
-            <SolidColorBrush x:Key="TnLineSoft" Color="#14181C" />
-            <SolidColorBrush x:Key="TnLineStrong" Color="#2B3238" />
-            <SolidColorBrush x:Key="TnText" Color="#E7ECEA" />
-            <SolidColorBrush x:Key="TnText2" Color="#9CA6A4" />
-            <SolidColorBrush x:Key="TnText3" Color="#6C7674" />
-            <SolidColorBrush x:Key="TnText4" Color="#49514F" />
-            <SolidColorBrush x:Key="TnAccent" Color="#3DF5A8" />
-            <SolidColorBrush x:Key="TnAccent2" Color="#22C98A" />
-            <SolidColorBrush x:Key="TnAccentSoft" Color="#1F3DF5A8" />
-            <SolidColorBrush x:Key="TnAccentLine" Color="#613DF5A8" />
-            <SolidColorBrush x:Key="TnWarn" Color="#E8B25E" />
-            <SolidColorBrush x:Key="TnDanger" Color="#FF7A6E" />
-            <SolidColorBrush x:Key="TnInfo" Color="#7FB6E0" />
-            <SolidColorBrush x:Key="TnScrim" Color="#B8050608" />
+                 纸白与石墨层次、砖红强调；语义状态色独立。 -->
+            <SolidColorBrush x:Key="TnBg" Color="#F6F4EF" />
+            <SolidColorBrush x:Key="TnBg2" Color="#EDEAE3" />
+            <SolidColorBrush x:Key="TnPanel" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="TnPanel2" Color="#F3F1EC" />
+            <SolidColorBrush x:Key="TnPanel3" Color="#E9E5DC" />
+            <SolidColorBrush x:Key="TnLine" Color="#DED9D0" />
+            <SolidColorBrush x:Key="TnLineSoft" Color="#EBE7DF" />
+            <SolidColorBrush x:Key="TnLineStrong" Color="#B9B1A4" />
+            <SolidColorBrush x:Key="TnText" Color="#292724" />
+            <SolidColorBrush x:Key="TnText2" Color="#57524B" />
+            <SolidColorBrush x:Key="TnText3" Color="#716B62" />
+            <SolidColorBrush x:Key="TnText4" Color="#7B746A" />
+            <SolidColorBrush x:Key="TnAccent" Color="#B54832" />
+            <SolidColorBrush x:Key="TnAccent2" Color="#963A28" />
+            <SolidColorBrush x:Key="TnAccentSoft" Color="#FFF7E9E2" />
+            <SolidColorBrush x:Key="TnAccentLine" Color="#FFD7A797" />
+            <SolidColorBrush x:Key="TnWarn" Color="#8B621E" />
+            <SolidColorBrush x:Key="TnDanger" Color="#B33736" />
+            <SolidColorBrush x:Key="TnInfo" Color="#3E647B" />
+            <SolidColorBrush x:Key="TnSuccess" Color="#3F6B52" />
+            <SolidColorBrush x:Key="TnSuccessSoft" Color="#EDF4EE" />
+            <SolidColorBrush x:Key="TnDangerSoft" Color="#FBEBEA" />
+            <SolidColorBrush x:Key="TnScrim" Color="#66292724" />
 
-            <FontFamily x:Key="TnUiFont">Microsoft YaHei UI,Segoe UI,Microsoft YaHei</FontFamily>
-            <FontFamily x:Key="TnMonoFont">Cascadia Mono,Consolas,Microsoft YaHei UI</FontFamily>
+            <FontFamily x:Key="TnUiFont">Segoe UI,Microsoft YaHei UI,Microsoft YaHei,Noto Sans CJK SC,DejaVu Sans</FontFamily>
+            <FontFamily x:Key="TnMonoFont">Cascadia Mono,Consolas,DejaVu Sans Mono,Noto Sans CJK SC</FontFamily>
         </ResourceDictionary>
     </Application.Resources>
 
@@ -71,7 +74,7 @@
             <Setter Property="LetterSpacing" Value="1.6" />
         </Style>
         <Style Selector="TextBlock.page-title">
-            <Setter Property="FontSize" Value="20" />
+            <Setter Property="FontSize" Value="26" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="TextBlock.page-desc">
@@ -117,7 +120,7 @@
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Height" Value="26" />
+            <Setter Property="Height" Value="38" />
             <Setter Property="Padding" Value="8,0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FontFamily" Value="{DynamicResource TnUiFont}" />
@@ -181,7 +184,7 @@
             <Setter Property="BorderBrush" Value="{DynamicResource TnLineStrong}" />
         </Style>
         <Style Selector="Button.btn.primary">
-            <Setter Property="Foreground" Value="#04231F" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="Button.btn.primary /template/ ContentPresenter#PART_ContentPresenter">

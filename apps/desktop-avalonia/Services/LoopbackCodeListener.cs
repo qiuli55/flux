@@ -157,11 +157,11 @@ public sealed class LoopbackCodeListener : IDisposable
         <!doctype html>
         <html lang="zh-CN">
         <head><meta charset="utf-8"><title>Flux</title></head>
-        <body style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#0b0d12;color:#e6e9f0;
+        <body style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#f6f4ef;color:#292724;
                      display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
           <div style="text-align:center">
             <div style="font-size:20px;font-weight:600;margin-bottom:8px">登录成功</div>
-            <div style="color:#8b93a7;font-size:13px">请返回 Flux 桌面端继续操作，本页面可以关闭。</div>
+            <div style="color:#716b62;font-size:13px">请返回 Flux 桌面端继续操作，本页面可以关闭。</div>
           </div>
         </body>
         </html>

@@ -20,7 +20,14 @@ import type {
 import { toast } from "../../app/toast";
 import { Icon } from "../../shell/Icon";
 
-type PageKind = "newtab" | "browser" | "plugins" | "connectors" | "capability" | "connector" | "scan";
+type PageKind =
+  | "newtab"
+  | "browser"
+  | "plugins"
+  | "connectors"
+  | "capability"
+  | "connector"
+  | "scan";
 
 interface SidePage {
   /** 页面的唯一标识：同一 key 不会在历史里重复出现 */
@@ -42,16 +49,30 @@ interface SideTab {
 }
 
 const NEWTAB: SidePage = { key: "newtab", kind: "newtab", title: "新标签页" };
-const HOME_BROWSER: SidePage = { key: "browser", kind: "browser", title: "内置浏览器" };
-const HOME_PLUGINS: SidePage = { key: "plugins", kind: "plugins", title: "插件市场" };
-const HOME_CONNECTORS: SidePage = { key: "connectors", kind: "connectors", title: "连接器市场" };
+const HOME_BROWSER: SidePage = {
+  key: "browser",
+  kind: "browser",
+  title: "内置浏览器",
+};
+const HOME_PLUGINS: SidePage = {
+  key: "plugins",
+  kind: "plugins",
+  title: "插件市场",
+};
+const HOME_CONNECTORS: SidePage = {
+  key: "connectors",
+  kind: "connectors",
+  title: "连接器市场",
+};
 const SCAN_PAGE: SidePage = { key: "scan", kind: "scan", title: "扫描结果" };
 
 /** 地址栏里显示的伪 URL：只给「浏览器感」一个落点，不是真的网络地址 */
 function pageUrl(page: SidePage): string {
   if (page.kind === "newtab") return "flux://newtab";
-  if (page.kind === "capability") return `flux://solo/plugins/${page.capId ?? ""}`;
-  if (page.kind === "connector") return `flux://solo/connectors/${page.instName ?? ""}`;
+  if (page.kind === "capability")
+    return `flux://solo/plugins/${page.capId ?? ""}`;
+  if (page.kind === "connector")
+    return `flux://solo/connectors/${page.instName ?? ""}`;
   if (page.kind === "scan") return "flux://solo/plugins/scan";
   return `flux://solo/${page.kind}`;
 }
@@ -82,6 +103,7 @@ const INSTALL_STATUS_META: Record<string, { label: string; cls: string }> = {
 };
 
 interface Props {
+  state: ReturnType<typeof useSoloSideState>;
   installations: Installation[];
   installBusy: string | null;
   onScan: () => void;
@@ -90,15 +112,11 @@ interface Props {
   onCreateAgent: (runtime: string) => void;
 }
 
-export function SoloSidePanel({
-  installations,
-  installBusy,
-  onScan,
-  onConnect,
-  onRemove,
-  onCreateAgent,
-}: Props) {
-  const [tabs, setTabs] = useState<SideTab[]>([{ id: "tab-1", pages: [NEWTAB], index: 0 }]);
+/** Share navigation and pending work between the docked panel and drawer. */
+export function useSoloSideState() {
+  const [tabs, setTabs] = useState<SideTab[]>([
+    { id: "tab-1", pages: [NEWTAB], index: 0 },
+  ]);
   const [activeId, setActiveId] = useState("tab-1");
   const nextTab = useRef(2);
   /** 最近访问过的页面（新标签页上的磁贴来源，按访问顺序倒排，最多 8 个） */
@@ -110,44 +128,117 @@ export function SoloSidePanel({
   const [scanning, setScanning] = useState(false);
   const [report, setReport] = useState<CapabilityScanReport | null>(null);
   const [importing, setImporting] = useState<string | null>(null);
+  const [capsLoading, setCapsLoading] = useState(true);
+  const initialized = useRef(false);
+  return {
+    tabs,
+    setTabs,
+    activeId,
+    setActiveId,
+    nextTab,
+    recents,
+    setRecents,
+    caps,
+    setCaps,
+    capsError,
+    setCapsError,
+    scanning,
+    setScanning,
+    report,
+    setReport,
+    importing,
+    setImporting,
+    capsLoading,
+    setCapsLoading,
+    initialized,
+  };
+}
+
+export function SoloSidePanel({
+  state,
+  installations,
+  installBusy,
+  onScan,
+  onConnect,
+  onRemove,
+  onCreateAgent,
+}: Props) {
+  const {
+    tabs,
+    setTabs,
+    activeId,
+    setActiveId,
+    nextTab,
+    recents,
+    setRecents,
+    caps,
+    setCaps,
+    capsError,
+    setCapsError,
+    scanning,
+    setScanning,
+    report,
+    setReport,
+    importing,
+    setImporting,
+    capsLoading,
+    setCapsLoading,
+    initialized,
+  } = state;
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
   const current: SidePage = activeTab?.pages[activeTab.index] ?? HOME_BROWSER;
   const canBack = Boolean(activeTab && activeTab.index > 0);
-  const canForward = Boolean(activeTab && activeTab.index < activeTab.pages.length - 1);
+  const canForward = Boolean(
+    activeTab && activeTab.index < activeTab.pages.length - 1,
+  );
 
   const loadCaps = useCallback(async () => {
+    setCapsLoading(true);
     try {
       setCaps(await api.listCapabilities());
       setCapsError(null);
     } catch (error) {
       setCaps([]);
-      setCapsError(error instanceof ApiError ? error.message : "加载插件列表失败");
+      setCapsError(
+        error instanceof ApiError ? error.message : "加载插件列表失败",
+      );
+    } finally {
+      setCapsLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
     void loadCaps();
   }, [loadCaps]);
 
   const scanCaps = useCallback(async () => {
+    if (scanning) return;
     setScanning(true);
     try {
       const outcome = await api.scanCapabilities();
       setReport(outcome);
-      toast(`扫描完成 · 候选 ${outcome.summary.total} 项（可导入 ${outcome.summary.ok} / 已拦截 ${outcome.summary.blocked}）`);
+      toast(
+        `扫描完成 · 候选 ${outcome.summary.total} 项（可导入 ${outcome.summary.ok} / 已拦截 ${outcome.summary.blocked}）`,
+      );
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "扫描失败", "error");
     } finally {
       setScanning(false);
     }
-  }, []);
+  }, [scanning]);
 
   const doImport = useCallback(
     async (candidate: CapabilityCandidate) => {
+      if (importing) return;
       setImporting(`${candidate.kind}:${candidate.name}`);
       try {
-        const outcome = await api.importCapability({ kind: candidate.kind, name: candidate.name });
+        const outcome = await api.importCapability({
+          kind: candidate.kind,
+          name: candidate.name,
+        });
         toast(`已导入「${outcome.name}」（${outcome.outcome}）`);
         await loadCaps();
       } catch (error) {
@@ -156,7 +247,7 @@ export function SoloSidePanel({
         setImporting(null);
       }
     },
-    [loadCaps],
+    [loadCaps, importing],
   );
 
   /* ---------- 导航：一个标签页 = 一份历史 + 一个游标 ---------- */
@@ -173,20 +264,30 @@ export function SoloSidePanel({
         }),
       );
       if (page.kind !== "newtab") {
-        setRecents((prev) => [page, ...prev.filter((item) => item.key !== page.key)].slice(0, 8));
+        setRecents((prev) =>
+          [page, ...prev.filter((item) => item.key !== page.key)].slice(0, 8),
+        );
       }
     },
     [activeId],
   );
 
   const goBack = useCallback(() => {
-    setTabs((prev) => prev.map((tab) => (tab.id === activeId && tab.index > 0 ? { ...tab, index: tab.index - 1 } : tab)));
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === activeId && tab.index > 0
+          ? { ...tab, index: tab.index - 1 }
+          : tab,
+      ),
+    );
   }, [activeId]);
 
   const goForward = useCallback(() => {
     setTabs((prev) =>
       prev.map((tab) =>
-        tab.id === activeId && tab.index < tab.pages.length - 1 ? { ...tab, index: tab.index + 1 } : tab,
+        tab.id === activeId && tab.index < tab.pages.length - 1
+          ? { ...tab, index: tab.index + 1 }
+          : tab,
       ),
     );
   }, [activeId]);
@@ -202,7 +303,11 @@ export function SoloSidePanel({
       const at = tabs.findIndex((tab) => tab.id === id);
       const rest = tabs.filter((tab) => tab.id !== id);
       if (rest.length === 0) {
-        const fresh: SideTab = { id: `tab-${nextTab.current++}`, pages: [NEWTAB], index: 0 };
+        const fresh: SideTab = {
+          id: `tab-${nextTab.current++}`,
+          pages: [NEWTAB],
+          index: 0,
+        };
         setTabs([fresh]);
         setActiveId(fresh.id);
         return;
@@ -230,11 +335,17 @@ export function SoloSidePanel({
   }, [current.kind, scanCaps, loadCaps, onScan]);
 
   const currentCap = useMemo(
-    () => (current.kind === "capability" ? caps.find((cap) => cap.id === current.capId) ?? null : null),
+    () =>
+      current.kind === "capability"
+        ? (caps.find((cap) => cap.id === current.capId) ?? null)
+        : null,
     [current, caps],
   );
   const currentInst = useMemo(
-    () => (current.kind === "connector" ? installations.find((item) => item.name === current.instName) ?? null : null),
+    () =>
+      current.kind === "connector"
+        ? (installations.find((item) => item.name === current.instName) ?? null)
+        : null,
     [current, installations],
   );
 
@@ -271,7 +382,9 @@ export function SoloSidePanel({
       </ul>
       <div className="sb-sec">最近访问</div>
       {recents.length === 0 ? (
-        <div className="empty-note">还没访问过页面：点上面的入口开始，去过的页面会出现在这里。</div>
+        <div className="empty-note">
+          还没访问过页面：点上面的入口开始，去过的页面会出现在这里。
+        </div>
       ) : (
         <ul className="sb-list">{recents.map((page) => siteRow(page))}</ul>
       )}
@@ -288,7 +401,9 @@ export function SoloSidePanel({
         这里以后会是一个受控的内置浏览器，用来直接预览当前工作区跑起来的页面、边看边改。
         现在还没有接入浏览器能力，所以先留一个诚实的位置，不做假界面。
       </div>
-      <p className="ext-agent-note">当下要看效果：用 IDE 的终端跑起服务，再到系统浏览器里打开地址。</p>
+      <p className="ext-agent-note">
+        当下要看效果：用 IDE 的终端跑起服务，再到系统浏览器里打开地址。
+      </p>
     </section>
   );
 
@@ -309,9 +424,14 @@ export function SoloSidePanel({
         </button>
       </div>
       {capsError ? <div className="empty-note">{capsError}</div> : null}
-      {caps.length === 0 ? (
+      {capsLoading ? (
+        <div role="status" aria-busy="true" className="empty-note">
+          正在读取能力资源…
+        </div>
+      ) : capsError ? null : caps.length === 0 ? (
         <div className="empty-note">
-          还没有导入任何插件能力。点「扫描本机」会从本机来源目录发现可导入的 Agent 档案 / Skill 能力包 / 连接器。
+          还没有导入任何插件能力。点「扫描本机」会从本机来源目录发现可导入的
+          Agent 档案 / Skill 能力包 / 连接器。
         </div>
       ) : (
         <ul className="side-list">
@@ -320,7 +440,14 @@ export function SoloSidePanel({
               <button
                 type="button"
                 className="side-item is-link"
-                onClick={() => openPage({ key: `cap:${cap.id}`, kind: "capability", title: cap.name, capId: cap.id })}
+                onClick={() =>
+                  openPage({
+                    key: `cap:${cap.id}`,
+                    kind: "capability",
+                    title: cap.name,
+                    capId: cap.id,
+                  })
+                }
               >
                 <div className="si-main">
                   <b>{cap.name}</b>
@@ -341,20 +468,30 @@ export function SoloSidePanel({
   const scanPage = (
     <section className="card side-card">
       <div className="side-crumb">
-        <button type="button" className="link" onClick={() => openPage(HOME_PLUGINS)}>
+        <button
+          type="button"
+          className="link"
+          onClick={() => openPage(HOME_PLUGINS)}
+        >
           ‹ 插件市场
         </button>
       </div>
       <div className="side-head">
         <b>扫描结果</b>
-        <button type="button" className="link" disabled={scanning} onClick={() => void scanCaps()}>
+        <button
+          type="button"
+          className="link"
+          disabled={scanning}
+          onClick={() => void scanCaps()}
+        >
           {scanning ? "扫描中…" : "重新扫描"}
         </button>
       </div>
       {report ? (
         <>
           <div className="side-sub">
-            候选 {report.summary.total} 项 · 可导入 {report.summary.ok} · 已拦截 {report.summary.blocked}
+            候选 {report.summary.total} 项 · 可导入 {report.summary.ok} · 已拦截{" "}
+            {report.summary.blocked}
           </div>
           {report.candidates.length === 0 ? (
             <div className="empty-note">没有发现候选能力。</div>
@@ -362,9 +499,13 @@ export function SoloSidePanel({
             <ul className="side-list">
               {report.candidates.map((candidate, index) => {
                 const blocked = candidate.status === "blocked";
-                const busy = importing === `${candidate.kind}:${candidate.name}`;
+                const busy =
+                  importing === `${candidate.kind}:${candidate.name}`;
                 return (
-                  <li key={`${candidate.kind}:${candidate.name}:${index}`} className="side-item">
+                  <li
+                    key={`${candidate.kind}:${candidate.name}:${index}`}
+                    className="side-item"
+                  >
                     <div className="si-main">
                       <b>{candidate.name}</b>
                       <i>
@@ -380,7 +521,7 @@ export function SoloSidePanel({
                       <button
                         type="button"
                         className="btn btn-xs btn-primary"
-                        disabled={busy}
+                        disabled={importing !== null}
                         onClick={() => void doImport(candidate)}
                       >
                         {busy ? "导入中…" : "导入"}
@@ -393,7 +534,9 @@ export function SoloSidePanel({
           )}
         </>
       ) : (
-        <div className="empty-note">{scanning ? "正在扫描本机来源目录…" : "还没有扫描结果。"}</div>
+        <div className="empty-note">
+          {scanning ? "正在扫描本机来源目录…" : "还没有扫描结果。"}
+        </div>
       )}
     </section>
   );
@@ -401,7 +544,11 @@ export function SoloSidePanel({
   const capabilityPage = (
     <section className="card side-card">
       <div className="side-crumb">
-        <button type="button" className="link" onClick={() => openPage(HOME_PLUGINS)}>
+        <button
+          type="button"
+          className="link"
+          onClick={() => openPage(HOME_PLUGINS)}
+        >
           ‹ 插件市场
         </button>
       </div>
@@ -425,17 +572,23 @@ export function SoloSidePanel({
           </div>
           <div className="side-kv">
             <span>指纹</span>
-            <b title={currentCap.fingerprint}>{currentCap.fingerprint.slice(0, 16)}</b>
+            <b title={currentCap.fingerprint}>
+              {currentCap.fingerprint.slice(0, 16)}
+            </b>
           </div>
           <div className="side-kv">
             <span>更新</span>
             <b>{currentCap.updated_at ?? "—"}</b>
           </div>
           <div className="side-sub">能力规格</div>
-          <pre className="side-code">{JSON.stringify(currentCap.spec, null, 2)}</pre>
+          <pre className="side-code">
+            {JSON.stringify(currentCap.spec, null, 2)}
+          </pre>
         </>
       ) : (
-        <div className="empty-note">这条能力已经不在列表里了（可能被移除或改名）。</div>
+        <div className="empty-note">
+          这条能力已经不在列表里了（可能被移除或改名）。
+        </div>
       )}
     </section>
   );
@@ -444,33 +597,53 @@ export function SoloSidePanel({
     <section className="card side-card">
       <div className="side-head">
         <b>连接器市场</b>
-        <button type="button" className="link" disabled={installBusy === "scan"} onClick={onScan}>
+        <button
+          type="button"
+          className="link"
+          disabled={installBusy === "scan"}
+          onClick={onScan}
+        >
           {installBusy === "scan" ? "扫描中…" : "扫描本机"}
         </button>
       </div>
       {installations.length === 0 ? (
         <div className="empty-note">
-          还没扫描过本机 CLI。点「扫描本机」会发现 codex / opencode 的安装与凭据状态。
+          还没扫描过本机 CLI。点「扫描本机」会发现 codex / opencode
+          的安装与凭据状态。
         </div>
       ) : (
         <ul className="side-list">
           {installations.map((item) => {
-            const meta = INSTALL_STATUS_META[item.status] ?? { label: item.status, cls: "" };
+            const meta = INSTALL_STATUS_META[item.status] ?? {
+              label: item.status,
+              cls: "",
+            };
             return (
               <li key={item.id}>
                 <button
                   type="button"
                   className="side-item is-link"
                   onClick={() =>
-                    openPage({ key: `inst:${item.name}`, kind: "connector", title: item.name, instName: item.name })
+                    openPage({
+                      key: `inst:${item.name}`,
+                      kind: "connector",
+                      title: item.name,
+                      instName: item.name,
+                    })
                   }
                 >
-                  <span className="tm-ava a3">{item.name.slice(0, 2).toUpperCase()}</span>
+                  <span className="tm-ava a3">
+                    {item.name.slice(0, 2).toUpperCase()}
+                  </span>
                   <div className="si-main">
                     <b>{item.name}</b>
                     <i>
                       {item.version ? `v${item.version} · ` : ""}
-                      {item.auth_status === "ok" ? "凭据 OK" : item.auth_status === "missing" ? "凭据缺失" : "凭据未知"}
+                      {item.auth_status === "ok"
+                        ? "凭据 OK"
+                        : item.auth_status === "missing"
+                          ? "凭据缺失"
+                          : "凭据未知"}
                     </i>
                   </div>
                   <span className={`tl-badge ${meta.cls}`}>{meta.label}</span>
@@ -480,22 +653,37 @@ export function SoloSidePanel({
           })}
         </ul>
       )}
-      <p className="ext-agent-note">接入 = 本机具备该 CLI 且验证通过；任务要真正走它，还需建一个该 runtime 的 Agent。</p>
+      <p className="ext-agent-note">
+        接入 = 本机具备该 CLI 且验证通过；任务要真正走它，还需建一个该 runtime
+        的 Agent。
+      </p>
     </section>
   );
 
   const connectorPage = (
     <section className="card side-card">
       <div className="side-crumb">
-        <button type="button" className="link" onClick={() => openPage(HOME_CONNECTORS)}>
+        <button
+          type="button"
+          className="link"
+          onClick={() => openPage(HOME_CONNECTORS)}
+        >
           ‹ 连接器市场
         </button>
       </div>
       <div className="side-head">
         <b>{currentInst?.name ?? current.title}</b>
         {currentInst ? (
-          <span className={`tl-badge ${(INSTALL_STATUS_META[currentInst.status] ?? { cls: "" }).cls}`}>
-            {(INSTALL_STATUS_META[currentInst.status] ?? { label: currentInst.status }).label}
+          <span
+            className={`tl-badge ${(INSTALL_STATUS_META[currentInst.status] ?? { cls: "" }).cls}`}
+          >
+            {
+              (
+                INSTALL_STATUS_META[currentInst.status] ?? {
+                  label: currentInst.status,
+                }
+              ).label
+            }
           </span>
         ) : null}
       </div>
@@ -530,7 +718,9 @@ export function SoloSidePanel({
                 disabled={installBusy === `agent:${currentInst.name}`}
                 onClick={() => onCreateAgent(currentInst.name)}
               >
-                {installBusy === `agent:${currentInst.name}` ? "创建中…" : "建 Agent"}
+                {installBusy === `agent:${currentInst.name}`
+                  ? "创建中…"
+                  : "建 Agent"}
               </button>
               <button
                 type="button"
@@ -551,7 +741,9 @@ export function SoloSidePanel({
               {installBusy === currentInst.name ? "接入中…" : "接入"}
             </button>
           ) : (
-            <div className="empty-note">本机没有找到这个 CLI 的可执行文件，先安装它再接入。</div>
+            <div className="empty-note">
+              本机没有找到这个 CLI 的可执行文件，先安装它再接入。
+            </div>
           )}
         </>
       ) : (
@@ -580,13 +772,23 @@ export function SoloSidePanel({
             <div
               key={tab.id}
               role="tab"
-              tabIndex={0}
+              tabIndex={active ? 0 : -1}
               aria-selected={active}
               className={`sb-tab${active ? " is-active" : ""}`}
               title={pageUrl(page)}
               onClick={() => setActiveId(tab.id)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") setActiveId(tab.id);
+                if (event.target !== event.currentTarget) return;
+                if (["Enter", " "].includes(event.key)) { event.preventDefault(); setActiveId(tab.id); }
+                else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+                  event.preventDefault();
+                  const siblings = [...event.currentTarget.parentElement!.querySelectorAll<HTMLElement>('[role="tab"]')];
+                  const at = siblings.indexOf(event.currentTarget);
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? siblings.length - 1 : (at + (event.key === "ArrowRight" ? 1 : -1) + siblings.length) % siblings.length;
+                  const selected = tabs[next];
+                  if (selected) setActiveId(selected.id);
+                  siblings[next]?.focus();
+                }
               }}
             >
               <span className="sb-tab-title">{page.title}</span>
@@ -605,22 +807,49 @@ export function SoloSidePanel({
             </div>
           );
         })}
-        <button type="button" className="sb-new" title="新标签页" onClick={newTab}>
+        <button
+          type="button"
+          className="sb-new"
+          title="新标签页"
+          onClick={newTab}
+        >
           ＋
         </button>
       </div>
 
       <div className="sb-nav">
-        <button type="button" className="sb-btn" title="后退" disabled={!canBack} onClick={goBack}>
+        <button
+          type="button"
+          className="sb-btn"
+          title="后退"
+          disabled={!canBack}
+          onClick={goBack}
+        >
           ←
         </button>
-        <button type="button" className="sb-btn" title="前进" disabled={!canForward} onClick={goForward}>
+        <button
+          type="button"
+          className="sb-btn"
+          title="前进"
+          disabled={!canForward}
+          onClick={goForward}
+        >
           →
         </button>
-        <button type="button" className="sb-btn" title="刷新" onClick={refreshPage}>
+        <button
+          type="button"
+          className="sb-btn"
+          title="刷新"
+          onClick={refreshPage}
+        >
           ⟳
         </button>
-        <button type="button" className="sb-btn" title="回到新标签页" onClick={() => openPage(NEWTAB)}>
+        <button
+          type="button"
+          className="sb-btn"
+          title="回到新标签页"
+          onClick={() => openPage(NEWTAB)}
+        >
           ⌂
         </button>
         <span className="sb-addr" title={pageUrl(current)}>
