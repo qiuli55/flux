@@ -1,0 +1,106 @@
+# Flux 原生 Avalonia 桌面端 —— Windows win-x64 可直接交付包
+#
+# 在 windows-latest 上编译桌面端、跑桌面端单元测试与纯逻辑自测，并用打包脚本
+# 打入 Windows embeddable Python + backend，产出解压即用的 Flux-Desktop-win-x64.zip。
+# 若镜像里存在 Inno Setup（iscc），同时产出 Flux-Setup-win-x64.exe。
+# 不在日志里打印任何密钥；Flux IDE 二进制不入库，由打包脚本的可选挂接位处理。
+name: Desktop Windows
+
+# 只需读取仓库内容（checkout + 上传 artifact），显式收窄默认令牌权限。
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/desktop-avalonia/**"
+      - "apps/mobile-controller/app/build.gradle.kts"
+      - "backend/requirements.txt"
+      - "backend/requirements-win-lock.txt"
+      - "scripts/build_desktop_avalonia_win.ps1"
+      - "scripts/desktop_win_supply_chain.json"
+      - "scripts/desktop_version.py"
+      - "scripts/flux-desktop-win-x64.iss"
+      - "scripts/inno-languages/**"
+      - ".github/workflows/desktop-windows.yml"
+  pull_request:
+    paths:
+      - "apps/desktop-avalonia/**"
+      - "apps/mobile-controller/app/build.gradle.kts"
+      - "backend/requirements.txt"
+      - "backend/requirements-win-lock.txt"
+      - "scripts/build_desktop_avalonia_win.ps1"
+      - "scripts/desktop_win_supply_chain.json"
+      - "scripts/desktop_version.py"
+      - "scripts/flux-desktop-win-x64.iss"
+      - "scripts/inno-languages/**"
+      - ".github/workflows/desktop-windows.yml"
+
+jobs:
+  build-win-x64:
+    name: 打包 Windows win-x64 桌面端
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      # 单一版本源：产品基线在 apps/mobile-controller/app/build.gradle.kts 的 versionName。
+      # 注入 FLUX_APP_VERSION 后，后续 build / test / 打包脚本都用同一颗版本号。
+      - name: 读取产品版本基线
+        shell: bash
+        run: |
+          set -euo pipefail
+          VN=$(sed -nE 's/.*versionName = "([^"]+)".*/\1/p' apps/mobile-controller/app/build.gradle.kts | head -1)
+          if [ -z "$VN" ]; then
+            echo "未能从 build.gradle.kts 读取 versionName" >&2
+            exit 1
+          fi
+          python scripts/desktop_version.py --validate "$VN"
+          echo "FLUX_APP_VERSION=$VN" >> "$GITHUB_ENV"
+          echo "产品版本基线：$VN"
+
+      # 脚本级自检：缺失 / 1.0.0 占位版本必须失败，敏感文件扫描必须拦截。
+      - name: 打包脚本自检
+        shell: pwsh
+        run: ./scripts/build_desktop_avalonia_win.ps1 -SelfTest
+
+      - name: 编译桌面端
+        run: dotnet build apps/desktop-avalonia/Flux.Desktop.csproj -c Release
+
+      - name: 桌面端单元测试（xunit）
+        run: dotnet test apps/desktop-avalonia/Flux.Desktop.Tests/Flux.Desktop.Tests.csproj -c Release
+
+      # 零第三方依赖的纯逻辑自测，和上面的 xunit 工程是两个独立入口，都要跑。
+      - name: 桌面端纯逻辑自测（solo runner）
+        run: dotnet run --project apps/desktop-avalonia.tests -c Release
+
+      # 脚本会校验供应链哈希、用 --require-hashes 安装后端依赖，
+      # 并把 runtime/python 与白名单 backend 一起打进输出目录。
+      - name: 打包便携后端与免安装压缩包
+        shell: pwsh
+        run: ./scripts/build_desktop_avalonia_win.ps1 -Rid win-x64
+
+      # 免安装 zip 与 SHA256SUMS 是主交付物，缺失必须让 job 失败。
+      - name: 上传免安装包与哈希清单
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flux-Desktop-win-x64
+          path: |
+            apps/desktop-avalonia/release/Flux-Desktop-win-x64.zip
+            apps/desktop-avalonia/release/SHA256SUMS
+          if-no-files-found: error
+
+      # 安装包依赖镜像里的 iscc，可以缺失；缺失时只警告，不影响主交付物。
+      - name: 上传安装包（可选）
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flux-Setup-win-x64
+          path: apps/desktop-avalonia/release/Flux-Setup-win-x64.exe
+          if-no-files-found: warn

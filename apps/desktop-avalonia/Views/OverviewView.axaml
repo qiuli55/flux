@@ -69,7 +69,7 @@
                         <Button Classes="btn" Content="新建 Solo 任务" Command="{Binding GoCommand}" CommandParameter="solo" />
                         <Button Classes="btn" Content="打开 IDE 窗口" Command="{Binding GoCommand}" CommandParameter="ide" />
                         <Button Classes="btn" Content="查看任务看板" Command="{Binding GoCommand}" CommandParameter="tasks" />
-                        <Button Classes="btn" Content="管理 Skills" Command="{Binding GoCommand}" CommandParameter="skills" />
+                        <Button Classes="btn" Content="管理技能" Command="{Binding GoCommand}" CommandParameter="skills" />
                     </StackPanel>
                 </StackPanel>
             </Grid>

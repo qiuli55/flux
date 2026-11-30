@@ -1,0 +1,73 @@
+{
+  "comment": [
+    "Windows win-x64 桌面端打包的供应链钉死清单。",
+    "所有 sha256 均由调用方于 2026-11-30（Asia/Shanghai）从官方源核实，",
+    "打包脚本在下载与缓存复用时都必须校验，不匹配即失败退出。",
+    "不要编造或改写任何一位哈希；升级版本时请重新核实并同步更新。"
+  ],
+  "python": {
+    "version": "3.11.9",
+    "arch": "amd64",
+    "url": "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip",
+    "sha256": "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b",
+    "verified_by": [
+      "python.org 发布页 MD5 = 6d9aa08531d48fcc261ba667e2df17c4",
+      "官方 .sigstore / Rekor hashedrekord logIndex=82841364 的 sha256",
+      "本机下载文件 sha256"
+    ]
+  },
+  "pip_bootstrap": {
+    "comment": [
+      "便携 Python 的 pip 引导改用固定版本 PyPI wheel + 官方 SHA-256，离线安装，",
+      "不再执行 get-pip.py（tag 26.3 在 Windows embeddable 上会触发 pip 26.3 的",
+      "『请用 python -m pip 修改 pip』保护而失败）。",
+      "下载与缓存复用都必须校验 SHA-256；--require-hashes 只允许这三个包。"
+    ],
+    "wheels": [
+      {
+        "name": "pip",
+        "version": "26.3",
+        "filename": "pip-26.3-py3-none-any.whl",
+        "url": "https://files.pythonhosted.org/packages/07/25/ee8c38ae72d66b844ce8eb9711ba905dba21ca1a8a0c960057c41cd23337/pip-26.3-py3-none-any.whl",
+        "sha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
+        "verified_by": [
+          "调用方于 2026-11-30 从 PyPI JSON API urls[].digests.sha256 核实",
+          "本次修复时重新下载该 URL，本机 sha256sum 与上述值一致"
+        ]
+      },
+      {
+        "name": "setuptools",
+        "version": "80.9.0",
+        "filename": "setuptools-80.9.0-py3-none-any.whl",
+        "url": "https://files.pythonhosted.org/packages/a3/dc/17031897dae0efacfea57dfd3a82fdd2a2aeb58e0ff71b77b87e44edc772/setuptools-80.9.0-py3-none-any.whl",
+        "sha256": "062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922",
+        "verified_by": [
+          "调用方于 2026-11-30 从 PyPI JSON API urls[].digests.sha256 核实",
+          "本次修复时重新下载该 URL，本机 sha256sum 与上述值一致"
+        ]
+      },
+      {
+        "name": "wheel",
+        "version": "0.45.1",
+        "filename": "wheel-0.45.1-py3-none-any.whl",
+        "url": "https://files.pythonhosted.org/packages/0b/2c/87f3254fd8ffd29e4c02732eee68a83a1d3c346ae39bc6822dcbcb697f2b/wheel-0.45.1-py3-none-any.whl",
+        "sha256": "708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248",
+        "verified_by": [
+          "调用方于 2026-11-30 从 PyPI JSON API urls[].digests.sha256 核实",
+          "本次修复时重新下载该 URL，本机 sha256sum 与上述值一致"
+        ]
+      }
+    ]
+  },
+  "runtime_lock": {
+    "file": "backend/requirements-win-lock.txt",
+    "target": "CPython 3.11 / win_amd64",
+    "source": "https://pypi.org/pypi/<name>/<version>/json 的 urls[].digests.sha256",
+    "notes": [
+      "只收录 Windows 实际会安装的 wheel：cp311-cp311-win_amd64、cp3xx-abi3-win_amd64 或 py3-none-any/py3-none-win_amd64。",
+      "uvloop 在 Windows 上不可用，未写入。",
+      "zstandard 由 requirements.txt 的 >=0.23 钉死为 0.25.0。",
+      "async-timeout 仅 redis 在 python_full_version < 3.11.3 时需要，3.11.9 不写入。"
+    ]
+  }
+}

@@ -36,7 +36,12 @@ public sealed class FluxApiClient : IDisposable
     /// <summary>AI 改写要等模型返回，Flux 代理本身给了 60s，这里留足 120s。</summary>
     private readonly HttpClient _aiHttp;
 
-    public FluxApiClient(string baseUrl)
+    /// <param name="baseUrl">后端根地址。</param>
+    /// <param name="authToken">
+    /// 本机会话令牌。桌面端拉起本机后端时必填；直连云端模式（FLUX_SERVER_URL）
+    /// 不要传本机令牌，云端鉴权另走账号登录态。
+    /// </param>
+    public FluxApiClient(string baseUrl, string? authToken = null)
     {
         // 只与本机 127.0.0.1 后端通信。必须显式关闭代理：
         // HttpClient 默认会读取 HTTP_PROXY/HTTPS_PROXY 环境变量，
@@ -57,6 +62,14 @@ public sealed class FluxApiClient : IDisposable
         // 后端对「新建/改名/删除/保存」只放行本机直连或桌面端；桌面端经代理时靠这个头。
         _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Flux-Desktop", "1");
         _aiHttp.DefaultRequestHeaders.TryAddWithoutValidation("X-Flux-Desktop", "1");
+
+        if (!string.IsNullOrWhiteSpace(authToken))
+        {
+            // 所有请求（含 _http / _aiHttp / 裸 GetAsync）统一带 Bearer。
+            var authorization = new AuthenticationHeaderValue("Bearer", authToken.Trim());
+            _http.DefaultRequestHeaders.Authorization = authorization;
+            _aiHttp.DefaultRequestHeaders.Authorization = authorization;
+        }
     }
 
     /// <summary>后端根地址（LSP WebSocket 需要自己拼 ws:// 地址）。</summary>

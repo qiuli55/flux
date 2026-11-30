@@ -13,6 +13,8 @@ MCP 面本来就有 Agent 令牌，REST 面此前完全没有身份校验（只�
 2. 例外：来源是回环地址**且**没有任何转发头（`X-Forwarded-For` / `X-Real-IP` / `Forwarded`）
    → 放行。这条例外的用途是保护"同机直连"：桌面端（Electron 主进程反代）、
    `make run` + 本机浏览器、本机 CLI 探活都不必带令牌；
+   例外只在 `FLUX_ALLOW_LOOPBACK_NO_AUTH=true`（默认）时生效。Windows 桌面分发版
+   注入随机 `FLUX_AUTH_TOKEN` 时同时把它设为 `false`，同机请求也必须带 Bearer；
 3. 其余一律 401（`unauthenticated`，不区分"没带 / 带错 / 格式不对"——区分等于给探测信号）。
 
 `FLUX_AUTH_TOKEN` 留空 = 关掉第 1 条，保持本地开发零配置；账号云令牌（第 0 条）只认
@@ -92,7 +94,9 @@ def require_rest_auth(
     expected = (settings.auth_token or "").strip()
     if not expected:
         return
-    if is_trusted_local(request):
+    # 第 2 条默认保留（allow_loopback_no_auth=True）。桌面分发版把它设为 False：
+    # 同机进程（含能扫到随机端口的页面 / 其它用户）也一律要带 Bearer。
+    if settings.allow_loopback_no_auth and is_trusted_local(request):
         return
     # 常量时间比对：不因"前缀对上了"而早退，不给计时侧信道。
     if not provided or not hmac.compare_digest(provided, expected):

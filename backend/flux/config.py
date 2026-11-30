@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # REST 面单用户令牌（公网暴露前置，见 flux.api.auth）。留空 = 关闭鉴权，
     # 本地开发与桌面端（同机直连）零配置可用；公网部署必须显式设置。
     auth_token: str | None = None
+    # 是否保留「回环 + 无转发头」免鉴权例外。默认 True 与既有行为一致：
+    # make run / 本地浏览器 / 现有测试都不必带令牌。桌面端分发版由 BackendHost
+    # 注入随机 FLUX_AUTH_TOKEN 时同时置为 False，强制本机请求也必须带 Bearer。
+    allow_loopback_no_auth: bool = True
     # Electron 桌面端用于“打开文件夹”的一次运行期能力令牌；普通 Web 客户端不能使用。
     desktop_control_token: str | None = None
     # 脱敏映射表（context_redactions）的加密密钥（FLUX_CONTEXT_MECHANISM §10.1）。

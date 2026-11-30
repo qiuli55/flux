@@ -1,18 +1,45 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Windows 用 WinExe 避免额外控制台窗口；Linux / macOS 用普通可执行文件 -->
-    <OutputType Condition="$([MSBuild]::IsOSPlatform('Windows'))">WinExe</OutputType>
-    <OutputType Condition="!$([MSBuild]::IsOSPlatform('Windows'))">Exe</OutputType>
+    <!-- Windows 用 WinExe 避免额外控制台窗口。判定不能只看构建机 OS：
+         在 Linux/CI 交叉发布 -r win-x64 时也必须产出 WinExe + manifest + 图标，
+         否则真机运行会弹出多余控制台、缺少高 DPI 声明和品牌图标。 -->
+    <IsWindowsTarget Condition="$([MSBuild]::IsOSPlatform('Windows'))">true</IsWindowsTarget>
+    <IsWindowsTarget Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win'))">true</IsWindowsTarget>
+    <OutputType Condition="'$(IsWindowsTarget)' == 'true'">WinExe</OutputType>
+    <OutputType Condition="'$(IsWindowsTarget)' != 'true'">Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <ApplicationManifest Condition="$([MSBuild]::IsOSPlatform('Windows'))">app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="'$(IsWindowsTarget)' == 'true'">app.manifest</ApplicationManifest>
+    <ApplicationIcon Condition="'$(IsWindowsTarget)' == 'true'">Assets/flux-app.ico</ApplicationIcon>
     <!-- 同一套 Avalonia 代码按平台发布：Linux 先行，macOS 预留 -->
     <RuntimeIdentifiers>linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64</RuntimeIdentifiers>
+
+    <!-- 版本号单一来源：CI / 打包脚本从 apps/mobile-controller/app/build.gradle.kts
+         的 versionName 读取后，通过 FLUX_APP_VERSION 环境变量或 -p: 传入。
+         这里只做兜底，保证设置过环境变量时裸 dotnet build 也不会落到 SDK 默认 1.0.0。 -->
+    <Version Condition="'$(Version)' == '' and '$(FLUX_APP_VERSION)' != ''">$(FLUX_APP_VERSION)</Version>
+    <FileVersion Condition="'$(FileVersion)' == '' and '$(Version)' != ''">$(Version).0</FileVersion>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == '' and '$(Version)' != ''">$(Version).0</AssemblyVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == '' and '$(Version)' != ''">$(Version)</InformationalVersion>
+    <!-- ProductVersion 不追加 +commit，便于打包脚本断言基线版本。 -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <!-- 测试工程放在本目录下，避免被主工程的默认 Compile/AvaloniaResource 通配规则重复编译 -->
+  <ItemGroup>
+    <Compile Remove="Flux.Desktop.Tests\**" />
+    <AvaloniaResource Remove="Flux.Desktop.Tests\**" />
+    <EmbeddedResource Remove="Flux.Desktop.Tests\**" />
+    <None Remove="Flux.Desktop.Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Flux.Desktop.Tests" />
   </ItemGroup>
 
   <ItemGroup>

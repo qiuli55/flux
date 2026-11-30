@@ -11,7 +11,7 @@
         <StackPanel Margin="32,32,40,32">
             <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,16">
                 <StackPanel Grid.Column="0">
-                    <TextBlock Classes="page-title" Text="Agent 面板" Margin="0,0,0,5" />
+                    <TextBlock Classes="page-title" Text="代理面板" Margin="0,0,0,5" />
                     <TextBlock Classes="page-desc" MaxWidth="760" HorizontalAlignment="Left"
                                Text="注册表里的 Agent 与可用模型。Solo 单 Agent 模式会从这里取可选执行者。" />
                 </StackPanel>
