@@ -1,7 +1,7 @@
 # 07 第 5 节 前端工程约定（FE-00 第一份交付物 · 草稿）
 
 > 状态：**草稿，待 @产品 确认**。确认前只按本节搭骨架，不大面积写业务代码。
-> 适用范围：Flux Android App 重做（`apps/mobile-controller`），FE-00 到 FE-20、QA-01/QA-04、后续技能管理包与 M3 审批包。
+> 适用范围：Flux Android App 重做（`apps/mobile-controller`），FE-00 到 FE-20、QA-01/QA-04、后续FE-21与 M3 审批包。
 > 基线：`qiuli55/flux` main `fae0571`（#70、#71 已合入）。规格：`/workspace/flux-app-redesign/规格/00–07`；裁定：`产品审阅-2026-12-02.md` 与 2026-12-02 产品追加裁定。三者冲突时：**追加裁定 > 审阅报告 > 本节 > 00–07**。
 > 本节补的是 07 中被引用、但缺失的第 5 节（07:57 引 5.3，07:236 引第 5 节，07:242 引 5.1，07:328 引 5.2）。编号沿用：5.1 模块结构、5.2 跨包接口、5.3 归属与改动规则；另增 5.4–5.10。
 
@@ -51,7 +51,7 @@
    - 只需要「接口 + 数据类」：放进提供方的 `:feature:xxx-api`，实现由 `:app` 在依赖注入里绑定；
    - 需要共享实现（组件、状态机）：下沉成 `:core:xxx`，归原提供方包拥有（如 `:core:conversation` 归 FE-07）。
 4. 功能模块不得直接依赖 `:core:network`、`:core:database`、`:core:datastore`；只通过 `:core:data` 的仓库接口拿 `:core:model` 领域类型（审阅 5.2 末条：不向功能层暴露 DTO 或 Room 实体）。
-5. 依赖注入：**建议 Hilt（KSP）**（待产品确认，见问题清单）。理由：20+ 模块、api/impl 绑定、WorkManager/FCM 服务注入都需要；手写容器在多人并行时会集中冲突到 `:app`。
+5. 依赖注入：**Hilt（KSP）**（已裁定）。理由：20+ 模块、api/impl 绑定、WorkManager/FCM 服务注入都需要；手写容器在多人并行时会集中冲突到 `:app`。
 6. 版本目录：`gradle/libs.versions.toml` 唯一管理依赖版本，禁止在模块里写字面版本；禁止动态版本（`+`）。
 7. 构建约定插件放 `build-logic/convention`（included build），模块只写 `plugins { id("flux.android.feature") }` 和自己的依赖：
 
@@ -100,10 +100,10 @@
 | `:feature:create-page` | 交互页面预览与轻量编辑（`create/page/*`），WebView 隔离 | FE-13 | feature |
 | `:feature:organize` | 素材整理与系统分享（`organize/*`） | FE-14 | feature |
 | `:feature:browser` | 内置浏览器与网页提取（`browser`、`browser/extract*`） | FE-15 | feature |
-| `:feature:me` | 我的首页、外观、订阅、输入与粘贴偏好（`me/home`、`me/appearance`、`me/subscriptions*`、拟新增 `me/input`） | FE-16 | feature |
+| `:feature:me` | 我的首页、外观、订阅、「输入与语音」页（`me/home`、`me/appearance`、`me/subscriptions*`、新增 `me/input`） | FE-16 | feature |
 | `:feature:connectors` | 连接器（`me/connectors*`），GitHub 授权只在这里 | FE-17 | feature |
 | `:feature:keys` | 模型与密钥（`me/keys*`） | FE-18 | feature |
-| `:feature:skills` | **技能管理**（拟新增 `me/skills`、`me/skills/{skillId}`）；技能「使用」仍在 `:feature:composer` 的 `+` 菜单 | 新包（拟 FE-21，待产品编号） | feature |
+| `:feature:skills` | **技能管理**（拟新增 `me/skills`、`me/skills/{skillId}`）；技能「使用」仍在 `:feature:composer` 的 `+` 菜单 | FE-21（已裁定） | feature |
 | `:feature:notifications` | 提醒与通知页（`me/notifications*`）；推送通道本身在 `:core:push` | FE-19 | feature |
 | `:feature:approval` | **预留，M3 后另立包**：只做 `decision` 的批准/拒绝；首版不建模块 | 待立包 | — |
 | `:benchmark` | Macrobenchmark 与 Baseline Profile | FE-20 | test |
@@ -277,7 +277,7 @@ interface AttachmentIntake {                   // FE-14 把分享来的文件交
 
 - **执行 Agent 列表不写死**：`AgentCatalogRepository` 以服务端返回为准（`/agents` + `/agent-capabilities`，BE-03 的 `/execution/catalog` 就绪后改为它）。DSH 在桌面端开关（后端 `dsh_enabled`）打开时出现，关闭时不出现；端上不得出现「五个 Agent」常量。思考档位复用 main 的 `GET /api/v1/agent-runtime/thinking` 与 `POST /api/v1/tasks/{id}/thinking-level`，枚举 `none / low / medium / high`，未知值走 `Unknown(raw)`。
 - **主助理**：`AssistantRepository.mainAssistant()` 只读取/获取服务端唯一主助理（与桌面 Web 工作台「主助理」页、Supervisor 同一实体），端上不创建第二个、不缓存为「本机主助理」。助理**元数据**以账号服务为唯一来源（接口待账号服务方案）；**过渡期先调用 Flux 后端**现有接口，切换只改 `EndpointCatalog` 的来源，不改仓库接口；助理的**执行**始终在电脑上。
-- **技能**：使用（`+` 菜单）归 FE-08；管理（列表、启停、详情）归 `:feature:skills`；共用 `SkillRepository`（`:core:data/skill`，归技能管理包，FE-08 只读）。
+- **技能**：使用（`+` 菜单）归 FE-08；管理（列表、启停、详情）归 `:feature:skills`；共用 `SkillRepository`（`:core:data/skill`，归FE-21，FE-08 只读）。
 
 ### 5.2.6 审批类消息
 
@@ -381,7 +381,7 @@ data class QueuedTask(
 | `data/subscription`、`data/profile` | FE-16 |
 | `data/connector` | FE-17 |
 | `data/key` | FE-18 |
-| `data/skill` | 技能管理包 |
+| `data/skill` | FE-21 |
 | `data/notification` | FE-19 |
 
 ### 5.3.3 CODEOWNERS 草稿
@@ -390,7 +390,7 @@ data class QueuedTask(
 
 1. 仍写 `CODEOWNERS`（GitHub 层面要求负责人账号审），负责人暂时都是 `@qiuli55`，每段用注释写明拥有包；
 2. 同目录放 `apps/mobile-controller/OWNERS.md`（包 → 负责 bot 的映射，产品维护）；
-3. CI 加 `scripts/mobile/check_owners.py`：PR 改到不属于 PR 标题所写包的路径时，必须带 `owner-ok:<包号>` 标签，否则失败。SR-03 复核。
+3.（已裁定）CI 加 `scripts/mobile/check_owners.py`：PR 改到不属于 PR 标题所写包的路径时，必须带 `owner-ok:<包号>` 标签，否则失败。SR-03 复核。
 
 草稿（FE-00 骨架 PR 时落盘到 `.github/CODEOWNERS`，以下只列移动端段）：
 
@@ -423,7 +423,7 @@ data class QueuedTask(
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/artifact/     @qiuli55  # FE-11
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/connector/    @qiuli55  # FE-17
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/key/          @qiuli55  # FE-18
-/apps/mobile-controller/core/data/src/main/kotlin/**/data/skill/        @qiuli55  # 技能管理包
+/apps/mobile-controller/core/data/src/main/kotlin/**/data/skill/        @qiuli55  # FE-21
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/notification/ @qiuli55  # FE-19
 /apps/mobile-controller/core/conversation/                       @qiuli55  # FE-07
 /apps/mobile-controller/core/editing/                            @qiuli55  # FE-11
@@ -446,7 +446,7 @@ data class QueuedTask(
 /apps/mobile-controller/feature/me/                              @qiuli55  # FE-16
 /apps/mobile-controller/feature/connectors/                      @qiuli55  # FE-17
 /apps/mobile-controller/feature/keys/                            @qiuli55  # FE-18
-/apps/mobile-controller/feature/skills/                          @qiuli55  # 技能管理包
+/apps/mobile-controller/feature/skills/                          @qiuli55  # FE-21
 /apps/mobile-controller/feature/notifications/                   @qiuli55  # FE-19
 /apps/mobile-controller/benchmark/                               @qiuli55  # FE-20
 /apps/mobile-controller/legacy/                                  @qiuli55  # FE-00（只删不加）
@@ -461,7 +461,7 @@ data class QueuedTask(
 
 - 只有一个 `:app` 模块（`settings.gradle.kts` 只 `include(":app")`），121 个 Kotlin 文件、约 3.95 万行；按 `data/`、`ui/v2/`、`ui/tasks/`、`ui/terminal/`、`ui/changes/`、`update/` 分包，最大文件 `V2Chat.kt` 2546 行、`DesignScreens.kt` 2661 行。
 - 版本直接写在 `app/build.gradle.kts`，没有 `libs.versions.toml`、没有约定插件、没有 DI 框架、没有 Room。
-- 版本号：**main 当前是 0.9.20 / versionCode 1005**（`4a1804f` 提升），不是 0.9.19 / 1004。重做期间不改版本号。
+- 版本号：**以 main 当前的 0.9.20 / versionCode 1005 为准**（已裁定，`4a1804f` 提升）。重做期间不改版本号。
 - 签名：`app/build.gradle.kts:39–100` 找不到 keystore 时**回落 AGP debug 签名**，`release` 也一样；`debug` 有 keystore 时也用分发签名。
 - Manifest：`network_security_config.xml` 对 `159.75.222.60`、`115.159.125.254` 放行明文；没有位置权限（保持）；有 `REQUEST_INSTALL_PACKAGES`（应用内更新，保留）。
 - CI：`.github/workflows/mobile-android.yml` 只跑 `testDebugUnitTest` + 组装；无 lint、无扫描、无签名指纹校验。
@@ -509,7 +509,7 @@ data class QueuedTask(
 | 路由 | 处理 | 理由 |
 |---|---|---|
 | `me/skills`、`me/skills/{skillId}` | 新增，归 `:feature:skills` | C8：手机要能管理技能 |
-| `me/input` | 新增「输入与粘贴」，归 `:feature:me`；或并入 `me/appearance`（二选一） | 大文本规则第 3 条「始终直接粘贴」需要入口 |
+| `me/input` | 新增「输入与语音」页，归 `:feature:me`（已裁定） | 大文本规则第 3 条「始终直接粘贴」与语音设置的入口 |
 | `auth/verify-email` | 改为「输入邮箱验证码」步骤，对应 `register/send-code` → `register/token` | C3：沿用 main 已有验证码流程 |
 | `auth/reset` | 参数从邮件 `token` 改为「邮箱 + 验证码 + 新密码」，对应 `password/forgot` → `password/reset` | 同上；不做邮件链接与 App Links |
 | `me/security/password` | 保留路由，入口受开关隐藏，直到账号服务改动方案确认（#10 改密码） | 待账号服务 |
@@ -652,7 +652,7 @@ object FluxTheme {
 
 ### 5.6.4 字体、间距、动效、图标令牌
 
-- 字体族（对齐 JSON `字体`）：`FluxFonts.sans` = 系统中文无衬线（Noto Sans CJK SC，`FontFamily.Default`，不打包）；`FluxFonts.serif` = Noto Serif SC（思源宋体），用于内容标题、空态标题、文档 H1/H2。获取方式见问题清单（Google 可下载字体依赖 GMS）。
+- 字体族（对齐 JSON `字体`）：`FluxFonts.sans` = 系统中文无衬线（Noto Sans CJK SC，`FontFamily.Default`，不打包）；`FluxFonts.serif` = Noto Serif SC（思源宋体），用于内容标题、空态标题、文档 H1/H2。**打包 Noto Serif SC 子集**（已裁定）：字体文件放 `:core:designsystem` `res/font/`，子集按 GB2312 常用字 + 规格内全部固定文案生成，许可证（OFL）写入开源许可页；不用 Google 可下载字体，不依赖 GMS；子集外的字回退系统衬线字体。
 - 字号阶梯 10/11/12/14/16/18/20/24/28/32 来自 JSON；样式令牌用 01 第 2.2 节的 23 个 `type.*`，Kotlin 名去掉 `type.` 后转小驼峰（`type.serif.display.l` → `serifDisplayL`，`type.body.read` → `bodyRead`，`type.micro.strong` → `microStrong`）。字重只用 400/700；10–11 sp 只用于辅助元信息。
 - 间距：基数 4 dp，常用 4/8/12/16/20/24/32/48 → `FluxSpacing.s4…s48`；页边距 20 dp `pageMargin`；最小触控 48 dp；圆角 7/12/14/18/20 → `FluxShapes.r7…r20`。
 - 动效：状态变化 120 ms、轻弹层 180 ms、页面过渡 220 ms；减少动态效果时直接切换。
@@ -670,7 +670,7 @@ object FluxTheme {
    - CI：release 产物用 `apksigner verify --print-certs` 读取证书 SHA-256，与前缀 `ec560d8d7ae3` 比对（前缀常量写在 `build-logic`，公钥指纹不是秘密），不符即失败。任何脚本、文档、CI 日志都不得读取 keystore 内容或打印口令。交付物是 **APK**（不是 AAB）。
 2. **Manifest**（`:app`，FE-00）：权限只声明 `INTERNET`、`ACCESS_NETWORK_STATE`、`RECORD_AUDIO`、`CAMERA`、`POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`VIBRATE`、`REQUEST_INSTALL_PACKAGES`（应用内更新）、FCM 自带项；**不声明任何位置权限**，对依赖传入的 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 用 `tools:node="remove"`，CI 检查合并后 Manifest。`allowBackup=false`、`data_extraction_rules.xml`、`backup_rules.xml`、`usesCleartextTraffic=false`，删除 IP 明文例外。深链与分享入口按 07 FE-00 第 5 项。
 3. **推送与兜底**（`:core:push`，FE-19）：FCM 为主通道；启动时用 `GoogleApiAvailability` 判断，无 GMS 或令牌获取失败时自动进入兜底：本地备份提醒（`setAndAllowWhileIdle`，开机重调度）、App 前台时拉未读数、WorkManager 唯一周期任务 `unread-poll`（系统下限 15 分钟）。推送与本地提醒按 `item_id` 去重。推送设备注册（#93/#94）属账号服务待确认，未就绪时只走兜底。
-4. **语音**（`:feature:voice`，FE-09）：whisper.cpp 通过 JNI 打进 APK，模型文件放 `src/main/assets/whisper/`（`noCompress`），首次使用不下载、音频不出设备；许可证写入开源许可页；包体预算由 FE-20 重算。系统端侧识别（Android 12+）可作为加速路径。
+4. **语音**（`:feature:voice`，FE-09）：whisper.cpp 通过 JNI 打进 APK，模型用 **`ggml-base-q5_1`**（已裁定，约 57 MB），放 `src/main/assets/whisper/`（`noCompress`），首次使用不下载、音频不出设备；许可证写入开源许可页。**release 只出 `arm64-v8a`**（`ndk.abiFilters`），**APK 不超过 150 MB**，FE-20 在 CI 里检查 release APK 体积，超限即失败（这是体积硬上限，不属于「只跟踪」的性能阈值）。系统端侧识别（Android 12+）可作为加速路径。
 5. **本地库**：只用 SQLCipher 加密的 Room（5.5.3）；禁止未加密的 SQLite、禁止把消息原文写入 SharedPreferences/日志。
 6. **R8 与性能**：release 开 R8；Baseline Profile 由 FE-20 生成；`StrictMode` 只在 debug。
 
@@ -720,15 +720,25 @@ object FluxTheme {
 
 ---
 
-## 5.11 待 @产品 拍板（定稿前）
+## 5.11 裁定记录与待拍板
 
-1. **账号服务方案**（首版范围已定：账号服务只做推送、账号级连接器、中转、任务排队，不调用模型）：请账号服务方案给出电脑在线状态、排队任务（入队/列表/取消/完成推送）、助理元数据的接口与切换时间；在此之前端上用 5.2.7 的过渡实现，助理元数据先调 Flux 后端。另需确认：通知列表/未读数和提醒创建（#85–#92）是否由账号服务承接；电脑取走队列任务后，手机取消应如何处理（本节暂定：提示去对话里停止）。
-2. 令牌文件路径：追加裁定写的是 `/workspace/flux-app-redesign/设计令牌.json`，实际只存在 `规范/设计令牌.json`，本节按后者。
-3. 版本号：main 已是 0.9.20 / vc1005（`4a1804f`），派单写的是 0.9.19 / 1004；本节不改版本号，请确认口径。
-4. ~~官方 keystore 指纹是否与历史分发证书一致~~ **已由 @验收 核对**：同一把证书（SHA-256 前缀 `ec560d8d7ae3`）。剩余问题只有：GitHub CI 的 secret（`FLUX_KEYSTORE_BASE64` 等）是否就是这把 jks，由产品/验收确认，开发不读取。
-5. 依赖注入用 Hilt（建议）还是手写容器。
-6. 宋体获取：Google 可下载字体依赖 GMS，国内无 GMS 手机会回退成系统字体；是否改为打包 Noto Serif SC 子集（增加包体）。
-7. Whisper 模型规格（tiny/base/small、量化）与 ABI（只 arm64-v8a 还是加 armeabi-v7a），以及 APK 体积预算。
-8. 技能管理包编号与负责人（拟 FE-21），新增路由 `me/skills*`；「始终直接粘贴」放新路由 `me/input` 还是并入 `me/appearance`。
-9. `auth/verify-email`、`auth/reset` 改为验证码流程的路由调整，删除邮件链接深链。
-10. CODEOWNERS 只有一个 GitHub 账号，改用「`owner-ok:<包号>` 标签 + CI 检查 + SR-03」执行是否可以。
+### 已裁定（2026-12-02，@产品）
+
+| 事项 | 裁定 | 落点 |
+|---|---|---|
+| 依赖注入 | Hilt（KSP） | 5.1.1 |
+| 宋体 | 打包 Noto Serif SC 子集，不用 Google 可下载字体 | 5.6.4 |
+| 语音模型 | Whisper `base q5_1`；release 只出 `arm64-v8a`；APK ≤ 150 MB | 5.7 第 4 项 |
+| 技能管理 | 编号 FE-21，`:feature:skills`，路由 `me/skills*` | 5.1.2、5.5.1 |
+| 粘贴与语音偏好 | 新页面 `me/input`「输入与语音」 | 5.5.1 |
+| 版本口径 | 以 main 的 0.9.20 / versionCode 1005 为准，重做期间不改 | 5.4.1 |
+| 包归属执行 | `owner-ok:<包号>` 标签 + CI 检查 + SR-03 审查 | 5.3.3 |
+| 签名 | 只用 `flux-a-release.jks`，指纹前缀 `ec560d8d7ae3`（@验收 已核对） | 5.7 第 1 项 |
+| 令牌文件 | 以 `规范/设计令牌.json` 为准 | 5.6.1 |
+| 注册/找回 | 沿用验证码流程，`auth/verify-email`、`auth/reset` 按 5.5.1 调整，删邮件链接深链 | 5.5.1 |
+
+### 仍待拍板
+
+1. **账号服务方案**：电脑在线状态、排队任务（入队、列表、取消、完成推送）、助理元数据的接口与切换时间；通知列表/未读数和提醒创建（#85–#92）由谁承接；任务已被电脑取走后手机取消的处理（暂定提示去对话里停止）。在此之前端上按 5.2.7 过渡实现，助理元数据先调 Flux 后端。
+2. **不需要模型的写操作**（如创作轻量编辑保存、通知已读）暂定只留本地 `pending_operations`，电脑上线后执行，不进账号服务队列——请确认。
+3. **CI 的 `FLUX_KEYSTORE_BASE64`** 是否就是 `flux-a-release.jks`：由产品/验收确认，开发不读取。
