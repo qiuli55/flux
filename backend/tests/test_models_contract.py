@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import subprocess
 import sys
@@ -195,11 +196,14 @@ def test_migrated_schema_matches_metadata(tmp_path) -> None:
         cwd=BACKEND_ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert result.returncode == 0, result.stderr
 
     connection = sqlite3.connect(db_path)
     try:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         for table_name, table in Base.metadata.tables.items():
             rows = connection.execute(f'PRAGMA table_info("{table_name}")').fetchall()
             migrated_columns = {row[1] for row in rows}
@@ -212,3 +216,113 @@ def test_migrated_schema_matches_metadata(tmp_path) -> None:
             )
     finally:
         connection.close()
+
+    # Reopening an already migrated database must be a no-op and preserve data.
+    with sqlite3.connect(db_path) as connection:
+        version = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+        connection.execute("CREATE TABLE startup_preservation_probe (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO startup_preservation_probe VALUES ('keep-me')")
+    repeated = subprocess.run(
+        result.args, cwd=BACKEND_ROOT, capture_output=True, text=True, encoding="utf-8"
+    )
+    assert repeated.returncode == 0, repeated.stderr
+    with sqlite3.connect(db_path) as connection:
+        assert (
+            connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == version
+        )
+        assert (
+            connection.execute("SELECT value FROM startup_preservation_probe").fetchone()[0]
+            == "keep-me"
+        )
+
+
+def test_sqlite_migration_failure_rolls_back_ddl_and_can_retry(tmp_path) -> None:
+    db_path = tmp_path / "interrupted.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("CREATE TABLE preservation_probe (value TEXT)")
+        connection.execute("INSERT INTO preservation_probe VALUES ('keep-me')")
+    code = """
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from alembic import command
+from alembic.config import Config
+@event.listens_for(Engine, 'after_cursor_execute')
+def interrupt(conn, cursor, statement, parameters, context, many):
+    if statement.lstrip().startswith('CREATE TABLE agents'):
+        raise RuntimeError('injected-migration-failure')
+config = Config()
+config.set_main_option('script_location', 'migrations')
+command.upgrade(config, 'head')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=BACKEND_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "FLUX_DATABASE_URL": f"sqlite+aiosqlite:///{db_path}"},
+    )
+    assert result.returncode != 0
+    assert "injected-migration-failure" in result.stderr
+    with sqlite3.connect(db_path) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+        assert "agent_execution_logs" not in tables
+        assert "alembic_version" not in tables
+        assert connection.execute("SELECT value FROM preservation_probe").fetchone()[0] == "keep-me"
+    retry = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alembic",
+            "-x",
+            f"db_url=sqlite+aiosqlite:///{db_path}",
+            "upgrade",
+            "head",
+        ],
+        cwd=BACKEND_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert retry.returncode == 0, retry.stderr
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_sqlite_upgrades_existing_revision_without_losing_business_data(tmp_path) -> None:
+    db_path = tmp_path / "existing.db"
+    command = [
+        sys.executable,
+        "-m",
+        "alembic",
+        "-x",
+        f"db_url=sqlite+aiosqlite:///{db_path}",
+        "upgrade",
+    ]
+    first = subprocess.run(
+        [*command, "64ccaac06660"],
+        cwd=BACKEND_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert first.returncode == 0, first.stderr
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO organizations (id, name) VALUES (?, ?)",
+            ("00000000000000000000000000000001", "preserved-organization"),
+        )
+    upgraded = subprocess.run(
+        [*command, "head"],
+        cwd=BACKEND_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert upgraded.returncode == 0, upgraded.stderr
+    with sqlite3.connect(db_path) as connection:
+        assert (
+            connection.execute("SELECT name FROM organizations").fetchone()[0]
+            == "preserved-organization"
+        )
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

@@ -12,50 +12,42 @@
  *
  * 命令面板（⌘K）与全局提示在壳层挂载，跨视图命令通过 IDE 意图队列传递。
  */
+import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { AuthGate } from "./app/AuthGate";
-import { CommandPalette } from "./app/commands";
-import { useView } from "./app/router";
-import { ToastHost } from "./app/toast";
-import { readWindowMode } from "./app/windowMode";
-import { HumanTerminalPanel } from "./components/terminal/HumanTerminalPanel";
-import { TerminalWindow } from "./components/terminal/TerminalWindow";
-import { ExplorerContextMenu } from "./components/explorer/ExplorerContextMenu";
-import { Shell } from "./shell/Shell";
 import { DesktopStatus } from "./desktop/DesktopStatus";
 import { DesktopChrome } from "./desktop/DesktopChrome";
+import { StartupGate } from "./desktop/StartupGate";
+import { StartupScreen } from "./desktop/StartupScreen";
+
+let preparedWorkbench: ComponentType | null = null;
+const loadWorkbench = () => import("./app/Workbench").then((module) => {
+  preparedWorkbench = module.default;
+  return module;
+});
+const Workbench = lazy(loadWorkbench);
+
+function WorkspaceEntry() {
+  // A desktop-prefetched module can render synchronously. Passing it through a
+  // fresh lazy boundary again would incur React's fallback reveal delay.
+  const Content = preparedWorkbench ?? Workbench;
+  return <Suspense fallback={<StartupScreen />}><Content /></Suspense>;
+}
 
 export default function App() {
+  useEffect(() => {
+    // Prepare code while Python starts, but never mount API consumers before ready.
+    // Web keeps the login-only entry lightweight.
+    if (window.fluxDesktop) void loadWorkbench().catch(() => undefined);
+  }, []);
   return (
     <>
       <DesktopChrome />
-      <DesktopStatus />
-      <AuthGate>
-        <AppContent />
-      </AuthGate>
-    </>
-  );
-}
-
-function AppContent() {
-  const [view, navigate] = useView();
-
-  if (readWindowMode() === "terminal") {
-    return (
-      <>
-        <TerminalWindow standalone />
-        <ToastHost />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <Shell view={view} navigate={navigate} />
-      {view === "ide" ? <ExplorerContextMenu /> : null}
-      <CommandPalette view={view} navigate={navigate} />
-      <TerminalWindow />
-      {view === "ide" ? <HumanTerminalPanel /> : null}
-      <ToastHost />
+      <StartupGate>
+        <DesktopStatus />
+        <AuthGate>
+          <WorkspaceEntry />
+        </AuthGate>
+      </StartupGate>
     </>
   );
 }

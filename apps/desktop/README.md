@@ -39,6 +39,18 @@ npm --prefix apps/desktop start
 
 正式模式沿用账号云登录。在完全离线的本地开发/自动测试中可显式设置 `FLUX_CLOUD_LOGIN_REQUIRED=0`；默认不会替用户关闭登录。
 
+Windows 开发启动脚本会检查源码、配置和锁文件：缺少构建产物或源码更新时才构建；未改代码时直接启动 Electron，不再每次重新打包前端。手动执行 `npm --prefix apps/web-dashboard run build` / `npm --prefix apps/desktop run build` 仍可强制重建。旧的本机快捷方式如果显式写了 `FLUX_CLOUD_LOGIN_REQUIRED=0`，会继续跳过登录，需要改为 `1` 才能查看正式登录页。
+
+## 启动与账号登录
+
+桌面加载 React 与本地服务并行进行。静态 HTML 首帧、React 等待页、独立启动页使用同一套小体积品牌动画；正常启动不显示迁移、连接或日志文字，不设置最低等待时长。后端真正 ready 后才挂载登录和工作区的 API 消费者。启动失败时保留重试与折叠诊断，运行中掉线不会卸载工作区或丢掉输入。减少动态效果设置会停用动画。
+
+SQLite 迁移沿用完整 Alembic 链，使用 WAL 和明确的 DDL 事务，不跳迁移、不关闭同步落盘；中途失败回滚，修复后可以重试。测试覆盖新库全表结构、重复启动、旧版本业务数据保留和故障注入后的回滚。
+
+Web 和桌面共用正常的邮箱/用户名密码表单，直接适配现有账号云的 `POST /api/auth/login/token`，经本地 `/api/v1/cloud/login` 转发，不新增用户库或认证权威。上游密码请求必须 HTTPS；密码不落盘、不记日志、不回显在校验错误中。只保存既有会话令牌，保持原密码兼容性和云端限流/停用规则。系统浏览器授权、注册、找回密码和原回跳机制仍保留；单次回跳 code 成功或失败后都会从地址移除，原页面及二级分区保持不变。
+
+Windows 开发运行实测：全新数据目录进入工作台由约 33.9 秒降到约 4.4–5.0 秒；重复启动约 2.6 秒。首次指新建用户数据目录，并非重启系统后的严格冷缓存基准；不含开发构建时间，也未使用真实云账号。当前重复启动没有宣称相较原先约 2.4–2.6 秒有明显提速。安装包和 Linux/macOS 仍需单独验收。
+
 ## 数据与窗口
 
 - 不指定 `FLUX_DATA_DIR` 时沿用 `~/.flux`（与旧客户端相同的数据库位置）。
@@ -93,9 +105,13 @@ $env:FLUX_GIT_PATH = 'E:\path\to\git.exe'
 # 可选：不设置时自动寻找系统 Edge/Chrome/Chromium，不会下载浏览器。
 # $env:FLUX_SMOKE_BROWSER = 'C:\path\to\chrome.exe'
 node apps/desktop/test/interface-smoke.mjs
+node apps/desktop/test/login-smoke.mjs
+node apps/desktop/test/startup-smoke.mjs --label=current --runs=3
 ```
 
 `interface-smoke.mjs` 覆盖 9 个主页面、18 个二级分区、选中任务、工具抽屉状态、Monaco、文件重命名/确认删除、Agent Terminal 真实命令、弹窗焦点恢复和窄窗口。会启动一个无 preload 桥接的系统浏览器检查 Web 页面；浏览器复用本地测试会话，不代替云登录/远程 Web 部署验收。Linux headless 同样可用 `xvfb-run -a` 启动。
+
+`login-smoke.mjs` 使用隔离数据和模拟登录/兑换响应，覆盖真实窗口中的启动失败/恢复、安静动画、减少动态效果、Web/桌面表单、窄屏、密码失败/重试、Enter、密码显示、浏览器入口、过期回跳、原路由保留和保存会话后的刷新。不会向账号云提交真实或测试密码。`startup-smoke.mjs` 在一个新数据目录连续启动三次，报告首帧与工作台可交互耗时，计时 JSON 和截图位于 `artifacts/startup/`。
 
 此测试把数据、测试文件与截图隔离在 `apps/desktop/artifacts/interface/`，不使用默认 `~/.flux`。密钥表单只打开检查，不保存真实密钥；不调用付费模型。验证记录与已知平台限制见 [`docs/interface-coverage.md`](../../docs/interface-coverage.md)。目前 Windows Human Terminal PTY 后端尚未支持 ConPTY；Agent Terminal 的通过不能当作 PTY 通过。旧 Avalonia 的原生专属能力仍保留，尚未全部迁入新工作台。
 

@@ -82,3 +82,22 @@ it("updates title and native caption theme without rebuilding the page", async (
   bar.remove();
   expect(document.documentElement.classList.contains("flux-has-chrome")).toBe(false);
 });
+
+it("synchronizes native overlay geometry after zoom even when CSS env dimensions are stale", () => {
+  bridge();
+  const overlay = new EventTarget();
+  let rect = { x: 0, width: 1303, height: 40 };
+  Object.assign(overlay, { visible: true, getTitlebarAreaRect: () => rect });
+  Object.defineProperty(navigator, "windowControlsOverlay", { configurable: true, value: overlay });
+  const bar = mountBar();
+  expect(document.documentElement.style.getPropertyValue("--flux-chrome-height")).toBe("40px");
+  rect = { x: 0, width: 1043, height: 32 };
+  overlay.dispatchEvent(new Event("geometrychange"));
+  expect(document.documentElement.style.getPropertyValue("--flux-chrome-height")).toBe("32px");
+  expect(document.documentElement.style.getPropertyValue("--flux-chrome-width")).toBe("1043px");
+  bar.remove();
+  rect = { x: 0, width: 1303, height: 40 };
+  overlay.dispatchEvent(new Event("geometrychange"));
+  expect(document.documentElement.style.getPropertyValue("--flux-chrome-height")).toBe("");
+  delete (navigator as Navigator & { windowControlsOverlay?: unknown }).windowControlsOverlay;
+});

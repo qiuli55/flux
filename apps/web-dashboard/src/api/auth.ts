@@ -1,193 +1,147 @@
-/**
- * 浏览器侧的 Flux 云账号会话。
- *
- * 账号的权威全在账号云（B 机 `flux.qiuli55.top`），Flux 本体只做本地验签：
- * - 登录回跳带回一次性 `code`，本机换回 access / refresh token；
- * - access token（默认 30 分钟）存 localStorage，`api/client.ts` 每次请求带上
- *   `Authorization: Bearer`；
- * - 过期由 `refreshAuth()` 续期一次；续不动就清空本地会话并回登录页。
- */
+/** Shared Web/desktop client for the existing Flux Cloud authority. */
 import { API_BASE, CLOUD_BASE_URL } from "./base";
 
-/** localStorage 键名。 */
 const STORAGE_KEY = "flux.cloud.session";
-
-/** 到期前多久就当作过期（毫秒），给时钟漂移留一点余量。 */
 const EXPIRY_SKEW_MS = 30_000;
-
-/** 后端没给 `expires_in` 时的兜底（秒）。 */
 const DEFAULT_EXPIRES_IN = 1800;
+const REQUEST_TIMEOUT_MS = 35_000;
 
 export interface CloudAuth {
   accessToken: string;
   refreshToken: string;
-  /** 绝对到期时间（epoch 毫秒）。 */
+  /** Absolute epoch milliseconds, never recomputed when reading storage. */
   expiresAt: number;
   user: { id: string; username: string } | null;
 }
-
-/** 启动引导的三种结局。 */
 export type AuthBootstrap = "authenticated" | "login-required" | "no-cloud";
 
-function str(value: unknown, fallback = ""): string {
-  return typeof value === "string" ? value : fallback;
+const str = (value: unknown): string => typeof value === "string" ? value : "";
+function userFrom(value: unknown): CloudAuth["user"] {
+  if (!value || typeof value !== "object") return null;
+  const user = value as Record<string, unknown>;
+  return { id: typeof user.id === "number" ? String(user.id) : str(user.id), username: str(user.username) };
+}
+function toAuth(data: unknown): CloudAuth | null {
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const accessToken = str(record.access_token), refreshToken = str(record.refresh_token);
+  if (!accessToken || !refreshToken) return null;
+  const ttl = typeof record.expires_in === "number" && Number.isFinite(record.expires_in) ? Math.max(0, record.expires_in) : DEFAULT_EXPIRES_IN;
+  return { accessToken, refreshToken, expiresAt: Date.now() + ttl * 1000, user: userFrom(record.user) };
+}
+function storedAuth(data: unknown): CloudAuth | null {
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  if (!str(record.accessToken) || !str(record.refreshToken) || typeof record.expiresAt !== "number" || !Number.isFinite(record.expiresAt)) return null;
+  return { accessToken: str(record.accessToken), refreshToken: str(record.refreshToken), expiresAt: record.expiresAt, user: userFrom(record.user) };
 }
 
-function toAuth(data: unknown): CloudAuth | null {
-  if (typeof data !== "object" || data === null) return null;
-  const record = data as Record<string, unknown>;
-  const accessToken = str(record.access_token);
-  const refreshToken = str(record.refresh_token);
-  if (!accessToken || !refreshToken) return null;
-  const expiresIn = typeof record.expires_in === "number" ? record.expires_in : DEFAULT_EXPIRES_IN;
-  const raw = typeof record.user === "object" && record.user !== null ? record.user : null;
-  const rawUser = raw as Record<string, unknown> | null;
-  return {
-    accessToken,
-    refreshToken,
-    expiresAt: Date.now() + expiresIn * 1000,
-    user: rawUser ? { id: str(rawUser.id), username: str(rawUser.username) } : null,
-  };
-}
+let memoryAuth: CloudAuth | null = null;
+let bootstrapInFlight: Promise<AuthBootstrap> | null = null;
+let refreshInFlight: Promise<CloudAuth | null> | null = null;
 
 export function getAuth(): CloudAuth | null {
   if (typeof window === "undefined") return null;
+  let stored: string | null;
   try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    return stored ? toAuth(JSON.parse(stored) as unknown) : null;
-  } catch {
-    return null;
-  }
+    stored = window.localStorage.getItem(STORAGE_KEY);
+  } catch { return memoryAuth; }
+  try {
+    memoryAuth = stored ? storedAuth(JSON.parse(stored) as unknown) : null;
+    return memoryAuth;
+  } catch { memoryAuth = null; return null; }
 }
-
 export function setAuth(auth: CloudAuth): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(auth));
-  } catch {
-    // 隐私模式等写不进去：本次会话照常可用，只是刷新页面要重新登录。
-  }
+  memoryAuth = auth;
+  try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(auth)); }
+  catch { /* Private storage: keep the current session in memory. */ }
 }
-
 export function clearAuth(): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // 忽略：清理失败最多是被动过期的令牌多留一会儿。
-  }
+  memoryAuth = null;
+  bootstrapInFlight = null;
+  try { window.localStorage.removeItem(STORAGE_KEY); }
+  catch { /* In-memory session is still cleared. */ }
 }
-
-/** 当前 access token（不校验有效期：让后端判定，401 再走续期）。 */
-export function getAccessToken(): string | null {
-  return getAuth()?.accessToken ?? null;
-}
-
-/** 令牌是否还在有效期内（含余量）。 */
-export function isAuthValid(auth: CloudAuth | null): boolean {
-  return auth !== null && Date.now() < auth.expiresAt - EXPIRY_SKEW_MS;
-}
-
-/** 拼账号云登录页地址；`next` 是登录完成后要回到的完整地址。 */
+export function getAccessToken(): string | null { return getAuth()?.accessToken ?? null; }
+export function isAuthValid(auth: CloudAuth | null): boolean { return auth !== null && Date.now() < auth.expiresAt - EXPIRY_SKEW_MS; }
 export function buildLoginUrl(next: string): string {
-  const login = `${CLOUD_BASE_URL}/login`;
-  return next ? `${login}?next=${encodeURIComponent(next)}` : login;
+  return `${CLOUD_BASE_URL}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 }
 
-async function postCloud(path: string, body: unknown): Promise<CloudAuth> {
-  let response: Response;
+class CloudRequestError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
+async function cloudRequest(path: string, body?: unknown): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    response = await fetch(`${API_BASE}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: body === undefined ? "GET" : "POST", cache: "no-store",
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal,
     });
-  } catch {
-    throw new Error("无法连接 Flux 后端，登录状态暂不可用");
-  }
-  const envelope = (await response.json().catch(() => null)) as {
-    success?: boolean;
-    message?: string;
-    data?: unknown;
-  } | null;
-  if (!response.ok || !envelope || envelope.success === false) {
-    throw new Error(envelope?.message || `登录请求失败（HTTP ${response.status}）`);
-  }
-  const auth = toAuth(envelope.data);
-  if (!auth) throw new Error("账号云返回的令牌无法解析");
+    const envelope = await response.json().catch(() => null) as { success?: boolean; message?: unknown; data?: unknown } | null;
+    if (!response.ok || !envelope || envelope.success !== true) {
+      throw new CloudRequestError(str(envelope?.message) || `无法读取登录状态或完成登录（HTTP ${response.status}），请重试`, response.status);
+    }
+    return envelope.data;
+  } catch (error) {
+    if (error instanceof CloudRequestError) throw error;
+    throw new CloudRequestError("暂时无法连接 Flux 登录服务，请检查连接后重试", 0);
+  } finally { clearTimeout(timer); }
+}
+async function postCloud(path: string, body: unknown): Promise<CloudAuth> {
+  const auth = toAuth(await cloudRequest(path, body));
+  if (!auth) throw new CloudRequestError("账号云返回的令牌无法解析，请重新登录", 502);
   setAuth(auth);
   return auth;
 }
-
-let refreshInFlight: Promise<CloudAuth | null> | null = null;
-
-/** 用 refresh token 续期；失败即清空本地会话并返回 null。并发调用只发一次请求。 */
+export async function loginWithPassword(identifier: string, password: string): Promise<CloudAuth> {
+  const auth = await postCloud("/cloud/login", { identifier: identifier.trim(), password });
+  bootstrapInFlight = Promise.resolve("authenticated");
+  return auth;
+}
+/** Coalesce refreshes; temporary connection failures must not erase a good refresh token. */
 export function refreshAuth(): Promise<CloudAuth | null> {
   if (refreshInFlight) return refreshInFlight;
   const current = getAuth();
   if (!current) return Promise.resolve(null);
   refreshInFlight = (async () => {
-    try {
-      return await postCloud("/cloud/refresh", { refresh_token: current.refreshToken });
-    } catch {
-      clearAuth();
-      return null;
-    } finally {
-      refreshInFlight = null;
-    }
+    try { return await postCloud("/cloud/refresh", { refresh_token: current.refreshToken }); }
+    catch (error) {
+      if (error instanceof CloudRequestError && [401, 403].includes(error.status)) { clearAuth(); return null; }
+      throw error;
+    } finally { refreshInFlight = null; }
   })();
   return refreshInFlight;
-}
-
-async function cloudConfigured(): Promise<boolean> {
-  try {
-    const response = await fetch(`${API_BASE}/cloud/session`);
-    if (!response.ok) return false;
-    const envelope = (await response.json()) as { data?: { configured?: boolean } } | null;
-    return Boolean(envelope?.data?.configured);
-  } catch {
-    return false;
-  }
 }
 
 async function runBootstrap(): Promise<AuthBootstrap> {
   const url = new URL(window.location.href);
   const code = url.searchParams.get("code");
   if (code) {
-    try {
-      await postCloud("/cloud/exchange", { code });
-    } catch {
-      clearAuth();
+    try { await postCloud("/cloud/exchange", { code }); }
+    catch (error) { clearAuth(); throw error; }
+    finally {
+      // Single-use codes must not survive a refresh, including failed exchanges.
+      url.searchParams.delete("code");
+      window.history.replaceState(null, "", url.toString());
     }
-    // 登录码是一次性的：留在地址栏既没用，又会被刷新重复兑换（第二次必然 401）。
-    url.searchParams.delete("code");
-    window.history.replaceState(null, "", url.toString());
   }
   if (isAuthValid(getAuth())) return "authenticated";
-  clearAuth();
-  if (window.fluxDesktop?.isDesktop) {
-    const response = await fetch(`${API_BASE}/cloud/session`);
-    if (!response.ok) throw new Error("无法读取本地登录状态，请重新连接服务。");
-    const session = await response.json() as { data?: { configured?: boolean; authenticated?: boolean } };
-    // 桌面端由后端持有账号会话；重新启动时不要求复制浏览器里的令牌。
-    if (session.data?.authenticated) return "authenticated";
-    return session.data?.configured ? "login-required" : "no-cloud";
-  }
-  // 后端没配账号云（本地开发 / 只用 FLUX_AUTH_TOKEN 的场景）：不拦截。
-  if (!(await cloudConfigured())) return "no-cloud";
-  window.location.replace(buildLoginUrl(window.location.href));
+  const desktop = window.fluxDesktop?.isDesktop;
+  if (!desktop && getAuth() && await refreshAuth()) return "authenticated";
+  const session = await cloudRequest("/cloud/session") as { configured?: unknown; authenticated?: unknown } | null;
+  if (!session || typeof session.configured !== "boolean") throw new Error("无法读取登录状态，请重新连接");
+  if (!session.configured) return "no-cloud";
+  // Desktop's loopback backend owns and renews the durable cloud session.
+  if (desktop && session.authenticated === true) return "authenticated";
   return "login-required";
 }
-
-let bootstrapInFlight: Promise<AuthBootstrap> | null = null;
-
-/**
- * 启动引导：消化回跳登录码 → 判定登录态 → 必要时跳登录页。
- *
- * 结果被缓存，所以 React StrictMode 的"挂载两次"也只会真正执行一次——
- * 登录码只能用一次，重复兑换必 401。
- */
-export function bootstrapAuth(): Promise<AuthBootstrap> {
+/** StrictMode shares a single code exchange. Only explicit retry resets it. */
+export function bootstrapAuth(retry = false): Promise<AuthBootstrap> {
+  if (retry) bootstrapInFlight = null;
   if (!bootstrapInFlight) bootstrapInFlight = runBootstrap();
   return bootstrapInFlight;
 }

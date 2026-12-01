@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from flux.api.deps import get_settings_dep
 from flux.api.response import ok
@@ -26,9 +26,20 @@ from flux.cloud.session import (
     save_session,
 )
 from flux.config import Settings
-from flux.errors import AuthenticationError
+from flux.errors import AIOSError, AuthenticationError
 
 router = APIRouter(prefix="/cloud", tags=["cloud"])
+
+
+class CloudLoginIn(BaseModel):
+    identifier: str = Field(min_length=3, max_length=255)
+    # Login accepts existing passwords; registration complexity rules do not apply.
+    password: SecretStr = Field(min_length=1, max_length=128)
+
+    @field_validator("identifier", mode="before")
+    @classmethod
+    def trim_identifier(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class CloudExchangeIn(BaseModel):
@@ -112,6 +123,29 @@ async def _refresh_if_expired(settings: Settings) -> None:
     save_session(settings.cloud_session_path, refreshed)
 
 
+@router.post("/login", summary="通过既有账号云使用邮箱或用户名登录")
+async def cloud_login(
+    body: CloudLoginIn,
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
+    try:
+        session = await CloudClient(settings.cloud_base_url).login(
+            body.identifier,
+            body.password.get_secret_value(),
+        )
+    except CloudError as exc:
+        status = exc.status_code if exc.status_code in {401, 403, 429} else 503
+        raise AIOSError(str(exc), code="cloud_login_failed", http_status=status) from exc
+    except httpx.HTTPError as exc:
+        raise AIOSError(
+            "暂时无法连接账号云，请稍后重试或使用浏览器登录",
+            code="cloud_unavailable",
+            http_status=503,
+        ) from exc
+    save_session(settings.cloud_session_path, session)
+    return ok(_token_payload(session))
+
+
 @router.post("/exchange", summary="用一次性登录码换取本机账号云会话")
 async def cloud_exchange(
     body: CloudExchangeIn,
@@ -134,8 +168,13 @@ async def cloud_refresh(
     client = CloudClient(settings.cloud_base_url)
     try:
         session = await client.refresh(body.refresh_token)
-    except (CloudError, httpx.HTTPError) as exc:
-        raise AuthenticationError(f"令牌续期失败：{exc}") from exc
+    except CloudError as exc:
+        status = exc.status_code if exc.status_code in {401, 403, 429} else 503
+        raise AIOSError(str(exc), code="cloud_refresh_failed", http_status=status) from exc
+    except httpx.HTTPError as exc:
+        raise AIOSError(
+            "暂时无法连接账号云，请稍后重试", code="cloud_unavailable", http_status=503
+        ) from exc
     save_session(settings.cloud_session_path, session)
     return ok(_token_payload(session))
 

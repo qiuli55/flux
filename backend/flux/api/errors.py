@@ -28,12 +28,18 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        errors = exc.errors()
+        for error in errors:
+            if request.url.path.endswith("/cloud/login") or any(
+                part in {"password", "refresh_token", "code"} for part in error.get("loc", ())
+            ):
+                error.pop("input", None)
         return JSONResponse(
             status_code=422,
             content=fail(
                 "validation_error",
                 "请求参数校验失败",
-                details=exc.errors(),
+                details=errors,
             ),
         )

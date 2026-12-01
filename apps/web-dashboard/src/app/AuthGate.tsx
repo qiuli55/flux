@@ -1,68 +1,90 @@
-/**
- * 登录路由守卫：没登录就把浏览器送去账号云登录页。
- *
- * 闭环是「账号云签发一次性 code → 回跳带 code → 本机换令牌」；
- * 后端没配账号云时直接放行，本地开发不受影响（判定见 `api/auth.ts`）。
- */
-import { useEffect, useState, type ReactNode } from "react";
-import { bootstrapAuth, type AuthBootstrap } from "../api/auth";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { bootstrapAuth, buildLoginUrl, loginWithPassword, type AuthBootstrap } from "../api/auth";
 import { BrandMark } from "../brand/BrandMark";
+import { StartupScreen } from "../desktop/StartupScreen";
+
+const messageFrom = (reason: unknown) => reason instanceof Error ? reason.message : "登录暂时不可用，请重试";
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [outcome, setOutcome] = useState<AuthBootstrap | null>(null);
+  const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [visible, setVisible] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [browserWaiting, setBrowserWaiting] = useState(false);
+  const alive = useRef(false);
+  const submitLock = useRef(false);
+  const browserLock = useRef(false);
+  const desktop = window.fluxDesktop;
 
   useEffect(() => {
-    let alive = true;
-    void bootstrapAuth().then((result) => {
-      if (alive) setOutcome(result);
-    }).catch((reason: unknown) => {
-      if (alive) setError(reason instanceof Error ? reason.message : String(reason));
-    });
-    return () => {
-      alive = false;
-    };
+    alive.current = true;
+    void bootstrapAuth().then((result) => { if (alive.current) setOutcome(result); })
+      .catch((reason: unknown) => { if (alive.current) setError(messageFrom(reason)); })
+      .finally(() => { if (alive.current) setChecking(false); });
+    return () => { alive.current = false; };
   }, []);
 
-  if (outcome === "authenticated" || outcome === "no-cloud") return <>{children}</>;
-
-  if (window.fluxDesktop && (outcome === "login-required" || error)) {
-    return (
-      <main className="flux-desktop-login">
-        <aside className="flux-login-aside"><div className="flux-login-wordmark"><BrandMark />flux</div><h2>思路、任务与代码。<br />在一个空间里继续。</h2><small>FLUX WORKSPACE · 本地工作，保持专注</small></aside>
-        <section className="flux-login-form" aria-label="登录 Flux">
-        <h1>欢迎使用 Flux</h1>
-        <p>登录你的 Flux 账号，继续在本机工作。登录将在系统浏览器完成，随后返回此工作台。</p>
-        {error ? <p className="flux-login-error" role="alert">{error}</p> : null}
-        <button disabled={opening} onClick={() => {
-          setError("");
-          setOpening(true);
-          void window.fluxDesktop!.beginLogin()
-            .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
-            .finally(() => setOpening(false));
-        }}>{opening ? "正在打开浏览器…" : "在浏览器中登录"}</button>
-        <p className="flux-login-note">如果你已完成登录，请返回 Flux；未收到回跳时可以再次打开登录页。</p>
-        </section>
-      </main>
-    );
+  async function checkAgain() {
+    if (checking) return;
+    setChecking(true); setError("");
+    try { const result = await bootstrapAuth(true); if (alive.current) setOutcome(result); }
+    catch (reason) { if (alive.current) setError(messageFrom(reason)); }
+    finally { if (alive.current) setChecking(false); }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitLock.current || opening || checking) return;
+    submitLock.current = true; setSubmitting(true); setError("");
+    try {
+      await loginWithPassword(identifier, password);
+      if (alive.current) { setPassword(""); setOutcome("authenticated"); }
+    } catch (reason) { if (alive.current) setError(messageFrom(reason)); }
+    finally { submitLock.current = false; if (alive.current) setSubmitting(false); }
+  }
+  async function openBrowser() {
+    if (!desktop || browserLock.current || submitLock.current) return;
+    browserLock.current = true; setOpening(true); setError("");
+    try { await desktop.beginLogin(); if (alive.current) setBrowserWaiting(true); }
+    catch (reason) { if (alive.current) setError(messageFrom(reason)); }
+    finally { browserLock.current = false; if (alive.current) setOpening(false); }
   }
 
-  // 浏览器模式保持现有登录跳转。
-  if (error) return <main className="flx-load-state"><h1>暂时无法验证登录</h1><p role="alert">{error}</p><button className="fx-btn" onClick={() => window.location.reload()}>重新连接</button></main>;
+  if (outcome === "authenticated" || outcome === "no-cloud") return <>{children}</>;
+  if (checking && !outcome && !error) return <StartupScreen />;
+  const busy = submitting || opening || checking;
+  const browserUrl = buildLoginUrl(window.location.href);
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{
-        display: "flex",
-        minHeight: "calc(100dvh - var(--flux-chrome-height, 0px))",
-        alignItems: "center",
-        justifyContent: "center",
-        opacity: 0.6,
-      }}
-    >
-      正在检查登录状态…
-    </div>
+    <main className="flux-desktop-login">
+      <aside className="flux-login-aside">
+        <div className="flux-login-wordmark"><BrandMark />flux<span>WORKSPACE</span></div>
+        <div className="flux-login-intro">
+          <div className="flux-login-composition" aria-hidden="true"><div className="flux-login-sheet"><i /><i /><i /><span>f</span></div><div className="flux-login-tile"><BrandMark /></div></div>
+          <p className="flux-login-eyebrow">留一个空间，给好想法。</p>
+          <h2>从思路，<br />到手中的作品。</h2>
+          <p>任务、代码与协作，回到同一张工作台。</p>
+        </div>
+        <small>FLUX WORKSPACE <span>本地工作，保持专注</span></small>
+      </aside>
+      <section className="flux-login-panel" aria-labelledby="flux-login-title">
+        <div className="flux-login-form">
+          <header><p className="flux-login-eyebrow">你的工作，从这里继续</p><h1 id="flux-login-title">欢迎回来</h1><p>使用你的 Flux 账号登录工作台。</p></header>
+          <form onSubmit={(event) => { void submit(event); }} aria-label="登录 Flux" aria-busy={submitting}>
+            <div className="flux-login-field"><label htmlFor="flux-identifier">邮箱或用户名</label><input id="flux-identifier" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus required minLength={3} maxLength={255} value={identifier} readOnly={busy} onChange={(event) => setIdentifier(event.target.value)} placeholder="输入邮箱或用户名" /></div>
+            <div className="flux-login-field"><label htmlFor="flux-password">密码</label><div className="flux-login-password"><input id="flux-password" name="password" autoComplete="current-password" type={visible ? "text" : "password"} required maxLength={128} value={password} readOnly={busy} aria-describedby={error ? "flux-login-error" : undefined} aria-invalid={error ? true : undefined} onChange={(event) => setPassword(event.target.value)} placeholder="输入密码" /><button type="button" className="flux-login-reveal" aria-label={visible ? "隐藏密码" : "显示密码"} aria-controls="flux-password" aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? "隐藏" : "显示"}</button></div></div>
+            {error ? <div id="flux-login-error" className="flux-login-error" role="alert"><p>{error}</p><button type="button" onClick={() => { void checkAgain(); }} disabled={busy}>重新连接</button></div> : null}
+            <button type="submit" className="flux-login-submit" disabled={busy}>{submitting ? <><span className="flux-login-spinner" aria-hidden="true" />登录中…</> : "登录"}<span aria-hidden="true">↗</span></button>
+          </form>
+          <div className="flux-login-divider"><span>或</span></div>
+          {desktop ? <button type="button" className="flux-login-browser" disabled={busy} onClick={() => { void openBrowser(); }}>{opening ? "打开浏览器…" : browserWaiting ? "再次打开浏览器" : "在浏览器中登录"}<span aria-hidden="true">↗</span></button> : <a className="flux-login-browser" href={browserUrl}>在浏览器中继续授权<span aria-hidden="true">↗</span></a>}
+          {browserWaiting ? <div className="flux-login-return" role="status"><p>浏览器已打开。完成授权后会自动返回 Flux。</p><button type="button" onClick={() => { void checkAgain(); }} disabled={busy}>我已完成登录</button></div> : null}
+          <p className="flux-login-note">还没有账号，或忘记了密码？{desktop ? <button type="button" disabled={busy} onClick={() => { void openBrowser(); }}>注册或找回密码 ↗</button> : <a href={browserUrl}>注册或找回密码 ↗</a>}</p>
+          <p className="flux-login-security">账号由 Flux 账号云验证，密码不会保存在本机。</p>
+        </div>
+      </section>
+    </main>
   );
 }

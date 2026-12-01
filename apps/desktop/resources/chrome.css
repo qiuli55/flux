@@ -42,8 +42,8 @@ flux-window-bar {
 }
 .flux-chrome-inner {
   box-sizing: border-box;
-  width: env(titlebar-area-width, calc(100% - 144px));
-  margin-left: env(titlebar-area-x, 0px);
+  width: var(--flux-chrome-width, env(titlebar-area-width, calc(100% - 144px)));
+  margin-left: var(--flux-chrome-x, env(titlebar-area-x, 0px));
   height: 100%;
   display: flex;
   align-items: center;
