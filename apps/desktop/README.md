@@ -146,7 +146,7 @@ Debian/Ubuntu 安装建议用 apt 直接安装本地文件，让 apt 按包内 `
 sudo apt install ./Flux-0.1.0-linux-amd64.deb
 ```
 
-安装后从应用菜单启动「Flux」即可。随包内置的 PyInstaller 后端会自动启动，不依赖系统 Python，也不需要 FUSE 2。`.deb` 的依赖覆盖 GTK 3、NSS、X11/XTST、AT-SPI、ALSA、GBM 等 Electron 运行库，并用 `|` alternatives 同时兼容 Debian 13 的 t64 包名与 Debian/Ubuntu 旧包名；未声明 `libfuse2`。卸载不会删除用户数据（`~/.flux`、`~/.claude`、`~/.codex`）。
+安装后从应用菜单启动「Flux」即可。随包内置的 PyInstaller 后端会自动启动，不依赖系统 Python，也不需要 FUSE 2。`.deb` 的依赖覆盖 GTK 3、NSS、X11/XTST、AT-SPI、ALSA、GBM 等 Electron 运行库，并用 `|` alternatives 同时兼容 Debian 13 的 t64 包名与 Debian/Ubuntu 旧包名；未声明 `libfuse2`。卸载（含 `apt purge`）不会删除用户数据（`~/.flux`、`~/.claude`、`~/.codex`）。
 
 AppImage 仍作为免安装方式，但运行需要 FUSE 2：
 
@@ -171,10 +171,10 @@ Windows 使用 NSIS 安装器，按当前用户安装，安装时可以选择目
 
 卸载向导欢迎页有一个默认**未勾选**的「同时删除 Flux 本地数据」复选框：
 
-- 不勾选（默认）：只删除程序文件、桌面/开始菜单快捷方式和卸载注册表项，保留 `%USERPROFILE%\.flux`。
-- 勾选：额外删除 `%USERPROFILE%\.flux`（其中包含 Electron 的 `desktop\` 配置、会话、缓存和崩溃转储）。
+- 不勾选（默认）：只删除程序文件、桌面/开始菜单快捷方式和卸载注册表项，保留 `%USERPROFILE%\.flux`、`%APPDATA%\Flux` 和 `%LOCALAPPDATA%\Flux`。
+- 勾选：额外删除这三项固定目录：`%USERPROFILE%\.flux`（其中包含 Electron 的 `desktop\` 配置、会话、缓存和崩溃转储），以及 Electron 默认产品名/本机残留目录 `%APPDATA%\Flux`、`%LOCALAPPDATA%\Flux`。
 
-覆盖安装或静默卸载（`/S`）不会删除用户数据，也不会显示该复选框。如果设置过 `FLUX_DATA_DIR`，卸载程序无法可靠得知自定义目录，需要手动删除。
+卸载程序不会使用通配符，也不会删除 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`、用户项目或自定义的 `FLUX_DATA_DIR`。覆盖安装或静默卸载（`/S`）不会删除用户数据，也不会显示该复选框；如果设置过 `FLUX_DATA_DIR`，卸载程序无法可靠得知自定义目录，需要手动删除。
 
 ### Linux 卸载与用户数据
 
@@ -186,28 +186,28 @@ sudo apt remove flux-desktop
 
 `.deb` 的维护者字段为 `Flux contributors`，项目主页取自 `package.json` 的 `homepage`，构建时用于填充包元数据（不写入个人邮箱）。
 
-`apt remove` 会卸载程序，并移除 `/usr/share/applications/Flux.desktop` 菜单项和 hicolor 图标；默认保留用户数据。`apt purge flux-desktop` 同样不会删除家目录数据——本项目不提供会删除 `~/.flux` 的 maintainer 脚本。
+`apt remove` 会卸掉程序，并移除 `/usr/share/applications/Flux.desktop` 菜单项和 hicolor 图标；它保留配置与家目录数据，也不会动家目录里的其他文件。`apt purge flux-desktop` 在 `remove` 之外，只额外清理 dpkg 记录的软件包配置文件（本包主要是系统级的 AppArmor 配置等，如果有）；**不会**删除家目录里的 Flux 数据，也**不会**删除 `~/.claude`、`~/.codex` 或你的项目。本项目不提供会删除 `~/.flux` 的 maintainer 脚本。
 
 数据位置：
 
-- Linux：`~/.flux`（含 `desktop/` 子目录：Electron 配置、会话、缓存和崩溃转储）。
-- Windows：`%USERPROFILE%\.flux`（同样含 `desktop\`）。Electron 不使用 `%APPDATA%\Flux`，不要把它当作数据目录删除。
+- Linux：运行时数据在 `~/.flux`（含 `desktop/` 子目录：Electron 配置、会话、缓存和崩溃转储）。若存在 Electron 默认产品名目录 `~/.config/Flux` 或 `~/.cache/Flux`，它们可能包含默认/残留状态。
+- Windows：运行时数据在 `%USERPROFILE%\.flux`（同样含 `desktop\`）。`%APPDATA%\Flux` 与 `%LOCALAPPDATA%\Flux` 是 Electron 默认产品名/本机残留目录，仅在用户明确选择删除本地数据时才删。
 
-手动删除（先完全退出 Flux）：
+手动清理 Flux 自己的数据（先完全退出 Flux）：
 
 ```bash
 # Linux
-rm -rf ~/.flux
+rm -rf ~/.flux ~/.config/Flux ~/.cache/Flux
 ```
 
 ```powershell
-# Windows PowerShell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.flux"
+# Windows PowerShell（勾选卸载复选框时，卸载器也会删除这些目录）
+Remove-Item -Recurse -Force "$env:USERPROFILE\.flux","$env:APPDATA\Flux","$env:LOCALAPPDATA\Flux"
 ```
 
-不要删除 `~/.claude`、`~/.codex`（Windows 为 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`），也不要删除工程目录内的 `.flux/` 规范目录。没有应用内卸载按钮；macOS 使用 DMG 方式，本次不提供 macOS 卸载器。
+**不要删除** `~/.claude`、`~/.codex`（Windows 为 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`），也不要删除你的项目，包括工程目录内的 `.flux/` 规范目录。如果自定义过 `FLUX_DATA_DIR`，请自行删除那个目录。没有应用内卸载按钮；macOS 使用 DMG 方式，本次不提供 macOS 卸载器。
 
-AppImage 没有安装过程，删除 AppImage 文件本身即可卸载。如果使用 appimaged / AppImageLauncher 自动生成了桌面项或图标，可自行清理（下面的文件名以实际生成的为准）：
+AppImage 没有安装过程，删除 AppImage 文件本身即可卸载。数据位置与 `.deb` 相同，同样可能在 `~/.flux`（以及若存在的 `~/.config/Flux`、`~/.cache/Flux`），手动清理命令同上。如果使用 appimaged / AppImageLauncher 自动生成了桌面项或图标，可自行清理（下面的文件名以实际生成的为准）：
 
 ```bash
 rm -f ~/.local/share/applications/<对应的>.desktop
@@ -215,7 +215,7 @@ rm -rf ~/.local/share/icons/hicolor/*/apps/<对应的>.png
 update-desktop-database ~/.local/share/applications 2>/dev/null || true
 ```
 
-我们的 AppImage 不保证会自动安装系统级菜单项。
+这些菜单项和图标不是 Flux 用户数据；不要删除 `~/.claude`、`~/.codex` 和你的项目。我们的 AppImage 不保证会自动安装系统级菜单项。
 
 Windows 安装、覆盖升级和卸载的真实机器验证标记为**发版后复测**；当前静态测试只检查配置和脚本，不能代替实机验收。
 

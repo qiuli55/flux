@@ -55,16 +55,22 @@ test("silent and upgrade uninstalls skip the welcome page and keep data", () => 
   assert.match(page, /Abort/);
 });
 
-test("only %USERPROFILE%/.flux is ever removed, and never on silent/upgrade", () => {
+test("uninstall removes exactly the three fixed Flux data directories, never on silent/upgrade", () => {
   const removals = [...nsh.matchAll(/RMDir\s+\/r\s+"([^"]+)"/gi)].map((match) => match[1]);
-  assert.deepEqual(removals, ["$PROFILE\\.flux"]);
+  assert.deepEqual(removals, ["$PROFILE\\.flux", "$APPDATA\\Flux", "$LOCALAPPDATA\\Flux"]);
 
   const block = nsh.match(/!macro customUnInstall([\s\S]*?)!macroend/)?.[1];
   assert.ok(block);
   assert.match(block, /\$\{ifNot\} \$\{isUpdated\}/);
   assert.match(block, /\$\{ifNot\} \$\{Silent\}/);
   assert.match(block, /RMDir \/r "\$PROFILE\\\.flux"/);
-  assert.doesNotMatch(block, /APPDATA|LOCALAPPDATA|\.claude|\.codex/i);
+  assert.match(block, /RMDir \/r "\$APPDATA\\Flux"/);
+  assert.match(block, /RMDir \/r "\$LOCALAPPDATA\\Flux"/);
+
+  // No agent/tool config, custom data directory, updater directory, or wildcard.
+  assert.doesNotMatch(block, /\.claude|\.codex|FLUX_DATA_DIR|flux-(?:desktop-)?updater/i);
+  assert.doesNotMatch(nsh, /flux-(?:desktop-)?updater/i);
+  assert.doesNotMatch(nsh, /RMDir\s+\/r\s+"[^"]*\*/i);
 });
 
 test("main executable and bundled backend are closed before files are removed", () => {

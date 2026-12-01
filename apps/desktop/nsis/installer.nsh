@@ -6,10 +6,12 @@
 ; customUnInstall run in the uninstaller.
 ;
 ; Data policy: Flux stores user data in %USERPROFILE%\.flux (FLUX_DATA_DIR or
-; ~/.flux, with Electron state under the "desktop" subdirectory).  The
-; uninstaller only ever removes that one default directory, and only when the
-; user explicitly ticks the box on the interactive welcome page.  Silent
-; uninstalls and the silent uninstall performed by an upgrade never delete data.
+; ~/.flux, with Electron state under the "desktop" subdirectory).  Electron's
+; default product-name directories %APPDATA%\Flux and %LOCALAPPDATA%\Flux may
+; also hold leftover state.  The uninstaller only ever removes those three
+; fixed paths, and only when the user explicitly ticks the box on the
+; interactive welcome page.  Silent uninstalls and the silent uninstall
+; performed by an upgrade never delete data.
 
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
@@ -110,11 +112,11 @@ LangString fluxBackendCannotClose 2052 "无法关闭 Flux 本地服务（flux-ba
     ${NSD_CreateLabel} 0u 0u 300u 24u "卸载会删除 Flux 程序文件、桌面快捷方式和开始菜单项。"
     Pop $0
 
-    ${NSD_CreateCheckbox} 0u 34u 300u 12u "同时删除 Flux 本地数据（$PROFILE\.flux）"
+    ${NSD_CreateCheckbox} 0u 34u 300u 12u "同时删除 Flux 本地数据"
     Pop $DeleteFluxDataCheckbox
     ${NSD_SetState} $DeleteFluxDataCheckbox ${BST_UNCHECKED}
 
-    ${NSD_CreateLabel} 0u 58u 300u 52u "默认保留本地数据。不会删除 .claude、.codex 或其他项目的文件。如果曾设置 FLUX_DATA_DIR，请自行删除对应目录。"
+    ${NSD_CreateLabel} 0u 58u 300u 52u "默认保留本地数据。勾选后将删除 %USERPROFILE%\.flux、%APPDATA%\Flux 和 %LOCALAPPDATA%\Flux。不会删除 .claude、.codex 或其他项目的文件。如果曾设置 FLUX_DATA_DIR，请自行删除对应目录。"
     Pop $0
 
     nsDialogs::Show
@@ -144,14 +146,22 @@ LangString fluxBackendCannotClose 2052 "无法关闭 Flux 本地服务（flux-ba
   ; logic (including keeping them during upgrades).
   Delete "$SMPROGRAMS\卸载 Flux.lnk"
 
-  ; Only the default data directory, only when explicitly requested, and never
-  ; during a silent uninstall or the uninstall phase of an upgrade.
+  ; Only the fixed default data directories, only when explicitly requested,
+  ; and never during a silent uninstall or the uninstall phase of an upgrade.
   ${if} $DeleteFluxData == "1"
     ${ifNot} ${isUpdated}
       ${ifNot} ${Silent}
         ${if} $PROFILE != ""
           DetailPrint "正在删除 Flux 本地数据：$PROFILE\.flux"
           RMDir /r "$PROFILE\.flux"
+        ${endif}
+        ${if} $APPDATA != ""
+          DetailPrint "正在删除 Flux 本地数据：$APPDATA\Flux"
+          RMDir /r "$APPDATA\Flux"
+        ${endif}
+        ${if} $LOCALAPPDATA != ""
+          DetailPrint "正在删除 Flux 本地数据：$LOCALAPPDATA\Flux"
+          RMDir /r "$LOCALAPPDATA\Flux"
         ${endif}
       ${endif}
     ${endif}
