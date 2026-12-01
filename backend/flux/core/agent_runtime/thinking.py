@@ -27,7 +27,6 @@ dsh（内置）             当前模型只有 thinking 开 / 关，无法区分
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import StrEnum
 
 from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_CLAUDE_CODE,
@@ -35,6 +34,7 @@ from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_DSH,
     RUNTIME_OPENCODE,
 )
+from flux.enums import StrEnum
 from flux.errors import ValidationError
 
 #: 未知 / 未来 runtime 的中文原因
