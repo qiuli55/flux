@@ -594,9 +594,10 @@ object FluxTheme {
 
 1. **签名门禁**（`flux.android.application`）：
    - `release`（以及任何以后要分发的变体）只用官方 keystore：路径取 `FLUX_KEYSTORE_PATH`，构建机默认 `/home/box/.secrets/flux-dist/flux-a-release.jks`，口令/别名只从环境变量或 gitignored `signing.properties` 读取，**不入库、不打印**（日志只打印「已启用 / 未找到」和路径，不打印口令与别名之外的内容）。
-   - 请求任何 release 任务时 keystore 不存在或口令缺失 → `GradleException` **构建失败**；不回落 debug、不回落 `androiddebugkey`。只跑 debug/测试时不触发此检查。
+   - 请求任何 release 任务时 keystore 不存在或口令缺失 → `GradleException` **构建失败**；不回落 AGP 默认 debug 签名、不换用其他 keystore（官方 jks 的别名叫什么不影响判断）。只跑 debug/测试时不触发此检查。
    - `debug` 变体只用 debug 签名，只用于本地与 CI，不对外分发。
-   - CI：release 产物用 `apksigner verify --print-certs` 比对证书 SHA-256（期望值 `ec560d8d…0c05` 全文写在 `build-logic` 常量里——公钥指纹不是秘密），不符即失败。交付物是 **APK**（不是 AAB）。
+   - **唯一签名源**：只用 `flux-a-release.jks`。@验收 已核对（2026-12-02）：其证书 SHA-256 以 `ec560d8d7ae3` 开头，与现网 0.9.20 / vc1005 同一把证书；证书 DN 为 `CN=Android Debug` 只是名字，实际就是 release key。**禁止**使用同目录的 `flux-a-debug.keystore`、`~/.android/debug.keystore` 或 AGP 默认 debug 签名来签任何要分发的包；签名门禁按路径/环境变量取 jks，不按 DN 或别名判断「是不是 debug」。
+   - CI：release 产物用 `apksigner verify --print-certs` 读取证书 SHA-256，与前缀 `ec560d8d7ae3` 比对（前缀常量写在 `build-logic`，公钥指纹不是秘密），不符即失败。任何脚本、文档、CI 日志都不得读取 keystore 内容或打印口令。交付物是 **APK**（不是 AAB）。
 2. **Manifest**（`:app`，FE-00）：权限只声明 `INTERNET`、`ACCESS_NETWORK_STATE`、`RECORD_AUDIO`、`CAMERA`、`POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`VIBRATE`、`REQUEST_INSTALL_PACKAGES`（应用内更新）、FCM 自带项；**不声明任何位置权限**，对依赖传入的 `ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION` 用 `tools:node="remove"`，CI 检查合并后 Manifest。`allowBackup=false`、`data_extraction_rules.xml`、`backup_rules.xml`、`usesCleartextTraffic=false`，删除 IP 明文例外。深链与分享入口按 07 FE-00 第 5 项。
 3. **推送与兜底**（`:core:push`，FE-19）：FCM 为主通道；启动时用 `GoogleApiAvailability` 判断，无 GMS 或令牌获取失败时自动进入兜底：本地备份提醒（`setAndAllowWhileIdle`，开机重调度）、App 前台时拉未读数、WorkManager 唯一周期任务 `unread-poll`（系统下限 15 分钟）。推送与本地提醒按 `item_id` 去重。推送设备注册（#93/#94）属账号服务待确认，未就绪时只走兜底。
 4. **语音**（`:feature:voice`，FE-09）：whisper.cpp 通过 JNI 打进 APK，模型文件放 `src/main/assets/whisper/`（`noCompress`），首次使用不下载、音频不出设备；许可证写入开源许可页；包体预算由 FE-20 重算。系统端侧识别（Android 12+）可作为加速路径。
@@ -624,7 +625,7 @@ object FluxTheme {
 | BAN-APPROVAL-M1 | M3 审批包立项前出现 `decision` 批准/拒绝调用 |
 | BAN-LOCATION | 合并后 Manifest 含位置权限 |
 | BAN-CLEARTEXT | 网络安全配置有明文例外 |
-| BAN-DEBUG-SIGN | release 签名配置引用 `debug`/`androiddebugkey` |
+| BAN-DEBUG-SIGN | release 签名配置回落 `signingConfigs.debug`、引用 `flux-a-debug.keystore` 或 `~/.android/debug.keystore`（官方 jks 的 DN/别名带 Debug 字样不算违规，以路径和指纹为准） |
 | BAN-COLOR-LITERAL | `:core:designsystem` 之外的颜色字面量（作者内容白名单除外） |
 | BAN-DESTRUCTIVE-MIGRATION | `fallbackToDestructiveMigration` |
 | BAN-REPLAY | 非「发送消息」端点声明 `ONCE_AFTER_REFRESH`；发送消息端点缺 `client_message_id` |
@@ -651,7 +652,7 @@ object FluxTheme {
 1. **账号服务承接「手机闭环」与「`/assistants` = 桌面主助理」如何同时成立**：桌面主助理现由 Flux 后端 Supervisor 持有；若助理空间接口放账号服务，账号服务是转发到 Flux 后端，还是迁移实体？创作/设计稿数据目前也在 Flux 后端 `/artifacts`、`/designs`。本节暂按「DTO 与领域无关、来源可切换」处理，过渡期端上调用 Flux 后端已存在接口。
 2. 令牌文件路径：追加裁定写的是 `/workspace/flux-app-redesign/设计令牌.json`，实际只存在 `规范/设计令牌.json`，本节按后者。
 3. 版本号：main 已是 0.9.20 / vc1005（`4a1804f`），派单写的是 0.9.19 / 1004；本节不改版本号，请确认口径。
-4. 官方 keystore `flux-a-release.jks` 的证书指纹是否就是历史分发证书 `ec560d8d…0c05`（历史包实为 A 机 debug keystore、别名 `androiddebugkey`）。不一致会导致覆盖升级失败；CI 是否另配 secret。
+4. ~~官方 keystore 指纹是否与历史分发证书一致~~ **已由 @验收 核对**：同一把证书（SHA-256 前缀 `ec560d8d7ae3`）。剩余问题只有：GitHub CI 的 secret（`FLUX_KEYSTORE_BASE64` 等）是否就是这把 jks，由产品/验收确认，开发不读取。
 5. 依赖注入用 Hilt（建议）还是手写容器。
 6. 宋体获取：Google 可下载字体依赖 GMS，国内无 GMS 手机会回退成系统字体；是否改为打包 Noto Serif SC 子集（增加包体）。
 7. Whisper 模型规格（tiny/base/small、量化）与 ABI（只 arm64-v8a 还是加 armeabi-v7a），以及 APK 体积预算。
