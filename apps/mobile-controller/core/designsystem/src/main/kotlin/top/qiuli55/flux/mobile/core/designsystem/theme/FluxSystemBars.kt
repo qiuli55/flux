@@ -1,6 +1,7 @@
 package top.qiuli55.flux.mobile.core.designsystem.theme
 
 import android.app.Activity
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
@@ -37,7 +38,9 @@ fun FluxSystemBarsEffect(isDark: Boolean = FluxTheme.colors.isDark) {
         val controller = WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = icons.lightStatusBarIcons
         controller.isAppearanceLightNavigationBars = icons.lightNavigationBarIcons
-        // 三键导航时由页面自行填色，关闭系统对比度强制。
-        window.isNavigationBarContrastEnforced = false
+        // 三键导航时由页面自行填色，关闭系统对比度强制（API 29 起可用）。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
     }
 }
