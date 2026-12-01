@@ -22,7 +22,18 @@ from flux.main import create_app
 
 PREFIX = "/api/v1"
 
-_MESSAGE_KEYS = {"id", "task_id", "seq", "role", "kind", "content", "payload", "created_at"}
+_MESSAGE_KEYS = {
+    "id",
+    "task_id",
+    "seq",
+    "role",
+    "kind",
+    "content",
+    "payload",
+    "created_at",
+    # BE-01：发送接口幂等键随消息投影输出（旧消息为 null）。
+    "client_message_id",
+}
 
 
 def _new_client(settings: Settings) -> TestClient:

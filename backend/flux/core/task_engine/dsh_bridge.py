@@ -23,7 +23,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from flux.core.agent_runtime.run_repository import AgentRunRepository, as_utc, is_terminal, utcnow
-from flux.core.context.projection import redacted_message
+from flux.core.context.projection import redacted_message, task_projection
 from flux.core.context.redact import redact, redact_then_clip
 from flux.core.event.bus import EventBus, Events
 from flux.core.task_engine.repository import MessageDraft, TaskRepository
@@ -144,6 +144,8 @@ class TaskRunBridge:
         # 排队切换 Agent（可选）：Run 真实收尾后应用「本轮结束后切换」的目标；
         # 没装配时切换只支持空闲时立即生效，行为不变。
         self._switch_handler: Callable[[Any, str | None, str], Awaitable[Any]] | None = None
+        # 排队发送给执行 Agent 的消息（BE-01）：本轮真实收尾后由容器拉起下一轮。
+        self._followup_handler: Callable[[Any], Awaitable[Any]] | None = None
         #: task_id → 本轮失败链剩余的自动重试次数（成功后清零）
         self._retry_budget: dict[str, int] = {}
         #: 正在冷却、等待自动重试的任务：此时 run_id 还是刚失败的那个 Run，
@@ -170,6 +172,21 @@ class TaskRunBridge:
     ) -> None:
         """注入排队切换回调：参数是任务、本轮 run_id、任务终态。"""
         self._switch_handler = handler
+
+    def set_followup_handler(self, handler: Callable[[Any], Awaitable[Any]] | None) -> None:
+        """注入「本轮结束后把排队消息交给执行 Agent」的回调（BE-01）。"""
+        self._followup_handler = handler
+
+    async def apply_pending_followup(self, task: Any) -> None:
+        """应用排队的 Agent 消息；失败只记日志，不影响任务终态。"""
+        if self._followup_handler is None:
+            return
+        try:
+            await self._followup_handler(task)
+        except Exception:  # noqa: BLE001 - 排队消息启动失败不能回滚已完成的一轮
+            logger.warning(
+                "应用排队 Agent 消息失败 task=%s", getattr(task, "id", "?"), exc_info=True
+            )
 
     def attach(self, bus: EventBus) -> None:
         for event in _STATUS_BY_EVENT:
@@ -276,7 +293,7 @@ class TaskRunBridge:
         if await self._maybe_auto_retry(event, body, run_id, task):
             return
         status = _STATUS_BY_EVENT[event]
-        await self._tasks.set_status(task.id, status)
+        task = await self._tasks.set_status(task.id, status)
         # 失败链已收尾：下一轮用户再发起时重新获得一次自动重试机会
         self._retry_budget.pop(str(task.id), None)
         message = (
@@ -316,6 +333,18 @@ class TaskRunBridge:
         await self._write_memory_card(task, run_id, status=status, body=body)
         # 无感切换：本轮已真实收尾，排队中的 Agent 切换此刻生效并生成交接卡
         await self._apply_pending_switch(task, run_id, status)
+        # BE-01：状态 / state_version 变化推 task_state；再把排队消息交给下一轮。
+        await self._publish_task_state(task, run_status=body.get("status"))
+        await self.apply_pending_followup(task)
+
+    async def _publish_task_state(self, task: Any, *, run_status: Any = None) -> None:
+        """推送含 liveness / state_version 的任务投影（本包只算 active / idle）。"""
+        if self._stream is None:
+            return
+        data = task_projection(self._literals, task)
+        if run_status is not None:
+            data["run_status"] = run_status
+        await self._stream.publish(task.id, "task_state", {"task": data})
 
     async def _apply_pending_switch(
         self, task: Any, run_id: str | None, status: TaskStatus

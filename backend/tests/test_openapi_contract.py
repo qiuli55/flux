@@ -9,7 +9,7 @@ SPEC_ENDPOINTS: dict[str, set[str]] = {
     "/api/v1/agents": {"get", "post"},
     "/api/v1/agents/{agent_id}": {"get"},
     "/api/v1/tasks": {"post"},
-    "/api/v1/tasks/{task_id}": {"get"},
+    "/api/v1/tasks/{task_id}": {"get", "patch"},
     "/api/v1/tasks/{task_id}/cancel": {"post"},
     "/api/v1/workspace/changes": {"get"},
     "/api/v1/workspace/changes/{change_id}": {"get"},

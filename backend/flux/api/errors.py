@@ -28,13 +28,18 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RequestValidationError)
-    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = exc.errors()
-        for error in errors:
-            if request.url.path.endswith("/cloud/login") or any(
-                part in {"password", "refresh_token", "code"} for part in error.get("loc", ())
-            ):
-                error.pop("input", None)
+    async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # 422 的 `input` 是请求原文：正文、安全输入的密钥、api_key / token / 密码
+        # 都可能整段出现在里面。错误响应只保留 loc / type / msg，一律不回传 input，
+        # 不再按字段名逐个判断（漏一个字段就漏一次明文）。
+        errors = []
+        for error in exc.errors():
+            cleaned = {key: value for key, value in error.items() if key != "input"}
+            # ctx 里可能带原始异常对象（不可 JSON 序列化，且异常文本可能含输入值）。
+            ctx = cleaned.get("ctx")
+            if isinstance(ctx, dict):
+                cleaned["ctx"] = {key: value for key, value in ctx.items() if key != "error"}
+            errors.append(cleaned)
         return JSONResponse(
             status_code=422,
             content=fail(

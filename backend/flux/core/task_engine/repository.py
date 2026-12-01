@@ -9,10 +9,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -47,6 +47,8 @@ class MessageDraft:
     content: str
     kind: str = "text"
     payload: dict[str, Any] | None = None
+    #: 发送接口幂等键（BE-01）：同一任务内唯一；旧客户端不传时为 None。
+    client_message_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,8 @@ class TaskRepository:
         agent_capabilities: dict[str, Any] | None = None,
         workspace_root: str | None = None,
         automation_id: uuid.UUID | None = None,
+        title: str | None = None,
+        client_operation_id: str | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -156,6 +160,8 @@ class TaskRepository:
                 agent_capabilities=agent_capabilities,
                 workspace_root=workspace_root,
                 automation_id=automation_id,
+                title=(title or "").strip()[:64] or None,
+                client_operation_id=client_operation_id,
             )
             session.add(task)
             await self._commit(session)
@@ -198,11 +204,15 @@ class TaskRepository:
         origin: TaskOrigin | None = None,
         keyword: str | None = None,
         limit: int = 50,
+        offset: int = 0,
+        sort: str | None = None,
     ) -> list[ConversationSummary]:
         """对话列表 + 每条的消息条数 / 最后消息时间与摘录（助理通读全部对话用）。
 
         统计走「分组聚合子查询 + 回连最后一条消息」，整页一次查询取齐，不做 N+1；
-        排序按「最后一条消息时间优先、没有消息时用创建时间」。
+        默认排序按「最后一条消息时间优先、没有消息时用创建时间」，保持原有调用方行为。
+        `sort=updated_desc` 按 tasks.updated_at（最后消息或状态变化），`created_desc`
+        按创建时间；`keyword` 匹配标题、描述与最后一条消息摘要。
         """
         stats = (
             select(
@@ -214,6 +224,12 @@ class TaskRepository:
             .subquery()
         )
         last = aliased(TaskMessage)
+        if sort == "updated_desc":
+            order = Task.updated_at.desc()
+        elif sort == "created_desc":
+            order = Task.created_at.desc()
+        else:
+            order = func.coalesce(last.created_at, Task.created_at).desc()
         statement = (
             select(
                 Task,
@@ -223,7 +239,8 @@ class TaskRepository:
             )
             .outerjoin(stats, stats.c.task_id == Task.id)
             .outerjoin(last, and_(last.task_id == Task.id, last.seq == stats.c.last_seq))
-            .order_by(func.coalesce(last.created_at, Task.created_at).desc(), Task.id.desc())
+            .order_by(order, Task.id.desc())
+            .offset(max(offset, 0))
             .limit(limit)
         )
         if project_id is not None:
@@ -232,8 +249,15 @@ class TaskRepository:
             statement = statement.where(Task.status == status.value)
         if origin is not None:
             statement = statement.where(Task.origin == origin.value)
-        if keyword:
-            statement = statement.where(Task.description.ilike(f"%{keyword.strip()}%"))
+        if keyword and keyword.strip():
+            pattern = f"%{keyword.strip()}%"
+            statement = statement.where(
+                or_(
+                    Task.title.ilike(pattern),
+                    Task.description.ilike(pattern),
+                    last.content.ilike(pattern),
+                )
+            )
         async with self._session_factory() as session:
             rows = await session.execute(statement)
             return [
@@ -247,14 +271,31 @@ class TaskRepository:
             ]
 
     async def set_status(self, task_id: uuid.UUID, status: TaskStatus) -> Task:
-        """不存在时抛 NotFoundError。"""
+        """不存在时抛 NotFoundError；状态真正变化时 state_version 加一。"""
         async with self._session_factory() as session:
             task = await session.get(Task, task_id)
             if task is None:
                 raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
-            task.status = status.value
+            if task.status != status.value:
+                task.status = status.value
+                task.state_version = int(task.state_version or 1) + 1
             await self._commit(session)
             return task
+
+    async def set_title(self, task_id: uuid.UUID, title: str) -> Task:
+        """重命名对话（BE-01）：标题 1–64 字，由 API 层先校验。"""
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.title = title
+            await self._commit(session)
+            return task
+
+    async def get_by_client_operation_id(self, operation_id: str) -> Task | None:
+        """按创建接口的幂等键取任务；旧数据或未传时返回 None。"""
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(Task).where(Task.client_operation_id == operation_id)
+            )
 
     async def set_decision_mode(self, task_id: uuid.UUID, mode: DecisionMode) -> Task:
         """切换任务级决策策略（文档 §5）：只影响后续遇到的决策点，不改历史记录。"""
@@ -361,10 +402,13 @@ class TaskRepository:
         """记下该任务触发的 DSH Run（P0-05），Run 终态靠它回写任务状态。
 
         传 None 是"撤回预登记"——起 Run 失败时用它把任务退回"还没执行"的状态。
+        轮次真正变化（含撤回）时 state_version 加一。
         """
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
-            task.run_id = run_id
+            if task.run_id != run_id:
+                task.run_id = run_id
+                task.state_version = int(task.state_version or 1) + 1
             await self._commit(session)
             return task
 
@@ -377,6 +421,7 @@ class TaskRepository:
             task = await self._require(session, task_id)
             task.status = TaskStatus.PENDING.value
             task.run_id = None
+            task.state_version = int(task.state_version or 1) + 1
             await self._commit(session)
             return task
 
@@ -479,9 +524,13 @@ class TaskRepository:
                     kind=draft.kind,
                     content=content,
                     payload=payload,
+                    client_message_id=draft.client_message_id,
                 )
                 session.add(message)
                 created.append(message)
+            # 「最近活动」以最后一条消息为准（BE-01）：显式刷新 updated_at，
+            # 不依赖 ORM 的 onupdate（同一事务只改消息表时任务行不会被标记脏）。
+            task.updated_at = datetime.now(timezone.utc)
             await self._commit(session)
             for message in created:
                 # 同 create()：created_at 来自 server_default，离开会话前取回
@@ -593,6 +642,45 @@ class TaskRepository:
                 .order_by(TaskMessage.seq.desc())
                 .limit(1)
             )
+
+    async def latest_message_any(self, task_id: uuid.UUID) -> TaskMessage | None:
+        """取任务里最近一条消息（不限 kind）：`last_message_preview` 的唯一来源。"""
+        async with self._session_factory() as session:
+            if await session.get(Task, task_id) is None:
+                raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+            return await session.scalar(
+                select(TaskMessage)
+                .where(TaskMessage.task_id == task_id)
+                .order_by(TaskMessage.seq.desc())
+                .limit(1)
+            )
+
+    async def message_by_client_id(
+        self, task_id: uuid.UUID, client_message_id: str
+    ) -> TaskMessage | None:
+        """按发送接口的幂等键取消息；没有则返回 None。"""
+        async with self._session_factory() as session:
+            if await session.get(Task, task_id) is None:
+                raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+            return await session.scalar(
+                select(TaskMessage).where(
+                    TaskMessage.task_id == task_id,
+                    TaskMessage.client_message_id == client_message_id,
+                )
+            )
+
+    async def next_message_after(
+        self, task_id: uuid.UUID, seq: int, *, limit: int = 5
+    ) -> list[TaskMessage]:
+        """取某条消息之后的若干条（幂等重放时找随后的助手回复）。"""
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(TaskMessage)
+                .where(TaskMessage.task_id == task_id, TaskMessage.seq > seq)
+                .order_by(TaskMessage.seq.asc())
+                .limit(limit)
+            )
+            return list(rows)
 
     # --- 对话上下文上云 ---
 

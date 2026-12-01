@@ -114,7 +114,7 @@ from flux.core.virtual_workspace.batch_repository import ApplyBatchRepository
 from flux.core.virtual_workspace.repository import ProposalRepository
 from flux.core.virtual_workspace.service import VirtualWorkspaceService
 from flux.db.session import create_engine, create_session_factory
-from flux.enums import ModelProvider
+from flux.enums import ModelProvider, TaskStatus
 
 
 @dataclass
@@ -190,6 +190,8 @@ class Container:
     #: 因为 CliRuntime 每个 Run 新建实例，实例内缓存跨 run 不共享。
     billing: BillingService = field(init=False)
     task_run_service: TaskRunService = field(init=False)
+    #: 运行中发给执行 Agent 的消息（BE-01）：本轮收尾后由 TaskRunBridge 拉起下一轮。
+    pending_agent_followups: dict[str, list[str]] = field(init=False)
     # IDE 行内补全（AI_COMPLETION_SPEC）：偏好/当前 Agent 落盘 + 模型解析 + 流式生成
     completion_prefs: CompletionPrefsStore = field(init=False)
     completion_resolver: CompletionModelResolver = field(init=False)
@@ -285,6 +287,9 @@ class Container:
         # 对话交接摘要：新对话带旧对话前情时使用，与助手共用平台模型通道
         self.conversation_summarizer = ConversationSummarizer(self.router)
         self.task_stream = TaskStreamHub()
+        # BE-01：运行中「发给执行 Agent」的消息先进进程内待办；进程重启会丢，
+        # 但消息本体已落 task_messages，客户端可重新发送（带 client_message_id 也不会重复）。
+        self.pending_agent_followups = {}
         # 历史群聊编排（已下线）：仅为旧数据保留，不再被 API 挂载
         self.group_repo = GroupRepository(self.session_factory)  # type: ignore[attr-defined]
         # 群聊 bot 正文与任务 assistant 消息同一套落库消毒（路由已下线，不补 HTTP 用例）。
@@ -497,6 +502,8 @@ class Container:
         # 无感切换 Agent：排队目标在本轮真实收尾后应用（自动重试冷却期间不应用）
         self.agent_switch = AgentSwitchService(self)
         self.task_runs.set_switch_handler(self.agent_switch.apply_pending)
+        # BE-01：本轮真实收尾后，把运行中排队的「发给执行 Agent」消息交给下一轮。
+        self.task_runs.set_followup_handler(self._apply_pending_followup)
         # 上下文机制（设计文档 §8）：step 事件日志是唯一真相源（§8.1 不变量 I1），
         # 原文单独进内容寻址库（I2 满保真）；两者都是纯存储，无副作用。
         self.context_steps = ContextStepRepository(self.session_factory)  # type: ignore[attr-defined]
@@ -692,6 +699,27 @@ class Container:
         """自动重试回调：重新读一次任务（取最新状态），只换续跑指令重新起 Run。"""
         fresh = await self.task_repo.get(task.id)
         await self.task_run_service.start(fresh, followup=AUTO_RETRY_FOLLOWUP)
+
+    async def _apply_pending_followup(self, task: Any) -> None:
+        """本轮收尾后把运行中排队的「发给执行 Agent」消息交给新的一轮（BE-01）。
+
+        正等人决策时保留排队（不能替用户拍板）；终态则重开同一任务再起 Run，
+        与 `/continue` 的语义一致。
+        """
+        contents = self.pending_agent_followups.pop(str(task.id), [])
+        if not contents:
+            return
+        fresh = await self.task_repo.get(task.id)
+        if fresh.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
+            self.pending_agent_followups[str(task.id)] = contents
+            return
+        if fresh.status in {
+            TaskStatus.COMPLETED.value,
+            TaskStatus.FAILED.value,
+            TaskStatus.CANCELLED.value,
+        }:
+            fresh = await self.task_repo.reopen(fresh.id)
+        await self.task_run_service.start(fresh, followup="\n\n".join(contents))
 
     def _resolve_default_provider(self) -> ModelProvider:
         try:

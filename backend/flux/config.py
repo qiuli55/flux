@@ -118,6 +118,9 @@ class Settings(BaseSettings):
     dsh_workspace: str = "/opt/flux/dsh-ws"
     # 手机端聊天附件（用户上传的文件）：按上传 id 一目录存放，Agent 按绝对路径直接读
     uploads_dir: str = "/opt/flux/uploads"
+    # 附件保留天数（BE-01）：上传接口据此返回 expires_at，供 App 提前提示「附件已失效」。
+    # 本包不实现清扫任务；仓库当前只在读取时发现缺失（attachment_store.resolve_upload）。
+    uploads_ttl_days: int = 7
     # AI 下发给用户的文件：按 delivery id 一目录存放，手机端按卡片里的 id/序号取文件
     deliveries_dir: str = "/opt/flux/deliveries"
     # DSH provider 路由

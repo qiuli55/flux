@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, Query, Request
 
 from flux.api.deps import get_container
@@ -25,6 +27,16 @@ async def create_upload(
     mime: str = Query(default="", max_length=200, description="客户端给的 MIME，可留空"),
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """收一个附件：返回 upload_id 与给 Agent 读的绝对路径。"""
+    """收一个附件：返回 upload_id 与失效时间。
+
+    绝对路径（`path`）只保留在内部 `UploadedFile` / `meta.json` 中供执行 Agent 读取，
+    HTTP 响应不再交给 App（04 第 7.1 节：去掉服务器路径）。这是对旧客户端的
+    潜在破坏性变更，已在交付说明中标注。
+    """
     uploaded = await save_upload(container.settings, name=name, mime=mime, chunks=request.stream())
-    return ok(uploaded.to_dict())
+    data = uploaded.to_dict()
+    data.pop("path", None)
+    ttl_days = max(int(getattr(container.settings, "uploads_ttl_days", 7) or 0), 0)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=ttl_days)
+    data["expires_at"] = expires_at.isoformat()
+    return ok(data)
