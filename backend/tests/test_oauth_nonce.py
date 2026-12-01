@@ -195,6 +195,8 @@ def test_cookie_path_without_prefix() -> None:
         "https://flux.qiuli55.top/api/connectors/github/oauth/callback?code=1",  # 带 query
         "https://flux.qiuli55.top/api/connectors/github/oauth/callback#frag",  # 带 fragment
         "https://flux.qiuli55.top/api/connectors/github/oauth/callback?a=1#b",  # 两者都有
+        "https://flux.qiuli55.top/api/connectors/github/oauth/callback?",  # 只有空 query
+        "https://flux.qiuli55.top/api/connectors/github/oauth/callback#",  # 只有空 fragment
         "https://flux.qiuli55.top/api/connectors/github/oauth/",  # 以 / 结尾
         "https://flux.qiuli55.top/",  # 根路径
         "https://flux.qiuli55.top",  # 无路径
@@ -260,11 +262,12 @@ def test_cookie_path_rejects_uri_over_max_length() -> None:
 def test_build_set_cookie_fields() -> None:
     nonce = new_nonce()
     header = build_set_cookie("github", nonce, GITHUB_CALLBACK, 600)
-    assert "HttpOnly" in header
-    assert "Secure" in header
-    assert "SameSite=Lax" in header
-    assert f"Path={GITHUB_PATH}" in header
-    assert "Max-Age=600" in header
+    attrs = header.split("; ")
+    assert "HttpOnly" in attrs
+    assert "Secure" in attrs
+    assert "SameSite=Lax" in attrs
+    assert f"Path={GITHUB_PATH}" in attrs
+    assert "Max-Age=600" in attrs
     assert "Domain" not in header
     assert nonce in header
 
@@ -273,8 +276,8 @@ def test_build_set_cookie_defaults() -> None:
     nonce = new_nonce()
     header = build_set_cookie("github", nonce, GITHUB_CALLBACK)
     assert MAX_AGE_DEFAULT == 600
-    assert f"Max-Age={MAX_AGE_DEFAULT}" in header
-    assert "Secure" in header
+    assert f"Max-Age={MAX_AGE_DEFAULT}" in header.split("; ")
+    assert "Secure" in header.split("; ")
 
 
 def test_build_set_cookie_attribute_set() -> None:
@@ -290,22 +293,18 @@ def test_build_set_cookie_attribute_set() -> None:
     }
 
 
-def test_build_set_cookie_secure_true() -> None:
-    header = build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600, secure=True)
-    assert "Secure" in header
+def test_build_set_cookie_always_secure() -> None:
+    header = build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600)
+    assert "Secure" in header.split("; ")
 
 
-def test_build_set_cookie_secure_false() -> None:
-    nonce = new_nonce()
-    header = build_set_cookie("github", nonce, GITHUB_CALLBACK, 600, secure=False)
-    assert "Secure" not in header
-    assert set(header.split("; ")) == {
-        f"flux_oauth_nonce_github={nonce}",
-        "Max-Age=600",
-        f"Path={GITHUB_PATH}",
-        "HttpOnly",
-        "SameSite=Lax",
-    }
+@pytest.mark.parametrize("secure", [True, False])
+def test_build_cookies_reject_secure_kwarg(secure: bool) -> None:
+    # `secure` 参数已被移除：传入任意值都必须抛 TypeError。
+    with pytest.raises(TypeError):
+        build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600, secure=secure)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        build_clear_cookie("github", GITHUB_CALLBACK, secure=secure)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("max_age", [MAX_AGE_MIN, MAX_AGE_MAX, MAX_AGE_DEFAULT])
@@ -326,23 +325,15 @@ def test_build_set_cookie_rejects_bad_nonce(nonce: object) -> None:
         build_set_cookie("github", nonce, GITHUB_CALLBACK, 600)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("secure", [0, 1, "false", "true", None])
-def test_build_cookies_reject_non_bool_secure(secure: object) -> None:
-    with pytest.raises(ValueError):
-        build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600, secure=secure)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        build_clear_cookie("github", GITHUB_CALLBACK, secure=secure)  # type: ignore[arg-type]
-
-
 # --------------------------------------------------------------------------- clear cookie
 
 
 def test_build_clear_cookie() -> None:
     header = build_clear_cookie("github", GITHUB_CALLBACK)
     assert header.startswith("flux_oauth_nonce_github=;")
-    assert "Max-Age=0" in header
+    assert "Max-Age=0" in header.split("; ")
     assert "Domain" not in header
-    assert "Secure" in header
+    assert "Secure" in header.split("; ")
     assert set(header.split("; ")) == {
         "flux_oauth_nonce_github=",
         "Max-Age=0",
@@ -353,21 +344,20 @@ def test_build_clear_cookie() -> None:
     }
 
 
-def test_build_clear_cookie_without_secure() -> None:
-    header = build_clear_cookie("github", GITHUB_CALLBACK, secure=False)
-    assert "Secure" not in header
-    assert f"Path={GITHUB_PATH}" in header
+def test_build_clear_cookie_always_secure() -> None:
+    header = build_clear_cookie("github", GITHUB_CALLBACK)
+    assert "Secure" in header.split("; ")
 
 
-@pytest.mark.parametrize("secure", [True, False])
-def test_build_clear_cookie_attributes_match_set_cookie(secure: bool) -> None:
+def test_build_clear_cookie_attributes_match_set_cookie() -> None:
     nonce = new_nonce()
-    set_header = build_set_cookie("mcp", nonce, MCP_CALLBACK, 600, secure=secure)
-    clear_header = build_clear_cookie("mcp", MCP_CALLBACK, secure=secure)
+    set_header = build_set_cookie("mcp", nonce, MCP_CALLBACK, 600)
+    clear_header = build_clear_cookie("mcp", MCP_CALLBACK)
     set_attrs = set(set_header.split("; ")) - {f"flux_oauth_nonce_mcp={nonce}", "Max-Age=600"}
     clear_attrs = set(clear_header.split("; ")) - {"flux_oauth_nonce_mcp=", "Max-Age=0"}
     assert set_attrs == clear_attrs
-    assert ("Secure" in set_header) == ("Secure" in clear_header) == secure
+    assert "Secure" in set_attrs
+    assert "Secure" in clear_attrs
 
 
 # --------------------------------------------------------------------------- read_nonce

@@ -21,8 +21,9 @@
 - **服务端只存 nonce 的 sha256**：`nonce_hash` 对 43 个字符的 ASCII nonce 字符串做
   sha256（取小写 hex），不是对原始 32 字节做哈希；即使会话存储泄露，也无法反推出可用
   的 nonce；
-- **Cookie 默认带 `Secure`**：`build_set_cookie` / `build_clear_cookie` 默认写入
-  `Secure`，只有显式传入 `secure=False` 才省略（不读取环境变量或配置）；
+- **Cookie 一律带 `Secure`**：`build_set_cookie` / `build_clear_cookie` 永远写入
+  `Secure`，没有关闭参数（不读取环境变量或配置）。现代浏览器在 `http://localhost`
+  上也接受 Secure cookie，因此不需要为本地 http 联调提供关闭 Secure 的参数；
 - **回调处理完后清 Cookie**：nonce 是一次性的。Cookie 由 flux-cloud 读取、核对并清除，
   成功、失败或取消都要清；A 端（本模块所在侧）不读这个 cookie。
 
@@ -144,6 +145,10 @@ def cookie_path_from_redirect_uri(redirect_uri: str) -> str:
         raise ValueError("回调地址不能包含空白或控制字符")
     if not redirect_uri.isascii():
         raise ValueError("回调地址不能包含非 ASCII 字符")
+    # 直接检查原始串：只有空的 `?` / `#` 时 urlsplit 的 query / fragment 也是空串，
+    # 但仍必须拒绝。
+    if "?" in redirect_uri or "#" in redirect_uri:
+        raise ValueError("回调地址不能带 query 或 fragment")
 
     try:
         parts = urlsplit(redirect_uri)
@@ -156,8 +161,6 @@ def cookie_path_from_redirect_uri(redirect_uri: str) -> str:
         raise ValueError("回调地址不能包含 userinfo")
     if not parts.hostname:
         raise ValueError("回调地址缺少主机名")
-    if parts.query or parts.fragment:
-        raise ValueError("回调地址不能带 query 或 fragment")
 
     path = parts.path
     if path in {"", "/"}:
@@ -192,12 +195,6 @@ def _validate_max_age(max_age: object) -> int:
     return max_age
 
 
-def _validate_secure(secure: object) -> bool:
-    if not isinstance(secure, bool):
-        raise ValueError("secure 必须是布尔值")
-    return secure
-
-
 def _cookie_attributes(provider: str, redirect_uri: str) -> tuple[str, str]:
     name = cookie_name(provider)
     path = cookie_path_from_redirect_uri(redirect_uri)
@@ -209,33 +206,28 @@ def build_set_cookie(
     nonce: str,
     redirect_uri: str,
     max_age: int = MAX_AGE_DEFAULT,
-    *,
-    secure: bool = True,
 ) -> str:
     """构造写入授权 nonce 的 Set-Cookie 值；不包含 Domain。
 
     `max_age` 应传入 B 端（账号云）返回的 `expires_in`；默认 600 秒与 state 的
-    有效期一致。`secure` 默认 True，只有显式传入 False 才省略 `Secure` 属性。
+    有效期一致。结果永远带 `Secure`，没有关闭开关：现代浏览器在 `http://localhost`
+    上也接受 Secure cookie，因此不需要为本地 http 联调提供关闭 Secure 的参数。
     """
-    want_secure = _validate_secure(secure)
     if not is_valid_nonce(nonce):
         raise ValueError("nonce 格式不合法")
     age = _validate_max_age(max_age)
     name, path = _cookie_attributes(provider, redirect_uri)
-    secure_attr = "; Secure" if want_secure else ""
-    return f"{name}={nonce}; Max-Age={age}; Path={path}; HttpOnly{secure_attr}; SameSite=Lax"
+    return f"{name}={nonce}; Max-Age={age}; Path={path}; HttpOnly; Secure; SameSite=Lax"
 
 
-def build_clear_cookie(provider: str, redirect_uri: str, *, secure: bool = True) -> str:
+def build_clear_cookie(provider: str, redirect_uri: str) -> str:
     """构造清除授权 nonce 的 Set-Cookie 值；属性与设置头保持一致。
 
-    `secure` 默认为 True，只有显式传入 False 才省略 `Secure`，以便设置头与清除头
-    的属性集合始终一致。
+    结果永远带 `Secure`，保证设置头与清除头的属性集合始终一致。现代浏览器在
+    `http://localhost` 上也接受 Secure cookie，因此不需要关闭 Secure 的参数。
     """
-    want_secure = _validate_secure(secure)
     name, path = _cookie_attributes(provider, redirect_uri)
-    secure_attr = "; Secure" if want_secure else ""
-    return f"{name}=; Max-Age=0; Path={path}; HttpOnly{secure_attr}; SameSite=Lax"
+    return f"{name}=; Max-Age=0; Path={path}; HttpOnly; Secure; SameSite=Lax"
 
 
 def read_nonce(cookies: Mapping[str, str], provider: str) -> str | None:
