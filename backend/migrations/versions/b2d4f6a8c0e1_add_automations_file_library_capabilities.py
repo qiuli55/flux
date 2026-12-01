@@ -22,6 +22,7 @@ down_revision: str | Sequence[str] | None = "a1c3e5f70b92"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+
 def _timestamps() -> tuple[sa.Column, sa.Column]:
     return (
         sa.Column(
@@ -54,9 +55,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     with op.batch_alter_table("agent_capabilities", schema=None) as batch_op:
-        batch_op.create_index(
-            batch_op.f("ix_agent_capabilities_agent"), ["agent"], unique=True
-        )
+        batch_op.create_index(batch_op.f("ix_agent_capabilities_agent"), ["agent"], unique=True)
 
     op.create_table(
         "automations",
@@ -68,9 +67,7 @@ def upgrade() -> None:
         sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("schedule", sa.JSON(), nullable=True),
         sa.Column("timezone", sa.String(length=64), nullable=False, server_default="UTC"),
-        sa.Column(
-            "permission_mode", sa.String(length=16), nullable=False, server_default="normal"
-        ),
+        sa.Column("permission_mode", sa.String(length=16), nullable=False, server_default="normal"),
         sa.Column("source", sa.String(length=16), nullable=False, server_default="user"),
         sa.Column("created_by_agent", sa.String(length=64), nullable=True),
         sa.Column("next_run_at", sa.DateTime(timezone=True), nullable=True),
@@ -86,9 +83,7 @@ def upgrade() -> None:
         batch_op.create_index(
             batch_op.f("ix_automations_next_run_at"), ["next_run_at"], unique=False
         )
-        batch_op.create_index(
-            batch_op.f("ix_automations_deleted_at"), ["deleted_at"], unique=False
-        )
+        batch_op.create_index(batch_op.f("ix_automations_deleted_at"), ["deleted_at"], unique=False)
 
     op.create_table(
         "automation_runs",
@@ -108,12 +103,8 @@ def upgrade() -> None:
         batch_op.create_index(
             batch_op.f("ix_automation_runs_automation_id"), ["automation_id"], unique=False
         )
-        batch_op.create_index(
-            batch_op.f("ix_automation_runs_status"), ["status"], unique=False
-        )
-        batch_op.create_index(
-            batch_op.f("ix_automation_runs_task_id"), ["task_id"], unique=False
-        )
+        batch_op.create_index(batch_op.f("ix_automation_runs_status"), ["status"], unique=False)
+        batch_op.create_index(batch_op.f("ix_automation_runs_task_id"), ["task_id"], unique=False)
 
     op.create_table(
         "file_library",
@@ -142,9 +133,7 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("agent_capabilities", sa.JSON(), nullable=True))
         batch_op.add_column(sa.Column("workspace_root", sa.String(length=1024), nullable=True))
         batch_op.add_column(sa.Column("automation_id", sa.Uuid(), nullable=True))
-        batch_op.create_index(
-            batch_op.f("ix_tasks_automation_id"), ["automation_id"], unique=False
-        )
+        batch_op.create_index(batch_op.f("ix_tasks_automation_id"), ["automation_id"], unique=False)
 
 
 def downgrade() -> None:
