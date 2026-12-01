@@ -10,6 +10,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -33,6 +37,45 @@ def _agent(client: TestClient, name: str, runtime: str) -> str:
     )
     assert response.status_code == 200, response.text
     return str(response.json()["data"]["id"])
+
+
+# ---------------------------------------------------------------- 兼容性
+
+
+def test_thinking_levels_import_without_stdlib_strenum() -> None:
+    """官方 CI 固定 Python 3.10，没有 `enum.StrEnum`；档位模块必须用 `flux.enums.StrEnum`。
+
+    在本机 3.13 上直接导入会被标准库「兜住」而掩盖问题，故在子进程里先删掉
+    `enum.StrEnum` 再导入，模拟 3.10 的真实行为。
+    """
+    code = "\n".join(
+        [
+            "import enum",
+            "if hasattr(enum, 'StrEnum'):",
+            "    del enum.StrEnum",
+            # 先按应用启动顺序导入运行时空：thinking 与 dsh_runtime 互相引用，
+            # 直接以 thinking 为入口会触发与本用例无关的循环导入。
+            "import flux.core.agent_runtime.runtimes",
+            "from flux.core.agent_runtime.thinking import ThinkingLevel",
+            "from flux.enums import StrEnum",
+            "assert issubclass(ThinkingLevel, StrEnum)",
+            "assert [level.value for level in ThinkingLevel] == [",
+            "    'none', 'low', 'medium', 'high'",
+            "]",
+        ]
+    )
+    backend_root = str(Path(__file__).resolve().parents[1])
+    env = {
+        **os.environ,
+        "PYTHONPATH": backend_root + os.pathsep + os.environ.get("PYTHONPATH", ""),
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stderr
 
 
 # ---------------------------------------------------------------- 能力表
