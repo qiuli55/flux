@@ -9,6 +9,7 @@ import "./styles/base.css";
 import "./styles/ui.css";
 import "./styles/layout.css";
 import "./styles/pages.css";
+import "./styles/workspace.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

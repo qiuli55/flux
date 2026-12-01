@@ -13,7 +13,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { api, terminalStreamUrl } from "../../api/client";
-import type { TerminalEvent, TerminalSession, TerminalSessionStatus } from "../../api/types";
+import type {
+  TerminalEvent,
+  TerminalSession,
+  TerminalSessionStatus,
+} from "../../api/types";
 import { setTerminalOpener } from "../../app/terminalWindow";
 
 /** 前端保留的最大事件条数（§12：不要求无限历史，超出丢最早的） */
@@ -30,10 +34,15 @@ function errorText(error: unknown): string {
 }
 
 /** 追加事件：按 seq 去重、升序，超出上限丢最早的 */
-function mergeEvent(previous: TerminalEvent[], next: TerminalEvent): TerminalEvent[] {
+function mergeEvent(
+  previous: TerminalEvent[],
+  next: TerminalEvent,
+): TerminalEvent[] {
   if (previous.some((item) => item.seq === next.seq)) return previous;
   const merged = [...previous, next].sort((a, b) => a.seq - b.seq);
-  return merged.length > MAX_EVENTS ? merged.slice(merged.length - MAX_EVENTS) : merged;
+  return merged.length > MAX_EVENTS
+    ? merged.slice(merged.length - MAX_EVENTS)
+    : merged;
 }
 
 /** 输出事件：后端逐行产出，chunk 末尾带换行，渲染时去掉避免多出空行 */
@@ -48,7 +57,9 @@ function TerminalLine({ event }: { event: TerminalEvent }) {
     case "terminal.command.started":
       return (
         <div className="tw-line tw-cmd">
-          <span className={`tw-src ${event.source}`}>{event.source === "ai" ? "AI" : "USER"}</span>
+          <span className={`tw-src ${event.source}`}>
+            {event.source === "ai" ? "AI" : "USER"}
+          </span>
           <span className="tw-prompt">$</span>
           <span className="tw-cmd-text">{event.command}</span>
         </div>
@@ -64,7 +75,11 @@ function TerminalLine({ event }: { event: TerminalEvent }) {
         </>
       );
     case "terminal.command.finished":
-      return <div className="tw-line tw-ok">↳ 命令结束 · exit code {event.exit_code}</div>;
+      return (
+        <div className="tw-line tw-ok">
+          ↳ 命令结束 · exit code {event.exit_code}
+        </div>
+      );
     case "terminal.command.failed":
       return (
         <div className="tw-line tw-err">
@@ -74,7 +89,8 @@ function TerminalLine({ event }: { event: TerminalEvent }) {
     case "terminal.stop.requested":
       return (
         <div className="tw-line tw-dim">
-          ── 请求停止（{event.command === "force-stop" ? "强制停止" : "正常停止"}）
+          ── 请求停止（
+          {event.command === "force-stop" ? "强制停止" : "正常停止"}）
         </div>
       );
     case "terminal.process.terminated":
@@ -86,7 +102,9 @@ function TerminalLine({ event }: { event: TerminalEvent }) {
   }
 }
 
-export function TerminalWindow({ standalone = false }: { standalone?: boolean } = {}) {
+export function TerminalWindow({
+  standalone = false,
+}: { standalone?: boolean } = {}) {
   const [open, setOpen] = useState(standalone);
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -94,11 +112,17 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
   const [connected, setConnected] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(
+    null,
+  );
 
   const panelRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
 
@@ -130,11 +154,39 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
   /* 注册打开入口（跨视图常驻，由 App 挂载）；独立窗口模式下恒开，不需要入口 */
   useEffect(() => {
     if (standalone) return;
-    setTerminalOpener(() => setOpen(true));
+    setTerminalOpener(() => {
+      if (!panelRef.current)
+        returnFocus.current = document.activeElement as HTMLElement | null;
+      setOpen(true);
+    });
     return () => setTerminalOpener(null);
   }, [standalone]);
 
+  useEffect(() => {
+    if (open) panelRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    // Do not steal focus if the user moved elsewhere while a session was connecting.
+    if (open && active && document.activeElement === panelRef.current)
+      inputRef.current?.focus();
+  }, [open, active]);
+
+  const closeWindow = () => {
+    if (standalone) return;
+    setOpen(false);
+    const destination = returnFocus.current?.isConnected
+      ? returnFocus.current
+      : (document.querySelector<HTMLElement>(
+          '[aria-label="打开 Agent 终端"]',
+        ) ?? document.getElementById("workspace-content"));
+    destination?.focus();
+  };
+
   const createSession = useCallback(async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
     try {
       setError(null);
       const created = await api.createTerminalSession();
@@ -142,13 +194,18 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
       setSessionId(created.id);
     } catch (caught) {
       setError(errorText(caught));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
   }, []);
 
   const refreshSession = useCallback(async (id: string) => {
     try {
       const latest = await api.getTerminalSession(id);
-      setSessions((previous) => previous.map((item) => (item.id === id ? latest : item)));
+      setSessions((previous) =>
+        previous.map((item) => (item.id === id ? latest : item)),
+      );
     } catch {
       // 状态刷新失败不打断观察：SSE 仍是权威的事件来源
     }
@@ -221,15 +278,18 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
 
   const runCommand = async () => {
     const command = input.trim();
-    if (!command || !sessionId || !active) return;
+    if (!command || !sessionId || !active || busy) return;
     // 立刻清空输入：后端 POST /commands 要等命令跑完才返回，不能等到那时才反馈"已接受"
     setInput("");
     setBusy(true);
     setError(null);
+    // Keep keyboard focus inside the observer even when its submit button becomes disabled.
+    inputRef.current?.focus();
     try {
       await api.runTerminalCommand(sessionId, command);
     } catch (caught) {
       setError(errorText(caught));
+      setInput((current) => current || command);
     } finally {
       setBusy(false);
     }
@@ -241,7 +301,9 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
     setError(null);
     try {
       const stopped = await api.stopTerminalSession(sessionId, force);
-      setSessions((previous) => previous.map((item) => (item.id === stopped.id ? stopped : item)));
+      setSessions((previous) =>
+        previous.map((item) => (item.id === stopped.id ? stopped : item)),
+      );
     } catch (caught) {
       setError(errorText(caught));
     } finally {
@@ -250,10 +312,18 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
   };
 
   const onHeaderDown = (event: ReactMouseEvent) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, input, select")
+    )
+      return;
     const el = panelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const offset = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const offset = {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    };
     const onMove = (move: MouseEvent) => {
       const maxX = window.innerWidth - el.offsetWidth;
       const maxY = window.innerHeight - el.offsetHeight;
@@ -283,21 +353,38 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
       }
       role="dialog"
       aria-label="Agent Terminal"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !standalone) {
+          event.stopPropagation();
+          closeWindow();
+        }
+      }}
     >
-      <div className="tw-head" onMouseDown={standalone ? undefined : onHeaderDown}>
+      <div
+        className="tw-head"
+        onMouseDown={standalone ? undefined : onHeaderDown}
+      >
         <span className="tw-dot" data-on={connected ? "1" : "0"} />
         <b>Agent Terminal</b>
         {session ? (
-          <span className={`tw-status is-${status}`}>{status ? STATUS_LABELS[status] : ""}</span>
+          <span className={`tw-status is-${status}`}>
+            {status ? STATUS_LABELS[status] : ""}
+          </span>
         ) : (
           <span className="tw-status">连接中…</span>
         )}
-        {session?.run_id ? <span className="tw-run">Run {session.run_id.slice(0, 8)}</span> : null}
+        {session?.run_id ? (
+          <span className="tw-run">Run {session.run_id.slice(0, 8)}</span>
+        ) : null}
         <span className="tw-head-gap" />
         <button
           type="button"
           className="icon-btn sm"
           title="新建终端会话"
+          aria-label="新建终端会话"
+          disabled={creating}
+          aria-busy={creating}
           onClick={() => void createSession()}
         >
           ＋
@@ -307,7 +394,8 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
             type="button"
             className="icon-btn sm"
             title="关闭窗口（不会停止 Agent）"
-            onClick={() => setOpen(false)}
+            aria-label="关闭窗口（不会停止 Agent）"
+            onClick={closeWindow}
           >
             ×
           </button>
@@ -317,14 +405,18 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
       <div className="tw-bar">
         <select
           className="tw-select"
+          aria-label="终端会话"
           value={sessionId ?? ""}
           onChange={(event) => setSessionId(event.target.value || null)}
           title="切换终端会话（重开窗口接回历史）"
         >
-          {sessions.length === 0 ? <option value="">（暂无会话）</option> : null}
+          {sessions.length === 0 ? (
+            <option value="">（暂无会话）</option>
+          ) : null}
           {sessions.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.id.slice(0, 8)} · {STATUS_LABELS[item.status]} · {item.workspace_root}
+              {item.id.slice(0, 8)} · {STATUS_LABELS[item.status]} ·{" "}
+              {item.workspace_root}
             </option>
           ))}
         </select>
@@ -360,14 +452,19 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
       <div className="tw-body" ref={bodyRef} onScroll={onBodyScroll}>
         {events.length === 0 ? (
           <div className="tw-empty">
-            还没有终端事件。AI 执行命令或你在下方输入命令后，输出会实时出现在这里。
+            还没有终端事件。AI
+            执行命令或你在下方输入命令后，输出会实时出现在这里。
           </div>
         ) : (
           events.map((event) => <TerminalLine event={event} key={event.seq} />)
         )}
       </div>
 
-      {error ? <div className="tw-error">{error}</div> : null}
+      {error ? (
+        <div role="alert" className="tw-error">
+          {error}
+        </div>
+      ) : null}
 
       <form
         className="tw-input"
@@ -378,12 +475,28 @@ export function TerminalWindow({ standalone = false }: { standalone?: boolean } 
       >
         <span className="tw-prompt">$</span>
         <input
+          ref={inputRef}
+          aria-label="终端命令"
           value={input}
-          placeholder={active ? "输入命令（如 git status），回车执行" : "会话已结束，新建会话后可继续输入"}
-          disabled={!active || busy}
+          placeholder={
+            active
+              ? "输入命令（如 git status），回车执行"
+              : "会话已结束，新建会话后可继续输入"
+          }
+          disabled={!active}
+          readOnly={busy}
+          aria-busy={busy}
           onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && event.nativeEvent.isComposing)
+              event.preventDefault();
+          }}
         />
-        <button type="submit" className="btn btn-primary btn-xs" disabled={!active || busy || !input.trim()}>
+        <button
+          type="submit"
+          className="btn btn-primary btn-xs"
+          disabled={!active || busy || !input.trim()}
+        >
           {busy ? "执行中…" : "执行"}
         </button>
       </form>

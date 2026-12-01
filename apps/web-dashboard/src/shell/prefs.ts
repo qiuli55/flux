@@ -5,22 +5,57 @@
  */
 import { useSyncExternalStore } from "react";
 
-export interface Prefs { wide: boolean; statusbar: boolean; reduceMotion: boolean }
+export interface Prefs {
+  wide: boolean;
+  statusbar: boolean;
+  reduceMotion: boolean;
+  theme: "light" | "dark";
+}
 
 const KEY = "flux.fx.prefs";
-const DEFAULTS: Prefs = { wide: false, statusbar: true, reduceMotion: false };
+const DEFAULTS: Prefs = {
+  wide: true,
+  statusbar: true,
+  reduceMotion: false,
+  theme: "light",
+};
 
 function read(): Prefs {
-  try { return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Prefs>) }; }
-  catch { return { ...DEFAULTS }; }
+  try {
+    const value = JSON.parse(
+      localStorage.getItem(KEY) ?? "{}",
+    ) as Partial<Prefs>;
+    return {
+      wide: typeof value.wide === "boolean" ? value.wide : DEFAULTS.wide,
+      statusbar:
+        typeof value.statusbar === "boolean"
+          ? value.statusbar
+          : DEFAULTS.statusbar,
+      reduceMotion:
+        typeof value.reduceMotion === "boolean"
+          ? value.reduceMotion
+          : DEFAULTS.reduceMotion,
+      theme: value.theme === "dark" ? "dark" : "light",
+    };
+  } catch {
+    return { ...DEFAULTS };
+  }
 }
 
 let state: Prefs = read();
 const subs = new Set<() => void>();
 
 function apply() {
-  localStorage.setItem(KEY, JSON.stringify(state));
-  document.documentElement.classList.toggle("fx-reduce-motion", state.reduceMotion);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  document.documentElement.classList.toggle(
+    "fx-reduce-motion",
+    state.reduceMotion,
+  );
+  document.documentElement.dataset.theme = state.theme;
 }
 
 function emit() {
@@ -34,9 +69,16 @@ export function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]): void {
   emit();
 }
 
+export function resetPrefs(): void {
+  state = { ...DEFAULTS };
+  emit();
+}
+
 function subscribe(fn: () => void): () => void {
   subs.add(fn);
-  return () => { subs.delete(fn); };
+  return () => {
+    subs.delete(fn);
+  };
 }
 
 /** 订阅全部偏好。 */

@@ -21,7 +21,7 @@
   cursor: pointer;
 }
 .tasks li:hover {
-  border-color: #33395c;
+  border-color: var(--tn-line-strong);
 }
 .tasks li.is-active {
   border-color: var(--tn-accent-line);
@@ -182,7 +182,7 @@
 
 /* 编辑器里命中当前变更的新增行（真实行号来自提案 diff） */
 .cl.is-changed {
-  background: rgba(61, 220, 151, 0.08);
+  background: var(--tn-success-soft);
 }
 .cl.is-changed .ln {
   color: var(--green);
@@ -284,14 +284,14 @@
 }
 .tw-status.is-active {
   color: var(--green);
-  border-color: rgba(61, 220, 151, 0.35);
-  background: rgba(61, 220, 151, 0.08);
+  border-color: color-mix(in srgb,var(--tn-success) 35%,transparent);
+  background: var(--tn-success-soft);
 }
 .tw-status.is-stopped,
 .tw-status.is-closed {
   color: var(--orange);
-  border-color: rgba(245, 166, 35, 0.35);
-  background: rgba(245, 166, 35, 0.08);
+  border-color: color-mix(in srgb,var(--tn-warn) 35%,transparent);
+  background: var(--tn-warn-soft);
 }
 .tw-run {
   font: 10.5px var(--mono);
@@ -317,7 +317,7 @@
 }
 .tw-force {
   color: var(--red);
-  border-color: rgba(241, 106, 106, 0.35);
+  border-color: color-mix(in srgb,var(--tn-danger) 35%,transparent);
 }
 .tw-current {
   display: flex;
@@ -340,7 +340,7 @@
   min-height: 0;
   overflow: auto;
   padding: 8px 10px;
-  background: #0a0c14;
+  background: var(--tn-panel);
   font: 12px/1.55 var(--mono);
 }
 .tw-empty {
@@ -386,8 +386,8 @@
 }
 .tw-src.user {
   color: var(--blue);
-  border-color: rgba(77, 124, 254, 0.4);
-  background: rgba(77, 124, 254, 0.1);
+  border-color: color-mix(in srgb,var(--tn-info) 40%,transparent);
+  background: var(--tn-info-soft);
 }
 .tw-out {
   color: var(--text-2);

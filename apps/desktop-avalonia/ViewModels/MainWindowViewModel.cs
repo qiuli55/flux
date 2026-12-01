@@ -192,7 +192,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public bool IsRailCompact => !IsRailWide;
 
     /// <summary>侧栏宽度：对齐 web 端 --tn-rail(68px) / --tn-rail-wide(248px)。</summary>
-    public double RailWidth => IsRailWide ? 248 : 68;
+    public double RailWidth => IsRailWide ? 232 : 72;
 
     public string RailToggleTip => IsRailWide ? "收起侧栏" : "展开侧栏";
 

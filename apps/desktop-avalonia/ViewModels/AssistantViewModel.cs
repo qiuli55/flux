@@ -86,11 +86,11 @@ public sealed record TimelineRowView(
 /// </summary>
 public sealed partial class AssistantViewModel : ViewModelBase
 {
-    private static readonly IBrush Brand = new SolidColorBrush(Color.Parse("#3DF5A8"));
-    private static readonly IBrush Info = new SolidColorBrush(Color.Parse("#7FB6E0"));
-    private static readonly IBrush Danger = new SolidColorBrush(Color.Parse("#FF7A6E"));
-    private static readonly IBrush Orange = new SolidColorBrush(Color.Parse("#E8B25E"));
-    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#6C7674"));
+    private static readonly IBrush Brand = UiPalette.Accent;
+    private static readonly IBrush Info = UiPalette.Info;
+    private static readonly IBrush Danger = UiPalette.Danger;
+    private static readonly IBrush Orange = UiPalette.Warning;
+    private static readonly IBrush Muted = UiPalette.Muted;
 
     /// <summary>看板固定四列（与 web 端 COLUMNS 一致）。</summary>
     private static readonly (string Key, string Label, string[] Stages)[] BoardColumns =

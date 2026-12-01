@@ -20,7 +20,7 @@ public sealed record UiPrefsData(bool RailWide, bool StatusBar, bool ReduceMotio
 /// </summary>
 public static class UiPrefs
 {
-    public static UiPrefsData Defaults { get; } = new(RailWide: false, StatusBar: true, ReduceMotion: false);
+    public static UiPrefsData Defaults { get; } = new(RailWide: true, StatusBar: true, ReduceMotion: false);
 
     private static string FilePath => Path.Combine(AppPaths.DataDir, "prefs.json");
 

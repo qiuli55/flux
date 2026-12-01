@@ -6,7 +6,7 @@
         mc:Ignorable="d" d:DesignWidth="1440" d:DesignHeight="900"
         x:Class="Flux.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Icon="/Assets/avalonia-logo.ico"
+        Icon="/Assets/flux.ico"
         Title="Flux"
         Width="1440" Height="900" MinWidth="1024" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -21,7 +21,7 @@
     </Window.KeyBindings>
 
     <Window.Resources>
-        <!-- 侧栏条目模板：fx-nav —— 图标 + 文字 + 左侧 2px 青绿指示条（收起态只画图标） -->
+        <!-- 侧栏条目模板：fx-nav —— 图标 + 文字 + 左侧砖红指示条（收起态只画图标） -->
         <DataTemplate x:Key="RailItemTemplate" DataType="vm:NavItem">
             <Grid>
                 <Button Classes="nav"
@@ -119,20 +119,15 @@
                     </StackPanel>
 
                     <!-- 顶部：品牌（web 端 fx-rail-brand） -->
-                    <Border DockPanel.Dock="Top" Height="56" Padding="16,0"
+                    <Border DockPanel.Dock="Top" Height="88" Padding="16,0"
                             BorderBrush="{DynamicResource TnLine}" BorderThickness="0,0,0,1">
                         <Grid ColumnDefinitions="Auto,*">
-                            <Border Grid.Column="0" Width="30" Height="30" CornerRadius="6"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    BorderBrush="{DynamicResource TnAccentLine}" BorderThickness="1">
-                                <TextBlock Text="F" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TnAccent}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
+                            <Image Grid.Column="0" Source="/Assets/flux.png" Width="36" Height="36"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                             <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
                                         IsVisible="{Binding IsRailWide}">
-                                <TextBlock Text="Flux" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="AI 研发工作台" FontSize="11"
+                                <TextBlock Text="flux" FontSize="28" FontWeight="SemiBold" />
+                                <TextBlock Text="WORKSPACE" FontSize="11"
                                            Foreground="{DynamicResource TnText3}" />
                             </StackPanel>
                         </Grid>
@@ -162,7 +157,7 @@
             </Border>
 
             <!-- 主区 -->
-            <Grid Grid.Column="1" RowDefinitions="56,*,Auto" Background="{DynamicResource TnBg}">
+            <Grid Grid.Column="1" RowDefinitions="64,*,Auto" Background="{DynamicResource TnBg}">
 
                 <!-- 顶栏（web 端 fx-topbar） -->
                 <Border Grid.Row="0" Background="{DynamicResource TnBg2}" Padding="24,0"

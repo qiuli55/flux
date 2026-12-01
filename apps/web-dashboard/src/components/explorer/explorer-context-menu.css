@@ -3,10 +3,10 @@
   z-index: 5000;
   width: 224px;
   padding: 5px;
-  border: 1px solid rgba(255,255,255,.10);
+  border: 1px solid var(--tn-line);
   border-radius: 8px;
-  background: #11151d;
-  box-shadow: 0 18px 45px rgba(0,0,0,.45);
+  background: var(--tn-panel);
+  box-shadow: var(--tn-shadow-pop);
   font-size: 12px;
 }
 .explorer-context-menu button {
@@ -16,14 +16,19 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #e7eaf1;
+  color: var(--tn-text);
   text-align: left;
   cursor: pointer;
 }
-.explorer-context-menu button:hover { background: rgba(255,255,255,.06); }
-.explorer-context-menu button.danger { color: #ff8c8c; }
+.explorer-context-menu button:hover,
+.explorer-context-menu button:focus-visible {
+  background: var(--tn-panel-2);
+}
+.explorer-context-menu button.danger {
+  color: var(--tn-danger);
+}
 .explorer-context-separator {
   height: 1px;
   margin: 5px 2px;
-  background: rgba(255,255,255,.08);
+  background: var(--tn-line);
 }

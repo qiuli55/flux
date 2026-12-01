@@ -22,11 +22,11 @@ public sealed record RowView(string Lead, string Text, string Trailing, IBrush T
 public sealed partial class OverviewViewModel : ViewModelBase
 {
     // 与 tokens.css 一一对应的色调（只在行内做强调，不参与全局令牌）
-    private static readonly IBrush Brand = new SolidColorBrush(Color.Parse("#3DF5A8"));
-    private static readonly IBrush Orange = new SolidColorBrush(Color.Parse("#E8B25E"));
-    private static readonly IBrush Danger = new SolidColorBrush(Color.Parse("#FF7A6E"));
-    private static readonly IBrush Info = new SolidColorBrush(Color.Parse("#7FB6E0"));
-    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#6C7674"));
+    private static readonly IBrush Brand = UiPalette.Accent;
+    private static readonly IBrush Orange = UiPalette.Warning;
+    private static readonly IBrush Danger = UiPalette.Danger;
+    private static readonly IBrush Info = UiPalette.Info;
+    private static readonly IBrush Muted = UiPalette.Muted;
 
     private static readonly string[] Flow = ["需求澄清", "可行性计划", "生成变更", "人工审核", "落盘 / Git"];
 

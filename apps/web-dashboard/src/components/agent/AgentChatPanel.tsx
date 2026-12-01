@@ -384,13 +384,14 @@ export function AgentChatPanel({
       <div className="ag-compose">
         {composeTop}
         <textarea
+          aria-label="Agent 指令"
           className="ag-input"
           value={draft}
           placeholder={dshReady ? placeholder : "DSH 运行时未启用，无法下发指令"}
           disabled={!dshReady || busy}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
               void send();
             }

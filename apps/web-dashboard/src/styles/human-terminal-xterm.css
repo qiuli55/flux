@@ -1,7 +1,7 @@
 .ht-body {
   position: relative;
   overflow: hidden;
-  background: #080a10;
+  background: var(--tn-panel);
 }
 
 .ht-xterm-host {
@@ -11,7 +11,7 @@
   min-width: 0;
   min-height: 0;
   padding: 8px 10px;
-  background: #080a10;
+  background: var(--tn-panel);
 }
 
 .ht-xterm-host.is-active {
@@ -24,7 +24,7 @@
 }
 
 .ht-xterm-host .xterm-viewport {
-  background: #080a10 !important;
+  background: var(--tn-panel) !important;
   scrollbar-width: thin;
 }
 
@@ -45,7 +45,7 @@
 
 .ht-tool:hover {
   color: var(--text);
-  background: rgba(255,255,255,.025);
+  background: var(--tn-panel-2);
 }
 
 .ht-statusbar {
@@ -63,7 +63,7 @@
 
 .ht-statusbar span:first-child { color: var(--text-3); }
 .ht-statusbar span:first-child.is-connected { color: var(--green); }
-.ht-statusbar span:first-child.is-reconnecting { color: var(--yellow, #e7b75f); }
+.ht-statusbar span:first-child.is-reconnecting { color: var(--yellow, var(--tn-warn)); }
 .ht-statusbar span:first-child.is-disconnected { color: var(--text-3); }
 .ht-statusbar span:nth-child(2) {
   flex: 1;

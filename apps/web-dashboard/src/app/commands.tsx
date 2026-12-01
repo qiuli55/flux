@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { View } from "./router";
 import { VIEW_LABEL } from "../shell/nav";
 import { openTerminalWindow } from "./terminalWindow";
+import { Modal } from "../shell/Overlay";
 
 /** IDE 页可被外部（命令面板）触发的意图 */
 export type IdeIntent =
@@ -185,17 +186,18 @@ export function CommandPalette({
   if (!open) return null;
 
   return (
-    <div
-      className="cmdk-mask"
-      onClick={(event) => {
-        if (event.target === event.currentTarget) setOpen(false);
-      }}
-    >
-      <div className="cmdk" role="dialog" aria-label="命令面板">
+    <Modal open={open} title="命令面板" onClose={() => setOpen(false)} large>
+      <div className="cmdk">
         <div className="cmdk-input">
           <span className="k">›</span>
           <input
             ref={inputRef}
+            autoFocus
+            role="combobox"
+            aria-label="搜索页面或命令"
+            aria-controls="flux-command-results"
+            aria-expanded={true}
+            aria-activedescendant={shown[selected] ? `command-${shown[selected].id}` : undefined}
             value={query}
             placeholder="输入命令，例如：切换页面 / 专注模式 / 打开 Git 面板"
             onChange={(event) => {
@@ -203,6 +205,7 @@ export function CommandPalette({
               setSelected(0);
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "ArrowDown") {
                 event.preventDefault();
                 setSelected((prev) => Math.min(prev + 1, shown.length - 1));
@@ -217,7 +220,7 @@ export function CommandPalette({
           />
           <kbd>esc</kbd>
         </div>
-        <ul className="cmdk-list">
+        <ul className="cmdk-list" id="flux-command-results" role="listbox" aria-label="匹配命令">
           {shown.length === 0 ? (
             <li className="cmdk-item">
               <span className="ci-name">没有匹配的命令</span>
@@ -226,6 +229,9 @@ export function CommandPalette({
             shown.map((command, index) => (
               <li
                 key={command.id}
+                role="option"
+                id={`command-${command.id}`}
+                aria-selected={index === selected}
                 className={`cmdk-item${index === selected ? " is-sel" : ""}`}
                 onMouseEnter={() => setSelected(index)}
                 onClick={() => run(command)}
@@ -255,7 +261,7 @@ export function CommandPalette({
           </span>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 

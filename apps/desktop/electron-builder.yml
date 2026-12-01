@@ -1,0 +1,33 @@
+appId: top.qiuli55.flux
+productName: Flux
+asar: true
+directories:
+  output: release
+files:
+  - dist/**
+  - resources/**
+  - package.json
+extraResources:
+  - from: ../web-dashboard/dist
+    to: renderer
+  - from: runtime/flux-backend
+    to: backend
+artifactName: Flux-${version}-${os}-${arch}.${ext}
+win:
+  icon: resources/icons/flux.ico
+  target: nsis
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+mac:
+  icon: resources/icons/flux.icns
+  target: dmg
+  category: public.app-category.developer-tools
+linux:
+  icon: resources/icons/flux.png
+  target: AppImage
+  category: Development
+  executableName: flux

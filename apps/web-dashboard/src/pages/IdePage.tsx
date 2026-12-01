@@ -38,6 +38,7 @@ import { openTerminalWindow } from "../app/terminalWindow";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { MonacoCodeArea } from "../components/ide/MonacoCodeArea";
+import { Modal } from "../shell/Overlay";
 import type { LspStatus } from "../components/ide/lspClient";
 import { clockOf } from "../components/solo/SoloChat";
 import { ROLE_LABELS, STATE_LABELS } from "../data/team";
@@ -1574,7 +1575,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         const isOpen = expanded.has(node.path);
         return (
           <li key={node.path} className={isOpen ? "open" : undefined}>
-            <div className="t-row" onClick={() => void toggleDir(node.path)}>
+            <div className="t-row" role="button" tabIndex={0} aria-expanded={isOpen} onClick={() => void toggleDir(node.path)} onKeyDown={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); void toggleDir(node.path); } }}>
               <span className="t-chev">{isOpen ? "▾" : "▸"}</span>
               <FileIcon kind={isOpen ? "folder-open" : "folder"} />
               <span className="t-name">{node.name}</span>
@@ -1589,6 +1590,10 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         <li key={node.path}>
           <div
             className={`t-row is-file${isCurrent ? " is-current" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-current={isCurrent ? "true" : undefined}
+            onKeyDown={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); openFile(node.path); } }}
             onClick={() => openFile(node.path)}
           >
             <FileIcon kind={fileKind(node.path)} />
@@ -2151,7 +2156,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
               />
             </svg>
           </button>
-          <span className="avatar m-hide">孟</span>
+          <span className="avatar m-hide" aria-label="本地实例">F</span>
         </div>
       </header>
 
@@ -2194,7 +2199,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
               ) : (
                 <ul className="tree">
                   <li className="t-root open">
-                    <div className="t-row">
+                    <div className="t-row" tabIndex={0} aria-label="工作区根目录">
                       <span className="t-chev">▾</span>
                       <FileIcon kind="folder-open" />
                       <span className="t-name">{rootName}</span>
@@ -2544,13 +2549,14 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
           <div className="ag-compose">
             <textarea
+              aria-label="Agent 指令"
               className="ag-input"
               value={agentDraft}
               placeholder={dshReady ? "描述这一小步要改什么…（Enter 发送 / Shift+Enter 换行）" : "DSH 运行时未启用，无法下发指令"}
               disabled={!dshReady || agentBusy}
               onChange={(event) => setAgentDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void sendAgentInstruction();
                 }
@@ -2749,19 +2755,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
       </button>
 
       {reviewChange ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setReviewId(null);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>变更提案审核</b>
-              <button type="button" className="icon-btn sm" onClick={() => setReviewId(null)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="变更提案审核" onClose={() => setReviewId(null)}>
             <div className="rv-sub">
               {reviewChange.file_path} · +{reviewChange.added_lines} −{reviewChange.removed_lines} ——{" "}
               {reviewChange.reason?.trim() || reviewChange.summary?.trim() || reviewChange.agent_source || "Agent 提案"}
@@ -2802,24 +2796,11 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 {reviewBusy ? "处理中…" : "批准并落盘"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       {recoveryItem ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setRecoveryOpenId(null);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>崩溃恢复 · 需要你确认</b>
-              <button type="button" className="icon-btn sm" onClick={() => setRecoveryOpenId(null)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="崩溃恢复 · 需要你确认" onClose={() => setRecoveryOpenId(null)}>
             <div className="rv-sub">
               {recoveryItem.file_path} —— {recoveryItem.note}
               {recoveryItem.disk_state === "deleted" ? "（文件已被外部删除）" : ""}
@@ -2863,15 +2844,11 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 覆盖备份
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       {quickOpen ? (
-        <div className="review-mask" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setQuickOpen(false);
-        }}>
-          <div className="quick-open-dialog">
+        <Modal open large title="快速打开文件" onClose={() => setQuickOpen(false)}>
             <div className="quick-open-input">
               <span>⌕</span>
               <input
@@ -2906,23 +2883,10 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 ))
               )}
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
       {projectOpen ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setProjectOpen(false);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>切换项目</b>
-              <button type="button" className="icon-btn sm" onClick={() => setProjectOpen(false)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="切换项目" onClose={() => setProjectOpen(false)}>
             <div className="rv-sub">
               工作区根目录由服务端 FLUX_WORKSPACE_ROOT 决定；切换项目只会换掉任务与项目上下文
             </div>
@@ -2951,8 +2915,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 </ul>
               )}
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
     </div>
   );

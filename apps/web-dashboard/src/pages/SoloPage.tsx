@@ -8,7 +8,7 @@
  * 不显示完成百分比：阶段内剩余工作量无法测量，只报事实（第几步 / 共几步）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 
 import { api } from "../api/client";
 import type {
@@ -30,7 +30,8 @@ import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
 import { BotAvatar } from "../components/group/BotAvatar";
 import { CreateBotDialog } from "../components/group/CreateBotDialog";
-import { SoloSidePanel } from "../components/side/SoloSidePanel";
+import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
+import { Drawer, Modal } from "../shell/Overlay";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -42,6 +43,13 @@ const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   failed: "失败",
   cancelled: "已取消",
 };
+
+/** Keep existing list actions reachable without a mouse. */
+function activateFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+  if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+  event.preventDefault();
+  event.currentTarget.click();
+}
 
 const STRATEGY_LABELS: Record<"auto" | "manual", string> = {
   auto: "使用 AI 默认方案",
@@ -446,10 +454,15 @@ function AgentRoster({
 }
 
 export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
+  const sideState = useSoloSideState();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(true);
+  const [tasksError, setTasksError] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
+  const requestedTaskId = useRef<string | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createBotSeed, setCreateBotSeed] = useState("");
@@ -607,14 +620,23 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   }, []);
 
   const loadTasks = useCallback(async () => {
+    setTasksLoading(true);
+    setTasksError(null);
     try {
-      const list = await api.listTasks({ limit: 50 });
+      let list = await api.listTasks({ limit: 50 });
+      const requested = requestedTaskId.current;
+      if (requested && !list.some((item) => item.id === requested)) {
+        const selected = await api.getTask(requested);
+        list = [selected, ...list];
+      }
       setTasks(list);
       setTaskId((current) =>
-        current && list.some((item) => item.id === current) ? current : (list[0]?.id ?? null),
+        requested ?? (current && list.some((item) => item.id === current) ? current : (list[0]?.id ?? null)),
       );
     } catch (error) {
-      toast(errorMessage(error), "error");
+      setTasksError(errorMessage(error));
+    } finally {
+      setTasksLoading(false);
     }
   }, []);
 
@@ -724,7 +746,24 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       }
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    const menu = stratOpen ? popRef.current : enginePopRef.current;
+    const trigger = (stratOpen ? stratRef.current : engineRef.current)?.querySelector("button");
+    menu?.querySelector<HTMLButtonElement>(".st-opt.is-active, .st-opt")?.focus();
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault(); setStratOpen(false); setEngineOpen(false); trigger?.focus();
+      } else if (event.key === "Tab") {
+        setStratOpen(false); setEngineOpen(false);
+      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && menu?.contains(document.activeElement)) {
+        event.preventDefault();
+        const buttons = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
   }, [stratOpen, engineOpen]);
 
   // 重新拉取当前任务的消息（执行开始/阶段变化后把新消息显示出来）
@@ -756,6 +795,22 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     setSoloIntentHandler((intent) => {
       if (intent === "projects") setProjectListOpen(true);
       if (intent === "agents") setAgentOpen(true);
+      if (intent === "tools") setToolsOpen(true);
+      if (intent === "new-task") {
+        pendingSendRef.current = null;
+        setCreateBotSeed("");
+        setCreateBotOpen(true);
+      }
+      if (intent.startsWith("open-task:")) {
+        const id = intent.slice("open-task:".length);
+        requestedTaskId.current = id;
+        setTaskId(id);
+        setQuote(null);
+        setMScreen("task");
+        void api.getTask(id).then((selected) => {
+          setTasks((previous) => [selected, ...previous.filter((item) => item.id !== id)]);
+        }).catch((error) => toast(errorMessage(error), "error"));
+      }
     });
     return () => setSoloIntentHandler(null);
   }, []);
@@ -1474,7 +1529,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
               ＋
             </button>
           ) : (
-            <span className="avatar">孟</span>
+            <span className="avatar" aria-label="本地实例">F</span>
           )}
         </header>
       ) : null}
@@ -1543,7 +1598,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
               />
             </svg>
           </button>
-          <span className="avatar">孟</span>
+          <span className="avatar" aria-label="本地实例">F</span>
         </div>
       </header>
 
@@ -1551,27 +1606,23 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       {isMobile && mScreen === "hub" ? (
         <div className="m-body">
           <section className="m-hero card">
-            <h2>
-              一个人，也能
-              <br />
-              完成一个团队的工作
-            </h2>
-            <p>AI 驱动的软件工程生产力平台</p>
-            <span className="m-hero-glow" />
+            <span className="flx-eyebrow">TASK WORKSPACE</span>
+            <h2>继续推进你的工作</h2>
+            <p>选择任务进入对话，或查看项目、代码和执行团队。</p>
           </section>
           <section className="card m-menu">
             <button type="button" className="m-menu-item is-active" onClick={() => setMScreen("solo")}>
               <span className="n-ic i-solo" />
               <span className="n-tx">
-                <b>Solo</b>
-                <i>AI 任务执行中心</i>
+                <b>任务与对话</b>
+                <i>{tasks.length > 0 ? `${tasks.length} 个最近任务` : "从第一条需求开始"}</i>
               </span>
               <span className="m-chev">›</span>
             </button>
             <button type="button" className="m-menu-item" onClick={onOpenWorkspace}>
               <span className="n-ic i-ws" />
               <span className="n-tx">
-                <b>Workspace</b>
+                <b>代码与审查</b>
                 <i>代码工作区 · IDE</i>
               </span>
               <span className="m-chev">›</span>
@@ -1614,7 +1665,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 
       {isMobile && mScreen === "solo" ? (
         <div className="m-body">
-          <section className="card m-ask" role="button" tabIndex={0} onClick={startNewTask}>
+          <section className="card m-ask" role="button" tabIndex={0} onKeyDown={activateFromKeyboard} onClick={startNewTask}>
             <b>你想完成什么任务?</b>
             <i>例如：实现用户邮箱修改功能、修复前后端布局问题、接着上次的进度继续开发…</i>
             <span className="m-ask-go">写下需求，Flux 先澄清再给执行计划 ›</span>
@@ -1626,7 +1677,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             </button>
           </div>
           <ul className="m-tasks">
-            {tasks.length === 0 ? (
+            {tasksLoading ? <li role="status" className="m-empty">正在读取任务…</li> : tasksError ? <li role="alert" className="m-empty">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></li> : tasks.length === 0 ? (
               <li className="m-empty">还没有任务：点上方「你想完成什么任务?」写下第一条需求。</li>
             ) : (
               tasks.map((item) => {
@@ -1635,6 +1686,9 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                   <li
                     key={item.id}
                     className={item.id === taskId ? "is-active" : ""}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={activateFromKeyboard}
                     onClick={() => openTaskScreen(item.id)}
                   >
                     <span className={`m-tk-ic ${mark.cls}`}>{mark.mark}</span>
@@ -1674,6 +1728,9 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 <li
                   key={project.id}
                   className={project.id === projectId ? "is-active" : ""}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={activateFromKeyboard}
                   onClick={() => {
                     setProjectId(project.id);
                     toast(`已选择项目「${project.name}」，下一个新建任务会挂到它下面`);
@@ -1717,10 +1774,10 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       {isMobile && mScreen === "me" ? (
         <div className="m-body">
           <section className="card m-me-head">
-            <span className="avatar lg">孟</span>
+            <span className="avatar lg">F</span>
             <div className="m-me-id">
-              <b>孟令昕</b>
-              <i>本机账号 · 本地实例</i>
+              <b>Flux 本地实例</b>
+              <i>当前工作区与执行偏好</i>
             </div>
           </section>
           <section className="card m-me-card">
@@ -1781,7 +1838,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             <span className="n-ic i-solo" />
             新建 Bot
           </button>
-          {tasks.length === 0 ? (
+          {tasksLoading ? <div role="status" className="s-task-empty">正在读取任务…</div> : tasksError ? <div role="alert" className="s-task-empty">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
             <div className="s-task-empty">还没有对话：点上方新建一个 Bot，或直接在下方写下需求</div>
           ) : (
             <ul className="s-tasks">
@@ -2117,6 +2174,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 </ul>
                 <div className="pd-foot">
                   <input
+                    aria-label="决策补充说明"
                     value={decisionNote}
                     placeholder="补充说明（可选；拒绝时写明原因，Agent 会据此重新给方案）"
                     onChange={(event) => setDecisionNote(event.target.value)}
@@ -2328,11 +2386,12 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             ) : null}
             <input
               ref={inputRef}
+              aria-label="任务需求或补充说明"
               value={draft}
               placeholder="有新的需求或补充说明吗？可以继续告诉我…"
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") void send();
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) void send();
               }}
             />
             <div className="compose-actions">
@@ -2374,6 +2433,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 
         <aside className="s-side">
           <SoloSidePanel
+            state={sideState}
             installations={installations}
             installBusy={installBusy}
             onScan={() => void scanInstallations()}
@@ -2385,6 +2445,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       </div>
 
       {/* 移动端底部 Tab（任务详情屏不显示，与设计稿一致） */}
+      <Drawer open={toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
+        <SoloSidePanel state={sideState} installations={installations} installBusy={installBusy}
+          onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
+          onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
+      </Drawer>
       {isMobile && mScreen !== "task" ? (
         <nav className="m-tabbar" aria-label="主导航">
           {M_TABS.map((tab) => {
@@ -2405,19 +2470,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       ) : null}
 
       {reviewChange ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setReviewId(null);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>变更提案审核</b>
-              <button type="button" className="icon-btn sm" onClick={() => setReviewId(null)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="变更提案审核" onClose={() => setReviewId(null)}>
             <div className="rv-sub">
               {reviewChange.file_path} · +{reviewChange.added_lines} −{reviewChange.removed_lines} ——{" "}
               {reviewChange.reason?.trim() || reviewChange.summary?.trim() || reviewChange.agent_source || "Agent 提案"}
@@ -2452,24 +2505,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 {reviewBusy ? "处理中…" : "批准并落盘"}
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       {agentOpen ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setAgentOpen(false);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>Agent 管理</b>
-              <button type="button" className="icon-btn sm" onClick={() => setAgentOpen(false)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="Agent 管理" onClose={() => setAgentOpen(false)}>
             <div className="rv-sub">
               内置角色档案与已装配 Agent；运行时状态来自 GET /agents，装配走 POST /agents
             </div>
@@ -2486,29 +2526,16 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 onCreateAgentForRuntime={(runtime) => void createAgentForRuntime(runtime)}
               />
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       {taskListOpen ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setTaskListOpen(false);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>任务列表</b>
-              <button type="button" className="icon-btn sm" onClick={() => setTaskListOpen(false)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="任务列表" onClose={() => setTaskListOpen(false)}>
             <div className="rv-sub">
               共 {tasks.length} 个任务（按创建时间倒序）· 选中即可查看它的完整对话与改动
             </div>
             <div className="dialog-body">
-              {tasks.length === 0 ? (
+              {tasksLoading ? <div role="status" className="empty-note">正在读取任务…</div> : tasksError ? <div role="alert" className="empty-note">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
                 <div className="empty-note wide">还没有对话：点下方「新建 Bot」创建一个。</div>
               ) : (
                 <ul className="tasks">
@@ -2516,6 +2543,9 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     <li
                       key={item.id}
                       className={item.id === taskId ? "is-active" : ""}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={activateFromKeyboard}
                       onClick={() => {
                         setTaskId(item.id);
                         setTaskListOpen(false);
@@ -2551,24 +2581,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 新建 Bot
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       {projectListOpen ? (
-        <div
-          className="review-mask"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setProjectListOpen(false);
-          }}
-        >
-          <div className="review-dialog">
-            <div className="rv-head">
-              <b>项目</b>
-              <button type="button" className="icon-btn sm" onClick={() => setProjectListOpen(false)}>
-                ×
-              </button>
-            </div>
+        <Modal open large title="项目" onClose={() => setProjectListOpen(false)}>
             <div className="rv-sub">
               工作区根目录由服务端 FLUX_WORKSPACE_ROOT 决定；新建任务会挂到你选中的项目下
             </div>
@@ -2581,6 +2598,9 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     <li
                       key={project.id}
                       className={project.id === projectId ? "is-active" : ""}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={activateFromKeyboard}
                       onClick={() => {
                         setProjectId(project.id);
                         setProjectListOpen(false);
@@ -2597,8 +2617,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 </ul>
               )}
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
 
       <CreateBotDialog

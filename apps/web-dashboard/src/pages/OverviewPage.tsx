@@ -1,153 +1,303 @@
-/**
- * 概览页：工作区总览 —— 关键指标、执行流程说明、最近任务与待审变更。
- * 数据来自真实后端（projects / tasks / workspace changes / agents / dsh status）。
- */
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
-
+import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { AgentHandle, Change, DshStatus, Project, Task } from "../api/types";
+import type { Task } from "../api/types";
 import type { View } from "../app/router";
+import { queueSoloIntent } from "../app/soloIntent";
+import { queueIdeIntent } from "../app/commands";
 import { Icon } from "../shell/Icon";
-import { Badge, Button, Card, Empty, PageHead, SectionTitle, Stat } from "../shell/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Empty,
+  PageHead,
+  SectionTitle,
+  Stat,
+} from "../shell/ui";
 
-const FLOW = ["需求澄清", "可行性计划", "生成变更", "人工审核", "落盘 / Git"];
-
-function relTime(iso: string | null): string {
-  if (!iso) return "—";
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.floor(diff / 60_000);
-  if (min < 1) return "刚刚";
-  if (min < 60) return `${min} 分钟前`;
-  const hour = Math.floor(min / 60);
-  if (hour < 24) return `${hour} 小时前`;
-  return `${Math.floor(hour / 24)} 天前`;
-}
-
-const TASK_TONE: Record<Task["status"], "default" | "brand" | "green" | "orange" | "red" | "blue"> = {
-  pending: "default",
-  running: "brand",
-  waiting_for_user_decision: "orange",
-  completed: "green",
-  failed: "red",
-  cancelled: "default",
+const STATUS: Record<
+  Task["status"],
+  { label: string; tone: "default" | "brand" | "green" | "orange" | "red" }
+> = {
+  pending: { label: "待处理", tone: "default" },
+  running: { label: "执行中", tone: "brand" },
+  waiting_for_user_decision: { label: "等待确认", tone: "orange" },
+  completed: { label: "已完成", tone: "green" },
+  failed: { label: "执行失败", tone: "red" },
+  cancelled: { label: "已取消", tone: "default" },
 };
 
-/* ---------------- 概览页 ---------------- */
-export function OverviewPage({ navigate }: { navigate: (v: View) => void }) {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [changes, setChanges] = useState<Change[]>([]);
-  const [agents, setAgents] = useState<AgentHandle[]>([]);
-  const [dsh, setDsh] = useState<DshStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    const settled = await Promise.allSettled([
-      api.listProjects(), api.listTasks({ limit: 50 }), api.listChanges("pending"), api.listAgents(), api.dshStatus(),
-    ]);
-    if (settled[0].status === "fulfilled") setProjects(settled[0].value);
-    if (settled[1].status === "fulfilled") setTasks(settled[1].value);
-    if (settled[2].status === "fulfilled") setChanges(settled[2].value);
-    if (settled[3].status === "fulfilled") setAgents(settled[3].value);
-    if (settled[4].status === "fulfilled") setDsh(settled[4].value);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const running = tasks.filter((t) => t.status === "running").length;
-  const waiting = tasks.filter((t) => t.status === "waiting_for_user_decision").length;
-  const recent = [...tasks].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 6);
+export function OverviewPage({ navigate }: { navigate: (view: View) => void }) {
+  const projects = useQuery({
+    queryKey: ["projects"],
+    queryFn: api.listProjects,
+  });
+  const tasks = useQuery({
+    queryKey: ["tasks", "overview"],
+    queryFn: () => api.listTasks({ limit: 50 }),
+    refetchInterval: 15_000,
+  });
+  const changes = useQuery({
+    queryKey: ["changes", "pending"],
+    queryFn: () => api.listChanges("pending"),
+  });
+  const agents = useQuery({ queryKey: ["agents"], queryFn: api.listAgents });
+  const dsh = useQuery({ queryKey: ["dsh-status"], queryFn: api.dshStatus });
+  const queries = [projects, tasks, changes, agents, dsh];
+  const fetching = queries.some((query) => query.isFetching);
+  const recent = [...(tasks.data ?? [])]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, 6);
+  const openTask = (id: string) => {
+    queueSoloIntent(`open-task:${id}`);
+    navigate("solo");
+  };
+  const newTask = () => {
+    queueSoloIntent("new-task");
+    navigate("solo");
+  };
+  const review = () => {
+    queueIdeIntent("changes");
+    navigate("ide");
+  };
+  const value = (
+    query: { isPending: boolean; isError: boolean },
+    count: number,
+  ) => (query.isPending ? "…" : query.isError ? "—" : count);
 
   return (
     <>
-      <PageHead title="概览" desc="工作区一目了然：把需求交给 AI，在真实文件树上生成变更，人工审核后落盘。">
-        <Button variant="subtle" icon="refresh" onClick={load} busy={loading}>刷新</Button>
-        <Button variant="primary" icon="sparkles" onClick={() => navigate("solo")}>新建任务</Button>
+      <PageHead
+        title="工作概览"
+        desc="继续手头的任务，检查等待确认的事项，或开始一次新的协作。"
+      >
+        <Button
+          icon="refresh"
+          busy={fetching}
+          onClick={() => {
+            queries.forEach((query) => void query.refetch());
+          }}
+        >
+          刷新
+        </Button>
+        <Button variant="primary" icon="plus" onClick={newTask}>
+          新建任务
+        </Button>
       </PageHead>
-
-      <section className="fx-hero">
-        <Badge tone="brand" dot>当前引擎 {dsh ? `${dsh.provider}/${dsh.model}` : "—"}</Badge>
-        <h2>让 Flux 接管需求到落盘的全过程</h2>
-        <p>
-          用自然语言描述需求，Flux 会先<b>澄清需求</b>、产出<b>执行计划</b>，再在虚拟工作区生成 diff。
-          所有改动都需你<b>审核通过</b>后才写入磁盘，并可随时回滚。
-        </p>
-        <div className="fx-quick">
-          <button className="fx-q" onClick={() => navigate("solo")}><Icon name="sparkles" className="fx-icon-sm" />新建 Solo 任务</button>
-          <button className="fx-q" onClick={() => navigate("ide")}><Icon name="code" className="fx-icon-sm" />打开 IDE 工作台</button>
-          <button className="fx-q" onClick={() => navigate("tasks")}><Icon name="layers" className="fx-icon-sm" />查看任务看板</button>
-          <button className="fx-q" onClick={() => navigate("skills")}><Icon name="puzzle" className="fx-icon-sm" />管理 Skills</button>
+      {queries.some((query) => query.isError) ? (
+        <div className="fx-notice fx-error" role="alert">
+          部分工作区数据暂时无法读取，请刷新重试。无法读取的指标显示为「—」。
         </div>
-      </section>
-
-      <div className="fx-stats" style={{ marginBottom: 16 }}>
-        <Stat label="项目" value={projects.length} icon="folder" />
-        <Stat label="运行中任务" value={running} unit={`/ ${tasks.length}`} icon="activity" />
-        <Stat label="待决策" value={waiting} icon="bell" />
-        <Stat label="待审变更" value={changes.length} icon="diff" />
+      ) : null}
+      <div className="fx-stats flx-overview-stats">
+        <Stat
+          label="工作项目"
+          value={value(projects, projects.data?.length ?? 0)}
+          icon="folder"
+        />
+        <Stat
+          label="正在执行"
+          value={value(
+            tasks,
+            tasks.data?.filter((task) => task.status === "running").length ?? 0,
+          )}
+          icon="activity"
+        />
+        <Stat
+          label="等待你的确认"
+          value={value(
+            tasks,
+            tasks.data?.filter(
+              (task) => task.status === "waiting_for_user_decision",
+            ).length ?? 0,
+          )}
+          icon="bell"
+        />
+        <Stat
+          label="待审查变更"
+          value={value(changes, changes.data?.length ?? 0)}
+          icon="diff"
+        />
       </div>
-
-      <Card pad style={{ marginBottom: 16 }}>
-        <SectionTitle>执行流程</SectionTitle>
-        <div className="fx-flow" style={{ marginTop: 12 }}>
-          {FLOW.map((step, i) => (
-            <span key={step} style={{ display: "contents" }}>
-              <span className="fx-step"><i className="fx-node" />{step}</span>
-              {i < FLOW.length - 1 ? <Icon name="arrowright" className="fx-icon-sm fx-dim" /> : null}
-            </span>
-          ))}
-        </div>
-      </Card>
-
-      <div className="fx-grid fx-c2">
-        <Card pad>
-          <div className="fx-between" style={{ marginBottom: 8 }}>
-            <SectionTitle>最近任务</SectionTitle>
-            <Button variant="quiet" size="sm" onClick={() => navigate("tasks")}>全部</Button>
-          </div>
-          {recent.length === 0 ? <Empty icon="layers" title="还没有任务" desc="从「新建任务」开始" /> : recent.map((t) => (
-            <button key={t.id} className="fx-row fx-gap-3" style={rowBtn} onClick={() => navigate(t.status === "running" ? "ide" : "tasks")}>
-              <Badge tone={TASK_TONE[t.status]} dot>{t.status}</Badge>
-              <span className="fx-grow fx-ellipsis" style={{ textAlign: "left" }}>{t.description}</span>
-              <span className="fx-dim" style={{ fontSize: 11 }}>{relTime(t.created_at)}</span>
-            </button>
-          ))}
-        </Card>
-
-        <Card pad>
-          <div className="fx-between" style={{ marginBottom: 8 }}>
-            <SectionTitle>待审变更</SectionTitle>
-            <Button variant="quiet" size="sm" onClick={() => navigate("ide")}>去审核</Button>
-          </div>
-          {changes.length === 0 ? <Empty icon="check" title="没有待审变更" desc="所有改动都已处理" /> : changes.slice(0, 6).map((c) => (
-            <div key={c.id} className="fx-file-row">
-              <Badge tone={c.kind === "delete" ? "red" : c.kind === "create" ? "green" : "blue"}>{c.kind}</Badge>
-              <span className="fx-path">{c.file_path}</span>
-              <span className="fx-dim" style={{ fontSize: 11 }}>
-                <span style={{ color: "var(--fx-green)" }}>+{c.added_lines}</span> <span style={{ color: "var(--fx-red)" }}>-{c.removed_lines}</span>
-              </span>
+      <div className="flx-overview-layout">
+        <div className="fx-col fx-gap-4">
+          <Card>
+            <div className="flx-card-heading">
+              <SectionTitle>最近任务</SectionTitle>
+              <Button
+                size="sm"
+                variant="quiet"
+                onClick={() => navigate("tasks")}
+              >
+                查看看板
+                <Icon name="arrowright" />
+              </Button>
             </div>
-          ))}
-        </Card>
-      </div>
-
-      <Card pad style={{ marginTop: 16 }}>
-        <SectionTitle>Agent 运行时</SectionTitle>
-        <div className="fx-row fx-wrap fx-gap-2" style={{ marginTop: 10 }}>
-          {agents.length === 0 ? <span className="fx-dim">没有注册的 Agent</span> : agents.map((a) => (
-            <Badge key={a.id} tone={a.spec.runtime === "dsh" ? "brand" : "blue"}>
-              {a.spec.name} · {a.spec.runtime ?? "dsh"} · {a.state}
-            </Badge>
-          ))}
+            {tasks.isPending ? (
+              <Empty icon="clock" title="正在读取任务…" />
+            ) : tasks.isError ? (
+              <Empty title="任务暂时不可用" desc="请使用上方刷新按钮重试" />
+            ) : recent.length === 0 ? (
+              <Empty
+                title="从第一个任务开始"
+                desc="描述需求后，执行、确认与审查都会保留在任务中。"
+              />
+            ) : (
+              recent.map((task) => (
+                <button
+                  key={task.id}
+                  className="flx-recent-task"
+                  onClick={() => openTask(task.id)}
+                >
+                  <span className="flx-task-symbol">
+                    <Icon
+                      name={task.status === "completed" ? "check" : "layers"}
+                    />
+                  </span>
+                  <span className="fx-grow">
+                    <strong>{task.description}</strong>
+                    <small>
+                      {projects.data?.find(
+                        (project) => project.id === task.project_id,
+                      )?.name ?? "工作区任务"}{" "}
+                      · {new Date(task.created_at).toLocaleDateString()}
+                    </small>
+                  </span>
+                  <Badge tone={STATUS[task.status].tone} dot>
+                    {STATUS[task.status].label}
+                  </Badge>
+                  <Icon name="chevron" />
+                </button>
+              ))
+            )}
+          </Card>
+          <Card>
+            <div className="flx-card-heading">
+              <SectionTitle>等待审查</SectionTitle>
+              <Button size="sm" variant="quiet" onClick={review}>
+                打开审查
+                <Icon name="arrowright" />
+              </Button>
+            </div>
+            {changes.isPending ? (
+              <Empty icon="clock" title="正在读取变更…" />
+            ) : changes.isError ? (
+              <Empty title="变更暂时不可用" />
+            ) : !changes.data?.length ? (
+              <Empty
+                icon="check"
+                title="没有待审查的变更"
+                desc="生成的变更会在这里汇总，审核后才写入文件。"
+              />
+            ) : (
+              changes.data.slice(0, 6).map((change) => (
+                <button
+                  key={change.id}
+                  className="flx-change-row"
+                  onClick={review}
+                >
+                  <Icon name="files" />
+                  <span className="fx-grow fx-ellipsis fx-mono">
+                    {change.file_path}
+                  </span>
+                  <Badge>{change.kind}</Badge>
+                  <span className="flx-diff-count">
+                    <i>+{change.added_lines}</i>
+                    <em>−{change.removed_lines}</em>
+                  </span>
+                </button>
+              ))
+            )}
+          </Card>
         </div>
-      </Card>
+        <div className="fx-col fx-gap-4">
+          <Card pad>
+            <div className="flx-eyebrow">工作空间</div>
+            <h2 className="flx-section-heading">把注意力留给重要的工作。</h2>
+            <p className="flx-supporting">
+              从需求澄清到代码审查，在同一个空间里推进。
+            </p>
+            <Button block variant="primary" icon="plus" onClick={newTask}>
+              开始新任务
+            </Button>
+            <button className="flx-text-action" onClick={() => navigate("ide")}>
+              <Icon name="code" />
+              打开代码工作区
+              <Icon name="arrowright" />
+            </button>
+          </Card>
+          <Card pad>
+            <div className="fx-between">
+              <SectionTitle>项目</SectionTitle>
+              <Button
+                size="sm"
+                variant="quiet"
+                onClick={() => {
+                  queueSoloIntent("projects");
+                  navigate("solo");
+                }}
+              >
+                管理
+              </Button>
+            </div>
+            {projects.isPending ? (
+              <p className="flx-supporting">读取中…</p>
+            ) : !projects.data?.length ? (
+              <p className="flx-supporting">
+                {projects.isError ? "项目暂时无法读取" : "尚未创建项目"}
+              </p>
+            ) : (
+              projects.data.slice(0, 4).map((project) => (
+                <div className="flx-project-row" key={project.id}>
+                  <Icon name="folder" />
+                  <span className="fx-ellipsis">{project.name}</span>
+                </div>
+              ))
+            )}
+          </Card>
+          <Card pad>
+            <div className="fx-between">
+              <SectionTitle>运行环境</SectionTitle>
+              <button
+                className="fx-iconbtn"
+                aria-label="查看系统诊断"
+                onClick={() => navigate("diagnostics")}
+              >
+                <Icon name="arrowright" />
+              </button>
+            </div>
+            <p className="flx-supporting">
+              {dsh.data
+                ? `${dsh.data.provider} / ${dsh.data.model}`
+                : dsh.isPending
+                  ? "正在连接运行时…"
+                  : "运行时暂时不可用"}
+            </p>
+            <div className="fx-row fx-wrap fx-gap-2">
+              {agents.data?.map((agent) => (
+                <Badge
+                  key={agent.id}
+                  dot
+                  tone={agent.state === "RUNNING" ? "brand" : "default"}
+                >
+                  {agent.spec.name} · {agent.state}
+                </Badge>
+              ))}
+            </div>
+            {agents.data?.length === 0 ? (
+              <span className="flx-supporting">没有注册的 Agent</span>
+            ) : null}
+            <button
+              className="flx-text-action"
+              onClick={() => navigate("skills")}
+            >
+              <Icon name="puzzle" />
+              管理能力资源
+              <Icon name="arrowright" />
+            </button>
+          </Card>
+        </div>
+      </div>
     </>
   );
 }
-
-const rowBtn: CSSProperties = {
-  width: "100%", background: "none", border: 0, borderBottom: "1px solid var(--fx-line-soft)",
-  padding: "9px 0", cursor: "pointer", color: "var(--fx-text-2)", fontSize: 12.5,
-};

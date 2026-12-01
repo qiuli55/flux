@@ -165,6 +165,14 @@ async function runBootstrap(): Promise<AuthBootstrap> {
   }
   if (isAuthValid(getAuth())) return "authenticated";
   clearAuth();
+  if (window.fluxDesktop?.isDesktop) {
+    const response = await fetch(`${API_BASE}/cloud/session`);
+    if (!response.ok) throw new Error("无法读取本地登录状态，请重新连接服务。");
+    const session = await response.json() as { data?: { configured?: boolean; authenticated?: boolean } };
+    // 桌面端由后端持有账号会话；重新启动时不要求复制浏览器里的令牌。
+    if (session.data?.authenticated) return "authenticated";
+    return session.data?.configured ? "login-required" : "no-cloud";
+  }
   // 后端没配账号云（本地开发 / 只用 FLUX_AUTH_TOKEN 的场景）：不拦截。
   if (!(await cloudConfigured())) return "no-cloud";
   window.location.replace(buildLoginUrl(window.location.href));

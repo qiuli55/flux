@@ -5,9 +5,10 @@
 @import "./styles/product.css";
 @import "./styles/ui-hierarchy.css";
 @import "./styles/shell.css";
+@import "./styles/workbench.css";
 
 /* Tailwind 设计令牌：键名保持不变，值统一指向 --tn-*（唯一真源 tokens.css）。
-   ⚠️ 不要补 --color-surface-*/--color-faint 等缺失键，否则会激活一批死组件。 */
+   不补充旧的 surface / faint 别名，避免激活未使用组件的历史样式。 */
 @theme {
   --color-bg: var(--tn-bg);
   --color-bg-2: var(--tn-bg-2);
@@ -22,7 +23,7 @@
   --color-accent: var(--tn-accent);
   --color-accent-2: var(--tn-accent-2);
   --color-blue: var(--tn-info);
-  --color-green: var(--tn-accent);
+  --color-green: var(--tn-success);
   --color-orange: var(--tn-warn);
   --color-red: var(--tn-danger);
   --font-mono: var(--tn-mono);
@@ -48,8 +49,8 @@
   --accent: var(--tn-accent);
   --accent-2: var(--tn-accent-2);
   --blue: var(--tn-info);
-  --green: var(--tn-accent);
-  --green-2: var(--tn-accent-2);
+  --green: var(--tn-success);
+  --green-2: var(--tn-success);
   --orange: var(--tn-warn);
   --red: var(--tn-danger);
   --mono: var(--tn-mono);
@@ -79,8 +80,8 @@
   --fx-brand-line: var(--tn-accent-line);
   --fx-brand-glow: transparent;
   --fx-blue: var(--tn-info);
-  --fx-green: var(--tn-accent);
-  --fx-green-soft: var(--tn-accent-soft);
+  --fx-green: var(--tn-success);
+  --fx-green-soft: var(--tn-success-soft);
   --fx-orange: var(--tn-warn);
   --fx-orange-soft: var(--tn-warn-soft);
   --fx-red: var(--tn-danger);
@@ -122,7 +123,9 @@ body {
 }
 ::selection { background: var(--tn-accent-soft); color: var(--tn-text); }
 /* 键盘可达的焦点环：只在键盘操作时出现，鼠标点击不显示 */
-:focus-visible { outline: 1px solid var(--tn-accent-line); outline-offset: 1px; border-radius: var(--tn-r-xs); }
+:focus-visible { outline: 2px solid var(--tn-accent); outline-offset: 3px; border-radius: var(--tn-r-xs); }
+/* Route announcements focus the landmark, not an interactive control. */
+.fx-content:focus { outline: none; border-radius: 0; }
 
 * { scrollbar-width: thin; scrollbar-color: var(--tn-line-strong) transparent; }
 *::-webkit-scrollbar { width: 9px; height: 9px; }

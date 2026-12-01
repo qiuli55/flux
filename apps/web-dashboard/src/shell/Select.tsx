@@ -1,8 +1,11 @@
-/**
- * 下拉选择器：受控组件，点击展开菜单，支持外部点击与 Esc 关闭、上下键导航。
- * 用于外壳内的项目/模型/主题等切换，样式类统一 fx-select-*。
- */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Icon } from "./Icon";
 
 export interface Option<T extends string> {
@@ -11,57 +14,150 @@ export interface Option<T extends string> {
   meta?: string;
   icon?: ReactNode;
 }
-
 interface Props<T extends string> {
   value: T;
   options: Option<T>[];
-  onChange: (v: T) => void;
+  onChange: (value: T) => void;
   placeholder?: string;
+  label?: string;
   up?: boolean;
   width?: number | string;
 }
 
-/** 通用下拉选择器。 */
-export function Select<T extends string>({ value, options, onChange, placeholder = "请选择", up, width }: Props<T>) {
+/** Keep focus on the combobox so arrows and Enter never submit another form. */
+export function Select<T extends string>({
+  value,
+  options,
+  onChange,
+  placeholder = "请选择",
+  label,
+  up,
+  width,
+}: Props<T>) {
   const [open, setOpen] = useState(false);
   const [hover, setHover] = useState(0);
   const box = useRef<HTMLDivElement>(null);
-  const cur = options.find((o) => o.value === value);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const current = options.find((option) => option.value === value);
+  const show = () => {
+    setHover(
+      Math.max(
+        0,
+        options.findIndex((option) => option.value === value),
+      ),
+    );
+    setOpen(true);
+  };
+  const select = (option: Option<T>) => {
+    onChange(option.value);
+    setOpen(false);
+    trigger.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-      if (e.key === "ArrowDown") { e.preventDefault(); setHover((h) => Math.min(h + 1, options.length - 1)); }
-      if (e.key === "ArrowUp") { e.preventDefault(); setHover((h) => Math.max(h - 1, 0)); }
-      if (e.key === "Enter" && options[hover]) { onChange(options[hover].value); setOpen(false); }
+    const outside = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
     };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
-  }, [open, hover, options, onChange]);
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  useEffect(() => {
+    if (open)
+      document
+        .getElementById(`${menuId}-${hover}`)
+        ?.scrollIntoView?.({ block: "nearest" });
+  }, [open, hover, menuId]);
+
+  const keyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      if (!open) {
+        show();
+        return;
+      }
+      setHover((index) =>
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? options.length - 1
+            : Math.max(
+                0,
+                Math.min(
+                  options.length - 1,
+                  index + (event.key === "ArrowDown" ? 1 : -1),
+                ),
+              ),
+      );
+    }
+    if (open && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      if (options[hover]) select(options[hover]);
+    }
+  };
 
   return (
-    <div ref={box} className={["fx-select", open && "fx-open"].filter(Boolean).join(" ")} style={{ width }}>
-      <button type="button" className="fx-select-trigger" onClick={() => setOpen((v) => !v)}>
-        {cur?.icon}
-        <span className="fx-ellipsis">{cur?.label ?? placeholder}</span>
+    <div
+      ref={box}
+      className={`fx-select${open ? " fx-open" : ""}`}
+      style={{ width }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node))
+          setOpen(false);
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        role="combobox"
+        aria-label={label ?? placeholder}
+        aria-expanded={open}
+        aria-controls={menuId}
+        aria-haspopup="listbox"
+        aria-activedescendant={
+          open && options[hover] ? `${menuId}-${hover}` : undefined
+        }
+        className="fx-select-trigger"
+        onKeyDown={keyDown}
+        onClick={() => (open ? setOpen(false) : show())}
+      >
+        {current?.icon}
+        <span className="fx-ellipsis">{current?.label ?? placeholder}</span>
         <Icon name="chevdown" className="fx-icon-sm fx-chev" />
       </button>
       {open ? (
-        <div className={["fx-select-menu", up && "fx-up"].filter(Boolean).join(" ")}>
-          {options.map((o, i) => (
+        <div
+          id={menuId}
+          role="listbox"
+          aria-label={label ?? placeholder}
+          className={`fx-select-menu${up ? " fx-up" : ""}`}
+        >
+          {options.map((option, index) => (
             <button
-              key={o.value}
-              className={["fx-select-opt", o.value === value && "fx-active"].join(" ")}
-              onMouseEnter={() => setHover(i)}
-              onClick={() => { onChange(o.value); setOpen(false); }}
+              key={option.value}
+              id={`${menuId}-${index}`}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={option.value === value}
+              className={`fx-select-opt${option.value === value ? " fx-active" : ""}${hover === index ? " fx-highlight" : ""}`}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setHover(index)}
+              onClick={() => select(option)}
             >
-              {o.icon}
-              <span className="fx-ellipsis">{o.label}</span>
-              {o.meta ? <span className="fx-meta">{o.meta}</span> : null}
-              {o.value === value ? <Icon name="check" className="fx-icon-sm" style={{ color: "var(--fx-brand)" }} /> : null}
+              {option.icon}
+              <span className="fx-ellipsis">{option.label}</span>
+              {option.meta ? (
+                <span className="fx-meta">{option.meta}</span>
+              ) : null}
+              {option.value === value ? (
+                <Icon name="check" className="fx-icon-sm" />
+              ) : null}
             </button>
           ))}
         </div>

@@ -20,14 +20,19 @@ import { readWindowMode } from "./app/windowMode";
 import { HumanTerminalPanel } from "./components/terminal/HumanTerminalPanel";
 import { TerminalWindow } from "./components/terminal/TerminalWindow";
 import { ExplorerContextMenu } from "./components/explorer/ExplorerContextMenu";
-import { WorkspacePicker } from "./components/workspace/WorkspacePicker";
 import { Shell } from "./shell/Shell";
+import { DesktopStatus } from "./desktop/DesktopStatus";
+import { DesktopChrome } from "./desktop/DesktopChrome";
 
 export default function App() {
   return (
-    <AuthGate>
-      <AppContent />
-    </AuthGate>
+    <>
+      <DesktopChrome />
+      <DesktopStatus />
+      <AuthGate>
+        <AppContent />
+      </AuthGate>
+    </>
   );
 }
 
@@ -46,7 +51,6 @@ function AppContent() {
   return (
     <>
       <Shell view={view} navigate={navigate} />
-      {view === "ide" ? <WorkspacePicker /> : null}
       {view === "ide" ? <ExplorerContextMenu /> : null}
       <CommandPalette view={view} navigate={navigate} />
       <TerminalWindow />

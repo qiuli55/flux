@@ -1,0 +1,29 @@
+{
+  "name": "flux-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Flux 跨平台桌面工作台",
+  "author": "Flux contributors",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:brand": "node ../../scripts/build-brand-assets.mjs",
+    "build": "tsc -p tsconfig.json",
+    "build:renderer": "npm --prefix ../web-dashboard run build",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "pack": "npm run build:renderer && npm run build && electron-builder --dir",
+    "package": "npm run build:renderer && npm run build && electron-builder"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "^1.65.1",
+    "typescript": "^5.9.3"
+  }
+}

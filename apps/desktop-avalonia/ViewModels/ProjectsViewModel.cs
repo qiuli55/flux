@@ -115,8 +115,8 @@ public sealed class ProjectCard
 /// <summary>Agent 面板：展示注册表里的 Agent 能力与默认模型。</summary>
 public partial class AgentsViewModel : ViewModelBase
 {
-    private static readonly IBrush Brand = new SolidColorBrush(Color.Parse("#3DF5A8"));
-    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#6C7674"));
+    private static readonly IBrush Brand = UiPalette.Accent;
+    private static readonly IBrush Muted = UiPalette.Muted;
 
     private readonly Func<FluxApiClient?> _api;
 

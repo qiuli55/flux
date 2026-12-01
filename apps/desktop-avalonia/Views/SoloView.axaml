@@ -31,7 +31,7 @@
                     <Button Classes="mini" HorizontalAlignment="Left" Content="{Binding ActionText}"
                             Command="{Binding ReviewCommand}" CommandParameter="{Binding}"
                             IsVisible="{Binding CanReview}" />
-                    <Border IsVisible="{Binding IsExpanded}" Background="#05070A" CornerRadius="6"
+                    <Border IsVisible="{Binding IsExpanded}" Background="{DynamicResource TnPanel2}" CornerRadius="6"
                             Padding="6" MaxHeight="260">
                         <ScrollViewer>
                             <ItemsControl ItemsSource="{Binding Lines}">
@@ -210,7 +210,7 @@
                                                         Background="{Binding DotBrush}"
                                                         VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding Marker}" FontSize="9"
-                                                               Foreground="#050608"
+                                                               Foreground="{DynamicResource TnPanel}"
                                                                HorizontalAlignment="Center"
                                                                VerticalAlignment="Center" />
                                                 </Border>
@@ -338,7 +338,7 @@
                                 </StackPanel>
                                 <!-- 从上一段对话接手：只带摘要，不搬旧消息 -->
                                 <Border IsVisible="{Binding HasPendingSummary}"
-                                        Background="#0C1B22" BorderBrush="#1F4E5A"
+                                        Background="{DynamicResource TnPanel2}" BorderBrush="{DynamicResource TnLine}"
                                         BorderThickness="1" CornerRadius="6" Padding="10">
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="前情摘要 · 来自上一段对话" FontSize="10"
@@ -365,15 +365,15 @@
                     <StackPanel Spacing="6">
                         <!-- 上下文将满：就在输入框上方问一句，不打断当前对话 -->
                         <Border IsVisible="{Binding ContextPromptVisible}"
-                                Background="#221A0B" BorderBrush="#5A4218"
+                                Background="#FFF8F0DF" BorderBrush="{DynamicResource TnLineStrong}"
                                 BorderThickness="1" CornerRadius="8" Padding="10">
                             <StackPanel Spacing="6">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="上下文快满了" FontSize="11"
-                                               FontWeight="SemiBold" Foreground="#E8B25E" />
+                                               FontWeight="SemiBold" Foreground="{DynamicResource TnWarn}" />
                                     <TextBlock Grid.Column="1" Text="{Binding ContextPercentText}"
                                                FontSize="10" FontFamily="{DynamicResource TnMonoFont}"
-                                               Foreground="#E8B25E" />
+                                               Foreground="{DynamicResource TnWarn}" />
                                 </Grid>
                                 <TextBlock Text="{Binding ContextPromptDetail}" FontSize="10"
                                            Foreground="{DynamicResource TnText3}"

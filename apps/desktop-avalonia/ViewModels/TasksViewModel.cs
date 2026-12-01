@@ -35,10 +35,10 @@ public sealed record ScopeOption(string Value, string Label);
 /// </summary>
 public sealed partial class TasksViewModel : ViewModelBase
 {
-    private static readonly IBrush Brand = new SolidColorBrush(Color.Parse("#3DF5A8"));
-    private static readonly IBrush Orange = new SolidColorBrush(Color.Parse("#E8B25E"));
-    private static readonly IBrush Danger = new SolidColorBrush(Color.Parse("#FF7A6E"));
-    private static readonly IBrush Muted = new SolidColorBrush(Color.Parse("#6C7674"));
+    private static readonly IBrush Brand = UiPalette.Accent;
+    private static readonly IBrush Orange = UiPalette.Warning;
+    private static readonly IBrush Danger = UiPalette.Danger;
+    private static readonly IBrush Muted = UiPalette.Muted;
 
     /// <summary>列定义：与 web 端一致（待处理 / 进行中 / 已完成 / 已结束）。</summary>
     private static readonly (string Key, string Label, string[] Statuses)[] ColumnDefs =
