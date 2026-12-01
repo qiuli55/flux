@@ -27,7 +27,9 @@
 | 大文本粘贴三条规则 | `LargePastePolicy` 归 `:feature:composer-api`（5.2.2） |
 | 画布用设计工作室预览 HTML 做对照测试 | `:feature:create-design` 对照测试 + `:core:testing` 夹具（5.10） |
 | 性能阈值只跟踪不阻断 | `:benchmark` 作业 `continue-on-error`（5.10） |
-| 手机闭环、推送、账号级连接器、中转放进 B 机账号服务 | DTO/接口按「Flux 后端 / 账号服务」两个来源登记；账号服务新增部分标「待账号服务改动方案确认」（5.5.2） |
+| 首版范围（2026-12-02 用户经 @产品 确认）：云端不提供 Agent 和模型；账号服务不调用模型，只负责推送、账号级连接器、中转、任务排队；执行始终在电脑上 | DTO/接口按「Flux 后端 / 账号服务」两个来源登记；账号服务新增部分标「待账号服务方案」（5.5.2）；数据层预留 `ComputerPresenceRepository`、`QueuedTaskRepository`（5.2.7） |
+| 电脑不在线：需要模型的任务进队列，电脑上线后执行，完成后推送；不需要模型的功能离线可用 | 能力分级 `Capability.NEEDS_COMPUTER / LOCAL`；入口统一提示「电脑不在线，开机后自动处理」；对话列表显示排队状态并可取消（5.2.7） |
+| 不用平台模型密钥，不托管用户密钥 | 账号服务 DTO 不得含密钥字段；密钥只存电脑上的 Flux 后端（扫描 BAN-HOSTED-KEY，5.9） |
 
 ---
 
@@ -269,18 +271,77 @@ interface AttachmentIntake {                   // FE-14 把分享来的文件交
 | `MessageTimeline`、`ConversationStateMachine` | `:core:conversation` / FE-07 | 单聊、主助理、项目助理、读历史共用 |
 | `EditSession`、`PreviewScaffold` | `:core:editing` / FE-11 | 文档、画布、交互页面共用的编辑保存与冲突 |
 | `SecureScreen`（`FLAG_SECURE`） | `:core:platform` / FE-00 | FE-05、FE-17、FE-18 调用 |
-| 仓库接口（`TaskRepository`、`AssistantRepository`、`ArtifactRepository`、`SkillRepository`、`AgentCatalogRepository`……） | `:core:data` / 领域子包拥有者（5.3） | 只暴露 `:core:model` 类型 |
+| 仓库接口（`TaskRepository`、`AssistantRepository`、`ArtifactRepository`、`SkillRepository`、`AgentCatalogRepository`、`ComputerPresenceRepository`、`QueuedTaskRepository`……） | `:core:data` / 领域子包拥有者（5.3） | 只暴露 `:core:model` 类型 |
 
 ### 5.2.5 与桌面端一致的实体约定
 
 - **执行 Agent 列表不写死**：`AgentCatalogRepository` 以服务端返回为准（`/agents` + `/agent-capabilities`，BE-03 的 `/execution/catalog` 就绪后改为它）。DSH 在桌面端开关（后端 `dsh_enabled`）打开时出现，关闭时不出现；端上不得出现「五个 Agent」常量。思考档位复用 main 的 `GET /api/v1/agent-runtime/thinking` 与 `POST /api/v1/tasks/{id}/thinking-level`，枚举 `none / low / medium / high`，未知值走 `Unknown(raw)`。
-- **主助理**：`AssistantRepository.mainAssistant()` 只读取/获取服务端唯一主助理（与桌面 Web 工作台「主助理」页、Supervisor 同一实体），端上不创建第二个、不缓存为「本机主助理」。
+- **主助理**：`AssistantRepository.mainAssistant()` 只读取/获取服务端唯一主助理（与桌面 Web 工作台「主助理」页、Supervisor 同一实体），端上不创建第二个、不缓存为「本机主助理」。助理**元数据**以账号服务为唯一来源（接口待账号服务方案）；**过渡期先调用 Flux 后端**现有接口，切换只改 `EndpointCatalog` 的来源，不改仓库接口；助理的**执行**始终在电脑上。
 - **技能**：使用（`+` 菜单）归 FE-08；管理（列表、启停、详情）归 `:feature:skills`；共用 `SkillRepository`（`:core:data/skill`，归技能管理包，FE-08 只读）。
 
 ### 5.2.6 审批类消息
 
 - `decision`、`plan_card`、`secure_input`：`:core:conversation` 渲染只读系统状态行 + 不可点的「在电脑端处理」（01:1063）。首版 `:core:network` 不生成任何批准/拒绝/提交安全输入的 API 方法。
 - M3 后的审批包只允许为 `decision` 新增批准/拒绝；`secure_input` 永远不提供输入控件、不提供提交接口（扫描规则 BAN-SECURE-INPUT）。
+
+---
+
+### 5.2.7 电脑在线状态与排队任务（数据层预留，接口待账号服务方案）
+
+首版范围：云端不提供 Agent 和模型，账号服务不调用模型，只负责推送、账号级连接器、中转、任务排队。所有需要模型的执行都在用户电脑上的 Flux 后端完成；电脑不在线时，任务先进账号服务的队列，电脑上线后由电脑取走执行，完成后推送通知。不用平台模型密钥，也不托管用户密钥。
+
+**能力分级**（`:core:model`，FE-04）：
+
+| 级别 | 含义 | 首版功能 |
+|---|---|---|
+| `Capability.LOCAL` | 不需要电脑、不需要模型，电脑离线（甚至手机离网）也能用 | 导入文件（分享、选择器）、已缓存创作的预览、轻量编辑（存本地编辑草稿，保存操作进 `pending_operations` 待同步）、本地提醒、通知列表（已缓存部分）、输入框与表单草稿、网页阅读与本地正文提取 |
+| `Capability.NEEDS_COMPUTER` | 需要模型或电脑上的数据，电脑不在线时进入排队 | 发送消息/新建对话、主助理与项目助理对话、素材整理生成、网页提取后的「生成创作」、运行中切换 Agent/模型 |
+
+每个入口在 `FeatureEntry` 或按钮级别声明自己的级别；`NEEDS_COMPUTER` 入口在电脑不在线时**不禁用**，而是照常提交进队列，并显示统一提示「电脑不在线，开机后自动处理」（字符串只在 `:core:designsystem` 定义一次：`ds_computer_offline_queued`，组件 `ComputerOfflineNotice`）。
+
+**仓库接口**（`:core:data`，FE-00 骨架里写签名 + `Fake*`；实现待账号服务方案）：
+
+```kotlin
+// data/presence —— 归 FE-04（框架），FE-06 共同审
+interface ComputerPresenceRepository {
+    /** 当前账号下执行设备（用户电脑）的在线状态；多台电脑时按选中设备。 */
+    fun observe(): Flow<ComputerPresence>
+    suspend fun refresh(): Outcome<ComputerPresence>
+}
+data class ComputerPresence(
+    val deviceId: String?,
+    val state: PresenceState,          // ONLINE / OFFLINE / UNKNOWN（网络不通、接口未就绪）
+    val lastSeenAt: Instant?,
+    val source: PresenceSource,        // ACCOUNT_SERVICE（目标）/ RELAY_PROBE（过渡：经中转探测 Flux 后端 /health）
+)
+
+// data/queue —— 归 FE-07，FE-06（列表展示）、FE-10、FE-14 共同审
+interface QueuedTaskRepository {
+    fun observeQueue(): Flow<List<QueuedTask>>                  // 对话列表与助理空间显示排队状态
+    fun observe(queueId: String): Flow<QueuedTask?>
+    suspend fun enqueue(request: QueuedTaskRequest): Outcome<QueuedTask>   // 只在电脑不在线时由发送路径调用
+    suspend fun cancel(queueId: String): Outcome<Unit>          // 用户可取消；已被电脑取走的返回「已开始执行，去对话里停止」
+}
+data class QueuedTask(
+    val queueId: String,
+    val kind: QueuedTaskKind,          // SEND_MESSAGE / NEW_THREAD / ASSISTANT_MESSAGE / ORGANIZE / EXTRACT_TO_CREATION / Unknown(raw)
+    val state: QueuedTaskState,        // QUEUED / DISPATCHED / RUNNING / DONE / FAILED / CANCELLED / Unknown(raw)
+    val taskId: String?,               // 电脑取走后对应的对话 ID
+    val title: String,
+    val clientMessageId: ClientMessageId?,   // 与发送消息同一幂等键，电脑侧去重
+    val createdAt: Instant,
+    val updatedAt: Instant,
+)
+```
+
+规则：
+
+1. **发送路径**（FE-07/FE-10/FE-14）：先看 `ComputerPresence`。`ONLINE` → 走 Flux 后端（经中转）；`OFFLINE` → `enqueue`；`UNKNOWN` → 先按 `ONLINE` 尝试，连接失败（中转报设备离线）再 `enqueue`，同一个 `clientMessageId` 保证不重复执行。
+2. 队列项在对话列表（`chat/home`，FE-06）和对应助理里显示「排队中 · 电脑开机后自动处理」，提供「取消」；取消走 `QueuedTaskRepository.cancel`，本地先标「取消中」，失败回滚。
+3. 完成通知走账号服务推送（`:core:push`）；无 GMS 时由定期拉未读兜底发现完成。
+4. 本地表：队列镜像存 `queued_tasks`（新表，需在 `MIGRATIONS.md` 占号，FE-04 审），只作缓存，权威状态在账号服务。
+5. 端点：`GET /presence`、`GET/POST /queue`、`POST /queue/{id}/cancel` 等路径**均为占位**，在 `EndpointCatalog` 中标 `PENDING_ACCOUNT_SERVICE`（待账号服务方案），接口未就绪前 `ComputerPresenceRepository` 用 `RELAY_PROBE` 过渡，`QueuedTaskRepository` 只返回本地 `pending_operations` 中待发送的消息，不提供跨设备队列。
+6. 不需要模型的写操作（创作轻量编辑保存、通知已读等）不进账号服务队列，留在本地 `pending_operations`，电脑/网络恢复后按 05 第 9 节执行；需要模型的才进队列。
 
 ---
 
@@ -310,7 +371,8 @@ interface AttachmentIntake {                   // FE-14 把分享来的文件交
 | 子包 | 拥有包 |
 |---|---|
 | `data/auth`、`data/device` | FE-05 |
-| `data/task`、`data/message` | FE-07 |
+| `data/presence`（电脑在线状态） | FE-04（FE-06 共同审） |
+| `data/task`、`data/message`、`data/queue`（排队任务） | FE-07（`queue` 由 FE-06、FE-10、FE-14 共同审） |
 | `data/execution`、`data/attachment` | FE-08 |
 | `data/assistant` | FE-10 |
 | `data/artifact`、`data/design` | FE-11（`design` 写入部分 FE-12 共同审） |
@@ -354,6 +416,8 @@ interface AttachmentIntake {                   // FE-14 把分享来的文件交
 /apps/mobile-controller/core/data/                               @qiuli55  # FE-04 框架
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/auth/         @qiuli55  # FE-05
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/task/         @qiuli55  # FE-07
+/apps/mobile-controller/core/data/src/main/kotlin/**/data/queue/        @qiuli55  # FE-07（FE-06/FE-10/FE-14 共同审）
+/apps/mobile-controller/core/data/src/main/kotlin/**/data/presence/     @qiuli55  # FE-04（FE-06 共同审）
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/execution/    @qiuli55  # FE-08
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/assistant/    @qiuli55  # FE-10
 /apps/mobile-controller/core/data/src/main/kotlin/**/data/artifact/     @qiuli55  # FE-11
@@ -480,26 +544,32 @@ core/network/src/main/kotlin/top/qiuli55/flux/mobile/core/network/
 |---|---|---|
 | `EXISTING` | main 已有 | 正常调用 |
 | `PENDING_BACKEND` | Flux 后端待新增（BE 包） | 方法存在，受功能开关；未就绪走降级 |
-| `PENDING_ACCOUNT_SERVICE` | **待账号服务改动方案确认** | 方法与 DTO 可以先按 04 写好并有假实现，**默认关闭**，不得在正式构建里打开 |
+| `PENDING_ACCOUNT_SERVICE` | **待账号服务方案**（账号服务改动方案确认前） | 方法与 DTO 可以先按 04 写好并有假实现，**默认关闭**，不得在正式构建里打开 |
 
-**按领域的来源登记**（2026-12-02 追加裁定：手机闭环、推送、账号级连接器、中转放进 B 机账号服务）：
+**按领域的来源登记**（2026-12-02 首版范围：云端不提供 Agent 和模型；账号服务只负责推送、账号级连接器、中转、任务排队，不调用模型；执行始终在电脑上）：
 
 | 领域 | 来源 | 状态 | 备注 |
 |---|---|---|---|
 | 登录、换票、续期、OAuth 登录起点、`mail-status`、`register/send-code`、`register/token`、`password/forgot`、`password/reset`、`web-session`、设备列表 | 账号服务 | `EXISTING` | main `Account.kt` 已在用；登录页不出 GitHub |
 | 改密码（#10）、注销 refresh token（#11） | 账号服务 | `PENDING_ACCOUNT_SERVICE` | 入口隐藏 |
-| 对话、消息、SSE、停止、运行中切换、上传、文件下发（#13–#34 中已存在部分） | Flux 后端（经中转） | `EXISTING` | |
+| 对话、消息、SSE、停止、运行中切换、上传、文件下发（#13–#34 中已存在部分） | Flux 后端（经中转） | `EXISTING` | 电脑不在线时需要模型的写入改走排队（5.2.7） |
 | 思考档位 | Flux 后端 | `EXISTING` | 复用 `/agent-runtime/thinking`、`/tasks/{id}/thinking-level` |
 | 任务投影、重命名（BE-01）、幂等与恢复（BE-02）、执行目录（BE-03）、交互页面可编辑项（BE-07）、自定义连接器修改（BE-09） | Flux 后端 | `PENDING_BACKEND` | |
 | 技能（#57）与技能管理 | Flux 后端 | `PENDING_BACKEND` | 管理接口需 BE 另立 |
-| 创作（文档/设计/交互页面）读写 | **账号服务** | `PENDING_ACCOUNT_SERVICE` | 追加裁定「手机闭环」；main 现为 Flux 后端 `/artifacts`、`/designs`——过渡期端上按 `EXISTING @ Flux 后端` 调用，见问题清单 |
-| 素材整理（#47、#48）、网页提取（#49） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | |
-| 助理空间（主助理、项目助理、关联对话、子任务，#50–#56、#58） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | 必须与桌面「主助理」同一实体——与「放账号服务」如何同时成立待确认 |
-| GitHub 授权（账号级托管、HTTPS 回调） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | App 只打开授权页、接收结果，不接触 code |
-| 账号级连接器、公开 MCP 目录（#82–#84） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | |
-| 通知、提醒、未读数、偏好（#85–#92） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | |
-| 推送设备注册/注销与发送（#93、#94） | **账号服务** | `PENDING_ACCOUNT_SERVICE` | |
-| 中转透传、`device=all` 聚合、设备凭据 | **账号服务** | `PENDING_ACCOUNT_SERVICE` | 端上 `{base}` 拼接逻辑不变 |
+| 模型密钥、订阅账号 | Flux 后端（电脑上） | `EXISTING` / `PENDING_BACKEND` | 不用平台模型密钥；账号服务不托管用户密钥 |
+| 创作（文档/设计/交互页面）读写 | Flux 后端 | `EXISTING`（#35–#46 中已存在部分） | 电脑不在线时：已缓存的可预览，轻量编辑存本地草稿并进本地 `pending_operations` 待同步 |
+| 素材整理（#47、#48） | Flux 后端执行；电脑不在线时经账号服务排队 | `PENDING_BACKEND` + 排队 `PENDING_ACCOUNT_SERVICE` | 需要模型 |
+| 网页提取（#49）| 正文提取在本地 WebView；生成创作在 Flux 后端，离线时排队 | `PENDING_BACKEND` + 排队 `PENDING_ACCOUNT_SERVICE` | |
+| 助理元数据（主助理、项目助理、关联对话） | **账号服务为唯一来源**；过渡期先调用 Flux 后端 | 账号服务 `PENDING_ACCOUNT_SERVICE`；过渡期 Flux 后端 `PENDING_BACKEND`（BE-05） | 与桌面「主助理」同一实体；切换来源只改 `EndpointCatalog` |
+| 助理执行、子任务（#55、#56） | Flux 后端（电脑上） | `PENDING_BACKEND` | 执行始终在电脑上 |
+| 电脑在线状态 | 账号服务 | `PENDING_ACCOUNT_SERVICE`（待账号服务方案） | 过渡：经中转探测 Flux 后端 `/health` |
+| 任务排队（入队、列表、取消、状态） | 账号服务 | `PENDING_ACCOUNT_SERVICE`（待账号服务方案） | 5.2.7 |
+| GitHub 授权（账号级托管、HTTPS 回调） | 账号服务 | `PENDING_ACCOUNT_SERVICE` | 属账号级连接器；App 只打开授权页、接收结果，不接触 code |
+| 账号级连接器、公开 MCP 目录（#82–#84） | 账号服务 | `PENDING_ACCOUNT_SERVICE` | |
+| 推送设备注册/注销与发送（#93、#94）、排队任务完成推送 | 账号服务 | `PENDING_ACCOUNT_SERVICE` | |
+| 通知列表、未读数、偏好（#85–#90） | 账号服务（随推送） | `PENDING_ACCOUNT_SERVICE` | 待账号服务方案确认是否承接；本地提醒在端上，离线可用 |
+| 提醒创建/取消（#91、#92） | 待定 | `PENDING_ACCOUNT_SERVICE` | 见问题清单 |
+| 中转透传、`device=all` 聚合、设备凭据 | 账号服务 | `PENDING_ACCOUNT_SERVICE` | 端上 `{base}` 拼接逻辑不变 |
 | 远程配置 `client_config` | 静态文件 `latest.json` | — | 不计接口；改它按发布流程审批 |
 | `/api/v1/groups`、`/automations`、`/file-library`、`/desktop/*`、`/terminal`、`/billing/*`、`/memory` | — | **禁止** | App 不调用（扫描） |
 
@@ -630,6 +700,9 @@ object FluxTheme {
 | BAN-DESTRUCTIVE-MIGRATION | `fallbackToDestructiveMigration` |
 | BAN-REPLAY | 非「发送消息」端点声明 `ONCE_AFTER_REFRESH`；发送消息端点缺 `client_message_id` |
 | BAN-FIVE-AGENTS | 写死执行 Agent 列表或隐藏 DSH |
+| BAN-HOSTED-KEY | 账号服务 DTO/请求中出现密钥明文字段（`api_key`、`secret`、`token` 值上传）；出现平台模型密钥常量 |
+| BAN-CLOUD-MODEL | 端上调用账号服务的任何模型/对话执行接口（账号服务不调用模型） |
+| OFFLINE-GATE | `NEEDS_COMPUTER` 入口在电脑不在线时禁用而非排队，或自造提示文案 |
 | MODULE-GRAPH | 5.1.3/5.1.4 依赖白名单、功能模块互相依赖 |
 | ROUTE-OWNER | 路由未登记或一个路由多个拥有者 |
 | 06 第 19.1 节 | 规格扫描清单全部规则 |
@@ -649,7 +722,7 @@ object FluxTheme {
 
 ## 5.11 待 @产品 拍板（定稿前）
 
-1. **账号服务承接「手机闭环」与「`/assistants` = 桌面主助理」如何同时成立**：桌面主助理现由 Flux 后端 Supervisor 持有；若助理空间接口放账号服务，账号服务是转发到 Flux 后端，还是迁移实体？创作/设计稿数据目前也在 Flux 后端 `/artifacts`、`/designs`。本节暂按「DTO 与领域无关、来源可切换」处理，过渡期端上调用 Flux 后端已存在接口。
+1. **账号服务方案**（首版范围已定：账号服务只做推送、账号级连接器、中转、任务排队，不调用模型）：请账号服务方案给出电脑在线状态、排队任务（入队/列表/取消/完成推送）、助理元数据的接口与切换时间；在此之前端上用 5.2.7 的过渡实现，助理元数据先调 Flux 后端。另需确认：通知列表/未读数和提醒创建（#85–#92）是否由账号服务承接；电脑取走队列任务后，手机取消应如何处理（本节暂定：提示去对话里停止）。
 2. 令牌文件路径：追加裁定写的是 `/workspace/flux-app-redesign/设计令牌.json`，实际只存在 `规范/设计令牌.json`，本节按后者。
 3. 版本号：main 已是 0.9.20 / vc1005（`4a1804f`），派单写的是 0.9.19 / 1004；本节不改版本号，请确认口径。
 4. ~~官方 keystore 指纹是否与历史分发证书一致~~ **已由 @验收 核对**：同一把证书（SHA-256 前缀 `ec560d8d7ae3`）。剩余问题只有：GitHub CI 的 secret（`FLUX_KEYSTORE_BASE64` 等）是否就是这把 jks，由产品/验收确认，开发不读取。
