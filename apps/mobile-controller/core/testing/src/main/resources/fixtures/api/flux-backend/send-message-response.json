@@ -1,0 +1,37 @@
+{
+  "success": true,
+  "code": "ok",
+  "message": "",
+  "data": {
+    "task": {
+      "id": "6f1c8f7e-6d1a-4b6c-9e0f-2a7b5c3d1e4f",
+      "status": "running"
+    },
+    "messages": [
+      {
+        "id": "7a2b4c6d-8e0f-4a1b-9c3d-5e7f9a1b2c4d",
+        "task_id": "6f1c8f7e-6d1a-4b6c-9e0f-2a7b5c3d1e4f",
+        "seq": 7,
+        "role": "user",
+        "kind": "text",
+        "content": "把访谈整理成一页文档，保留关于空间与茶香的描述。",
+        "payload": null,
+        "created_at": "2026-12-01T02:10:00Z"
+      },
+      {
+        "id": "9b3c5d7e-1f2a-4b3c-8d4e-6f8a0b1c3d5e",
+        "task_id": "6f1c8f7e-6d1a-4b6c-9e0f-2a7b5c3d1e4f",
+        "seq": 8,
+        "role": "assistant",
+        "kind": "text",
+        "content": "好的，我先按主题梳理结构。",
+        "payload": {},
+        "created_at": "2026-12-01T02:10:05Z"
+      }
+    ]
+  },
+  "metadata": {
+    "provider": "deepseek",
+    "model": "deepseek-chat"
+  }
+}
