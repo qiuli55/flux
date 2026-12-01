@@ -20,6 +20,8 @@ win:
   signAndEditExecutable: true
 nsis:
   oneClick: false
+  # 只支持「为当前用户安装」：installer.nsh 的 customInstallMode 会强制当前用户
+  # 模式，不提供「为所有人安装」选项；卸载删除本地数据也以此为前提。
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
@@ -38,7 +40,9 @@ linux:
     - AppImage
     - deb
   category: Development
-  executableName: flux
+  # 命令名为 flux-desktop（/opt/Flux/flux-desktop 与 /usr/bin/flux-desktop）。
+  # .desktop 文件名仍由 package.json 的 desktopName（Flux）决定。
+  executableName: flux-desktop
   syncDesktopName: true
 deb:
   # FpmTarget requires either an author email or an explicit maintainer.

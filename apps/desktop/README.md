@@ -130,7 +130,7 @@ npm --prefix apps/desktop run package -- --publish never
 
 - 后端：`apps/desktop/runtime/flux-backend/`
 - 安装包：`apps/desktop/release/`
-- Windows：NSIS 安装器，按当前用户安装，可选择安装路径；开始菜单提供「卸载 Flux」入口。
+- Windows：NSIS 安装器，只支持按当前用户安装，可选择安装路径；开始菜单提供「卸载 Flux」入口。
 - macOS：DMG。
 - Linux：优先 `.deb`，同时保留 AppImage。
 - `.github/workflows/desktop-electron.yml` 提供手动触发的 Windows x64 / Linux x64 / macOS x64 与 arm64 构建，只上传 Actions 制品。
@@ -165,16 +165,16 @@ sudo apt install libfuse2t64
 
 ### Windows 安装与卸载
 
-Windows 使用 NSIS 安装器，按当前用户安装，安装时可以选择目录。安装后会创建桌面和开始菜单快捷方式，并在开始菜单放置「卸载 Flux」入口。设置 → 应用（或控制面板 → 程序和功能）中显示「Flux 0.1.0」，发布者为 `Flux contributors`。
+Windows 使用 NSIS 安装器，**只支持「为当前用户安装」**，安装时可以选择目录；安装模式页不会出现「为所有人安装」选项。安装后会创建桌面和开始菜单快捷方式，并在开始菜单放置「卸载 Flux」入口。设置 → 应用（或控制面板 → 程序和功能）中显示「Flux 0.1.0」，发布者为 `Flux contributors`。
 
-卸载会在删除程序文件之前检查并关闭正在运行的 `Flux.exe` 和随包后端 `flux-backend.exe`：先尝试正常关闭，再强制结束；如果仍然无法关闭，会显示中文提示并停止卸载，不会进入半卸载状态。
+卸载会在删除程序文件之前检查并关闭正在运行的 `Flux.exe` 和随包后端：只处理本安装目录下的 `$INSTDIR\resources\backend\flux-backend.exe`，先尝试正常关闭，再强制结束；不会按进程名结束其他安装目录或其他账号的 `flux-backend.exe`。如果仍然无法关闭，会显示中文提示并停止卸载，不会进入半卸载状态。找不到 PowerShell 时不会退化为按进程名结束，而是用文件占用状态判断并在无法自动结束时提示手动处理。
 
 卸载向导欢迎页有一个默认**未勾选**的「同时删除 Flux 本地数据」复选框：
 
 - 不勾选（默认）：只删除程序文件、桌面/开始菜单快捷方式和卸载注册表项，保留 `%USERPROFILE%\.flux`、`%APPDATA%\Flux` 和 `%LOCALAPPDATA%\Flux`。
-- 勾选：额外删除这三项固定目录：`%USERPROFILE%\.flux`（其中包含 Electron 的 `desktop\` 配置、会话、缓存和崩溃转储），以及 Electron 默认产品名/本机残留目录 `%APPDATA%\Flux`、`%LOCALAPPDATA%\Flux`。
+- 勾选：额外删除当前用户的这三项固定目录：`%USERPROFILE%\.flux`（其中包含 Electron 的 `desktop\` 配置、会话、缓存和崩溃转储），以及 Electron 默认产品名/本机残留目录 `%APPDATA%\Flux`、`%LOCALAPPDATA%\Flux`。如果其中某一项本身是目录联接或目录软链，只删除链接本身，不进入目标；目标目录中的内容不会被删除。
 
-卸载程序不会使用通配符，也不会删除 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`、用户项目或自定义的 `FLUX_DATA_DIR`。覆盖安装或静默卸载（`/S`）不会删除用户数据，也不会显示该复选框；如果设置过 `FLUX_DATA_DIR`，卸载程序无法可靠得知自定义目录，需要手动删除。
+复选框只在「为当前用户安装」且卸载器不是提权内层实例时显示。由于本安装器只支持当前用户安装，正常卸载会看到该复选框；其他情况会显示中文说明并保留本地数据，绝不会删除 `C:\ProgramData\Flux` 或其他账号的目录。卸载程序不会使用通配符，也不会删除 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`、用户项目或自定义的 `FLUX_DATA_DIR`。覆盖安装或静默卸载（`/S`）不会删除用户数据，也不会显示该复选框；如果设置过 `FLUX_DATA_DIR`，卸载程序无法可靠得知自定义目录，需要手动删除。
 
 ### Linux 卸载与用户数据
 
@@ -184,9 +184,13 @@ Windows 使用 NSIS 安装器，按当前用户安装，安装时可以选择目
 sudo apt remove flux-desktop
 ```
 
+Linux 可执行命令名为 `flux-desktop`：程序安装在 `/opt/Flux/flux-desktop`，通过 update-alternatives 链接为 `/usr/bin/flux-desktop`。`.desktop` 文件名仍由 `package.json` 的 `desktopName`（`Flux`）决定，因此菜单项是 `/usr/share/applications/Flux.desktop`，其中 `Exec` 指向 `/opt/Flux/flux-desktop`，`Icon` 与 hicolor 下的图标文件名为 `flux-desktop`。
+
 `.deb` 的维护者字段为 `Flux contributors`，项目主页取自 `package.json` 的 `homepage`，构建时用于填充包元数据（不写入个人邮箱）。
 
-`apt remove` 会卸掉程序，并移除 `/usr/share/applications/Flux.desktop` 菜单项和 hicolor 图标；它保留配置与家目录数据，也不会动家目录里的其他文件。`apt purge flux-desktop` 在 `remove` 之外，只额外清理 dpkg 记录的软件包配置文件（本包主要是系统级的 AppArmor 配置等，如果有）；**不会**删除家目录里的 Flux 数据，也**不会**删除 `~/.claude`、`~/.codex` 或你的项目。本项目不提供会删除 `~/.flux` 的 maintainer 脚本。
+`apt remove` 会卸掉程序，并在 postrm 中移除 `/usr/bin/flux-desktop` 的 update-alternatives 链接、卸载并删除 `/etc/apparmor.d/flux-desktop`，同时移除 `/usr/share/applications/Flux.desktop` 菜单项和 hicolor 图标。AppArmor 配置由 postinst 从安装目录复制而来，不是 dpkg conffile，所以 `apt purge flux-desktop` 相比 `remove` 对本包基本没有额外的系统文件可删，只清除 dpkg 的配置记录。`remove` 和 `purge` 都**不会**删除家目录里的 Flux 数据，也**不会**删除 `~/.claude`、`~/.codex` 或你的项目。本项目不提供会删除 `~/.flux` 的 maintainer 脚本。
+
+从旧版升级（旧包的可执行名为 `flux`）：升级时旧包的 postrm 会移除 `/usr/bin/flux` 的 alternatives 链接和 `/etc/apparmor.d/flux`；新包改用 `flux-desktop`，升级后命令名与 AppArmor 配置名都会更新。
 
 数据位置：
 
@@ -200,10 +204,14 @@ sudo apt remove flux-desktop
 rm -rf ~/.flux ~/.config/Flux ~/.cache/Flux
 ```
 
-```powershell
-# Windows PowerShell（勾选卸载复选框时，卸载器也会删除这些目录）
-Remove-Item -Recurse -Force "$env:USERPROFILE\.flux","$env:APPDATA\Flux","$env:LOCALAPPDATA\Flux"
+```cmd
+:: Windows 命令提示符（勾选卸载复选框时，卸载器也会删除这些目录）
+rmdir /s /q "%USERPROFILE%\.flux"
+rmdir /s /q "%APPDATA%\Flux"
+rmdir /s /q "%LOCALAPPDATA%\Flux"
 ```
+
+`rmdir /s` 不会跟随目录联接或目录软链：如果某个目录本身是链接，只会删除链接本身，不会删除它指向的目标。卸载器删除本地数据时使用同样的语义。
 
 **不要删除** `~/.claude`、`~/.codex`（Windows 为 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`），也不要删除你的项目，包括工程目录内的 `.flux/` 规范目录。如果自定义过 `FLUX_DATA_DIR`，请自行删除那个目录。没有应用内卸载按钮；macOS 使用 DMG 方式，本次不提供 macOS 卸载器。
 

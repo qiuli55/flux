@@ -2389,19 +2389,35 @@ def _text_of(data: dict[str, Any]) -> str:
     return ""
 
 
-def _link_user_assets(user_home: Path, home: Path) -> None:
-    """把用户全局 CODEX_HOME 的 skills 目录软链进隔离 home，并复制 AGENTS.md。
+def _should_copy_user_skills() -> bool:
+    """Windows 上复制用户 skills，其余平台保持只读软链。
 
-    只读复用：skills 不复制内容（用户改一处，所有 Run 立即生效），也不改写用户目录。
-    软链/复制失败只记 warning——用户资产缺失不该让本次 Run 起不来。
+    单独抽成函数，便于测试在不切换真实平台的情况下覆盖两种分支。
+    """
+    return os.name == "nt"
+
+
+def _link_user_assets(user_home: Path, home: Path) -> None:
+    """把用户全局 CODEX_HOME 的 skills 注入隔离 home，并复制 AGENTS.md。
+
+    POSIX 上 skills 用目录软链只读复用：用户改一处，所有 Run 立即生效，也不改写
+    用户目录。Windows 上创建目录软链通常需要额外权限，且软链/目录联接会让删除
+    隔离目录时存在误伤目标的风险，因此改为复制一份，副本与用户源目录互不影响。
+    注入失败只记 warning——用户资产缺失不该让本次 Run 起不来。
     """
     skills = user_home / "skills"
     link = home / "skills"
     if skills.is_dir() and not link.exists() and not link.is_symlink():
-        try:
-            link.symlink_to(skills, target_is_directory=True)
-        except OSError as exc:
-            logger.warning("codex skills 目录未能软链 src=%s err=%s", skills, exc)
+        if _should_copy_user_skills():
+            try:
+                shutil.copytree(skills, link, symlinks=False, dirs_exist_ok=True)
+            except OSError as exc:
+                logger.warning("codex skills 目录未能复制 src=%s err=%s", skills, exc)
+        else:
+            try:
+                link.symlink_to(skills, target_is_directory=True)
+            except OSError as exc:
+                logger.warning("codex skills 目录未能软链 src=%s err=%s", skills, exc)
     agents = user_home / "AGENTS.md"
     target = home / "AGENTS.md"
     if agents.is_file() and not target.exists():

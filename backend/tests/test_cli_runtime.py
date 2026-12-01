@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 import time
 import uuid
@@ -37,6 +38,7 @@ from flux.core.agent_runtime.runtimes.cli import (
     CliRuntime,
     _accumulate_usage,
     _codex_config,
+    _link_user_assets,
     _normalize_codex_event,
     _normalize_opencode_event,
     _opencode_config,
@@ -683,7 +685,7 @@ def test_read_user_mcp_servers_keeps_only_mcp_table(tmp_path: Path) -> None:
 def test_write_runtime_config_links_user_assets(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """FLUX_CODEX_USER_HOME 指向用户 CODEX_HOME：MCP 合并、skills 软链、AGENTS.md 复制。"""
+    """FLUX_CODEX_USER_HOME 指向用户 CODEX_HOME：MCP 合并、skills 注入、AGENTS.md 复制。"""
     user_home = tmp_path / "user-codex"
     (user_home / "skills" / "demo").mkdir(parents=True)
     (user_home / "config.toml").write_text(
@@ -705,8 +707,74 @@ def test_write_runtime_config_links_user_assets(
     text = (home / "config.toml").read_text(encoding="utf-8")
     assert "[mcp_servers.docs]" in text
     assert "[mcp_servers.flux]" in text
-    assert (home / "skills").is_symlink()
+    link = home / "skills"
+    if os.name == "nt":
+        # Windows 默认复制，避免创建目录软链需要额外权限。
+        assert link.is_dir() and not link.is_symlink()
+    else:
+        assert link.is_symlink()
     assert (home / "AGENTS.md").read_text(encoding="utf-8") == "# 用户规则\n"
+
+
+def test_link_user_assets_copies_skills_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows 模式：复制 skills，副本的修改/删除都不影响用户源目录。"""
+    monkeypatch.setattr(
+        "flux.core.agent_runtime.runtimes.cli._should_copy_user_skills",
+        lambda: True,
+    )
+    user_home = tmp_path / "user-codex"
+    source = user_home / "skills"
+    (source / "demo").mkdir(parents=True)
+    (source / "demo" / "SKILL.md").write_text("原始内容", encoding="utf-8")
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    _link_user_assets(user_home, home)
+
+    link = home / "skills"
+    assert link.is_dir()
+    assert not link.is_symlink()
+    assert (link / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
+
+    # 修改副本不影响源。
+    (link / "demo" / "SKILL.md").write_text("被改过", encoding="utf-8")
+    assert (source / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
+
+    # 删除副本（包括其中的文件）不影响源。
+    shutil.rmtree(link)
+    assert not link.exists()
+    assert (source / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
+
+
+def test_link_user_assets_symlinks_skills_on_posix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """非 Windows 模式：仍是软链；清理 run 目录时先 unlink 链接，不影响源。"""
+    monkeypatch.setattr(
+        "flux.core.agent_runtime.runtimes.cli._should_copy_user_skills",
+        lambda: False,
+    )
+    user_home = tmp_path / "user-codex"
+    source = user_home / "skills"
+    (source / "demo").mkdir(parents=True)
+    (source / "demo" / "SKILL.md").write_text("原始内容", encoding="utf-8")
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    _link_user_assets(user_home, home)
+
+    link = home / "skills"
+    if not link.is_symlink():
+        pytest.skip("当前环境无法创建目录软链（例如 Windows 未开启开发者模式）")
+    assert (link / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
+
+    # 与 Run 清理路径一致：先删链接本身，再删隔离 home。
+    link.unlink()
+    shutil.rmtree(home)
+    assert not home.exists()
+    assert (source / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
 
 
 def test_opencode_config_applies_the_task_model_only_for_this_run() -> None:
