@@ -4,14 +4,14 @@
   "spec_section": "6.1",
   "outcome": "error-bad-id",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/tasks/不是-uuid",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "e37cc99a-0347-4922-8c99-d9bb0f8ffca6"
+      "X-Request-Id": "6d9a0261-5a15-4c55-9de5-44e2018a53ba"
     },
     "query": {},
     "body": null

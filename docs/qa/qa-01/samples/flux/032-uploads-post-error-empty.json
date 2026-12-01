@@ -4,14 +4,14 @@
   "spec_section": "7.1",
   "outcome": "error-empty",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/uploads",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "3c2a6f5b-fc9f-4c84-815c-038975ed58fd",
+      "X-Request-Id": "29a22945-a3ee-4e0d-9b5a-0e941beba94d",
       "Content-Type": "application/octet-stream"
     },
     "query": {

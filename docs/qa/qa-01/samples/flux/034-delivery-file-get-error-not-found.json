@@ -4,14 +4,14 @@
   "spec_section": "7.3",
   "outcome": "error-not-found",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
-    "path": "/api/v1/deliveries/70f630800a134d358c51f835b761fcf0/files/9",
+    "path": "/api/v1/deliveries/64506c65c6854242a3747754c5ac28c6/files/9",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "4e1fc605-9716-486f-8936-dfd7afe3f9a5"
+      "X-Request-Id": "d511ab4f-ce37-4346-8c74-fda774cfbeff"
     },
     "query": {},
     "body": null
@@ -26,7 +26,7 @@
       "code": "not_found",
       "message": "文件不存在或已过期",
       "data": {
-        "delivery_id": "70f630800a134d358c51f835b761fcf0"
+        "delivery_id": "64506c65c6854242a3747754c5ac28c6"
       },
       "metadata": {}
     },

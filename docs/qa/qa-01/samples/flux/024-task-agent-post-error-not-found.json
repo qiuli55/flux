@@ -4,14 +4,14 @@
   "spec_section": "6.8",
   "outcome": "error-not-found",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
-    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/agent",
+    "path": "/api/v1/tasks/cdca0a7a-9619-4ae1-ba1c-4309bcde2987/agent",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "e7b3916d-42c1-43c3-ba66-c5060f2afb81"
+      "X-Request-Id": "437da8a0-c38c-49f6-ace2-559100754ede"
     },
     "query": {},
     "body": {

@@ -4,14 +4,14 @@
   "spec_section": "11.2",
   "outcome": "error-not-found",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/claude-account/login/does-not-exist/code",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "643b7c89-e380-4624-a371-09cd6b156c44"
+      "X-Request-Id": "bedb578d-cbf2-4fd7-9418-2ab318829790"
     },
     "query": {},
     "body": {

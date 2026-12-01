@@ -4,14 +4,14 @@
   "spec_section": "5.1",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/agents",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "f3b601c8-2f31-4275-b313-0aa9618c5bbf"
+      "X-Request-Id": "65fd545f-48d2-440a-b7dd-a38df5877120"
     },
     "query": {},
     "body": null
@@ -27,7 +27,7 @@
       "message": "",
       "data": [
         {
-          "id": "b0f04108-31fb-4526-8d49-1df2fa1cc6ca",
+          "id": "0c23ca01-e6ae-4c22-9ee2-c2d7bc38b1bf",
           "state": "READY",
           "spec": {
             "name": "Claude Code",
@@ -47,7 +47,7 @@
           }
         },
         {
-          "id": "0ec0abbb-4960-49d9-9e6e-9b3df8438d52",
+          "id": "d167a649-dce0-4d15-8133-87bce7428665",
           "state": "READY",
           "spec": {
             "name": "Codex",
@@ -65,7 +65,7 @@
           }
         },
         {
-          "id": "7e380663-f97a-4bce-a6a8-41edfdf9d4ef",
+          "id": "027dc5a6-7084-4643-bab3-9dfa11f666aa",
           "state": "READY",
           "spec": {
             "name": "OpenCode",
@@ -83,7 +83,7 @@
           }
         },
         {
-          "id": "884b66a3-4194-4796-95ed-5d2f527d3388",
+          "id": "b29fd7b3-e10a-410f-84a1-bc870658e648",
           "state": "READY",
           "spec": {
             "name": "DSH",

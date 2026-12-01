@@ -4,14 +4,14 @@
   "spec_section": "11.1",
   "outcome": "success",
   "recording_mode": "fastapi-testclient+service-stub",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/codex-account/login",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "4733c30c-d568-4587-867d-9d8414de4719"
+      "X-Request-Id": "1ef5dd4f-c6c1-4480-972b-a8d93b45b9dd"
     },
     "query": {},
     "body": {}

@@ -4,14 +4,14 @@
   "spec_section": "8.2",
   "outcome": "error-bad-type",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/artifacts",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "ec16ac68-74c6-4c61-a271-68ffb733e8ca"
+      "X-Request-Id": "5bb91ec7-d9c0-466d-9425-987708c052c3"
     },
     "query": {},
     "body": {

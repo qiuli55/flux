@@ -1,7 +1,7 @@
 {
   "title": "待补录接口（不编造响应）",
   "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "updated_at": "2026-12-02T01:30:21+08:00",
+  "updated_at": "2026-12-02T01:36:42+08:00",
   "timezone": "Asia/Shanghai (UTC+8)",
   "items": [
     {
@@ -41,20 +41,20 @@
     {
       "id": "CL-app-namespace",
       "apis": [
-        "账号服务新接口一律 /api/app/*（不带 v1），统一五段式信封",
+        "账号服务 App 专属新接口一律 /api/app/*（不带 v1），统一五段式信封：队列、设备令牌、连接器扩展、中转",
         "GET/POST/PATCH/DELETE /api/app/connectors/{id}",
         "中转 /api/app/devices/{id}/p/...（须透传 Idempotency-Key 与 X-Request-Id）",
         "按账号隔离的设备令牌相关接口"
       ],
-      "reason": "待账号服务 CL 包实现后补录。这些接口尚未实现，本包不编造响应。老的 /api/auth/* 与 /api/devices 保持不动，已在 /tmp 临时拷贝中录制。"
+      "reason": "待账号服务 CL 包实现后补录。这些接口尚未实现，本包不编造响应。/api/app/* 只放 App 专属能力，不含改密码、注销 refresh 等账号身份接口。老的 /api/auth/* 与 /api/devices 保持不动，已在 /tmp 临时拷贝中录制。"
     },
     {
       "id": "CL-01-remaining",
       "apis": [
-        "POST /api/auth/password/change 或规格 #10 改密码（若仍走旧路径）",
-        "POST /api/auth/logout 注销 refresh token（规格 #11）"
+        "POST /api/auth/* 改密码（规格 #10，待实现后按实际路径补录）",
+        "POST /api/auth/* 注销 refresh token（规格 #11，待实现后按实际路径补录）"
       ],
-      "reason": "是否改账号服务尚未最终拍板；新能力若落地应走 /api/app/*。本包不编造。"
+      "reason": "账号身份接口，继续放在旧的 /api/auth/*（桌面端和网页也要用），待实现后补录。不走 /api/app/*。本包不编造响应。"
     },
     {
       "id": "not-this-batch",

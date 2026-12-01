@@ -4,14 +4,14 @@
   "spec_section": "8.7",
   "outcome": "error-not-found",
   "recording_mode": "fastapi-testclient+mocked-design-studio",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/designs/missing-one",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "6599efd1-59c7-440d-9339-23c7952a207d"
+      "X-Request-Id": "604413e2-86ed-449b-b567-bc97753fcaf9"
     },
     "query": {},
     "body": null

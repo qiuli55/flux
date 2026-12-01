@@ -4,14 +4,14 @@
   "spec_section": "6.3",
   "outcome": "error-bad-agent",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/tasks",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "c26a14c7-831a-4268-9914-726f866115fb"
+      "X-Request-Id": "117721db-1185-484c-9695-c018acf32d6f"
     },
     "query": {},
     "body": {

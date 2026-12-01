@@ -3,15 +3,15 @@
   "spec_id": "023",
   "spec_section": "6.7",
   "outcome": "error-conflict",
-  "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "recording_mode": "fastapi-testclient+fake-dsh-harness",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
-    "path": "/api/v1/tasks/87adf0f8-77cd-4b98-873c-a272290c7bd9/cancel",
+    "path": "/api/v1/tasks/43198e22-732f-4bcc-a8f6-2f9f60f140f7/cancel",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "233a15d5-6a81-484a-8ecc-a66c82ce3242"
+      "X-Request-Id": "a0fc5000-c427-4a5b-83ed-3401944c2845"
     },
     "query": {},
     "body": {}
@@ -24,9 +24,9 @@
     "body": {
       "success": false,
       "code": "conflict",
-      "message": "任务 87adf0f8-77cd-4b98-873c-a272290c7bd9 已处于终态 cancelled，无法取消",
+      "message": "任务 43198e22-732f-4bcc-a8f6-2f9f60f140f7 已处于终态 cancelled，无法取消",
       "data": {
-        "task_id": "87adf0f8-77cd-4b98-873c-a272290c7bd9",
+        "task_id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
         "status": "cancelled"
       },
       "metadata": {}
@@ -34,5 +34,5 @@
     "body_encoding": "json",
     "body_file": null
   },
-  "notes": "再次取消预期 409。"
+  "notes": "终态任务再次取消，预期 409。"
 }

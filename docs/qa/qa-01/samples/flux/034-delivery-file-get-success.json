@@ -4,14 +4,14 @@
   "spec_section": "7.3",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
-    "path": "/api/v1/deliveries/70f630800a134d358c51f835b761fcf0/files/0",
+    "path": "/api/v1/deliveries/64506c65c6854242a3747754c5ac28c6/files/0",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "7c078df8-38f9-4f0e-912f-2ab253615979"
+      "X-Request-Id": "3bfc97c2-4b3c-4852-8d23-3a65f78fc604"
     },
     "query": {},
     "body": null

@@ -1,17 +1,17 @@
 {
-  "id": "072-key-probe-post-success-or-error",
+  "id": "072-key-probe-post-success-key-disabled",
   "spec_id": "072",
   "spec_section": "12.5",
-  "outcome": "success-or-error",
-  "recording_mode": "fastapi-testclient+probe-stub",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "outcome": "success-key-disabled",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
-    "path": "/api/v1/keys/dd6ce646-99fd-4faf-8184-ec90cf91c3ea/probe",
+    "path": "/api/v1/keys/2d631ff5-e8f9-4b75-834c-92cee3710668/probe",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "402b6da6-ab37-4c45-b83b-acb39b69b37e"
+      "X-Request-Id": "fe56c5df-7451-4841-8ba0-a8d93579d876"
     },
     "query": {},
     "body": {}
@@ -42,5 +42,5 @@
     "body_encoding": "json",
     "body_file": null
   },
-  "notes": "未访问真实供应商；probe_channel 使用本地桩，避免外网超时。"
+  "notes": "停用密钥直接 skipped=true / error_code=key_disabled，HTTP 仍为 200，不发起外网请求。"
 }

@@ -4,14 +4,14 @@
   "spec_section": "main C6",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/agent-runtime/thinking",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "63611214-607f-4b44-9c2c-73f3a8d33810"
+      "X-Request-Id": "d8f436b5-3616-4629-b4bb-97245c2646ef"
     },
     "query": {
       "runtime": "claude-code",

@@ -4,14 +4,14 @@
   "spec_section": "13.3",
   "outcome": "error-not-found",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "DELETE",
     "path": "/api/v1/mcp-connectors/does-not-exist",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "8540792b-48fc-4fe9-87c2-4074126acbd0"
+      "X-Request-Id": "70246a15-80c5-4663-815b-5221b62c030c"
     },
     "query": {},
     "body": null

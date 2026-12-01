@@ -3,15 +3,15 @@
   "spec_id": "021",
   "spec_section": "6.5",
   "outcome": "error-conflict",
-  "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "recording_mode": "fastapi-testclient+fake-dsh-harness",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
-    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/continue",
+    "path": "/api/v1/tasks/43198e22-732f-4bcc-a8f6-2f9f60f140f7/continue",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "6baa53a9-ed28-4d6f-bce3-8eaecc085271"
+      "X-Request-Id": "f8d7825e-dbfd-4930-b192-671f9fcfb8eb"
     },
     "query": {},
     "body": {
@@ -26,9 +26,9 @@
     "body": {
       "success": false,
       "code": "conflict",
-      "message": "对话 bc07c904-ae4d-4827-8f5a-54e2c2f123b6 仍在进行中，直接追加消息即可，不需要续跑",
+      "message": "对话 43198e22-732f-4bcc-a8f6-2f9f60f140f7 仍在进行中，直接追加消息即可，不需要续跑",
       "data": {
-        "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+        "task_id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
         "status": "running"
       },
       "metadata": {}
@@ -36,5 +36,5 @@
     "body_encoding": "json",
     "body_file": null
   },
-  "notes": "非终态对话续写应 409。"
+  "notes": "运行中续写预期 409。"
 }

@@ -4,33 +4,65 @@
   "spec_section": "6.8",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
-    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/agent",
+    "path": "/api/v1/tasks/cdca0a7a-9619-4ae1-ba1c-4309bcde2987/agent",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "c9578204-c158-4066-8697-600e779abd73"
+      "X-Request-Id": "879764a4-9d84-45b4-a835-c8418be62a8a"
     },
     "query": {},
     "body": {
-      "agent_id": "b0f04108-31fb-4526-8d49-1df2fa1cc6ca"
+      "agent_id": "b29fd7b3-e10a-410f-84a1-bc870658e648"
     }
   },
   "response": {
-    "status": 409,
+    "status": 200,
     "headers": {
       "content-type": "application/json"
     },
     "body": {
-      "success": false,
-      "code": "conflict",
-      "message": "Claude Code 使用的 claude-code 尚未接入 Flux（当前状态：未发现），切换未生效，仍由原 Agent 执行",
+      "success": true,
+      "code": "ok",
+      "message": "",
       "data": {
-        "agent_id": "b0f04108-31fb-4526-8d49-1df2fa1cc6ca",
-        "runtime": "claude-code",
-        "status": null
+        "id": "cdca0a7a-9619-4ae1-ba1c-4309bcde2987",
+        "description": "用于切换 Agent 与模型的空闲对话",
+        "status": "pending",
+        "priority": 100,
+        "agent_id": "b29fd7b3-e10a-410f-84a1-bc870658e648",
+        "project_id": null,
+        "result": null,
+        "created_at": "2026-12-01T17:38:56.811758",
+        "decision_mode": "auto",
+        "permission_mode": "normal",
+        "thinking_level": "none",
+        "confirmation": null,
+        "decisions": [],
+        "pending_decision": null,
+        "run_id": null,
+        "model": null,
+        "api_key_id": null,
+        "pending_agent_id": null,
+        "origin": "chat",
+        "agent_capabilities": {
+          "report_progress": false,
+          "pop_choices": true,
+          "builtin_browser": false,
+          "desktop_control": false,
+          "create_automations": false
+        },
+        "workspace_root": null,
+        "automation_id": null,
+        "bot_name": null,
+        "avatar_shape": "circle",
+        "avatar_color": "violet",
+        "queued": false,
+        "target_agent_id": "b29fd7b3-e10a-410f-84a1-bc870658e648",
+        "target_agent": "DSH",
+        "effective_from": "now"
       },
       "metadata": {}
     },

@@ -4,14 +4,14 @@
   "spec_section": "7.1",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/uploads",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "a8eed5f9-a434-4f12-bd6a-b8d3e81f80d6",
+      "X-Request-Id": "c733b584-e430-4499-bb93-ef16dae0d89f",
       "Content-Type": "application/octet-stream"
     },
     "query": {
@@ -29,7 +29,7 @@
       "code": "ok",
       "message": "",
       "data": {
-        "id": "e9f758d52ec54d9cb18fe31b9698b78e",
+        "id": "2e29b88e47ee480392235746c2a4b460",
         "name": "notes.txt",
         "size": 28,
         "mime": "",

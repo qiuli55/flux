@@ -4,14 +4,14 @@
   "spec_section": "11.2",
   "outcome": "success",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "POST",
     "path": "/api/v1/claude-account/logout",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "47bc9657-f0f5-4f4f-b656-d255371200bb"
+      "X-Request-Id": "21e18b58-c479-4a52-adfc-5735cb34ea7d"
     },
     "query": {},
     "body": {}

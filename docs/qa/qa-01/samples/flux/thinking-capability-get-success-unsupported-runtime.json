@@ -1,17 +1,17 @@
 {
-  "id": "thinking-capability-get-error-unknown-runtime",
+  "id": "thinking-capability-get-success-unsupported-runtime",
   "spec_id": "thinking",
   "spec_section": "main C6",
-  "outcome": "error-unknown-runtime",
+  "outcome": "success-unsupported-runtime",
   "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/agent-runtime/thinking",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "1f3ff4d2-c3e3-468b-b230-1c1d848859f3"
+      "X-Request-Id": "ab358d6d-232c-4349-94e9-3b7ba93b8009"
     },
     "query": {
       "runtime": "not-a-runtime",
@@ -63,5 +63,5 @@
     "body_encoding": "json",
     "body_file": null
   },
-  "notes": ""
+  "notes": "未知 runtime 仍返回 200，supported=false（与 DSH 不支持思考档位同一信封）。"
 }

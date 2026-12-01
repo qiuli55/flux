@@ -4,14 +4,14 @@
   "spec_section": "8.9",
   "outcome": "success",
   "recording_mode": "fastapi-testclient+mocked-design-studio",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "GET",
     "path": "/api/v1/designs/sample-home/preview",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "16658f52-e044-44d0-8f57-6763b2923c1a"
+      "X-Request-Id": "e781ee44-9592-482a-89fa-85f2d10bdc38"
     },
     "query": {},
     "body": null

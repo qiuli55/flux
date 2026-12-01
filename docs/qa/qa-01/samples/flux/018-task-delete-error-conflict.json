@@ -3,38 +3,36 @@
   "spec_id": "018",
   "spec_section": "6.4",
   "outcome": "error-conflict",
-  "recording_mode": "fastapi-testclient",
-  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
-  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "recording_mode": "fastapi-testclient+fake-dsh-harness",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
   "request": {
     "method": "DELETE",
-    "path": "/api/v1/tasks/be78532c-2955-4647-a971-de2e22d76c13",
+    "path": "/api/v1/tasks/943cb7ed-18a7-4fc6-b86f-289264ece7be",
     "headers": {
       "Accept": "application/json",
-      "X-Request-Id": "7c1c7bbc-a846-4d5c-9b52-0c5686739375"
+      "X-Request-Id": "7c7fae40-721a-4978-9f75-7d26c9c50ae4"
     },
     "query": {},
     "body": null
   },
   "response": {
-    "status": 200,
+    "status": 409,
     "headers": {
       "content-type": "application/json"
     },
     "body": {
-      "success": true,
-      "code": "ok",
-      "message": "",
+      "success": false,
+      "code": "conflict",
+      "message": "对话 943cb7ed-18a7-4fc6-b86f-289264ece7be 正在执行，先停止后再删除",
       "data": {
-        "id": "be78532c-2955-4647-a971-de2e22d76c13",
-        "deleted": true,
-        "messages": 0,
-        "runs": 0
+        "task_id": "943cb7ed-18a7-4fc6-b86f-289264ece7be",
+        "status": "running"
       },
       "metadata": {}
     },
     "body_encoding": "json",
     "body_file": null
   },
-  "notes": "运行中删除预期 409。若默认 start 已结束则为成功，以实际状态为准。"
+  "notes": "运行中删除预期 409。测试库开启 DSH（FLUX_DSH_ENABLED=true），并用与 tests/test_solo_lifecycle_api 相同的 FakeDshHarness 替身；不启动真实 runtime、不调用真实模型。"
 }
