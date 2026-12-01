@@ -24,6 +24,6 @@ export const VIEW_LABEL: Record<View, string> = {
   ide: "代码与审查", skills: "能力资源", billing: "成本中心", diagnostics: "系统诊断", settings: "设置",
 };
 export const VIEW_GROUP: Record<View, string> = {
-  overview: "工作空间", assistant: "开始工作", tasks: "工作空间", solo: "工作空间", ide: "工作空间",
+  overview: "工作空间", assistant: "开始工作", tasks: "工作空间", solo: "开始工作", ide: "开始工作",
   skills: "资源", billing: "管理", diagnostics: "管理", settings: "管理",
 };

@@ -47,6 +47,10 @@ describe("nav 配置", () => {
 
     expect(VIEW_LABEL.assistant).toBe("主助理");
     expect(VIEW_GROUP.assistant).toBe("开始工作");
+    expect(VIEW_GROUP.solo).toBe("开始工作");
+    expect(VIEW_GROUP.ide).toBe("开始工作");
+    expect(VIEW_GROUP.overview).toBe("工作空间");
+    expect(VIEW_GROUP.tasks).toBe("工作空间");
 
     const labels = [
       ...NAV_MODES,

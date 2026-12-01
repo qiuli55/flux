@@ -24,7 +24,7 @@ Avalonia 的原生专属能力尚未全部迁入 React，因此仍保留该客�
 | 代码与审查 | 文件树/右键操作、搜索/替换、快速打开、标签/保存、LSP/补全/问题、差异/审查、接受/拒绝/应用、回滚/恢复、Git 暂存/取消暂存/提交、Agent 对话、面板调整 |
 | Human Terminal | PTY 会话/标签/分屏、重连/输入/尺寸、复制/粘贴/搜索/独立窗口；Windows 后端限制见下文 |
 | Agent Terminal | 会话、命令/输出、Stop/Force Stop、独立窗口；关闭观察窗口不停止会话 |
-| 项目助理 | 项目、监督工单/计划/进程/搜索/设置/报告 |
+| 主助理 | 项目、监督工单/计划/进程/搜索/设置/报告 |
 | 能力资源 | Agents/Skills/Connectors、来源扫描、被拦截候选与原因、导入 |
 | 成本中心 | 概览、用量、定价/套餐、刷新与详情 |
 | 系统诊断 | 健康/就绪、运行时接线、注册表、CLI 安装 |
@@ -42,7 +42,7 @@ Windows 上启动真实 Electron 与 FastAPI，渲染以下 9 条主路由：`ov
 
 | 主页面 | 已渲染的二级分区 |
 | --- | --- |
-| 项目助理 | `tickets`、`events`、`reports`、`settings` |
+| 主助理 | `tickets`、`events`、`reports`、`settings` |
 | 能力资源 | `all`、`agent`、`skill`、`connector` |
 | 成本中心 | `plans`、`prices`、`runs` |
 | 系统诊断 | `health`、`runtime`、`installations` |
