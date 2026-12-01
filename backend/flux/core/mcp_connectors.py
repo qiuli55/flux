@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import os
 import re
@@ -51,6 +52,17 @@ _STATUS_ERROR = "error"
 _STATUS_DISCONNECTED = "disconnected"
 _STATUS_COMING_SOON = "coming_soon"
 _STATUS_NEEDS_REAUTH = "needs_reauth"
+
+#: 已保存的认证密钥无法解码/解密时对用户展示的统一文案。
+_CORRUPTED_CREDENTIAL_MESSAGE = "凭据损坏，请重新填写"
+
+
+class _CredentialCorrupted(Exception):
+    """已保存的认证密钥无法解码/解密；对外统一映射为 422。
+
+    单独用内部异常，避免 `binascii.Error` 或密钥库的 503 冒泡成 500/503。
+    """
+
 
 #: 内置连接器目录。GitHub 已完整接入；其余先占位，点击不发起任何连接。
 _BUILTIN_CONNECTORS: tuple[dict[str, Any], ...] = (
@@ -164,6 +176,20 @@ def validate_connector_url(url: str) -> str:
         raise ValidationError("服务器 URL 需要以 https:// 或 http:// 开头")
     if not parts.netloc:
         raise ValidationError("服务器 URL 缺少主机名")
+    return value
+
+
+def _require_expected_version(value: Any) -> int:
+    """校验 PATCH 的 `expected_version` 必须是真正的整数。
+
+    `bool` 是 `int` 的子类，而 `int()` 会把 `1.0` / `"1"` 静默收窄成 1；
+    直接类型判断可以避免客户端用错误类型绕过并发保护。
+    """
+    if type(value) is not int:
+        raise ValidationError(
+            "expected_version 必须是整数",
+            details={"loc": ["body", "expected_version"]},
+        )
     return value
 
 
@@ -348,7 +374,8 @@ class McpConnectorService:
         # 认证密钥复用密钥库的同一把主密钥；不在本服务里另读主密钥或另做加密。
         self._key_vault = key_vault
         # 串行化「读文件 → 改内存 → 写文件」这段同步逻辑，避免并发丢更新。
-        # 网络探测必须在锁外进行，锁内不允许出现 await。
+        # 仅覆盖单进程内的协程并发：桌面后端是单进程；多进程同时写同一文件
+        # 不在这把锁的保护范围内。网络探测必须在锁外进行，锁内不允许出现 await。
         self._lock = asyncio.Lock()
 
     @property
@@ -365,7 +392,12 @@ class McpConnectorService:
     def _open_secret(self, sealed: str) -> str:
         if self._key_vault is None:
             raise ConfigurationError("认证密钥加密未配置，无法读取已保存的认证信息")
-        return self._key_vault.open_text(base64.b64decode(sealed))
+        try:
+            return self._key_vault.open_text(base64.b64decode(sealed, validate=True))
+        except (binascii.Error, ValueError, ConfigurationError) as exc:
+            # 非法 base64、信封损坏或主密钥不匹配都归为同一种「凭据损坏」，
+            # 由调用方决定是 422 还是标记坏记录；绝不让 binascii.Error 冒泡成 500。
+            raise _CredentialCorrupted() from exc
 
     def _headers_for(self, record: _StoredConnector) -> dict[str, str]:
         """已保存连接器的探测/运行时认证头；无认证返回空字典。"""
@@ -410,6 +442,39 @@ class McpConnectorService:
         except OSError as exc:
             raise ValidationError(f"保存自定义连接器失败：{exc}") from exc
 
+    def _mark_corrupted(self, record: _StoredConnector) -> bool:
+        """把无法解密的连接器标成 error；返回是否修改了记录。"""
+        if record.status == _STATUS_ERROR and record.error == _CORRUPTED_CREDENTIAL_MESSAGE:
+            return False
+        record.status = _STATUS_ERROR
+        record.error = _CORRUPTED_CREDENTIAL_MESSAGE
+        return True
+
+    def _load_with_corruption_check(self) -> list[_StoredConnector]:
+        """加载记录并标记凭据损坏项；坏记录不阻断其它连接器。
+
+        单条坏记录不能拖垮整次列表/注入：只标记它本身（不增 version、
+        不动 name/url/auth_sealed），其余记录原样返回。日志只记 id。
+        """
+        records = self._load()
+        changed = False
+        for record in records:
+            if record.auth_type != _AUTH_BEARER or not record.auth_sealed:
+                continue
+            try:
+                self._open_secret(record.auth_sealed)
+            except _CredentialCorrupted:
+                # 只记连接器 id，绝不写 name/url/secret/sealed/异常原文。
+                logger.warning("自定义 MCP 连接器凭据损坏 connector=%s", record.id)
+                if self._mark_corrupted(record):
+                    changed = True
+        if changed:
+            try:
+                self._save(records)
+            except ValidationError:
+                logger.warning("自定义 MCP 连接器凭据损坏状态写入失败")
+        return records
+
     # --- 列表 ---
 
     def list_all(self, github_status: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -420,11 +485,11 @@ class McpConnectorService:
                 items.append(_github_item(github_status))
             else:
                 items.append(dict(builtin))
-        items.extend(item.public() for item in self._load())
+        items.extend(item.public() for item in self._load_with_corruption_check())
         return {"items": items}
 
     def list_custom(self) -> list[dict[str, Any]]:
-        return [item.public() for item in self._load()]
+        return [item.public() for item in self._load_with_corruption_check()]
 
     # --- 新增 / 探测 / 删除 ---
 
@@ -491,8 +556,11 @@ class McpConnectorService:
         """原位修改自定义连接器：新配置探测通过后才替换并让 version 加 1。
 
         - `auth=None` 沿用旧认证；`auth.type=none` 清除密钥；`type=bearer` 可沿用旧密钥。
+        - 已有保存密钥且地址变更时必须重新填写密钥，绝不把旧密钥发往新地址。
         - 失败时旧配置（name/url/auth/status/tools/version）保持不变，绝不「先新增再删除」。
         """
+        # 版本号必须严格是 int；在读取文件/探测之前就拒绝，避免任何副作用。
+        expected_version = _require_expected_version(expected_version)
         # 第一段锁：校验版本/重名/认证，并取出探测所需的快照；随后释放锁做网络探测。
         async with self._lock:
             records = self._load()
@@ -501,7 +569,7 @@ class McpConnectorService:
                 raise NotFoundError(
                     f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
                 )
-            if int(expected_version) != record.version:
+            if expected_version != record.version:
                 raise ConflictError(
                     "连接器配置已被修改，请刷新后重试。",
                     details={
@@ -520,7 +588,11 @@ class McpConnectorService:
 
             # 旧密钥沿用是在快照记录上解析的；第二段锁里只要 version 未变，
             # 就说明记录没有被别人改过，可以直接使用这里算出的认证三元组。
-            auth_type, secret, auth_sealed, auth_hint = self._resolve_update_auth(record, auth)
+            # 地址变更判断用规范化后的 url，纯格式差异不算换地址。
+            url_changed = new_url != record.url
+            auth_type, secret, auth_sealed, auth_hint = self._resolve_update_auth(
+                record, auth, url_changed=url_changed
+            )
 
         # 探测不持锁：慢服务器不能阻塞其它连接器的读写。
         result = await self._prober.probe(new_url, headers=_auth_headers(auth_type, secret))
@@ -541,7 +613,7 @@ class McpConnectorService:
                 raise NotFoundError(
                     f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
                 )
-            if int(expected_version) != current.version:
+            if expected_version != current.version:
                 raise ConflictError(
                     "连接器配置已被修改，请刷新后重试。",
                     details={
@@ -575,16 +647,41 @@ class McpConnectorService:
         )
         return current.public()
 
+    def _open_saved_secret(self, record: _StoredConnector) -> str:
+        """读取旧密钥；损坏时统一返回 422，不让内部异常冒泡。"""
+        try:
+            return self._open_secret(record.auth_sealed)
+        except _CredentialCorrupted as exc:
+            raise ValidationError(
+                _CORRUPTED_CREDENTIAL_MESSAGE,
+                details={"loc": ["body", "auth", "secret"]},
+            ) from exc
+
     def _resolve_update_auth(
-        self, record: _StoredConnector, auth: Mapping[str, Any] | None
+        self,
+        record: _StoredConnector,
+        auth: Mapping[str, Any] | None,
+        *,
+        url_changed: bool,
     ) -> tuple[str, str, str, str]:
-        """计算 PATCH 后的认证三元组 `(type, 明文 secret, 密文, hint)`。"""
+        """计算 PATCH 后的认证三元组 `(type, 明文 secret, 密文, hint)`。
+
+        已有保存密钥且地址变更时，禁止沿用旧密钥：否则会把旧密钥的
+        Authorization 头发往一个全新的地址。
+        """
+        has_saved_secret = record.auth_type == _AUTH_BEARER and bool(record.auth_sealed)
+
         if auth is None:
             # 省略 auth：保留旧认证；探测仍使用已保存的密钥。
-            if record.auth_type == _AUTH_BEARER and record.auth_sealed:
-                secret = self._open_secret(record.auth_sealed)
-                return _AUTH_BEARER, secret, record.auth_sealed, record.auth_hint
-            return _AUTH_NONE, "", "", ""
+            if not has_saved_secret:
+                return _AUTH_NONE, "", "", ""
+            if url_changed:
+                raise ValidationError(
+                    "更换地址后请重新填写密钥",
+                    details={"loc": ["body", "auth", "secret"]},
+                )
+            secret = self._open_saved_secret(record)
+            return _AUTH_BEARER, secret, record.auth_sealed, record.auth_hint
 
         auth_type = str(auth.get("type") or _AUTH_NONE).strip().lower()
         if auth_type == _AUTH_NONE:
@@ -594,15 +691,27 @@ class McpConnectorService:
         if auth_type != _AUTH_BEARER:
             raise ValidationError("认证方式只支持 none 或 bearer")
 
-        secret = str(auth.get("secret") or "")
-        if secret:
+        # 只有缺省 / None / "" 才算「未提供新密钥」；0、False 等假值必须
+        # 转成字符串后走校验，不能静默当作沿用旧密钥。
+        raw_secret = auth.get("secret")
+        if raw_secret is not None and str(raw_secret) != "":
+            secret = str(raw_secret)
             # 非法密钥直接 422，不能静默回退到旧密钥。
             _validate_secret(secret)
             return _AUTH_BEARER, secret, self._seal_secret(secret), _mask_secret(secret)
         # bearer 但未提供新密钥：旧配置已有密钥则沿用，否则要求填写。
-        if record.auth_type == _AUTH_BEARER and record.auth_sealed:
-            old_secret = self._open_secret(record.auth_sealed)
-            return _AUTH_BEARER, old_secret, record.auth_sealed, record.auth_hint
+        if has_saved_secret:
+            if url_changed:
+                raise ValidationError(
+                    "更换地址后请重新填写密钥",
+                    details={"loc": ["body", "auth", "secret"]},
+                )
+            return (
+                _AUTH_BEARER,
+                self._open_saved_secret(record),
+                record.auth_sealed,
+                record.auth_hint,
+            )
         raise ValidationError("使用 Bearer 认证时请填写认证密钥")
 
     async def probe(self, connector_id: str) -> dict[str, Any]:
@@ -615,9 +724,15 @@ class McpConnectorService:
             )
         # 探测期间配置可能被 PATCH/删除，先记下版本快照，回来后据此判断能否写回。
         probed_version = record.version
-        result: McpProbeResult = await self._prober.probe(
-            record.url, headers=self._headers_for(record)
-        )
+        try:
+            headers = self._headers_for(record)
+        except _CredentialCorrupted as exc:
+            # 凭据损坏是可修复的用户错误：422 提示重新填写，而不是 500/503。
+            raise ValidationError(
+                _CORRUPTED_CREDENTIAL_MESSAGE,
+                details={"loc": ["body", "auth", "secret"]},
+            ) from exc
+        result: McpProbeResult = await self._prober.probe(record.url, headers=headers)
         async with self._lock:
             records = self._load()
             current = next((item for item in records if item.id == connector_id), None)
@@ -670,22 +785,39 @@ class McpConnectorService:
         失败（error）的连接器不注入，避免拖慢 Agent 启动；用户重新测试通过后自动恢复。
         """
         result: dict[str, dict[str, Any]] = {}
-        for record in self._load():
+        records = self._load()
+        changed = False
+        for record in records:
             if record.status != _STATUS_CONNECTED:
+                continue
+            # 先解密再判断是否注入：坏记录即使名字不可用也要落盘标记。
+            try:
+                headers = self._headers_for(record)
+            except _CredentialCorrupted:
+                # 单条凭据损坏不能拖垮整个 Run：标记后跳过，其它连接器照常注入。
+                # 日志只记 id，绝不写 name/url/密钥/密文/异常原文。
+                logger.warning("自定义 MCP 连接器凭据损坏，跳过注入 connector=%s", record.id)
+                if self._mark_corrupted(record):
+                    changed = True
+                continue
+            except ConfigurationError:
+                # 密钥库未配置属于部署问题，同样只跳过这一个连接器。
+                logger.warning(
+                    "自定义 MCP 连接器认证密钥无法读取，跳过注入 connector=%s", record.id
+                )
                 continue
             name = record.name.strip()
             if not name or name.lower() in _RESERVED_NAMES or name in result:
                 continue
             item: dict[str, Any] = {"url": record.url}
-            try:
-                headers = self._headers_for(record)
-            except ConfigurationError:
-                # 单个连接器密钥无法解密（例如主密钥更换）不应拖垮整个 Run。
-                logger.warning("自定义 MCP 连接器认证密钥无法解密，跳过注入 name=%s", name)
-                continue
             if headers:
                 item["headers"] = headers
             result[name] = item
+        if changed:
+            try:
+                self._save(records)
+            except ValidationError:
+                logger.warning("自定义 MCP 连接器凭据损坏状态写入失败")
         return result
 
 

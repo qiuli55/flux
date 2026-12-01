@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -434,25 +436,26 @@ def test_update_bearer_without_new_secret_reuses_saved_key(tmp_path: Path) -> No
         )
     )
 
+    # 只改名、不改地址：bearer 省略 secret 时沿用旧密钥。
     updated = asyncio.run(
         service.update(
             created["id"],
             expected_version=1,
-            url="https://example.com/new",
+            name="renamed",
             auth={"type": "bearer"},
         )
     )
     assert updated["version"] == 2
     assert updated["auth"]["type"] == "bearer"
     assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
-    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SECRET}"
+    assert service.servers()["renamed"]["headers"]["Authorization"] == f"Bearer {SECRET}"
 
     # auth.type=none 清除密钥，运行时不再注入 headers。
     cleared = asyncio.run(service.update(created["id"], expected_version=2, auth={"type": "none"}))
     assert cleared["version"] == 3
     assert cleared["auth"] == {"type": "none"}
     assert prober.headers[-1] == {}
-    assert service.servers() == {"demo": {"url": "https://example.com/new"}}
+    assert service.servers() == {"renamed": {"url": "https://example.com/mcp"}}
 
 
 def test_update_with_auth_none_and_secret_is_rejected_and_keeps_old_config(
@@ -1250,7 +1253,8 @@ def test_api_post_missing_url_redacts_secret_but_keeps_other_input(client: TestC
     errors = response.json()["data"]
     url_error = next(error for error in errors if error.get("loc") == ["body", "url"])
     assert url_error["input"]["name"] == "保留名字"
-    assert url_error["input"]["auth"]["secret"] == "[REDACTED]"
+    # auth 整个键（含其下 secret）都替换为占位符。
+    assert url_error["input"]["auth"] == "[REDACTED]"
 
 
 def test_api_secret_too_long_does_not_echo_secret(client: TestClient) -> None:
@@ -1448,3 +1452,407 @@ def test_claude_config_injects_bearer_header(tmp_path: Path) -> None:
         "url": "https://example.com/mcp",
         "headers": {"Authorization": f"Bearer {SECRET}"},
     }
+
+
+# --- PATCH expected_version 严格类型 ---
+
+
+@pytest.mark.parametrize("bad_version", [True, 1.9])
+def test_update_rejects_non_int_expected_version_without_side_effects(
+    tmp_path: Path, bad_version: object
+) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(service.add("demo", "https://example.com/mcp"))
+    before_text = service.path.read_text(encoding="utf-8")
+    calls_before = len(prober.calls)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.update(created["id"], expected_version=bad_version, name="x"))
+
+    assert str(excinfo.value) == "expected_version 必须是整数"
+    assert len(prober.calls) == calls_before  # 不探测
+    assert service.path.read_text(encoding="utf-8") == before_text  # 不改文件
+
+
+@pytest.mark.parametrize("bad_version", ["1", 1.0])
+def test_api_patch_rejects_non_int_expected_version(
+    client: TestClient, bad_version: object
+) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "demo", "url": "https://example.com/mcp"},
+    ).json()["data"]
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={"expected_version": bad_version, "name": "renamed"},
+    )
+    assert response.status_code == 422
+
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["name"] == "demo"
+    assert current["version"] == 1
+
+
+# --- 更换地址后不得沿用旧密钥 ---
+
+_OLD_URL = "https://example.com/mcp"
+_NEW_URL = "https://example.com/new"
+
+
+def _add_bearer(service: McpConnectorService) -> dict[str, object]:
+    return asyncio.run(service.add("demo", _OLD_URL, auth={"type": "bearer", "secret": SECRET}))
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,
+        {"type": "bearer"},
+        {"type": "bearer", "secret": None},
+        {"type": "bearer", "secret": ""},
+    ],
+)
+def test_update_url_change_without_new_secret_is_rejected(
+    tmp_path: Path, auth: Mapping[str, object] | None
+) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+    before = service.list_custom()[0]
+    calls_before = len(prober.calls)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.update(created["id"], expected_version=1, url=_NEW_URL, auth=auth))
+
+    assert "更换地址后请重新填写密钥" in str(excinfo.value)
+    # 新地址从未被探测：旧密钥绝不会发往新地址。
+    assert _NEW_URL not in prober.calls
+    assert len(prober.calls) == calls_before
+    assert service.list_custom()[0] == before
+
+
+def test_update_rename_without_auth_keeps_saved_key(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+
+    updated = asyncio.run(service.update(created["id"], expected_version=1, name="renamed"))
+
+    assert updated["name"] == "renamed"
+    assert updated["version"] == 2
+    assert prober.calls[-1] == _OLD_URL
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+
+def test_update_url_change_without_saved_key_is_allowed(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(service.add("demo", _OLD_URL))
+
+    updated = asyncio.run(service.update(created["id"], expected_version=1, url=_NEW_URL))
+
+    assert updated["url"] == _NEW_URL
+    assert prober.calls[-1] == _NEW_URL
+    assert prober.headers[-1] == {}
+    assert service.servers() == {"demo": {"url": _NEW_URL}}
+
+
+def test_update_url_change_with_new_secret_uses_new_key_only(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+    new_secret = "brand-new-secret-4321"
+
+    updated = asyncio.run(
+        service.update(
+            created["id"],
+            expected_version=1,
+            url=_NEW_URL,
+            auth={"type": "bearer", "secret": new_secret},
+        )
+    )
+
+    assert updated["url"] == _NEW_URL
+    assert prober.calls[-1] == _NEW_URL
+    assert prober.headers[-1] == {"Authorization": f"Bearer {new_secret}"}
+    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {new_secret}"
+
+
+def test_update_url_change_to_none_does_not_send_old_key(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+
+    updated = asyncio.run(
+        service.update(created["id"], expected_version=1, url=_NEW_URL, auth={"type": "none"})
+    )
+
+    assert updated["url"] == _NEW_URL
+    assert updated["auth"] == {"type": "none"}
+    assert prober.calls[-1] == _NEW_URL
+    assert prober.headers[-1] == {}
+    assert service.servers() == {"demo": {"url": _NEW_URL}}
+
+
+def test_update_url_normalized_to_same_url_keeps_saved_key(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+
+    updated = asyncio.run(service.update(created["id"], expected_version=1, url=f"  {_OLD_URL}  "))
+
+    assert updated["url"] == _OLD_URL
+    assert prober.calls[-1] == _OLD_URL
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+
+def test_api_patch_url_change_without_new_secret_returns_422(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "demo", "url": _OLD_URL, "auth": {"type": "bearer", "secret": SECRET}},
+    ).json()["data"]
+    calls_before = len(prober.calls)
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={"expected_version": 1, "url": _NEW_URL},
+    )
+    assert response.status_code == 422
+    assert "更换地址后请重新填写密钥" in response.json()["message"]
+    assert SECRET not in response.text
+    assert _NEW_URL not in prober.calls
+    assert len(prober.calls) == calls_before
+
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["url"] == _OLD_URL
+    assert current["version"] == 1
+
+
+@pytest.mark.parametrize("falsey", [0, False])
+def test_update_falsey_secret_is_not_treated_as_missing(tmp_path: Path, falsey: object) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = _add_bearer(service)
+
+    asyncio.run(
+        service.update(
+            created["id"],
+            expected_version=1,
+            auth={"type": "bearer", "secret": falsey},
+        )
+    )
+
+    expected = str(falsey)
+    assert prober.headers[-1] == {"Authorization": f"Bearer {expected}"}
+    assert prober.headers[-1] != {"Authorization": f"Bearer {SECRET}"}
+
+
+@pytest.mark.parametrize("falsey", [0, False])
+def test_api_patch_falsey_secret_returns_422_and_keeps_config(
+    client: TestClient, falsey: object
+) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "demo", "url": _OLD_URL, "auth": {"type": "bearer", "secret": SECRET}},
+    ).json()["data"]
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={"expected_version": 1, "auth": {"type": "bearer", "secret": falsey}},
+    )
+    assert response.status_code == 422
+    assert SECRET not in response.text
+
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["version"] == 1
+    assert current["auth"] == created["auth"]
+
+
+# --- 凭据损坏 ---
+
+_BAD_BASE64 = "!!!not-base64!!!"
+_UNDECRYPTABLE = base64.b64encode(b"x" * 64).decode("ascii")
+
+
+def _corrupt_sealed(service: McpConnectorService, connector_id: object, sealed: str) -> None:
+    payload = json.loads(service.path.read_text(encoding="utf-8"))
+    for item in payload["connectors"]:
+        if item["id"] == connector_id:
+            item["auth"]["secret"] = sealed
+    service.path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _add_corrupted_pair(
+    tmp_path: Path, sealed: str
+) -> tuple[McpConnectorService, _FakeProber, dict[str, object], dict[str, object]]:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    good = asyncio.run(service.add("good", "https://example.com/good"))
+    bad = asyncio.run(
+        service.add(
+            "bad",
+            "https://example.com/bad",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+    _corrupt_sealed(service, bad["id"], sealed)
+    return service, prober, good, bad
+
+
+@pytest.mark.parametrize("sealed", [_BAD_BASE64, _UNDECRYPTABLE])
+def test_servers_skips_corrupted_credential_and_marks_error(
+    tmp_path: Path, sealed: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    service, prober, _good, bad = _add_corrupted_pair(tmp_path, sealed)
+    calls_before = len(prober.calls)
+
+    with caplog.at_level(logging.WARNING):
+        injected = service.servers()
+
+    assert injected == {"good": {"url": "https://example.com/good"}}
+    assert len(prober.calls) == calls_before  # 注入不重新探测
+
+    current = next(item for item in service.list_custom() if item["id"] == bad["id"])
+    assert current["status"] == "error"
+    assert current["error"] == "凭据损坏，请重新填写"
+    assert current["version"] == bad["version"]  # 不增加 version
+    assert current["name"] == "bad"
+    assert current["url"] == "https://example.com/bad"
+
+    assert str(bad["id"]) in caplog.text
+    assert sealed not in caplog.text
+    assert SECRET not in caplog.text
+    assert "https://example.com/bad" not in caplog.text
+
+
+@pytest.mark.parametrize("sealed", [_BAD_BASE64, _UNDECRYPTABLE])
+def test_list_all_marks_corrupted_credential_without_failing(tmp_path: Path, sealed: str) -> None:
+    service, _prober, good, bad = _add_corrupted_pair(tmp_path, sealed)
+
+    listing = service.list_all({"logged_in": False})
+    ids = [item["id"] for item in listing["items"]]
+    assert "github" in ids
+    assert "figma" in ids
+    assert good["id"] in ids
+
+    bad_item = next(item for item in listing["items"] if item["id"] == bad["id"])
+    assert bad_item["status"] == "error"
+    assert bad_item["error"] == "凭据损坏，请重新填写"
+    assert bad_item["version"] == bad["version"]
+
+
+@pytest.mark.parametrize("sealed", [_BAD_BASE64, _UNDECRYPTABLE])
+def test_corrupted_credential_probe_and_patch_return_422(tmp_path: Path, sealed: str) -> None:
+    service, prober, _good, bad = _add_corrupted_pair(tmp_path, sealed)
+    calls_before = len(prober.calls)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.probe(bad["id"]))
+    assert str(excinfo.value) == "凭据损坏，请重新填写"
+    assert len(prober.calls) == calls_before
+
+    for auth in (None, {"type": "bearer"}, {"type": "bearer", "secret": None}):
+        with pytest.raises(ValidationError) as excinfo:
+            asyncio.run(service.update(bad["id"], expected_version=1, auth=auth))
+        assert str(excinfo.value) == "凭据损坏，请重新填写"
+        assert len(prober.calls) == calls_before
+
+    current = next(item for item in service.list_custom() if item["id"] == bad["id"])
+    assert current["version"] == bad["version"]
+    assert current["url"] == bad["url"]
+
+
+@pytest.mark.parametrize("sealed", [_BAD_BASE64, _UNDECRYPTABLE])
+def test_corrupted_credential_recovers_with_new_secret(tmp_path: Path, sealed: str) -> None:
+    service, prober, _good, bad = _add_corrupted_pair(tmp_path, sealed)
+    new_secret = "fresh-secret-9876"
+
+    recovered = asyncio.run(
+        service.update(
+            bad["id"],
+            expected_version=bad["version"],
+            auth={"type": "bearer", "secret": new_secret},
+        )
+    )
+
+    assert recovered["status"] == "connected"
+    assert recovered["version"] == bad["version"] + 1
+    assert prober.headers[-1] == {"Authorization": f"Bearer {new_secret}"}
+    assert service.servers()["bad"]["headers"]["Authorization"] == f"Bearer {new_secret}"
+
+    stored = json.loads(service.path.read_text(encoding="utf-8"))["connectors"]
+    stored_bad = next(item for item in stored if item["id"] == bad["id"])
+    assert stored_bad["auth"]["secret"] != sealed
+    assert new_secret not in service.path.read_text(encoding="utf-8")
+
+
+# --- 422 脱敏 ---
+
+
+def test_api_validation_error_redacts_auth_string_and_list(client: TestClient) -> None:
+    string_token = "AUTH-ECHO-STRING"
+    list_token = "AUTH-ECHO-LIST"
+
+    for auth in (string_token, [list_token]):
+        response = client.post(
+            "/api/v1/mcp-connectors",
+            json={"name": "x", "url": "https://example.com/mcp", "auth": auth},
+        )
+        assert response.status_code == 422
+        assert string_token not in response.text
+        assert list_token not in response.text
+
+
+def test_api_validation_error_redacts_uppercase_and_nested_secret(client: TestClient) -> None:
+    body_secret = "UPPER-SECRET-ECHO"
+    header_token = "HEADER-TOKEN-ECHO"
+
+    response = client.patch(
+        "/api/v1/mcp-connectors/whatever",
+        json={
+            "name": "x",
+            "Secret": body_secret,
+            "headers": {"Authorization": header_token},
+        },
+    )
+    assert response.status_code == 422
+    assert body_secret not in response.text
+    assert header_token not in response.text
+
+
+def test_api_keys_validation_error_redacts_api_key(client: TestClient) -> None:
+    long_key = "KEY-ECHO-" + "x" * 5000
+    too_long = client.post(
+        "/api/v1/keys",
+        json={"name": "k", "provider": "deepseek", "api_key": long_key},
+    )
+    assert too_long.status_code == 422
+    assert long_key not in too_long.text
+
+    missing_name = "KEY-ECHO-MISSING-NAME"
+    no_name = client.post(
+        "/api/v1/keys",
+        json={"provider": "deepseek", "api_key": missing_name},
+    )
+    assert no_name.status_code == 422
+    assert missing_name not in no_name.text
+
+
+def test_api_github_token_validation_error_redacts_token(client: TestClient) -> None:
+    long_token = "GITHUB-TOKEN-ECHO-" + "x" * 1100
+
+    response = client.post("/api/v1/github/token", json={"token": long_token})
+    assert response.status_code == 422
+    assert long_token not in response.text

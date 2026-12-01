@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from flux.enums import (
     AcceptMode,
@@ -666,7 +666,9 @@ class McpConnectorUpdateRequest(BaseModel):
     `{"type": "none"}` 表示清除已保存的认证密钥。
     """
 
-    expected_version: int = Field(ge=1, description="客户端看到的连接器版本；不一致返回 409。")
+    expected_version: StrictInt = Field(
+        ge=1, description="客户端看到的连接器版本；不一致返回 409。"
+    )
     name: str | None = Field(default=None, min_length=1, max_length=64)
     url: str | None = Field(default=None, min_length=1, max_length=2048)
     auth: McpConnectorAuth | None = Field(
