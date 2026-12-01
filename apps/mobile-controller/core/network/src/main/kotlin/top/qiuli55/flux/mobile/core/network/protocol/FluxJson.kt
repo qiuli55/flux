@@ -17,6 +17,5 @@ object FluxJson {
         ignoreUnknownKeys = true
         explicitNulls = false
         isLenient = true
-        encodeDefaults = true
     }
 }
