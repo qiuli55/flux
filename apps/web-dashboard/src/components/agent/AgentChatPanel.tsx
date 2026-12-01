@@ -46,6 +46,22 @@ function isRunOk(run: DshRun): boolean {
   return String(run.status).toLowerCase() === "completed";
 }
 
+/**
+ * 单 Agent 对话固定走 `POST /dsh/runs`，执行通道就是内置 DSH。
+ *
+ * 思考档位能力不跟随所选 Agent 档案去查询：即使档案写着 codex 等非 DSH runtime，
+ * 也不能把它的档位能力冒充成本对话的运行时能力。这里固定为不可用。
+ */
+const CHAT_THINKING_CAPABILITY: ThinkingCapability = {
+  runtime: "dsh",
+  model: "",
+  supported: false,
+  levels: [],
+  default: "none",
+  reason: "当前对话仍走内置 DSH，思考档位暂不可用",
+  native: {},
+};
+
 /** 模型下拉的一项：value 编码 keyId::model（原生模型只有 model）。 */
 interface ModelChoice {
   value: string;
@@ -154,8 +170,6 @@ export function AgentChatPanel({
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() =>
     readThinkingLevel(storageKey),
   );
-  const [thinkingCapability, setThinkingCapability] =
-    useState<ThinkingCapability | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<string>("");
@@ -235,26 +249,6 @@ export function AgentChatPanel({
     return [...groups.entries()];
   }, [modelChoices]);
 
-  /* 思考档位能力：本面板的执行通道是内置 DSH，能力以后端结论为准。
-     换模型 / 换会话都会重新查询，不支持时选择器立即禁用并展示中文原因。 */
-  useEffect(() => {
-    let alive = true;
-    const model = selectedModel.includes("::")
-      ? selectedModel.split("::", 2)[1]
-      : selectedModel;
-    void api
-      .getThinkingCapability("dsh", model)
-      .then((capability) => {
-        if (alive) setThinkingCapability(capability);
-      })
-      .catch(() => {
-        if (alive) setThinkingCapability(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selectedModel, storageKey, agentId]);
-
   /* 切换命名空间：读回该会话的对话与上次会话 id（复用即同一会话） */
   useEffect(() => {
     setTurns(readChat(storageKey));
@@ -312,8 +306,8 @@ export function AgentChatPanel({
         model || undefined,
         keyId || null,
         permissionMode,
-        // 只发后端确认支持的档位；选择器在不支持时已禁用，避免把无效档位发出去。
-        thinkingCapability?.supported ? thinkingLevel : undefined,
+        // 单 Agent 对话固定走内置 DSH，档位能力恒为不支持，因此不会发送思考档位。
+        CHAT_THINKING_CAPABILITY.supported ? thinkingLevel : undefined,
       );
       sessionRef.current = run.session_id;
       window.localStorage.setItem(`${storageKey}.session`, run.session_id);
@@ -340,7 +334,6 @@ export function AgentChatPanel({
     selectedModel,
     permissionMode,
     thinkingLevel,
-    thinkingCapability,
   ]);
 
   /** 停止当前 Run（后端会先把进程树清干净再返回） */
@@ -517,7 +510,7 @@ export function AgentChatPanel({
         <div className="ag-compose-tools">
           <ThinkingLevelSelect
             value={thinkingLevel}
-            capability={thinkingCapability}
+            capability={CHAT_THINKING_CAPABILITY}
             onChange={changeThinkingLevel}
             disabled={busy}
           />
