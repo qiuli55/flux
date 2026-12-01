@@ -18,6 +18,10 @@ from flux.core.agent_runtime.runtimes.base import (
     RuntimeLaunch,
     RuntimeProcess,
 )
+from flux.core.agent_runtime.thinking import (
+    ensure_thinking_level_supported,
+    normalize_level,
+)
 from flux.core.permissions.modes import normalize_mode
 
 
@@ -43,6 +47,16 @@ class DshRuntime:
         instruction: str,
         channel: ModelChannel | None = None,
     ) -> RuntimeLaunch:
+        raw_thinking = str(getattr(task, "thinking_level", "") or "").strip()
+        thinking_level = normalize_level(raw_thinking) if raw_thinking else ""
+        if thinking_level and thinking_level != "none":
+            # 内置 DSH 的模型只有 thinking 开/关：非 none 档位在这里中文拒绝。
+            ensure_thinking_level_supported(
+                RUNTIME_DSH,
+                str(getattr(task, "model", "") or ""),
+                thinking_level,
+                action="执行本轮",
+            )
         # 每个 Run 用独立 session：DSH 的 session id 全局唯一，沿用同一个 id 起第二轮
         # 会直接报 "session already exists"，同一对话续聊就永远起不来。
         return RuntimeLaunch(
@@ -56,6 +70,7 @@ class DshRuntime:
             model=str(getattr(task, "model", "") or ""),
             channel=channel,
             permission_mode=normalize_mode(getattr(task, "permission_mode", None)),
+            thinking_level=thinking_level,
         )
 
     async def start(self, launch: RuntimeLaunch) -> RuntimeProcess:
@@ -67,6 +82,7 @@ class DshRuntime:
             model=launch.model or None,
             channel=launch.channel,
             permission_mode=launch.permission_mode,
+            thinking_level=launch.thinking_level or "none",
         )
         return RuntimeProcess(
             runtime_id=self.runtime_id,

@@ -25,4 +25,38 @@ describe("nav 配置", () => {
       expect(VIEW_GROUP[view]).toBeTruthy();
     }
   });
+
+  it("主助理是「开始工作」第一项，且不再出现在「工作空间」", () => {
+    expect(NAV_MODES[0]).toMatchObject({ id: "assistant", label: "主助理" });
+    expect(NAV_MODES.map((item) => item.id).slice(0, 3)).toEqual([
+      "assistant",
+      "solo",
+      "ide",
+    ]);
+
+    const workspace = NAV_GROUPS.find((group) => group.label === "工作空间");
+    expect(workspace?.items.map((item) => item.id)).toEqual([
+      "overview",
+      "tasks",
+    ]);
+    expect(
+      NAV_GROUPS.flatMap((group) => group.items).some(
+        (item) => item.id === "assistant",
+      ),
+    ).toBe(false);
+
+    expect(VIEW_LABEL.assistant).toBe("主助理");
+    expect(VIEW_GROUP.assistant).toBe("开始工作");
+    expect(VIEW_GROUP.solo).toBe("开始工作");
+    expect(VIEW_GROUP.ide).toBe("开始工作");
+    expect(VIEW_GROUP.overview).toBe("工作空间");
+    expect(VIEW_GROUP.tasks).toBe("工作空间");
+
+    const labels = [
+      ...NAV_MODES,
+      ...NAV_GROUPS.flatMap((group) => group.items),
+    ].map((item) => item.label);
+    expect(labels).not.toContain("项目助理");
+    expect(labels).not.toContain("助理");
+  });
 });

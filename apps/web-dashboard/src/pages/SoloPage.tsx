@@ -21,7 +21,10 @@ import type {
   Task,
   TaskMessage,
   TaskStatus,
+  ThinkingCapability,
+  ThinkingLevel,
 } from "../api/types";
+import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
 import { openCommandPalette } from "../app/commands";
 import { parseUnifiedDiff } from "../app/diff";
 import { setSoloIntentHandler } from "../app/soloIntent";
@@ -30,8 +33,12 @@ import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
 import { BotAvatar } from "../components/group/BotAvatar";
 import { CreateBotDialog } from "../components/group/CreateBotDialog";
+import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
+import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
+import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
+import { usePrefs } from "../shell/prefs";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -68,6 +75,9 @@ const ROUND_STATUS_LABELS: Record<string, string> = {
 
 /** 引用前缀：形如「引用：「原文」\n\n正文」，落库后刷新仍在 */
 const QUOTE_PREFIX = "引用：";
+
+/** 新任务默认思考档位的本机留存键（已建任务以任务上的值为权威）。 */
+const LS_THINKING_LEVEL = "flux.solo.thinking";
 
 /** 右栏宽度的本机留存与合法区间（null = 用户没拖过，交给 CSS 的默认值） */
 const LS_SIDE_WIDTH = "flux.solo.sideWidth";
@@ -311,8 +321,9 @@ function ExternalAgentsSection({
                       className="btn btn-xs btn-ghost"
                       disabled={rowBusy}
                       onClick={() => onRemove(item.name)}
+                      title="取消接入：只删 Flux 的接入登记，本机 CLI 不会被卸载"
                     >
-                      移除
+                      取消接入
                     </button>
                   </span>
                 ) : installed ? (
@@ -558,6 +569,34 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const enginePopRef = useRef<HTMLDivElement>(null);
 
   const task = useMemo(() => tasks.find((item) => item.id === taskId) ?? null, [tasks, taskId]);
+  const prefs = usePrefs();
+  // 权限模式：已建任务以任务接口为权威；新任务沿用设置里的默认值。
+  const {
+    mode: permissionMode,
+    busy: permissionBusy,
+    change: changePermissionMode,
+  } = useTaskPermissionMode({
+    taskId,
+    taskPermissionMode: task?.permission_mode ?? null,
+    defaultMode: prefs.permissionMode,
+    onTaskUpdated: (updated) =>
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item))),
+    onError: (error) => toast(errorMessage(error), "error"),
+  });
+  // 思考档位：已建任务以任务上的值为权威；新建任务沿用本机偏好。
+  const [defaultThinkingLevel, setDefaultThinkingLevel] = useState<ThinkingLevel>(() => {
+    const stored = window.localStorage.getItem(LS_THINKING_LEVEL);
+    return isThinkingLevel(stored) ? stored : "none";
+  });
+  const [thinkingCapability, setThinkingCapability] = useState<ThinkingCapability | null>(null);
+  const thinkingLevel = task?.thinking_level ?? defaultThinkingLevel;
+  /** 当前会真正执行任务的 runtime（新任务看执行 Agent 选择，已建任务看任务上的 Agent） */
+  const thinkingRuntime = useMemo(() => {
+    const agentId = task?.agent_id ?? taskAgentId;
+    const picked = agentId ? agents.find((agent) => agent.id === agentId) : null;
+    return picked?.spec.runtime ?? "dsh";
+  }, [task?.agent_id, taskAgentId, agents]);
+  const thinkingModel = task?.model ?? "";
   const pendingChanges = useMemo(() => changes.filter((c) => c.status === "pending"), [changes]);
   const appliedChanges = useMemo(() => changes.filter((c) => c.status === "applied"), [changes]);
   const reviewChange = useMemo(
@@ -657,9 +696,29 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     return () => { alive = false; };
   }, []);
 
+  // 思考档位能力：换 Agent / 换模型后立即重查；不支持的组合由选择器禁用并说明原因。
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getThinkingCapability(thinkingRuntime, thinkingModel)
+      .then((capability) => {
+        if (alive) setThinkingCapability(capability);
+      })
+      .catch(() => {
+        if (alive) setThinkingCapability(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [thinkingRuntime, thinkingModel]);
+
   useEffect(() => {
     window.localStorage.setItem("flux.solo.mode", soloMode);
   }, [soloMode]);
+
+  useEffect(() => {
+    window.localStorage.setItem(LS_THINKING_LEVEL, defaultThinkingLevel);
+  }, [defaultThinkingLevel]);
 
   useEffect(() => {
     if (agentPickId) window.localStorage.setItem("flux.solo.agent.pick", agentPickId);
@@ -1093,7 +1152,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       try {
         await api.removeInstallation(name);
         await loadInstallations();
-        toast(`已移除 ${name} 的接入记录（本机 CLI 本身不受影响）`);
+        toast(`已取消接入 ${name}（只删 Flux 登记，本机 CLI 不受影响）`);
       } catch (error) {
         toast(errorMessage(error), "error");
       } finally {
@@ -1147,6 +1206,22 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       toast(`决策策略已切换为：${STRATEGY_LABELS[next]}（已保存到任务）`);
     } catch (error) {
       setStrategy(task.decision_mode);
+      toast(errorMessage(error), "error");
+    }
+  };
+
+  /** 切换思考档位：只影响下一轮执行；不支持时选择器已被禁用，后端还会再校验一次。 */
+  const changeThinkingLevel = async (next: ThinkingLevel) => {
+    if (!task) {
+      setDefaultThinkingLevel(next);
+      toast(`新任务的思考档位已设为：${THINKING_LEVEL_LABELS[next]}（偏好保存在本机）`);
+      return;
+    }
+    try {
+      const updated = await api.setThinkingLevel(task.id, next);
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      toast(`思考档位已切换为：${THINKING_LEVEL_LABELS[updated.thinking_level ?? next]}`);
+    } catch (error) {
       toast(errorMessage(error), "error");
     }
   };
@@ -2384,6 +2459,16 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 </div>
               </div>
             ) : null}
+            <ThinkingLevelSelect
+              value={thinkingLevel}
+              capability={thinkingCapability}
+              onChange={(next) => void changeThinkingLevel(next)}
+            />
+            <PermissionModeSelect
+              value={permissionMode}
+              onChange={(next) => void changePermissionMode(next)}
+              disabled={permissionBusy}
+            />
             <input
               ref={inputRef}
               aria-label="任务需求或补充说明"
@@ -2625,6 +2710,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         initialName={createBotSeed}
         projectId={projectId}
         decisionMode={strategy}
+        permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
+        thinkingLevel={thinkingCapability?.supported ? thinkingLevel : undefined}
         agentId={taskAgentId}
         onClose={() => {
           setCreateBotOpen(false);

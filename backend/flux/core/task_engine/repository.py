@@ -112,6 +112,7 @@ class TaskRepository:
         agent_id: uuid.UUID | None,
         decision_mode: DecisionMode = DecisionMode.AUTO,
         permission_mode: PermissionMode = PermissionMode.NORMAL,
+        thinking_level: str = "none",
         model: str | None = None,
         api_key_id: uuid.UUID | None = None,
         origin: TaskOrigin = TaskOrigin.CHAT,
@@ -142,6 +143,7 @@ class TaskRepository:
                 agent_id=agent_id,
                 decision_mode=str(decision_mode),
                 permission_mode=str(permission_mode),
+                thinking_level=str(thinking_level),
                 model=(model or "").strip() or None,
                 api_key_id=api_key_id,
                 origin=str(origin),
@@ -261,6 +263,14 @@ class TaskRepository:
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
             task.permission_mode = str(mode)
+            await self._commit(session)
+            return task
+
+    async def set_thinking_level(self, task_id: uuid.UUID, level: str) -> Task:
+        """切换思考档位：只影响下一轮 Run（本轮按启动时快照跑完）。"""
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.thinking_level = str(level)
             await self._commit(session)
             return task
 

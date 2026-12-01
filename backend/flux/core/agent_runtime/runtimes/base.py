@@ -162,6 +162,8 @@ class RuntimeLaunch:
     channel: ModelChannel | None = None
     #: 本轮权限模式快照（plan / normal / full）：Run 启动时从任务取值，切换模式下一轮才生效
     permission_mode: str = "normal"
+    #: 本轮思考档位快照（none / low / medium / high）；空串 = 不启用档位参数
+    thinking_level: str = ""
     #: 本 Run 的执行时限（来自 runtime 能力表 + Settings 覆盖）；None = 看护器用全局默认
     limits: RuntimeLimits | None = None
 

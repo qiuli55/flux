@@ -83,6 +83,11 @@ from flux.core.agent_runtime.runtimes.opencode_server import (
     serve_argv,
 )
 from flux.core.agent_runtime.supervisor import RunSupervisor
+from flux.core.agent_runtime.thinking import (
+    ensure_thinking_level_supported,
+    native_thinking_params,
+    normalize_level,
+)
 from flux.core.billing.sources import resolve_default_model
 from flux.core.event.bus import EventBus, Events
 from flux.core.mcp.auth import AgentTokenService
@@ -390,14 +395,25 @@ def _pool_key(
     mode: str,
     model: str,
     channel: Any,
+    thinking_level: str = "",
 ) -> str:
-    """算复用键：任一维度变化都不能共用进程（模式决定原生工具白名单，模型决定套餐）。"""
+    """算复用键：任一维度变化都不能共用进程（模式/思考档位决定原生参数，模型决定套餐）。"""
     channel_sig = ""
     if channel is not None:
         channel_sig = "|".join(
             str(getattr(channel, name, "") or "") for name in ("key_id", "provider", "base_url")
         )
-    return "|".join((runtime_id, task_id, agent_id, normalize_mode(mode), model or "", channel_sig))
+    return "|".join(
+        (
+            runtime_id,
+            task_id,
+            agent_id,
+            normalize_mode(mode),
+            model or "",
+            channel_sig,
+            normalize_level(thinking_level) if thinking_level else "",
+        )
+    )
 
 
 def _pool_dir_digest(key: str) -> str:
@@ -616,6 +632,14 @@ class CliRuntime:
         # （opencode 是 opencode.json 顶层 model，codex 是 FLUX_CODEX_MODEL），
         # 它决定消耗哪个套餐的额度。
         effective_model = model_override or resolve_default_model(self._settings, self.runtime_id)
+        # 思考档位快照：与权限模式同口径，只影响本轮；不支持的组合在起 Run 前中文拒绝，
+        # 不会静默把用户选的「高」当成默认参数跑。
+        raw_thinking = str(getattr(task, "thinking_level", "") or "").strip()
+        thinking_level = normalize_level(raw_thinking) if raw_thinking else ""
+        if thinking_level and thinking_level != "none":
+            ensure_thinking_level_supported(
+                self.runtime_id, effective_model, thinking_level, action="执行本轮"
+            )
         workspace = self._settings.workspace_root or self._settings.dsh_workspace
         run_dir = Path(self._settings.dsh_home).expanduser() / "runs" / run_id
         task_key = str(getattr(task, "id", "") or "")
@@ -633,6 +657,7 @@ class CliRuntime:
                 mode=mode,
                 model=model_override,
                 channel=channel,
+                thinking_level=thinking_level,
             )
             entry, stale, busy = _pool_acquire(
                 candidate_key,
@@ -685,6 +710,7 @@ class CliRuntime:
                     channel=channel,
                     mode=mode,
                     task_id=task_key if pool_key else "",
+                    thinking_level=thinking_level,
                 )
             else:
                 # 复用命中：令牌与配置都还挂在常驻进程上，本轮既不签发也不重写
@@ -712,6 +738,13 @@ class CliRuntime:
         )
         env.update(runtime_env)
         if self.runtime_id == RUNTIME_CLAUDE_CODE:
+            # Claude Code 的原生扩展思考预算：0=关闭，低/中/高对应不同 token 预算。
+            # 非 Anthropic 的密钥通道已在 _write_runtime_config 里拒绝，这里只写预算。
+            claude_budget = native_thinking_params(
+                self.runtime_id, effective_model, thinking_level or "none"
+            ).get("MAX_THINKING_TOKENS")
+            if claude_budget is not None and thinking_level:
+                env["MAX_THINKING_TOKENS"] = claude_budget
             if channel is not None:
                 # 密钥库通道要压过用户环境里的订阅令牌：ANTHROPIC_API_KEY 与 AUTH_TOKEN 同时
                 # 存在时 Claude Code 的行为由 CLI 决定，这里直接移除，避免"用了 key 却还没生效"。
@@ -796,6 +829,7 @@ class CliRuntime:
             token_id=None if pool_key else token_id,
             channel=channel,
             permission_mode=mode,
+            thinking_level=thinking_level,
             limits=limits,
         )
 
@@ -1090,6 +1124,7 @@ class CliRuntime:
         channel: Any = None,
         mode: str = "normal",
         task_id: str = "",
+        thinking_level: str = "",
     ) -> dict[str, str]:
         url = self._settings.dsh_mcp_url.strip()
         if token_raw is not None and not url.startswith(("http://", "https://")):
@@ -1148,6 +1183,7 @@ class CliRuntime:
                     model=model,
                     channel=channel,
                     task_id=task_id,
+                    thinking_level=thinking_level,
                     # 用户的 ~/.codex MCP 与设置页添加的自定义连接器都要带进隔离配置
                     user_mcp_servers={
                         **_read_user_mcp_servers(user_home / "config.toml"),
@@ -1179,6 +1215,7 @@ class CliRuntime:
                 mode=mode,
                 task_id=task_id,
                 extra_mcp=custom_mcp,
+                thinking_level=thinking_level,
             ),
             encoding="utf-8",
         )
@@ -1196,6 +1233,7 @@ class CliRuntime:
                 mode=mode,
                 task_id=task_id,
                 extra_mcp=custom_mcp,
+                thinking_level=thinking_level,
             )
         return env
 
@@ -2068,6 +2106,8 @@ class CliRuntime:
             "task_id": launch.task_id,
             "last_state_change_at": None,
             "runtime": launch.runtime_id,
+            # 本轮使用的思考档位（便于核对界面显示与真实请求参数一致）
+            "thinking_level": launch.thinking_level or "none",
         }
 
 
@@ -2482,6 +2522,7 @@ def _codex_config(
     model: str = "",
     channel: Any = None,
     task_id: str = "",
+    thinking_level: str = "",
     user_mcp_servers: Mapping[str, Any] | None = None,
 ) -> str:
     """Codex 隔离配置（本机 codex-cli 0.157.1 实测字段：mcp_servers.<name>.url + http_headers）。
@@ -2493,6 +2534,14 @@ def _codex_config(
     env_key 指向 `FLUX_MODEL_API_KEY`（真实值由启动环境注入，不写进本文件）。
     """
     lines = ["# Flux 自动生成：为本次 Run 注入 Flux MCP（含一次性令牌，权限 0600）。"]
+    # 思考档位走 codex 原生配置项 model_reasoning_effort（none / low / medium / high）。
+    # 「关闭」也写 none：与「高」发出的配置明确不同，不是把用户选择丢掉。
+    # 必须写在任何 [table] 之前，否则会被 TOML 解析成上一个表的键。
+    effort = native_thinking_params(RUNTIME_CODEX, model, thinking_level).get(
+        "model_reasoning_effort"
+    )
+    if thinking_level and effort is not None:
+        lines += [f'model_reasoning_effort = "{effort}"', ""]
     lines += _codex_provider_lines(settings, model=model, channel=channel)
     if user_mcp_servers:
         # 隔离 CODEX_HOME 会丢掉用户在 ~/.codex/config.toml 里自建的 MCP，这里原样带回来
@@ -2649,6 +2698,7 @@ def _opencode_config(
     mode: str = "normal",
     task_id: str = "",
     extra_mcp: Mapping[str, Mapping[str, Any]] | None = None,
+    thinking_level: str = "",
 ) -> str:
     """OpenCode 合并式配置（本机 opencode 1.18.29 实测：仅 mcp 块，全局 provider 保留）。
 
@@ -2690,6 +2740,14 @@ def _opencode_config(
         payload["model"] = _opencode_model_id(configured_model, channel)
     elif model:
         payload["model"] = model
+    # 思考档位：写进该模型的 options.reasoningEffort（OpenCode 的原生模型配置项）。
+    effort = native_thinking_params(RUNTIME_OPENCODE, model, thinking_level).get("reasoningEffort")
+    if thinking_level and effort is not None and model:
+        provider_id, _, model_id = _opencode_model_id(model, channel).partition("/")
+        if provider_id and model_id:
+            provider_block = payload.setdefault("provider", {}).setdefault(provider_id, {})
+            model_block = provider_block.setdefault("models", {}).setdefault(model_id, {})
+            model_block.setdefault("options", {})["reasoningEffort"] = effort
     permission: dict[str, Any] = {}
     if uploads_dir:
         # 聊天附件落在 uploads 目录（工作区之外）：不开这条权限 opencode 会以

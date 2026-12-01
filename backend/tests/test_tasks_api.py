@@ -36,6 +36,8 @@ _RESPONSE_KEYS = {
     "api_key_id",
     # 对话权限三模式（plan / normal / full）
     "permission_mode",
+    # 思考档位（R2：关闭 / 低 / 中 / 高）
+    "thinking_level",
     # 执行中切换 Agent 的排队目标（本轮 Run 收尾后生效）
     "pending_agent_id",
     # 对话来源（chat = 首页普通对话 / assistant = 助理对话）

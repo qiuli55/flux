@@ -18,13 +18,16 @@ import type {
   CapabilityScanReport, Change,
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
   DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
+  AgentLifecycleJob,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ThinkingCapability, ThinkingLevel,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
-  TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskReplyOutcome, TaskStartOutcome,
+  TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
+  TaskReplyOutcome, TaskStartOutcome,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -197,15 +200,47 @@ export const api = {
   dshStatus: () => getData<DshStatus>("GET", "/dsh/status"),
   /** 起一次 DSH Run：instruction 必填；session_id 复用即同一会话（留空由后端生成）；
    *  agent_id 指定执行者（留空 = 内置 DSH） */
-  startDshRun: (instruction: string, sessionId?: string, agentId?: string | null, model?: string, keyId?: string | null) =>
+  startDshRun: (
+    instruction: string,
+    sessionId?: string,
+    agentId?: string | null,
+    model?: string,
+    keyId?: string | null,
+    permissionMode?: PermissionMode,
+    thinkingLevel?: ThinkingLevel,
+  ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(agentId ? { agent_id: agentId } : {}),
       ...(model ? { model } : {}),
       ...(keyId ? { key_id: keyId } : {}),
+      ...(permissionMode ? { permission_mode: permissionMode } : {}),
+      ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
+  /** 思考档位能力（后端是唯一权威：是否支持、可用档位、不支持的中文原因）。 */
+  getThinkingCapability: (runtime: string, model = "") =>
+    getData<ThinkingCapability>(
+      "GET",
+      `/agent-runtime/thinking${query({ runtime, model })}`,
+    ),
+  /** 执行 Agent 官方安装器生命周期（仅桌面端；Web 会被后端中文拒绝）。 */
+  installAgent: (agent: string) =>
+    getData<AgentLifecycleJob>("POST", `/agent-lifecycle/${encodeURIComponent(agent)}/install`),
+  upgradeAgent: (agent: string) =>
+    getData<AgentLifecycleJob>("POST", `/agent-lifecycle/${encodeURIComponent(agent)}/upgrade`),
+  uninstallAgent: (agent: string) =>
+    getData<AgentLifecycleJob>(
+      "POST",
+      `/agent-lifecycle/${encodeURIComponent(agent)}/uninstall`,
+      { confirm: true },
+    ),
+  getAgentLifecycleJob: (jobId: string) =>
+    getData<AgentLifecycleJob>(
+      "GET",
+      `/agent-lifecycle/jobs/${encodeURIComponent(jobId)}`,
+    ),
   getDshRun: (runId: string) => getData<DshRun>("GET", `/dsh/runs/${encodeURIComponent(runId)}`),
   listDshRuns: () => getData<DshRun[]>("GET", "/dsh/runs"),
   interruptDshRun: (runId: string) =>
@@ -215,6 +250,10 @@ export const api = {
     description: string;
     project_id: string | null;
     decision_mode?: DecisionMode;
+    /** 新建对话的初始权限模式；留空由后端按「正常」处理 */
+    permission_mode?: PermissionMode;
+    /** 新建对话的思考档位；仅在该 runtime + 模型支持时传 */
+    thinking_level?: ThinkingLevel;
     agent_id?: string | null;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
@@ -238,6 +277,38 @@ export const api = {
     ),
   setDecisionMode: (taskId: string, mode: DecisionMode) =>
     getData<Task>("POST", `/tasks/${taskId}/decision-mode`, { mode }),
+  /** 切换任务级权限模式；响应里的 permission_mode 是权威值（后端可能因引擎不支持而中文拒绝） */
+  setPermissionMode: (taskId: string, mode: PermissionMode) =>
+    getData<TaskPermissionModeOutcome>(
+      "POST",
+      `/tasks/${taskId}/permission-mode`,
+      { mode },
+    ),
+  /** 切换任务级思考档位；不支持时后端中文拒绝，响应里的 thinking_level 是权威值 */
+  setThinkingLevel: (taskId: string, level: ThinkingLevel) =>
+    getData<Task & { previous_level: ThinkingLevel; effective_from: string }>(
+      "POST",
+      `/tasks/${taskId}/thinking-level`,
+      { level },
+    ),
+  /** ChatGPT / Codex 账号（订阅通道）：状态、设备码登录、轮询、退出 */
+  getCodexAccount: () => getData<Record<string, unknown>>("GET", "/codex-account"),
+  startCodexLogin: () => getData<Record<string, unknown>>("POST", "/codex-account/login"),
+  getCodexLogin: (loginId: string) =>
+    getData<Record<string, unknown>>("GET", `/codex-account/login/${encodeURIComponent(loginId)}`),
+  logoutCodex: () => getData<Record<string, unknown>>("POST", "/codex-account/logout"),
+  /** Claude Code 订阅：状态、setup-token 登录、轮询、授权码、退出 */
+  getClaudeAccount: () => getData<Record<string, unknown>>("GET", "/claude-account"),
+  startClaudeLogin: () => getData<Record<string, unknown>>("POST", "/claude-account/login"),
+  getClaudeLogin: (loginId: string) =>
+    getData<Record<string, unknown>>("GET", `/claude-account/login/${encodeURIComponent(loginId)}`),
+  submitClaudeCode: (loginId: string, code: string) =>
+    getData<Record<string, unknown>>(
+      "POST",
+      `/claude-account/login/${encodeURIComponent(loginId)}/code`,
+      { code },
+    ),
+  logoutClaude: () => getData<Record<string, unknown>>("POST", "/claude-account/logout"),
   updateTaskConfirmation: (taskId: string, items: ConfirmationItem[]) =>
     getData<TaskConfirmationOutcome>("PUT", `/tasks/${taskId}/confirmation`, { items }),
   cancelTask: (taskId: string) => getData<Task>("POST", `/tasks/${taskId}/cancel`),

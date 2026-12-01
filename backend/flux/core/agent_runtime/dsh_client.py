@@ -187,6 +187,8 @@ class DshRun:
     channel: ModelChannel | None = None
     #: 本轮权限模式快照（plan / normal / full），MCP 层据此做白名单与审批闸门
     permission_mode: str = "normal"
+    #: 本轮思考档位快照（内置 DSH 只支持 none；保留字段便于核对界面与请求一致）
+    thinking_level: str = "none"
     last_state_change_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -209,6 +211,7 @@ class DshRun:
             "agent_id": self.agent_id,
             "task_id": self.task_id,
             "permission_mode": self.permission_mode,
+            "thinking_level": self.thinking_level,
             "model": self.model,
             "model_key_id": self.channel.key_id if self.channel is not None else None,
             "last_state_change_at": (
@@ -448,6 +451,7 @@ class FluxDshClient:
         model: str | None = None,
         channel: ModelChannel | None = None,
         permission_mode: str = "normal",
+        thinking_level: str = "none",
     ) -> DshRun:
         """登记一条 Run（PENDING，落库）并把实际执行交给后台任务。
 
@@ -476,6 +480,7 @@ class FluxDshClient:
             model=(model or "").strip() or None,
             channel=channel,
             permission_mode=permission_mode,
+            thinking_level=thinking_level,
         )
         self._runs[run.run_id] = run
         await self._supervisor.create_run(

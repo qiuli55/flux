@@ -21,6 +21,7 @@ from flux.core.agent_runtime.runtimes.base import (
 from flux.core.agent_runtime.runtimes.cli import build_cli_runtime
 from flux.core.agent_runtime.runtimes.dsh_runtime import DshRuntime
 from flux.core.context.budget import history_message_limit
+from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.permissions.modes import normalize_mode
 from flux.core.task_engine.assistant import validate_confirmation_items
 from flux.core.task_engine.conversation_trace import (
@@ -84,6 +85,11 @@ class TaskRunService:
 
         agent = self._agent(task)
         runtime_id = _runtime_of(agent)
+        # 方案 B：模式快照无法由该 runtime 可验证执行时，在起 Run 之前就中文拒绝。
+        # 任务状态尚未改成 running，不会出现「界面已开始、实际按别的权限跑」。
+        ensure_permission_mode_supported(
+            runtime_id, getattr(task, "permission_mode", None), action="running"
+        )
         await self._require_ready(runtime_id)
         # 会话是否已在该 Agent + runtime 上存在：决定要不要省掉「原任务背景」（会话里本来就有）
         resumed = await _has_session(container, task_uuid, runtime_id, task.agent_id)

@@ -293,6 +293,31 @@ kbd {
 }
 .strat-pill:hover { color: var(--text); border-color: var(--tn-line-strong); }
 .strat-pill.is-open { color: var(--text); border-color: var(--tn-accent-line); background: var(--tn-accent-soft); }
+/* 权限模式选择器：输入栏旁的胶囊，复用纸白石墨的描边与悬浮态 */
+.perm-select {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text-2); font-size: 11.5px; white-space: nowrap;
+}
+.perm-select:hover { color: var(--text); border-color: var(--tn-line-strong); }
+.perm-select:focus-within { color: var(--text); border-color: var(--tn-accent-line); background: var(--tn-accent-soft); }
+.perm-select.is-disabled { opacity: .6; }
+.perm-select-label { color: var(--text-4); }
+.perm-select select {
+  appearance: none; -webkit-appearance: none;
+  max-width: 132px; padding: 0; border: 0; outline: none;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.perm-select select:disabled { cursor: default; }
+.perm-select .perm-caret { margin-left: -10px; color: var(--text-3); font-size: 11px; line-height: 1; pointer-events: none; }
+/* 思考档位：不支持时与选择器同排显示中文原因（不静默保留一个假选中值） */
+.thinking-select-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.thinking-select-wrap .perm-select-note {
+  font-size: 11px; color: var(--text-4); white-space: nowrap;
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+}
+.ag-compose-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strat-pill .sp-caret { font-style: normal; color: var(--text-3); font-size: 11px; line-height: 1; transition: transform .18s ease; }
 .strat-pill.is-open .sp-caret { transform: rotate(180deg); }
 /* 弹层默认向上弹出；窗口太矮时（.is-down）翻到下方，并加 max-height 兜底不被裁切 */

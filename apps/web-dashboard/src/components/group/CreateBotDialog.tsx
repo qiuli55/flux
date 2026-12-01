@@ -3,7 +3,7 @@
  * 头像不可上传图片，避免引入资源存储；同一组合即唯一视觉标识。
  */
 import { useCallback, useEffect, useState } from "react";
-import type { DecisionMode, Task } from "../../api/types";
+import type { DecisionMode, PermissionMode, Task, ThinkingLevel } from "../../api/types";
 import { api } from "../../api/client";
 import { Modal } from "../../shell/Overlay";
 import { Button, Field, Input } from "../../shell/ui";
@@ -25,6 +25,10 @@ interface CreateBotDialogProps {
   /** 所属项目 / 决策策略 / 执行 Agent：沿用当前页面的选择 */
   projectId?: string | null;
   decisionMode?: DecisionMode;
+  /** 新建对话的初始权限模式（沿用输入栏旁选择器） */
+  permissionMode?: PermissionMode;
+  /** 新建对话的思考档位（沿用输入栏旁选择器；不支持时不传） */
+  thinkingLevel?: ThinkingLevel;
   agentId?: string | null;
 }
 
@@ -43,6 +47,8 @@ export function CreateBotDialog({
   initialName,
   projectId = null,
   decisionMode,
+  permissionMode,
+  thinkingLevel,
   agentId = null,
 }: CreateBotDialogProps) {
   const [name, setName] = useState("");
@@ -74,6 +80,8 @@ export function CreateBotDialog({
         description: trimmed,
         project_id: projectId,
         decision_mode: decisionMode,
+        permission_mode: permissionMode,
+        thinking_level: thinkingLevel,
         agent_id: agentId,
         bot_name: trimmed,
         avatar_shape: shape,
@@ -86,7 +94,19 @@ export function CreateBotDialog({
       setError(err instanceof Error ? err.message : "创建失败");
       setBusy(false);
     }
-  }, [trimmed, busy, shape, color, projectId, decisionMode, agentId, onCreated, onClose]);
+  }, [
+    trimmed,
+    busy,
+    shape,
+    color,
+    projectId,
+    decisionMode,
+    permissionMode,
+    thinkingLevel,
+    agentId,
+    onCreated,
+    onClose,
+  ]);
 
   return (
     <Modal

@@ -153,6 +153,18 @@
         "title": "AgentTokenIssueRequest",
         "type": "object"
       },
+      "AgentUninstallRequest": {
+        "description": "卸载执行 Agent 前的显式确认（取消接入不经过这里）。",
+        "properties": {
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "title": "AgentUninstallRequest",
+        "type": "object"
+      },
       "ApiKeyCreateRequest": {
         "description": "在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。",
         "properties": {
@@ -559,6 +571,30 @@
           "code"
         ],
         "title": "CloudExchangeIn",
+        "type": "object"
+      },
+      "CloudLoginIn": {
+        "properties": {
+          "identifier": {
+            "maxLength": 255,
+            "minLength": 3,
+            "title": "Identifier",
+            "type": "string"
+          },
+          "password": {
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "title": "CloudLoginIn",
         "type": "object"
       },
       "CloudRefreshIn": {
@@ -1043,6 +1079,10 @@
             ],
             "title": "Model"
           },
+          "permission_mode": {
+            "$ref": "#/components/schemas/PermissionMode",
+            "default": "normal"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -1053,6 +1093,17 @@
               }
             ],
             "title": "Session Id"
+          },
+          "thinking_level": {
+            "default": "none",
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Thinking Level",
+            "type": "string"
           }
         },
         "required": [
@@ -2113,6 +2164,17 @@
               }
             ],
             "title": "Summary From"
+          },
+          "thinking_level": {
+            "default": "none",
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Thinking Level",
+            "type": "string"
           }
         },
         "required": [
@@ -2244,6 +2306,26 @@
           }
         },
         "title": "TerminalStopRequest",
+        "type": "object"
+      },
+      "ThinkingLevelRequest": {
+        "description": "切换思考档位（R2）：只影响下一轮 Run，不支持时后端中文拒绝。",
+        "properties": {
+          "level": {
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "ThinkingLevelRequest",
         "type": "object"
       },
       "UserMemorySettingsRequest": {
@@ -2494,6 +2576,325 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/agent-lifecycle/jobs/{job_id}": {
+      "get": {
+        "description": "轮询安装 / 升级 / 卸载任务的实时日志与结果。",
+        "operationId": "get_job_api_v1_agent_lifecycle_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Job Api V1 Agent Lifecycle Jobs  Job Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job",
+        "tags": [
+          "agent-lifecycle"
+        ]
+      }
+    },
+    "/api/v1/agent-lifecycle/{agent}/install": {
+      "post": {
+        "description": "通过该 Agent 的官方安装器安装（仅桌面端）；返回可轮询的 job。",
+        "operationId": "install_agent_api_v1_agent_lifecycle__agent__install_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Install Agent Api V1 Agent Lifecycle  Agent  Install Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Install Agent",
+        "tags": [
+          "agent-lifecycle"
+        ]
+      }
+    },
+    "/api/v1/agent-lifecycle/{agent}/uninstall": {
+      "post": {
+        "description": "确认后通过官方方式卸载（仅桌面端）；成功后登记同步清除。",
+        "operationId": "uninstall_agent_api_v1_agent_lifecycle__agent__uninstall_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentUninstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Uninstall Agent Api V1 Agent Lifecycle  Agent  Uninstall Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Uninstall Agent",
+        "tags": [
+          "agent-lifecycle"
+        ]
+      }
+    },
+    "/api/v1/agent-lifecycle/{agent}/upgrade": {
+      "post": {
+        "description": "通过该 Agent 的官方升级方式升级（仅桌面端）；返回可轮询的 job。",
+        "operationId": "upgrade_agent_api_v1_agent_lifecycle__agent__upgrade_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upgrade Agent Api V1 Agent Lifecycle  Agent  Upgrade Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upgrade Agent",
+        "tags": [
+          "agent-lifecycle"
+        ]
+      }
+    },
+    "/api/v1/agent-runtime/thinking": {
+      "get": {
+        "description": "查询某个 runtime + 模型是否支持思考档位、支持哪些、以及原生参数映射。\n\n前端据此决定选择器是否禁用；不支持时 `reason` 是可直接展示的中文说明。",
+        "operationId": "get_thinking_capability_api_v1_agent_runtime_thinking_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "runtime",
+            "required": false,
+            "schema": {
+              "default": "dsh",
+              "title": "Runtime",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Model",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Thinking Capability Api V1 Agent Runtime Thinking Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Thinking Capability",
+        "tags": [
+          "agent-runtime"
+        ]
+      }
+    },
     "/api/v1/agents": {
       "get": {
         "operationId": "list_agents_api_v1_agents_get",
@@ -4272,6 +4673,49 @@
           }
         },
         "summary": "用一次性登录码换取本机账号云会话",
+        "tags": [
+          "cloud"
+        ]
+      }
+    },
+    "/api/v1/cloud/login": {
+      "post": {
+        "operationId": "cloud_login_api_v1_cloud_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudLoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cloud Login Api V1 Cloud Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "通过既有账号云使用邮箱或用户名登录",
         "tags": [
           "cloud"
         ]
@@ -12134,6 +12578,66 @@
           }
         ],
         "summary": "Stream Task",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/thinking-level": {
+      "post": {
+        "description": "切换思考档位（R2）：只影响下一轮 Run，正在跑的 Run 按启动时快照跑完。\n\n当前执行 Agent / 模型不支持该档位时中文拒绝；「关闭」在任何引擎上都可接受。",
+        "operationId": "set_thinking_level_api_v1_tasks__task_id__thinking_level_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThinkingLevelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Thinking Level Api V1 Tasks  Task Id  Thinking Level Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Thinking Level",
         "tags": [
           "tasks"
         ]

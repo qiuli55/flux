@@ -728,7 +728,7 @@ export function SoloSidePanel({
                 disabled={installBusy === currentInst.name}
                 onClick={() => onRemove(currentInst.name)}
               >
-                移除接入
+                取消接入
               </button>
             </div>
           ) : currentInst.status !== "NOT_INSTALLED" ? (

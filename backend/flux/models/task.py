@@ -43,6 +43,12 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     permission_mode: Mapped[str] = mapped_column(
         String(16), nullable=False, default="normal", server_default="normal"
     )
+    # 思考档位（R2，2026-12-01）：none / low / medium / high，对应用户可见的
+    # 关闭 / 低 / 中 / 高。只影响下一轮 Run 的请求参数；是否可用由
+    # flux.core.agent_runtime.thinking 按 runtime + 模型判定。
+    thinking_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="none", server_default="none"
+    )
     # 需求确认六维度（文档 §4 P0-06）。结构 {"items": [{label, value}], "actor": ...}，
     # actor 取 assistant / user；用户改过之后以最后一次写入为准，执行时用的就是最终版本。
     confirmation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -100,6 +106,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
             "decision_mode": self.decision_mode,
             "permission_mode": self.permission_mode or "normal",
+            "thinking_level": self.thinking_level or "none",
             "confirmation": self.confirmation,
             "decisions": list(self.decisions or []),
             "pending_decision": self.pending_decision(),

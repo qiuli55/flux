@@ -9,18 +9,30 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useNavigate } from "react-router-dom";
+import { CommandPalette } from "../app/commands";
 import { useSection } from "../app/router";
 import { queueSoloIntent, setSoloIntentHandler } from "../app/soloIntent";
 import { Modal } from "./Overlay";
 import { Button } from "./ui";
+import { Shell } from "./Shell";
 import { TasksPage } from "../pages/TasksPage";
 import { Select } from "./Select";
 import { api } from "../api/client";
 import type { Task } from "../api/types";
 
 vi.mock("../api/client", () => ({
-  api: { listTasks: vi.fn(), listProjects: vi.fn() },
+  api: {
+    listTasks: vi.fn(),
+    listProjects: vi.fn(),
+    health: vi.fn(),
+    dshStatus: vi.fn(),
+  },
+}));
+// 品牌点击只验证外壳跳转，不加载真实页面内容。
+vi.mock("./WorkspaceContent", () => ({
+  WorkspaceContent: () => null,
 }));
 afterEach(() => {
   cleanup();
@@ -154,4 +166,39 @@ it("replays a selected task after a workspace mounts", async () => {
   const handler = vi.fn();
   await act(async () => setSoloIntentHandler(handler));
   expect(handler).toHaveBeenCalledWith("open-task:task-from-overview");
+});
+
+it("names the top-level entry 主助理 in the command palette", async () => {
+  render(<CommandPalette view="overview" navigate={vi.fn()} />);
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+
+  expect(await screen.findByText("切换到 主助理")).toBeTruthy();
+  expect(screen.queryByText("切换到 助理 · 顶层编排")).toBeNull();
+  expect(screen.queryByText(/项目助理/)).toBeNull();
+});
+
+it("keeps the brand button landing on 工作概览 instead of 主助理", () => {
+  Element.prototype.scrollTo = vi.fn();
+  vi.mocked(api.health).mockResolvedValue({
+    status: "ok",
+    app: "flux",
+    env: "test",
+  });
+  vi.mocked(api.dshStatus).mockRejectedValue(new Error("offline"));
+  const navigate = vi.fn();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/assistant"]}>
+        <Shell view="assistant" navigate={navigate} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Flux 工作概览" }));
+  expect(navigate).toHaveBeenCalledWith("overview");
+  expect(navigate).not.toHaveBeenCalledWith("assistant");
 });

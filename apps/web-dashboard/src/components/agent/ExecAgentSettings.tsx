@@ -1,0 +1,555 @@
+/**
+ * 设置 → 执行 Agent：本机 CLI 的完整管理面（R1 / R2）。
+ *
+ * - 本机状态（未安装 / 已安装未接入 / 已接入）与版本，可重新扫描；
+ * - 接入 / 取消接入（取消接入只掉 Flux 登记，不卸载本机 CLI）；
+ * - 安装 / 升级 / 卸载只在本机桌面端显示可执行按钮，Web 明确说明「请在桌面端安装」；
+ *   安装过程日志实时展示，结束后重新扫描并按事实更新；
+ * - 登录入口：ChatGPT / Codex 设备码、Claude Code setup-token，以及密钥与供应商深链。
+ *
+ * 内置 DSH 是 Flux 自带运行时，不在这里伪装成可安装的 CLI。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import { ApiError, api } from "../../api/client";
+import type { AgentLifecycleJob, Installation } from "../../api/types";
+import { platform } from "../../app/platform";
+import { toast } from "../../app/toast";
+import { Badge, Button, Card, Input, SectionTitle } from "../../shell/ui";
+import { Modal } from "../../shell/Overlay";
+
+type AgentName = "codex" | "opencode" | "claude-code";
+type LoginKind = "codex" | "claude";
+
+interface AgentMeta {
+  name: AgentName;
+  title: string;
+  login?: LoginKind;
+}
+
+const AGENTS: AgentMeta[] = [
+  { name: "codex", title: "Codex", login: "codex" },
+  { name: "opencode", title: "OpenCode" },
+  { name: "claude-code", title: "Claude Code", login: "claude" },
+];
+
+const STATUS_LABELS: Record<string, string> = {
+  NOT_INSTALLED: "未安装",
+  DISCOVERED: "已安装未接入",
+  VERIFIED: "已安装未接入",
+  CONNECTED: "已安装未接入",
+  READY: "已接入",
+};
+
+function statusLabel(installation: Installation | null): string {
+  if (!installation) return "未安装";
+  return STATUS_LABELS[installation.status] ?? "已安装未接入";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError || error instanceof Error ? error.message : String(error);
+}
+
+interface AccountStatus {
+  logged_in?: boolean;
+  email?: string | null;
+  plan?: string | null;
+  created_at?: string | null;
+  pending_login?: Record<string, unknown> | null;
+}
+
+function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }) {
+  const [status, setStatus] = useState<AccountStatus | null>(null);
+  const [session, setSession] = useState<Record<string, unknown> | null>(null);
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const title = kind === "codex" ? "登录 ChatGPT（Codex 订阅）" : "登录 Claude Code 订阅";
+
+  const refresh = useCallback(async () => {
+    try {
+      const data =
+        kind === "codex" ? await api.getCodexAccount() : await api.getClaudeAccount();
+      setStatus(data as AccountStatus);
+      return data as AccountStatus;
+    } catch (err) {
+      setError(errorText(err));
+      return null;
+    }
+  }, [kind]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const data =
+        kind === "codex" ? await api.startCodexLogin() : await api.startClaudeLogin();
+      setSession(data);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loginId = typeof session?.login_id === "string" ? session.login_id : "";
+  const loginStatus = typeof session?.status === "string" ? session.status : "";
+  useEffect(() => {
+    if (!loginId || loginStatus === "success" || loginStatus === "failed") return;
+    const timer = window.setInterval(async () => {
+      try {
+        const state =
+          kind === "codex"
+            ? await api.getCodexLogin(loginId)
+            : await api.getClaudeLogin(loginId);
+        setSession(state);
+        if (state.status === "success") {
+          window.clearInterval(timer);
+          await refresh();
+          toast(kind === "codex" ? "ChatGPT 账号已登录" : "Claude Code 订阅已登录");
+        }
+      } catch (err) {
+        window.clearInterval(timer);
+        setError(errorText(err));
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [loginId, loginStatus, kind, refresh]);
+
+  const submitCode = async () => {
+    if (!loginId || !code.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await api.submitClaudeCode(loginId, code.trim());
+      setSession(data);
+      setCode("");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const logout = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (kind === "codex") await api.logoutCodex();
+      else await api.logoutClaude();
+      setSession(null);
+      await refresh();
+      toast("已退出登录");
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const url = typeof session?.url === "string" ? session.url : "";
+  const deviceCode = typeof session?.code === "string" ? session.code : "";
+  const pending = typeof session?.status === "string" ? session.status : "";
+
+  return (
+    <Modal
+      open
+      title={title}
+      onClose={onClose}
+      footer={<Button onClick={onClose}>关闭</Button>}
+    >
+      <div className="fx-col fx-gap-3">
+        {status?.logged_in ? (
+          <div className="fx-info">
+            <div className="fx-t">已登录</div>
+            <div className="fx-d">
+              {[status.email, status.plan].filter(Boolean).join(" · ") ||
+                "订阅通道已可用"}
+            </div>
+          </div>
+        ) : (
+          <div className="fx-info">
+            <div className="fx-t">未登录</div>
+            <div className="fx-d">
+              {kind === "codex"
+                ? "使用官方设备码登录，授权后订阅额度可直接用于执行 Agent。"
+                : "使用官方 setup-token 登录，授权码粘贴回这里即可。"}
+            </div>
+          </div>
+        )}
+
+        {!status?.logged_in ? (
+          <div style={{ display: "flex", gap: 8 }}>
+            <Button variant="primary" busy={busy} onClick={() => void start()}>
+              {kind === "codex" ? "获取设备码" : "开始授权"}
+            </Button>
+          </div>
+        ) : (
+          <div style={{ display: "flex", gap: 8 }}>
+            <Button variant="danger" busy={busy} onClick={() => void logout()}>
+              退出登录
+            </Button>
+          </div>
+        )}
+
+        {url ? (
+          <div className="fx-info">
+            <div className="fx-t">在浏览器打开授权页</div>
+            <div className="fx-d" style={{ wordBreak: "break-all" }}>
+              <a href={url} target="_blank" rel="noreferrer">
+                {url}
+              </a>
+            </div>
+          </div>
+        ) : null}
+        {deviceCode ? (
+          <div className="fx-info">
+            <div className="fx-t">设备码</div>
+            <div className="fx-d" style={{ fontFamily: "monospace" }}>
+              {deviceCode}
+            </div>
+          </div>
+        ) : null}
+        {pending ? <div className="fx-d">登录状态：{pending}</div> : null}
+
+        {kind === "claude" && loginId && !status?.logged_in ? (
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+            <Input
+              aria-label="授权码"
+              placeholder="粘贴授权页给出的 code#state"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+            />
+            <Button busy={busy} onClick={() => void submitCode()}>
+              提交授权码
+            </Button>
+          </div>
+        ) : null}
+
+        {error ? (
+          <div role="alert" style={{ color: "var(--tn-danger)", fontSize: 12 }}>
+            {error}
+          </div>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+interface Props {
+  /** 深链到设置里的「密钥库」页签 */
+  onOpenKeyVault: () => void;
+}
+
+export function ExecAgentSettings({ onOpenKeyVault }: Props) {
+  const isDesktop = platform.isDesktop;
+  const [installations, setInstallations] = useState<Installation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [job, setJob] = useState<AgentLifecycleJob | null>(null);
+  const [jobAgent, setJobAgent] = useState<AgentName | null>(null);
+  const [login, setLogin] = useState<LoginKind | null>(null);
+  const [confirmUninstall, setConfirmUninstall] = useState<AgentName | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const reload = useCallback(async (scan: boolean) => {
+    setLoading(true);
+    try {
+      const rows = scan ? await api.scanInstallations() : await api.listInstallations();
+      setInstallations(rows);
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload(true);
+  }, [reload]);
+
+  // 安装任务轮询：日志实时展示；结束后按后端已重新扫描的事实刷新状态。
+  useEffect(() => {
+    if (!job || job.settled) return;
+    pollRef.current = window.setInterval(async () => {
+      try {
+        const fresh = await api.getAgentLifecycleJob(job.job_id);
+        setJob(fresh);
+        if (fresh.settled) {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          pollRef.current = null;
+          await reload(false);
+          toast(
+            fresh.status === "succeeded"
+              ? fresh.action === "install"
+                ? "安装完成，确认版本后可点「接入」"
+                : `已通过官方安装器完成${
+                    fresh.action === "upgrade" ? "升级" : "卸载"
+                  }`
+              : `操作失败：${fresh.error}`,
+            fresh.status === "succeeded" ? "info" : "error",
+          );
+        }
+      } catch (error) {
+        toast(errorText(error), "error");
+      }
+    }, 600);
+    return () => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    };
+  }, [job?.job_id, job?.settled, reload]);
+
+  const byName = useMemo(() => {
+    const map = new Map<string, Installation>();
+    installations.forEach((row) => map.set(row.name, row));
+    return map;
+  }, [installations]);
+
+  const connect = async (name: AgentName) => {
+    setBusy(name);
+    try {
+      await api.connectInstallation({ agent: name });
+      await reload(false);
+      toast(`已接入 ${name}`);
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelConnect = async (name: AgentName) => {
+    setBusy(name);
+    try {
+      await api.removeInstallation(name);
+      await reload(false);
+      toast("已取消接入（本机 CLI 仍在，不受影响）");
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runLifecycle = async (name: AgentName, action: "install" | "upgrade" | "uninstall") => {
+    setBusy(`${action}:${name}`);
+    try {
+      const started =
+        action === "install"
+          ? await api.installAgent(name)
+          : action === "upgrade"
+            ? await api.upgradeAgent(name)
+            : await api.uninstallAgent(name);
+      setJobAgent(name);
+      setJob(started);
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Card pad>
+      <div className="fx-set-group-head">
+        <SectionTitle>执行 Agent</SectionTitle>
+        <div className="fx-section-sub">
+          本机 CLI 的安装、接入与登录。安装 / 升级 / 卸载通过各 Agent 官方安装器执行，
+          {isDesktop ? "当前是桌面端，可直接执行。" : "Web 端只能查看状态、扫描与接入；请在桌面端安装。"}
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
+        <Button variant="ghost" busy={loading} onClick={() => void reload(true)}>
+          重新扫描
+        </Button>
+        <span className="fx-d" style={{ alignSelf: "center" }}>
+          事实来自本机扫描，未安装的 Agent 不会显示为可用。
+        </span>
+      </div>
+
+      <div className="fx-col fx-gap-3">
+        {AGENTS.map((meta) => {
+          const row = byName.get(meta.name) ?? null;
+          const status = row?.status ?? "NOT_INSTALLED";
+          const installed = status !== "NOT_INSTALLED";
+          const ready = status === "READY";
+          const rowBusy = busy === meta.name;
+          return (
+            <div
+              key={meta.name}
+              className="card"
+              style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <b style={{ fontSize: 14 }}>{meta.title}</b>
+                <Badge tone={ready ? "green" : installed ? "orange" : "default"}>
+                  {statusLabel(row)}
+                </Badge>
+                <span className="fx-d">
+                  {row?.version ? `版本 ${row.version}` : "版本未知"}
+                  {row?.path ? ` · ${row.path}` : ""}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {installed && !ready ? (
+                  <Button
+                    variant="primary"
+                    busy={rowBusy}
+                    onClick={() => void connect(meta.name)}
+                  >
+                    接入
+                  </Button>
+                ) : null}
+                {ready ? (
+                  <Button
+                    variant="ghost"
+                    busy={rowBusy}
+                    onClick={() => void cancelConnect(meta.name)}
+                  >
+                    取消接入
+                  </Button>
+                ) : null}
+
+                {isDesktop ? (
+                  <>
+                    {!installed ? (
+                      <Button
+                        busy={busy === `install:${meta.name}`}
+                        onClick={() => void runLifecycle(meta.name, "install")}
+                      >
+                        安装
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          busy={busy === `upgrade:${meta.name}`}
+                          onClick={() => void runLifecycle(meta.name, "upgrade")}
+                        >
+                          升级
+                        </Button>
+                        <Button
+                          variant="danger"
+                          busy={busy === `uninstall:${meta.name}`}
+                          onClick={() => setConfirmUninstall(meta.name)}
+                        >
+                          卸载
+                        </Button>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <span className="fx-d" role="note">
+                    {installed ? "升级 / 卸载请在桌面端操作" : "请在桌面端安装"}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {meta.login ? (
+                  <Button variant="ghost" onClick={() => setLogin(meta.login ?? null)}>
+                    {meta.login === "codex" ? "登录 ChatGPT 账号" : "登录 Claude 订阅"}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" onClick={onOpenKeyVault}>
+                  密钥与供应商
+                </Button>
+              </div>
+
+              <div className="fx-d">
+                登录方式：官方订阅
+                {meta.login === "codex"
+                  ? "（ChatGPT 设备码）"
+                  : meta.login === "claude"
+                    ? "（Claude Code setup-token）"
+                    : ""}
+                ，或自定义接口 / 密钥库中的模型供应商。
+              </div>
+            </div>
+          );
+        })}
+
+        <div className="card" style={{ padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <b style={{ fontSize: 14 }}>内置 DSH</b>
+            <Badge tone="green">内置运行时</Badge>
+          </div>
+          <div className="fx-d" style={{ marginTop: 6 }}>
+            内置运行时，无需安装；它不走本机官方安装器，也不能被卸载。
+          </div>
+        </div>
+      </div>
+
+      {confirmUninstall ? (
+        <Modal
+          open
+          title={`卸载 ${confirmUninstall}`}
+          onClose={() => setConfirmUninstall(null)}
+          footer={
+            <>
+              <Button onClick={() => setConfirmUninstall(null)}>取消</Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const name = confirmUninstall;
+                  setConfirmUninstall(null);
+                  void runLifecycle(name, "uninstall");
+                }}
+              >
+                确认卸载
+              </Button>
+            </>
+          }
+        >
+          <p style={{ margin: 0, color: "var(--fx-text-2)", fontSize: 13 }}>
+            将通过该 Agent 的官方方式卸载本机 CLI；卸载成功后会重新扫描并清除 Flux
+            的接入登记。取消接入不等同于卸载。
+          </p>
+        </Modal>
+      ) : null}
+
+      {job ? (
+        <Modal
+          open
+          title={`${jobAgent ?? job.agent} · ${
+            job.action === "install" ? "安装" : job.action === "upgrade" ? "升级" : "卸载"
+          }日志`}
+          onClose={() => setJob(null)}
+          footer={<Button onClick={() => setJob(null)}>关闭</Button>}
+        >
+          <div className="fx-d" style={{ marginBottom: 8 }}>
+            命令：{job.command} · 来源：{job.source} · 状态：{job.status}
+          </div>
+          <pre
+            role="log"
+            style={{
+              maxHeight: 280,
+              overflow: "auto",
+              background: "var(--fx-panel-2, #f6f6f4)",
+              border: "1px solid var(--fx-line, #e5e5e0)",
+              borderRadius: 8,
+              padding: 10,
+              fontSize: 12,
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {job.logs.join("\n") || "正在启动官方安装器…"}
+          </pre>
+          {job.status === "failed" ? (
+            <div role="alert" style={{ color: "var(--tn-danger)", fontSize: 12 }}>
+              {job.error}
+            </div>
+          ) : null}
+        </Modal>
+      ) : null}
+
+      {login ? <LoginDialog kind={login} onClose={() => setLogin(null)} /> : null}
+    </Card>
+  );
+}
