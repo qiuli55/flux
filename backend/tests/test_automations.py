@@ -6,11 +6,12 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from flux.core.automations import compute_next_run
+from flux.core.automations import AutomationService, compute_next_run
 from flux.core.automations.scheduler import parse_timezone
 from flux.core.task_engine.approvals import raise_approval
 from flux.enums import AutomationRunStatus, TaskOrigin, TaskStatus
@@ -151,6 +152,80 @@ def test_tick_runs_enabled_due_automation(client: TestClient) -> None:
     updated = client.get(f"{PREFIX}/automations/{item['id']}").json()["data"]
     assert updated["next_run_at"]
     assert datetime.fromisoformat(updated["next_run_at"]) > datetime.now(timezone.utc)
+
+
+async def test_aclose_cancels_background_execution_before_engine_dispose() -> None:
+    """服务关闭必须取消并等待自己起的后台任务，不能留给已关闭的事件循环。
+
+    这正是 CI 里 aiosqlite `Event loop is closed` / 连接 GC 告警的根因：后台
+    `_execute` 任务在容器 dispose、事件循环关闭之后仍在写库。
+    """
+    started = asyncio.Event()
+
+    async def slow(_task) -> None:  # noqa: ANN001
+        started.set()
+        await asyncio.Event().wait()
+
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=None,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=slow,
+    )
+    task = SimpleNamespace(id=uuid.uuid4())
+    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
+    background = asyncio.create_task(service._execute(task, history))  # noqa: SLF001
+    service._background.add(background)  # noqa: SLF001
+
+    await started.wait()
+    assert not background.done()
+
+    await service.aclose()
+
+    assert background.done()
+    assert service._background == set()  # noqa: SLF001
+
+
+def test_aclose_tolerates_background_task_on_closed_loop() -> None:
+    """dispose 可能在新 loop 里执行：别的（已关闭）loop 上的任务不能让关闭失败。
+
+    `container` / `apply_container` 夹具用 `asyncio.run(instance.dispose())`，若后台
+    任务属于之前那个（已关闭的）loop，跨 loop `cancel()` / `gather()` 会抛
+    `Event loop is closed` / `Future attached to a different loop`，进而中断 dispose。
+    """
+    loop = asyncio.new_event_loop()
+    # 关闭 loop 时任务仍挂起：测试退出时 Task.__del__ 的 pending 日志不再输出。
+    loop.set_exception_handler(lambda _loop, _context: None)
+    started = asyncio.Event()
+
+    async def slow(_task) -> None:  # noqa: ANN001
+        started.set()
+        await asyncio.Event().wait()
+
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=None,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=slow,
+    )
+    task = SimpleNamespace(id=uuid.uuid4())
+    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
+    background = loop.create_task(service._execute(task, history))  # noqa: SLF001
+    service._background.add(background)  # noqa: SLF001
+    loop.run_until_complete(asyncio.sleep(0))
+    assert started.is_set()
+    assert not background.done()
+    loop.close()
+
+    # 新 loop 里调 aclose：只跳过别的 loop 的任务，绝不抛异常中断 dispose。
+    asyncio.run(service.aclose())
+
+    assert service._background == set()  # noqa: SLF001
+    assert not background.done()
 
 
 def test_previous_running_run_is_skipped_without_overlap(client: TestClient) -> None:

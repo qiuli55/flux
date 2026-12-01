@@ -151,6 +151,10 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
           : "请选择一块屏幕或区域分享给 Agent。Agent 只能操作你分享的范围，"}
         不会默认控制整个桌面。结束分享、关闭「操作桌面」或会话结束后会立即停止。
       </p>
+      <p className="fx-d" role="note">
+        macOS 当前仅支持点击和滚轮，键盘输入会失败。
+        Windows / Linux 若只分享了小于目标窗口的区域，键盘输入会被拒绝（为安全起见）。
+      </p>
       {!windowSupported && note ? (
         <p className="fx-d" role="note">
           {note}

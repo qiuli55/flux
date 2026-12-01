@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -296,6 +297,36 @@ class AutomationService:
         pending = [task for task in self._background if not task.done()]
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+
+    async def aclose(self) -> None:
+        """服务关闭：取消并等待自己起的后台执行任务。
+
+        自动化运行用 ``asyncio.create_task`` 起后台任务，若进程 / 测试事件循环关闭时
+        不显式收尾，任务可能仍在写库：aiosqlite 工作线程收尾时会把结果
+        ``call_soon_threadsafe`` 投递到已关闭的 loop（Event loop is closed），连接也
+        会在 GC 时才被清理。这里在引擎 dispose 之前取消并等待它们退出。
+
+        测试夹具可能在新的事件循环里调 ``dispose()``：只取消 / await 属于当前 loop 的
+        任务；别的 loop 上的任务跨 loop cancel / gather 会抛 RuntimeError / ValueError，
+        不能让 dispose 因此中断。那个 loop 还活着就线程安全地请求取消，已关闭则跳过。
+        """
+        current = asyncio.get_running_loop()
+        local: list[asyncio.Task[Any]] = []
+        for task in list(self._background):
+            if task.done():
+                continue
+            loop = task.get_loop()
+            if loop is current:
+                local.append(task)
+                continue
+            if not loop.is_closed():
+                with contextlib.suppress(Exception):
+                    loop.call_soon_threadsafe(task.cancel)
+        for task in local:
+            task.cancel()
+        if local:
+            await asyncio.gather(*local, return_exceptions=True)
+        self._background.clear()
 
     async def _start(self, row: Automation, *, trigger: str) -> dict[str, Any]:
         # 上一轮还在跑：记一条跳过，不并行叠跑同一条自动化。

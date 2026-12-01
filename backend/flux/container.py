@@ -700,6 +700,9 @@ class Container:
             return ModelProvider.LOCAL
 
     async def dispose(self) -> None:
+        # 自动化服务自己起后台执行任务：先取消并等待收尾，避免引擎 dispose 后仍有
+        # 任务写库（aiosqlite 工作线程撞上已关闭的事件循环）。
+        await self.automations.aclose()
         # 退出时先停看护循环并清理仍在跑的 Agent 进程树，再释放连接（P2-15 §2.5）
         await self.human_pty.shutdown()
         await self.terminal.shutdown()

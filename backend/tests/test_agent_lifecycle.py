@@ -21,7 +21,13 @@ from flux.config import Settings
 from flux.container import Container
 from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe
 from flux.core.agent_runtime.installation import InstallationRepository, InstallationService
-from flux.core.agent_runtime.installer import AgentLifecycleService, build_recipe, detect_source
+from flux.core.agent_runtime.installer import (
+    SUPPORTED_AGENTS,
+    AgentLifecycleService,
+    LifecycleError,
+    build_recipe,
+    detect_source,
+)
 from flux.enums import AgentInstallStatus
 from flux.main import create_app
 
@@ -125,12 +131,56 @@ def test_install_requires_desktop_header(local_client: TestClient) -> None:
     assert runner.calls == []
 
 
+def test_upgrade_requires_desktop_header(local_client: TestClient) -> None:
+    runner = _Runner()
+    _wire(local_client, runner)
+    response = local_client.post(PREFIX + "/agent-lifecycle/codex/upgrade")
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端升级"
+    assert runner.calls == []
+
+
+def test_uninstall_requires_desktop_header(local_client: TestClient) -> None:
+    runner = _Runner()
+    _wire(local_client, runner)
+    response = local_client.post(
+        PREFIX + "/agent-lifecycle/codex/uninstall",
+        json={"confirm": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端卸载"
+    assert runner.calls == []
+
+
 def test_install_rejected_when_env_is_not_local(client: TestClient) -> None:
     """默认测试 client 是 env=test：即使带了桌面头也不允许执行安装器。"""
     runner = _Runner()
     _wire(client, runner)
     response = client.post(PREFIX + "/agent-lifecycle/codex/install", headers=_desktop(client))
     assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端安装"
+    assert runner.calls == []
+
+
+def test_upgrade_rejected_when_env_is_not_local(client: TestClient) -> None:
+    runner = _Runner()
+    _wire(client, runner)
+    response = client.post(PREFIX + "/agent-lifecycle/codex/upgrade", headers=_desktop(client))
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端升级"
+    assert runner.calls == []
+
+
+def test_uninstall_rejected_when_env_is_not_local(client: TestClient) -> None:
+    runner = _Runner()
+    _wire(client, runner)
+    response = client.post(
+        PREFIX + "/agent-lifecycle/codex/uninstall",
+        headers=_desktop(client),
+        json={"confirm": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端卸载"
     assert runner.calls == []
 
 
@@ -274,3 +324,30 @@ def test_recipes_follow_official_sources() -> None:
     assert opencode.argv == ("opencode", "uninstall", "--force")
     npm = build_recipe("codex", "uninstall", os_name="linux", source="npm")
     assert npm.argv == ("npm", "uninstall", "-g", "@openai/codex")
+
+    # 回归锁：遍历所有 Agent × 平台 × 安装来源的卸载配方。卸载 CLI 绝不能被实现成
+    # 删除 ~/.claude / ~/.codex 等用户配置 / 登录态目录；某些来源没有明确官方卸载
+    # 命令（build_recipe 抛 LifecycleError）时跳过该组合。
+    forbidden = ("~/.claude", "~/.codex", ".claude", ".codex")
+    checked = 0
+    for agent in SUPPORTED_AGENTS:
+        for os_name in ("darwin", "linux", "win32"):
+            for source in ("brew", "npm", "winget", "standalone", "path"):
+                try:
+                    recipe = build_recipe(
+                        agent,
+                        "uninstall",
+                        os_name=os_name,
+                        source=source,
+                        # 中性的可执行文件路径：断言针对配方本身，而不是用户路径。
+                        executable_path="/opt/flux-test/bin/agent",
+                    )
+                except LifecycleError:
+                    continue
+                checked += 1
+                for part in recipe.argv:
+                    for needle in forbidden:
+                        assert needle not in part, (
+                            f"{agent}/{os_name}/{source} 卸载配方触碰用户配置目录：{part}"
+                        )
+    assert checked > 0

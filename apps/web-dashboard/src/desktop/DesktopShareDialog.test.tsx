@@ -59,4 +59,24 @@ describe("DesktopShareDialog", () => {
     expect(screen.getByText(/请选择一个窗口或一块屏幕/)).toBeTruthy();
     expect(screen.queryByText(/当前环境无法单独分享窗口/)).toBeNull();
   });
+
+  it("explains the real keyboard limits per platform", () => {
+    render(<DesktopShareDialog bridge={bridge()} />);
+    act(() =>
+      deliver!({
+        request_id: "session",
+        session_key: "session",
+        window_supported: true,
+      }),
+    );
+
+    // 与 desktop_input 的实际行为一致：macOS 只支持点击 / 滚轮；Windows / Linux
+    // 的键盘输入必须能确认目标窗口完全落在分享范围内，否则拒绝注入。
+    expect(screen.getByText(/macOS 当前仅支持点击和滚轮，键盘输入会失败/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Windows \/ Linux 若只分享了小于目标窗口的区域，键盘输入会被拒绝（为安全起见）/,
+      ),
+    ).toBeTruthy();
+  });
 });

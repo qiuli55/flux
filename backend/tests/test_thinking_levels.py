@@ -133,7 +133,28 @@ def test_unsupported_model_is_disabled() -> None:
     assert capability.reason == "当前模型不支持思考档位"
 
 
-def test_unknown_requested_level_is_rejected_not_silently_dropped() -> None:
+def test_unknown_level_string_is_rejected_not_treated_as_none() -> None:
+    """未知档位（turbo / ultra）必须中文拒绝，不能折成「关闭」放行。
+
+    这里用完整支持四个档位的 codex：拒绝来自「值本身不认识」，而不是引擎能力不足；
+    若实现仍走 normalize_level，未知值会变成 none 并直接返回，本断言会失败。
+    """
+    for value in ("turbo", "ultra"):
+        with pytest.raises(ValidationError) as excinfo:
+            ensure_thinking_level_supported("codex", "gpt-5-codex", value, action="设置")
+        assert "无法设置思考档位" in excinfo.value.message
+        assert value in excinfo.value.message
+        assert excinfo.value.details["requested"] == value
+        assert excinfo.value.details["supported"] is False
+
+    # 空值沿用既有语义：等价于「关闭」，不是未知档位。
+    assert ensure_thinking_level_supported("codex", "gpt-5-codex", None) == "none"
+    assert ensure_thinking_level_supported("codex", "gpt-5-codex", "") == "none"
+    assert ensure_thinking_level_supported("codex", "gpt-5-codex", "   ") == "none"
+
+
+def test_known_level_unsupported_by_engine_is_rejected() -> None:
+    """档位本身合法、但当前引擎（内置 DSH 只有开/关）不支持时也中文拒绝。"""
     with pytest.raises(ValidationError) as excinfo:
         ensure_thinking_level_supported("dsh", "", "high")
     assert "无法" in excinfo.value.message
@@ -186,6 +207,16 @@ def test_create_task_rejects_unsupported_thinking_level(client: TestClient) -> N
     assert response.status_code == 422
     body = response.json()
     assert "只支持开启或关闭思考" in body["message"]
+
+
+def test_create_task_rejects_unknown_thinking_level_at_api_boundary(client: TestClient) -> None:
+    """API 层同样不能把未知档位当「关闭」：未知值在契约边界即以中文 4xx 拒绝。"""
+    response = client.post(
+        PREFIX + "/tasks",
+        json={"description": "未知档位", "thinking_level": "turbo", "start": False},
+    )
+    assert response.status_code == 422
+    assert response.json()["message"] == "请求参数校验失败"
 
 
 def test_set_thinking_level_endpoint(client: TestClient) -> None:
