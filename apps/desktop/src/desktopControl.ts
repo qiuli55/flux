@@ -55,12 +55,20 @@ export const WINDOW_SHARE_UNSUPPORTED_FAILURE =
 /**
  * 判断当前环境是否能可靠定位「用户分享的单个窗口」。
  *
- * Linux 的窗口定位走 X11（XQueryTree + 窗口标题 + 几何）。纯 Wayland / 没有 DISPLAY 时
- * 无法可靠定位，分享源只应提供屏幕（区域由系统选择器处理），并且要明确告诉用户原因；
- * Windows / macOS 使用各自的原生窗口枚举，保持可用。
+ * Linux 的窗口定位走 X11（XQueryTree + 窗口标题 + 几何），Windows 走 EnumWindows；
+ * 纯 Wayland / 没有 DISPLAY 的 Linux 会失败。macOS 目前还没有可靠的窗口定位，
+ * 因此不能把「窗口」列成可选项：分享源只应提供屏幕 / 区域，并明确告诉用户原因。
  */
 export function windowShareSupport(env: WindowShareEnvironment): WindowShareSupport {
-  if (env.platform !== "linux") return { supported: true, reason: "" };
+  if (env.platform === "win32") return { supported: true, reason: "" };
+  if (env.platform === "darwin" || env.platform === "macos") {
+    return {
+      supported: false,
+      reason: `macOS 暂未提供可靠的窗口定位。${WINDOW_SHARE_UNSUPPORTED_NOTE}`,
+    };
+  }
+  // 其它平台也没有窗口定位实现：不能把注定失败的选项塞给用户。
+  if (env.platform !== "linux") return { supported: false, reason: WINDOW_SHARE_UNSUPPORTED_NOTE };
   if ((env.display ?? "").trim()) return { supported: true, reason: "" };
   // 纯 Wayland（有 WAYLAND_DISPLAY 却没有 DISPLAY）或干脆没有显示服务器。
   const wayland = (env.waylandDisplay ?? "").trim();
@@ -102,12 +110,15 @@ export const AGENT_BROWSER_NO_SURFACE_MESSAGE = "无法显示 Agent 浏览器窗
 /**
  * 决定 Agent 浏览器的可见表面：
  * - Solo 侧栏能展示（有真实 bounds）时留在侧栏；
- * - 侧栏看不到时强制弹出独立窗口；
- * - 连窗口都创建不了就拒绝，绝不把视图偷偷叠到别的页面上继续操作。
+ * - 侧栏看不到时立即强制弹出独立窗口（已经在独立窗口的会话保持窗口）；
+ * - 连窗口都创建不了就拒绝，绝不返回「先隐藏，等下次命令再弹」。
+ *   绝不把视图偷偷叠到别的页面上继续操作。
  */
 export function planAgentBrowserPlacement(input: {
   sidebarBounds: AgentBrowserRect | null;
   canCreateWindow: boolean;
+  /** 该会话已经挂在独立窗口上：侧栏消失时保持可见，不要先隐藏。 */
+  hasWindow?: boolean;
 }): AgentBrowserPlacement {
   const bounds = input.sidebarBounds;
   if (
@@ -119,8 +130,21 @@ export function planAgentBrowserPlacement(input: {
   ) {
     return { mode: "sidebar", bounds };
   }
-  if (input.canCreateWindow) return { mode: "window" };
+  if (input.hasWindow || input.canCreateWindow) return { mode: "window" };
   return { mode: "reject", message: AGENT_BROWSER_NO_SURFACE_MESSAGE };
+}
+
+/**
+ * 弹出失败后的会话级失败标记：除 ``browser.close`` 外一律直接失败，
+ * 不能先偷偷新建一个看不见的视图继续跑。
+ */
+export function browserCommandFailure(
+  kind: string,
+  failure: string | null | undefined,
+): string | null {
+  if (!failure) return null;
+  if (kind === "browser.close") return null;
+  return failure;
 }
 
 /** 把 Agent 的相对坐标夹到分享范围内；越界只会被夹紧，不会落到范围外。 */

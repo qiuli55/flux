@@ -959,6 +959,36 @@
         "title": "CloudRefreshIn",
         "type": "object"
       },
+      "CommandResult": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "CommandResult",
+        "type": "object"
+      },
       "CompletionAcceptedRequest": {
         "description": "补全接受埋点（AI_COMPLETION_SPEC §8）：只做计数，不记录代码内容。",
         "properties": {
@@ -1914,6 +1944,27 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HostHeartbeat": {
+        "properties": {
+          "capabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id"
+        ],
+        "title": "HostHeartbeat",
+        "type": "object"
+      },
       "InstallationConnectRequest": {
         "description": "接入一个本机 CLI Agent（或全部已安装的）。\n\n- `agent`：adapter 名（codex / opencode / claude-code），必须是服务端内置 adapter 之一；\n- `all=true`：接入全部**已安装**的 Agent（未安装的跳过，不导致整体失败）；\n- 两者要么给一个，要么给 all，都不给按 422 拒绝（避免\"接入什么\"含糊不清）。",
         "properties": {
@@ -2159,6 +2210,19 @@
           "value"
         ],
         "title": "SecureInputRequest",
+        "type": "object"
+      },
+      "ShareRequest": {
+        "properties": {
+          "session_key": {
+            "title": "Session Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_key"
+        ],
+        "title": "ShareRequest",
         "type": "object"
       },
       "SupervisorActionRequest": {
@@ -2923,261 +2987,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/desktop/commands/next": {
-      "get": {
-        "description": "桌面端取待执行命令；没有命令时回 204（可带 `wait` 做长轮询）。",
-        "operationId": "desktop_next_command_api_v1_desktop_commands_next_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "wait",
-            "required": false,
-            "schema": { "default": 0, "maximum": 30, "minimum": 0, "title": "Wait", "type": "number" }
-          }
-        ],
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "204": { "description": "没有待执行命令" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Next Command",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/commands/{command_id}/result": {
-      "post": {
-        "description": "桌面端回传命令结果；未知 / 超时的命令不冒充成功。",
-        "operationId": "desktop_command_result_api_v1_desktop_commands__command_id__result_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "command_id",
-            "required": true,
-            "schema": { "title": "Command Id", "type": "string" }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "ok": { "title": "Ok", "type": "boolean" },
-                  "data": { "title": "Data", "type": ["object", "null"] },
-                  "error": { "default": "", "title": "Error", "type": "string" }
-                },
-                "required": ["ok"],
-                "title": "CommandResult",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Command Result",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/host": {
-      "get": {
-        "description": "工作台读取桌面宿主是否在线。",
-        "operationId": "desktop_host_status_api_v1_desktop_host_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": { "additionalProperties": true, "title": "Response Desktop Host Status Api V1 Desktop Host Get", "type": "object" }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Host Status",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/host/heartbeat": {
-      "post": {
-        "description": "桌面端登记 / 续约；超过 TTL 没心跳即视为不在线。",
-        "operationId": "desktop_heartbeat_api_v1_desktop_host_heartbeat_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "host_id": { "title": "Host Id", "type": "string" },
-                  "capabilities": { "default": [], "items": { "type": "string" }, "title": "Capabilities", "type": "array" }
-                },
-                "required": ["host_id"],
-                "title": "HostHeartbeat",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Heartbeat",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/host/unregister": {
-      "post": {
-        "description": "桌面端主动注销（退出 / 重启前）。",
-        "operationId": "desktop_unregister_api_v1_desktop_host_unregister_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "host_id": { "title": "Host Id", "type": "string" },
-                  "capabilities": { "default": [], "items": { "type": "string" }, "title": "Capabilities", "type": "array" }
-                },
-                "required": ["host_id"],
-                "title": "HostHeartbeat",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Unregister",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/share/end": {
-      "post": {
-        "description": "桌面端专用：用户结束分享后立即作废后端记录。",
-        "operationId": "desktop_end_share_api_v1_desktop_share_end_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": { "session_key": { "title": "Session Key", "type": "string" } },
-                "required": ["session_key"],
-                "title": "ShareRequest",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop End Share",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/share/request": {
-      "post": {
-        "description": "桌面端专用：请用户用系统选择器分享一个窗口或一块屏幕。",
-        "operationId": "desktop_request_share_api_v1_desktop_share_request_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": { "session_key": { "title": "Session Key", "type": "string" } },
-                "required": ["session_key"],
-                "title": "ShareRequest",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": { "description": "Successful Response" },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Request Share",
-        "tags": ["desktop"]
-      }
-    },
-    "/api/v1/desktop/status": {
-      "get": {
-        "description": "`/desktop/host` 的别名，供前端状态探测。",
-        "operationId": "desktop_status_api_v1_desktop_status_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": { "additionalProperties": true, "title": "Response Desktop Status Api V1 Desktop Status Get", "type": "object" }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [{ "HTTPBearer": [] }],
-        "summary": "Desktop Status",
-        "tags": ["desktop"]
-      }
-    },
     "/api/v1/agent-capabilities": {
       "get": {
         "description": "列出全部已知 Agent 的开关（数据库缺行也带默认值）。",
@@ -7070,6 +6879,473 @@
         "summary": "Get Design View",
         "tags": [
           "designs"
+        ]
+      }
+    },
+    "/api/v1/desktop/commands/next": {
+      "get": {
+        "description": "桌面端取待执行命令；没有命令时回 204（可带 ``wait`` 做长轮询）。",
+        "operationId": "desktop_next_command_api_v1_desktop_commands_next_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0.0,
+              "maximum": 30.0,
+              "minimum": 0.0,
+              "title": "Wait",
+              "type": "number"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Next Command",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/commands/{command_id}/result": {
+      "post": {
+        "description": "桌面端回传命令结果；未知 / 超时的命令不冒充成功。",
+        "operationId": "desktop_command_result_api_v1_desktop_commands__command_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "title": "Command Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Command Result Api V1 Desktop Commands  Command Id  Result Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Command Result",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host": {
+      "get": {
+        "description": "工作台读取桌面宿主是否在线。",
+        "operationId": "desktop_host_status_api_v1_desktop_host_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Host Status Api V1 Desktop Host Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Host Status",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host/heartbeat": {
+      "post": {
+        "description": "桌面端登记 / 续约；超过 TTL 没心跳即视为不在线。",
+        "operationId": "desktop_heartbeat_api_v1_desktop_host_heartbeat_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostHeartbeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Heartbeat Api V1 Desktop Host Heartbeat Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Heartbeat",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host/unregister": {
+      "post": {
+        "description": "桌面端主动注销（退出 / 重启前）。",
+        "operationId": "desktop_unregister_api_v1_desktop_host_unregister_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostHeartbeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Unregister Api V1 Desktop Host Unregister Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Unregister",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/share/end": {
+      "post": {
+        "description": "桌面端专用：用户结束分享后立即作废后端记录。",
+        "operationId": "desktop_end_share_api_v1_desktop_share_end_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop End Share Api V1 Desktop Share End Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop End Share",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/share/request": {
+      "post": {
+        "description": "桌面端专用：请用户用系统选择器分享一个窗口或一块屏幕。",
+        "operationId": "desktop_request_share_api_v1_desktop_share_request_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Request Share Api V1 Desktop Share Request Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Request Share",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/status": {
+      "get": {
+        "description": "``/desktop/host`` 的别名，供前端状态探测。",
+        "operationId": "desktop_status_api_v1_desktop_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Status Api V1 Desktop Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Status",
+        "tags": [
+          "desktop"
         ]
       }
     },

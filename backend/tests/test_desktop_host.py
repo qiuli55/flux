@@ -200,6 +200,19 @@ def test_agent_desktop_control_requires_share_and_clamps_click(client: TestClien
     assert input_calls[-1]["y"] == 599
     assert input_calls[-1]["region"]["width"] == 800
 
+    def last_input() -> dict:
+        return [payload for kind, _, payload in calls if kind == "desktop.input"][-1]
+
+    # 滚轮即使没给坐标，也必须带上夹紧后的范围内锚点（范围中心）。
+    asyncio.run(desktop_control(ctx, {"action": "scroll", "delta_y": -120}))
+    assert (last_input()["x"], last_input()["y"]) == (400, 300)
+
+    # 键盘输入同样携带范围内锚点，越界坐标先夹紧。
+    asyncio.run(desktop_control(ctx, {"action": "type", "text": "hi", "x": 9999, "y": -5}))
+    assert (last_input()["x"], last_input()["y"]) == (799, 0)
+    asyncio.run(desktop_control(ctx, {"action": "key", "key": "enter"}))
+    assert (last_input()["x"], last_input()["y"]) == (400, 300)
+
     ended = asyncio.run(desktop_control(ctx, {"action": "end_share"}))
     assert ended["shared"] is False
     with pytest.raises(PermissionDeniedError) as excinfo:

@@ -18,6 +18,7 @@ import { desktopInputCommand } from "./desktopInput.js";
 import {
   AGENT_BROWSER_NO_SURFACE_MESSAGE,
   WINDOW_SHARE_UNSUPPORTED_FAILURE,
+  browserCommandFailure,
   clampPoint,
   cropBoxForRegion,
   filterShareSources,
@@ -29,6 +30,7 @@ import {
   windowShareSupport,
   type ShareInfo,
   type ShareRegion,
+  type WindowShareSupport,
 } from "./desktopControl.js";
 import { DesktopHostClient, type DesktopCommand } from "./host.js";
 import { unusedPort, WorkbenchServer } from "./server.js";
@@ -74,15 +76,23 @@ const agentViewHosts = new Map<string, "main" | BrowserWindow>();
 const agentBrowserWindows = new Map<string, BrowserWindow>();
 let agentBrowserBounds: ViewRect | null = null;
 
-/** 当前环境能否可靠定位单个窗口（决定分享源是否包含窗口）。 */
-function windowSharingAvailable(): boolean {
+/** 当前环境对「单独分享窗口」的支持情况（决定分享源 / 系统选择器 / 界面文案）。 */
+function currentWindowShareSupport(): WindowShareSupport {
   return windowShareSupport({
     platform: process.platform,
     display: process.env.DISPLAY,
     waylandDisplay: process.env.WAYLAND_DISPLAY,
     sessionType: process.env.XDG_SESSION_TYPE,
-  }).supported;
+  });
 }
+
+/** 当前环境能否可靠定位单个窗口（决定分享源是否包含窗口）。 */
+function windowSharingAvailable(): boolean {
+  return currentWindowShareSupport().supported;
+}
+
+/** 弹出失败后停止该会话的浏览器操作；browser.close 仍可清理。 */
+const agentBrowserFailures = new Map<string, string>();
 let lastShareSources: ShareSource[] = [];
 let pendingShare: {
   resolve: (info: ShareInfo) => void;
@@ -313,9 +323,11 @@ function placeAgentViewInWindow(sessionKey: string, view: WebContentsView): void
  */
 async function presentAgentView(sessionKey: string, view: WebContentsView): Promise<void> {
   const sidebar = await waitForSidebarBounds();
+  const existingWindow = agentBrowserWindows.get(sessionKey);
   const placement = planAgentBrowserPlacement({
     sidebarBounds: sidebar,
     canCreateWindow: app.isReady(),
+    hasWindow: Boolean(existingWindow && !existingWindow.isDestroyed()),
   });
   if (placement.mode === "reject") throw new Error(placement.message);
   if (placement.mode === "sidebar") {
@@ -356,16 +368,23 @@ async function runBrowserCommand(command: DesktopCommand): Promise<Record<string
   const sessionKey = command.session_key;
   const kind = command.kind;
   if (kind === "browser.close") {
+    agentBrowserFailures.delete(sessionKey);
     destroyAgentView(sessionKey);
     return { closed: true };
   }
+  // 之前弹窗失败过：后续命令直接失败，绝不先偷偷新建一个看不见的视图继续跑。
+  const blocked = browserCommandFailure(kind, agentBrowserFailures.get(sessionKey));
+  if (blocked) throw new Error(blocked);
   const view = agentView(sessionKey);
   try {
     await presentAgentView(sessionKey, view);
   } catch (error) {
-    // 用户看不见就不能继续操作：拆掉该会话，不再导航 / 点击。
+    // 用户看不见就不能继续操作：拆掉该会话并记住失败，不再导航 / 点击。
+    const message =
+      error instanceof Error && error.message ? error.message : AGENT_BROWSER_NO_SURFACE_MESSAGE;
+    agentBrowserFailures.set(sessionKey, message);
     destroyAgentView(sessionKey);
-    throw error;
+    throw new Error(message);
   }
   const wc = view.webContents;
   const payload = command.payload;
@@ -452,14 +471,9 @@ async function chooseShareSource(): Promise<ShareSource | null> {
     types: ["window", "screen"],
     thumbnailSize: { width: 160, height: 90 },
   });
-  // 纯 Wayland / 没有 X11 显示服务器时定位不到单个窗口：只提供屏幕源，
+  // 纯 Wayland / 没有 X11 显示服务器 / macOS 时定位不到单个窗口：只提供屏幕源，
   // 并在界面说明原因，绝不把注定失败的窗口塞给用户。
-  const support = windowShareSupport({
-    platform: process.platform,
-    display: process.env.DISPLAY,
-    waylandDisplay: process.env.WAYLAND_DISPLAY,
-    sessionType: process.env.XDG_SESSION_TYPE,
-  });
+  const support = currentWindowShareSupport();
   const visible = filterShareSources(sources, support.supported);
   lastShareSources = visible;
   if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -488,7 +502,11 @@ function configureDisplayMedia(win: BrowserWindow): void {
   const mediaSession = win.webContents.session;
   if (configuredDisplayMediaSessions.has(mediaSession)) return;
   configuredDisplayMediaSessions.add(mediaSession);
-  // 优先使用系统选择器（Windows / macOS）；没有系统选择器的平台退回我们的窗口 / 屏幕列表。
+  // 能可靠分享单个窗口时才交给系统选择器（Windows）。
+  // macOS / Linux 没有可靠的窗口定位：必须关掉系统选择器，走我们自己的
+  // chooseShareSource + filterShareSources，只列屏幕源并显示中文说明，
+  // 否则用户仍会在系统选择器里选到窗口，然后必然失败。
+  const useSystemPicker = windowSharingAvailable();
   win.webContents.session.setDisplayMediaRequestHandler(
     async (_request, callback) => {
       try {
@@ -499,7 +517,7 @@ function configureDisplayMedia(win: BrowserWindow): void {
         callback({});
       }
     },
-    { useSystemPicker: true },
+    { useSystemPicker },
   );
 }
 
@@ -560,9 +578,14 @@ async function requestShare(sessionKey: string): Promise<ShareRegion> {
   if (pendingShare) throw new Error("已经有一个分享请求正在等待用户选择。");
   const info = await new Promise<ShareInfo>((resolve, reject) => {
     pendingShare = { resolve, reject };
+    // 在系统选择器 / 自定义列表出现之前就把能力告诉界面：
+    // 不能单独分享窗口时，按钮和说明立即改成「屏幕或区域」。
+    const support = currentWindowShareSupport();
     mainWindow!.webContents.send("desktop:share-requested", {
       request_id: sessionKey,
       session_key: sessionKey,
+      window_supported: support.supported,
+      note: support.supported ? undefined : support.reason,
     });
     setTimeout(() => {
       if (pendingShare?.resolve === resolve) {
@@ -844,13 +867,29 @@ function installIpc(): void {
         emitAgentBrowserState(sessionKey, true);
         continue;
       }
-      if (agentBrowserBounds) {
-        view.setBounds(agentBrowserBounds);
-        view.setVisible(true);
-      } else {
-        view.setVisible(false);
+      const existingWindow = agentBrowserWindows.get(sessionKey);
+      const placement = planAgentBrowserPlacement({
+        sidebarBounds: agentBrowserBounds,
+        canCreateWindow: app.isReady(),
+        hasWindow: Boolean(existingWindow && !existingWindow.isDestroyed()),
+      });
+      try {
+        if (placement.mode === "sidebar") {
+          placeAgentViewInSidebar(sessionKey, view, placement.bounds);
+        } else if (placement.mode === "window") {
+          // 侧栏不可见：立刻弹出可见窗口，绝不先隐藏、等下一次命令再弹。
+          placeAgentViewInWindow(sessionKey, view);
+        } else {
+          throw new Error(placement.message);
+        }
+        emitAgentBrowserState(sessionKey, true);
+      } catch (error) {
+        // 弹不出来就立即停止该会话的浏览器操作，不保留 / 重建看不见的视图。
+        const message =
+          error instanceof Error && error.message ? error.message : AGENT_BROWSER_NO_SURFACE_MESSAGE;
+        agentBrowserFailures.set(sessionKey, message);
+        destroyAgentView(sessionKey);
       }
-      emitAgentBrowserState(sessionKey, true);
     }
   });
 

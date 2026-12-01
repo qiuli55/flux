@@ -119,6 +119,10 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
 
   if (!request) return null;
   const sources = sourceList?.sources ?? null;
+  // 能力在最初的请求里就已知：系统选择器 / 自定义列表出现之前，
+  // 按钮和说明就必须改成「屏幕或区域」，不能先摆出会失败的「窗口」选项。
+  const windowSupported = request.window_supported !== false;
+  const note = request.note ?? sourceList?.note;
 
   return (
     <Modal
@@ -136,18 +140,20 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
             disabled={busy || Boolean(sourceList)}
             onClick={() => void start()}
           >
-            {busy ? "等待选择…" : sources && !sourceList?.window_supported ? "选择屏幕或区域" : "选择窗口或屏幕"}
+            {busy ? "等待选择…" : windowSupported ? "选择窗口或屏幕" : "选择屏幕或区域"}
           </button>
         </>
       }
     >
       <p className="fx-d">
-        请选择一个窗口或一块屏幕分享给 Agent。Agent 只能操作你分享的范围，
+        {windowSupported
+          ? "请选择一个窗口或一块屏幕分享给 Agent。Agent 只能操作你分享的范围，"
+          : "请选择一块屏幕或区域分享给 Agent。Agent 只能操作你分享的范围，"}
         不会默认控制整个桌面。结束分享、关闭「操作桌面」或会话结束后会立即停止。
       </p>
-      {sourceList && !sourceList.window_supported && sourceList.note ? (
+      {!windowSupported && note ? (
         <p className="fx-d" role="note">
-          {sourceList.note}
+          {note}
         </p>
       ) : null}
       {sources ? (

@@ -7,6 +7,7 @@ import {
   WINDOW_SHARE_UNSUPPORTED_FAILURE,
   WINDOW_SHARE_UNSUPPORTED_NOTE,
   assertInputAction,
+  browserCommandFailure,
   clampPoint,
   cropBoxForRegion,
   filterShareSources,
@@ -151,10 +152,17 @@ test("desktop input actions are whitelisted", () => {
   }
 });
 
-test("window sharing is reliable on X11 and native platforms, not on pure Wayland", () => {
-  for (const platform of ["win32", "darwin"]) {
-    assert.deepEqual(windowShareSupport({ platform }), { supported: true, reason: "" });
+test("window sharing is reliable on Windows / X11, not on macOS or pure Wayland", () => {
+  assert.deepEqual(windowShareSupport({ platform: "win32" }), { supported: true, reason: "" });
+  // macOS 还没有可靠的窗口定位：不能提供「窗口」选项，否则用户选了必然失败。
+  for (const platform of ["darwin", "macos"]) {
+    const mac = windowShareSupport({ platform });
+    assert.equal(mac.supported, false);
+    assert.match(mac.reason, /当前环境无法单独分享窗口/);
+    assert.match(mac.reason, /macOS/);
   }
+  // 其它没有窗口定位实现的平台同样不能假装支持。
+  assert.equal(windowShareSupport({ platform: "freebsd" }).supported, false);
   assert.equal(
     windowShareSupport({ platform: "linux", display: ":0", sessionType: "x11" }).supported,
     true,
@@ -222,4 +230,25 @@ test("agent browser stays in the sidebar when visible, otherwise pops a window",
     }),
     { mode: "window" },
   );
+  // 已经在独立窗口的会话：侧栏 bounds 变空也必须保持窗口，不能先隐藏。
+  assert.deepEqual(
+    planAgentBrowserPlacement({ sidebarBounds: null, canCreateWindow: false, hasWindow: true }),
+    { mode: "window" },
+  );
+  // 绝不能返回「隐藏」这种模式；弹不出窗口只能拒绝。
+  assert.deepEqual(
+    planAgentBrowserPlacement({ sidebarBounds: null, canCreateWindow: false, hasWindow: false }),
+    { mode: "reject", message: AGENT_BROWSER_NO_SURFACE_MESSAGE },
+  );
+});
+
+test("a failed pop-out blocks later browser commands until close", () => {
+  const failure = AGENT_BROWSER_NO_SURFACE_MESSAGE;
+  assert.equal(browserCommandFailure("browser.navigate", failure), failure);
+  assert.equal(browserCommandFailure("browser.click", failure), failure);
+  // browser.close 必须仍能清理失败标记。
+  assert.equal(browserCommandFailure("browser.close", failure), null);
+  // 没有失败标记时不拦截任何命令。
+  assert.equal(browserCommandFailure("browser.navigate", null), null);
+  assert.equal(browserCommandFailure("browser.close", undefined), null);
 });

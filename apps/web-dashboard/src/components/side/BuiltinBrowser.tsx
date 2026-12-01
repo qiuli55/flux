@@ -208,6 +208,8 @@ export function AgentBrowserPanel() {
       observer?.disconnect();
       window.removeEventListener("resize", syncBounds);
       window.removeEventListener("scroll", syncBounds, true);
+      // 侧栏不再可见：通知主进程。主进程必须立刻弹出可见的 Agent 浏览器窗口，
+      // 而不是先隐藏视图、等下一次 browser.* 命令再弹。
       agentBrowser.setBounds(null);
     };
   }, [agentBrowser, syncBounds]);

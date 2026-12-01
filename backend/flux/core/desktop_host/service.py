@@ -97,6 +97,19 @@ def clamp_point(x: float, y: float, width: int, height: int) -> tuple[int, int]:
     )
 
 
+def _anchor_point(params: dict[str, Any], region: Any) -> tuple[int, int]:
+    """为键盘 / 滚轮取一个范围内的锚点：有坐标就夹紧，没有就用范围中心。"""
+    x = params.get("x")
+    y = params.get("y")
+    if x is None and y is None:
+        x, y = region.width // 2, region.height // 2
+    elif x is None:
+        x = region.width // 2
+    elif y is None:
+        y = region.height // 2
+    return clamp_point(x, y, region.width, region.height)
+
+
 def parse_share_region(session_key: str, data: Any) -> ShareRegion:
     """把桌面端回传的分享结果解析成受信范围；字段不完整一律拒绝，不默认整屏。"""
     if not isinstance(data, dict):
@@ -417,35 +430,35 @@ class DesktopHostService:
                 details={"action": action, "allowed": sorted(INPUT_ACTIONS)},
             )
         payload: dict[str, Any] = {"action": action, "region": region.to_dict()}
-        if action in {"click", "scroll"}:
-            if action == "click":
-                px, py = clamp_point(params.get("x"), params.get("y"), region.width, region.height)
-                payload.update({"x": px, "y": py, "button": str(params.get("button") or "left")})
-            else:
-                payload.update(
-                    {
-                        "delta_x": int(params.get("delta_x") or 0),
-                        "delta_y": int(params.get("delta_y") or 0),
-                    }
-                )
-                if "x" in params or "y" in params:
-                    px, py = clamp_point(
-                        params.get("x") or region.width // 2,
-                        params.get("y") or region.height // 2,
-                        region.width,
-                        region.height,
-                    )
-                    payload.update({"x": px, "y": py})
+        if action == "click":
+            px, py = clamp_point(params.get("x"), params.get("y"), region.width, region.height)
+            payload.update({"x": px, "y": py, "button": str(params.get("button") or "left")})
+        elif action == "scroll":
+            payload.update(
+                {
+                    "delta_x": int(params.get("delta_x") or 0),
+                    "delta_y": int(params.get("delta_y") or 0),
+                }
+            )
+            # 滚轮也必须限定在分享范围内：调用方没给坐标就用范围中心，
+            # 注入器会先把指针移到这里再滚动。
+            px, py = _anchor_point(params, region)
+            payload.update({"x": px, "y": py})
         elif action == "type":
             text = str(params.get("text") or "")
             if not text:
                 raise ValidationError("text 不能为空", details={"param": "text"})
             payload["text"] = text
+            # 键盘输入需要一个范围内的激活锚点；注入器会先确认目标在范围内。
+            px, py = _anchor_point(params, region)
+            payload.update({"x": px, "y": py})
         elif action == "key":
             key = str(params.get("key") or "").strip()
             if not key:
                 raise ValidationError("key 不能为空", details={"param": "key"})
             payload["key"] = key
+            px, py = _anchor_point(params, region)
+            payload.update({"x": px, "y": py})
         return await self.dispatch("desktop.input", session_key, payload, timeout=timeout)
 
     def note_session(self, session_key: str, runtime: str) -> None:
