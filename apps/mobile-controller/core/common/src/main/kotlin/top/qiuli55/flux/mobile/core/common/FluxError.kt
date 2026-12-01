@@ -50,7 +50,8 @@ sealed class FluxError(
         override val cause: Throwable? = null,
         override val message: String = "请求超时",
         override val httpStatus: Int? = null,
-    ) : FluxError("timeout", message, httpStatus, cause) {
+        override val code: String = "timeout",
+    ) : FluxError(code, message, httpStatus, cause) {
         override val writeSafety: WriteSafety = WriteSafety.NEEDS_RECONCILIATION
     }
 
