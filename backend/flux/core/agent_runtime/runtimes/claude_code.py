@@ -136,10 +136,14 @@ def claude_mcp_config(
             continue
         remote_url = str(spec.get("url") or "").strip()
         if remote_url:
-            payload["mcpServers"][str(name)] = {
+            entry: dict[str, Any] = {
                 "type": "http",
                 "url": remote_url,
             }
+            extra_headers = spec.get("headers")
+            if isinstance(extra_headers, Mapping) and extra_headers:
+                entry["headers"] = {str(key): str(value) for key, value in extra_headers.items()}
+            payload["mcpServers"][str(name)] = entry
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 

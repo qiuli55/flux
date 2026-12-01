@@ -461,7 +461,7 @@ class Container:
         self.codex_account = CodexAccountService(self.settings)
         # Claude Code 订阅登录态与自定义 MCP 连接器存储（都只读写 Flux 自己的目录）
         self.claude_account = ClaudeAccountService(self.settings)
-        self.mcp_connectors = McpConnectorService(self.settings)
+        self.mcp_connectors = McpConnectorService(self.settings, key_vault=self.key_vault)
         # 计费账本与额度闸门：CLI runtime 的每一步用量都落到这里；先于 TaskRunService
         # 装配，因为 Run 创建前的额度检查要读它。
         self.billing = BillingService(self.settings, self.session_factory)  # type: ignore[attr-defined]

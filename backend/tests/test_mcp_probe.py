@@ -92,7 +92,54 @@ def test_probe_reports_auth_required_without_pretending_connected() -> None:
     result = asyncio.run(_client(handler).probe("https://example.com/mcp"))
     assert result.ok is False
     assert "认证" in result.error
+    assert "填写认证方式" in result.error
+    assert "只支持无需额外鉴权" not in result.error
     assert result.tools == ()
+
+
+def test_probe_sends_authorization_header_on_every_handshake_request() -> None:
+    expected = "Bearer sk-test-secret-1234"
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = _rpc(request)
+        method = payload.get("method")
+        seen.append(str(request.headers.get("authorization") or ""))
+        assert request.headers["authorization"] == expected
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"protocolVersion": "2025-06-18"},
+                },
+                headers={"mcp-session-id": "session-auth"},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search"}]}},
+        )
+
+    result = asyncio.run(
+        _client(handler).probe("https://example.com/mcp", headers={"Authorization": expected})
+    )
+    assert result.ok is True
+    assert seen == [expected, expected, expected]
+
+
+def test_probe_reports_rejected_bearer_auth_distinctly() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text="unauthorized")
+
+    result = asyncio.run(
+        _client(handler).probe("https://example.com/mcp", headers={"Authorization": "Bearer wrong"})
+    )
+    assert result.ok is False
+    assert "认证未被服务器接受" in result.error
+    assert "核对认证密钥" in result.error
 
 
 def test_probe_reports_non_mcp_response() -> None:

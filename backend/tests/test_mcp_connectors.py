@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import tomllib
 from fastapi.testclient import TestClient
 
 from flux.config import Settings
@@ -17,13 +19,16 @@ from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_CODEX,
 )
 from flux.core.agent_runtime.runtimes.cli import CliRuntime, _opencode_config
+from flux.core.key_vault.service import KeyVaultService
 from flux.core.mcp_connectors import (
     McpConnectorService,
     validate_connector_name,
     validate_connector_url,
 )
 from flux.core.mcp_probe import McpProbeResult
-from flux.errors import ConflictError, ValidationError
+from flux.errors import ConflictError, NotFoundError, ValidationError
+
+SECRET = "sk-test-secret-1234"
 
 
 class _FakeProber:
@@ -31,9 +36,11 @@ class _FakeProber:
         self.ok = ok
         self.error = error
         self.calls: list[str] = []
+        self.headers: list[dict[str, str]] = []
 
-    async def probe(self, url: str) -> McpProbeResult:
+    async def probe(self, url: str, *, headers: Mapping[str, str] | None = None) -> McpProbeResult:
         self.calls.append(url)
+        self.headers.append(dict(headers or {}))
         if self.ok:
             return McpProbeResult(
                 ok=True,
@@ -50,9 +57,25 @@ def _settings(tmp_path: Path) -> Settings:
         log_level="WARNING",
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'mcp.db'}",
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
+        # 固定主密钥：认证密钥测试不读写开发机 ~/.flux
+        key_vault_secret="flux-unit-test-master-key",
+        key_vault_key_file=str(tmp_path / "key-vault.key"),
         claude_account_home=str(tmp_path / "claude-account"),
         codex_account_home=str(tmp_path / "codex-account"),
         dsh_mcp_url="http://127.0.0.1:8000/mcp",
+    )
+
+
+def _vault(tmp_path: Path) -> KeyVaultService:
+    # seal_text/open_text 不访问数据库；这里只借同一把主密钥完成加密。
+    return KeyVaultService(None, _settings(tmp_path))  # type: ignore[arg-type]
+
+
+def _service(tmp_path: Path, prober: _FakeProber | None = None) -> McpConnectorService:
+    return McpConnectorService(
+        _settings(tmp_path),
+        prober=prober or _FakeProber(),  # type: ignore[arg-type]
+        key_vault=_vault(tmp_path),
     )
 
 
@@ -98,6 +121,241 @@ def test_add_failure_does_not_persist_or_mark_connected(tmp_path: Path) -> None:
     assert "连接超时" in str(excinfo.value)
     assert not service.path.exists()
     assert service.list_custom() == []
+
+
+def test_add_with_bearer_auth_encrypts_secret_and_probes_with_header(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    item = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+
+    assert item["version"] == 1
+    assert item["auth"] == {"type": "bearer", "saved": True, "hint": "••••1234"}
+    assert SECRET not in json.dumps(item, ensure_ascii=False)
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+    raw = service.path.read_text(encoding="utf-8")
+    assert SECRET not in raw
+    stored = json.loads(raw)["connectors"][0]
+    assert stored["version"] == 1
+    assert stored["auth"]["type"] == "bearer"
+    assert stored["auth"]["secret"]
+    assert stored["auth"]["hint"] == "••••1234"
+
+    # 运行时视图解密后注入认证头；无明文出现在存储文件里。
+    assert service.servers() == {
+        "demo": {
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": f"Bearer {SECRET}"},
+        }
+    }
+
+
+def test_add_with_auth_none_ignores_secret_and_probes_without_header(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    item = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "none", "secret": SECRET},
+        )
+    )
+
+    assert item["auth"] == {"type": "none"}
+    assert prober.headers[-1] == {}
+    assert SECRET not in service.path.read_text(encoding="utf-8")
+    assert service.servers() == {"demo": {"url": "https://example.com/mcp"}}
+
+
+def test_add_with_bearer_without_secret_is_rejected_before_probe(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(service.add("demo", "https://example.com/mcp", auth={"type": "bearer"}))
+
+    assert "认证密钥" in str(excinfo.value)
+    assert prober.calls == []
+    assert not service.path.exists()
+
+
+def test_add_with_bearer_probe_failure_does_not_persist(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=False, error="服务器拒绝认证")
+    service = _service(tmp_path, prober)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.add(
+                "demo",
+                "https://example.com/mcp",
+                auth={"type": "bearer", "secret": SECRET},
+            )
+        )
+
+    assert "连接器测试失败" in str(excinfo.value)
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+    assert not service.path.exists()
+    assert service.list_custom() == []
+
+
+def test_update_replaces_in_place_and_increments_version(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(service.add("old", "https://example.com/old"))
+    original_id = created["id"]
+
+    updated = asyncio.run(
+        service.update(
+            original_id,
+            expected_version=1,
+            name="new",
+            url="https://example.com/new",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+
+    assert updated["id"] == original_id
+    assert updated["version"] == 2
+    assert updated["name"] == "new"
+    assert updated["url"] == "https://example.com/new"
+    assert updated["status"] == "connected"
+    assert updated["auth"] == {"type": "bearer", "saved": True, "hint": "••••1234"}
+    assert prober.calls[-1] == "https://example.com/new"
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+    # 只有一条记录，没有「先新增再删除」。
+    assert len(service.list_custom()) == 1
+    assert SECRET not in service.path.read_text(encoding="utf-8")
+
+    # 旧 expected_version 不能再次覆盖新配置。
+    with pytest.raises(ConflictError):
+        asyncio.run(service.update(original_id, expected_version=1, name="stale"))
+    current = service.list_custom()[0]
+    assert current["name"] == "new"
+    assert current["version"] == 2
+
+
+def test_update_probe_failure_keeps_old_configuration(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(service.add("old", "https://example.com/old"))
+
+    prober.ok = False
+    prober.error = "拒绝连接"
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.update(
+                created["id"],
+                expected_version=1,
+                name="new",
+                url="https://example.com/new",
+                auth={"type": "bearer", "secret": SECRET},
+            )
+        )
+
+    assert "拒绝连接" in str(excinfo.value)
+    current = service.list_custom()[0]
+    assert current["id"] == created["id"]
+    assert current["name"] == "old"
+    assert current["url"] == "https://example.com/old"
+    assert current["version"] == 1
+    assert current["status"] == "connected"
+    assert current["auth"] == {"type": "none"}
+    assert SECRET not in service.path.read_text(encoding="utf-8")
+
+
+def test_update_rejects_builtin_unknown_and_conflicting_name(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    one = asyncio.run(service.add("one", "https://example.com/one"))
+    two = asyncio.run(service.add("two", "https://example.com/two"))
+
+    with pytest.raises(NotFoundError):
+        asyncio.run(service.update("github", expected_version=1, name="x"))
+    with pytest.raises(NotFoundError):
+        asyncio.run(service.update("missing", expected_version=1, name="x"))
+
+    calls_before = len(prober.calls)
+    with pytest.raises(ConflictError):
+        asyncio.run(service.update(two["id"], expected_version=1, name="ONE"))
+    assert len(prober.calls) == calls_before  # 重名在探测前就被拒绝
+    # 改成自己的当前同名（只改 url）是允许的。
+    updated = asyncio.run(
+        service.update(one["id"], expected_version=1, url="https://example.com/one-v2")
+    )
+    assert updated["name"] == "one"
+    assert updated["version"] == 2
+
+
+def test_update_bearer_without_new_secret_reuses_saved_key(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+
+    updated = asyncio.run(
+        service.update(
+            created["id"],
+            expected_version=1,
+            url="https://example.com/new",
+            auth={"type": "bearer"},
+        )
+    )
+    assert updated["version"] == 2
+    assert updated["auth"]["type"] == "bearer"
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SECRET}"
+
+    # auth.type=none 清除密钥，运行时不再注入 headers。
+    cleared = asyncio.run(service.update(created["id"], expected_version=2, auth={"type": "none"}))
+    assert cleared["version"] == 3
+    assert cleared["auth"] == {"type": "none"}
+    assert prober.headers[-1] == {}
+    assert service.servers() == {"demo": {"url": "https://example.com/new"}}
+
+
+def test_legacy_record_without_auth_or_version_loads_as_version_one(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    settings = _settings(tmp_path)
+    settings.mcp_connectors_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.mcp_connectors_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "connectors": [
+                    {
+                        "id": "legacy-id",
+                        "name": "legacy",
+                        "url": "https://example.com/mcp",
+                        "status": "connected",
+                        "tools": ["search"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    service = McpConnectorService(settings, prober=prober, key_vault=_vault(tmp_path))
+
+    item = service.list_custom()[0]
+    assert item["version"] == 1
+    assert item["auth"] == {"type": "none"}
+    updated = asyncio.run(
+        service.update("legacy-id", expected_version=1, url="https://example.com/v2")
+    )
+    assert updated["version"] == 2
 
 
 def test_duplicate_name_is_rejected(tmp_path: Path) -> None:
@@ -223,6 +481,157 @@ def test_api_reprobe_returns_error_status_without_500(client: TestClient) -> Non
     assert "tools/list" in data["error"]
 
 
+def test_api_add_bearer_never_echoes_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "私有 MCP",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": SECRET},
+        },
+    )
+    assert response.status_code == 200
+    assert SECRET not in response.text
+    item = response.json()["data"]
+    assert item["version"] == 1
+    assert item["auth"] == {"type": "bearer", "saved": True, "hint": "••••1234"}
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+    raw = Path(container.settings.mcp_connectors_path).read_text(encoding="utf-8")
+    assert SECRET not in raw
+    listing = client.get("/api/v1/mcp-connectors")
+    assert SECRET not in listing.text
+    custom = next(entry for entry in listing.json()["data"]["items"] if entry["id"] == item["id"])
+    assert custom["auth"] == item["auth"]
+
+
+def test_api_add_bearer_without_secret_returns_422_without_saving(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "私有 MCP",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer"},
+        },
+    )
+    assert response.status_code == 422
+    assert "认证密钥" in response.json()["message"]
+    assert not Path(container.settings.mcp_connectors_path).exists()
+
+
+def test_api_patch_updates_in_place_and_checks_expected_version(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "old", "url": "https://example.com/old"},
+    ).json()["data"]
+
+    patched = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={
+            "expected_version": 1,
+            "name": "new",
+            "url": "https://example.com/new",
+            "auth": {"type": "bearer", "secret": SECRET},
+        },
+    )
+    assert patched.status_code == 200
+    body = patched.json()["data"]
+    assert body["id"] == created["id"]
+    assert body["version"] == 2
+    assert body["name"] == "new"
+    assert body["url"] == "https://example.com/new"
+    assert SECRET not in patched.text
+
+    # 旧版本号再次提交：409，配置保持为已更新后的值。
+    stale = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={"expected_version": 1, "name": "stale"},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "conflict"
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["name"] == "new"
+    assert current["version"] == 2
+
+
+def test_api_patch_requires_expected_version(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "demo", "url": "https://example.com/mcp"},
+    ).json()["data"]
+
+    response = client.patch(f"/api/v1/mcp-connectors/{created['id']}", json={"name": "renamed"})
+    assert response.status_code == 422
+    assert response.json()["message"] == "请求参数校验失败"
+
+
+def test_api_patch_builtin_and_unknown_return_404(client: TestClient) -> None:
+    for connector_id in ("github", "does-not-exist"):
+        response = client.patch(
+            f"/api/v1/mcp-connectors/{connector_id}",
+            json={"expected_version": 1, "name": "x"},
+        )
+        assert response.status_code == 404
+
+
+def test_api_patch_failure_keeps_old_config(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "old", "url": "https://example.com/old"},
+    ).json()["data"]
+
+    prober.ok = False
+    prober.error = "拒绝连接"
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={"expected_version": 1, "name": "new", "url": "https://example.com/new"},
+    )
+    assert response.status_code == 422
+    assert response.json()["message"] == "连接器测试失败：拒绝连接"
+    assert response.json()["data"]["url"] == "https://example.com/new"
+
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["name"] == "old"
+    assert current["url"] == "https://example.com/old"
+    assert current["version"] == 1
+    assert current["status"] == "connected"
+
+
+def test_api_reprobe_uses_saved_bearer_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": SECRET},
+        },
+    ).json()["data"]
+
+    response = client.post(f"/api/v1/mcp-connectors/{created['id']}/probe")
+    assert response.status_code == 200
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+
 def test_old_connector_action_api_is_untouched(client: TestClient) -> None:
     schema = client.get("/openapi.json").json()
     assert "/api/v1/connectors/execute" in schema["paths"]
@@ -238,13 +647,24 @@ class _FakeMcpService:
         return {"my-mcp": {"url": "https://example.com/mcp"}, "flux": {"url": "bad"}}
 
 
-def _runtime(settings: Settings, runtime_id: str) -> CliRuntime:
+class _FakeAuthMcpService:
+    def servers(self) -> dict[str, dict[str, object]]:
+        return {
+            "my-mcp": {
+                "url": "https://example.com/mcp",
+                "headers": {"Authorization": f"Bearer {SECRET}"},
+            },
+            "flux": {"url": "bad"},
+        }
+
+
+def _runtime(settings: Settings, runtime_id: str, service: object | None = None) -> CliRuntime:
     return CliRuntime(
         runtime_id=runtime_id,
         adapter=SimpleNamespace(),
         settings=settings,
         supervisor=SimpleNamespace(),
-        container=SimpleNamespace(mcp_connectors=_FakeMcpService()),
+        container=SimpleNamespace(mcp_connectors=service or _FakeMcpService()),
     )
 
 
@@ -269,6 +689,31 @@ def test_codex_isolated_config_gets_custom_mcp(
     # 保留名 flux 永远由 Flux 自己生成，自定义同名条目不能覆盖
     assert "[mcp_servers.flux]" in config
     assert '[mcp_servers."flux"]' not in config
+    parsed = tomllib.loads(config)
+    assert parsed["mcp_servers"]["my-mcp"] == {"url": "https://example.com/mcp"}
+    assert "http_headers" not in parsed["mcp_servers"]["my-mcp"]
+
+
+def test_codex_config_maps_bearer_headers_to_http_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_home = tmp_path / "codex-user"
+    user_home.mkdir()
+    (user_home / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setenv("FLUX_CODEX_USER_HOME", str(user_home))
+    settings = _settings(tmp_path)
+    run_dir = tmp_path / "run"
+
+    _runtime(settings, RUNTIME_CODEX, _FakeAuthMcpService())._write_runtime_config(
+        run_dir, "flux-token", "run-1"
+    )
+
+    config = (run_dir / "codex-home" / "config.toml").read_text(encoding="utf-8")
+    parsed = tomllib.loads(config)
+    assert parsed["mcp_servers"]["my-mcp"]["url"] == "https://example.com/mcp"
+    assert parsed["mcp_servers"]["my-mcp"]["http_headers"] == {"Authorization": f"Bearer {SECRET}"}
+    # 密钥只应出现在 http_headers，不应混进其它字段。
+    assert "headers" not in parsed["mcp_servers"]["my-mcp"]
 
 
 def test_opencode_config_gets_custom_mcp_and_keeps_flux(tmp_path: Path) -> None:
@@ -282,6 +727,23 @@ def test_opencode_config_gets_custom_mcp_and_keeps_flux(tmp_path: Path) -> None:
     assert payload["mcp"]["flux"]["url"] == "http://127.0.0.1:8000/mcp"
     assert payload["mcp"]["my-mcp"]["url"] == "https://example.com/mcp"
     assert payload["mcp"]["my-mcp"]["type"] == "remote"
+    assert "headers" not in payload["mcp"]["my-mcp"]
+
+
+def test_opencode_config_injects_bearer_header(tmp_path: Path) -> None:
+    text = _opencode_config(
+        "http://127.0.0.1:8000/mcp",
+        "flux-token",
+        "run-1",
+        extra_mcp={
+            "my-mcp": {
+                "url": "https://example.com/mcp",
+                "headers": {"Authorization": f"Bearer {SECRET}"},
+            }
+        },
+    )
+    payload = json.loads(text)
+    assert payload["mcp"]["my-mcp"]["headers"] == {"Authorization": f"Bearer {SECRET}"}
 
 
 def test_claude_config_gets_custom_mcp_without_flux_token(tmp_path: Path) -> None:
@@ -294,4 +756,19 @@ def test_claude_config_gets_custom_mcp_without_flux_token(tmp_path: Path) -> Non
     assert payload["mcpServers"]["my-mcp"] == {
         "type": "http",
         "url": "https://example.com/mcp",
+    }
+
+
+def test_claude_config_injects_bearer_header(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    _runtime(settings, RUNTIME_CLAUDE_CODE, _FakeAuthMcpService())._write_runtime_config(
+        run_dir, None, "run-1"
+    )
+    payload = json.loads((run_dir / "claude-mcp.json").read_text(encoding="utf-8"))
+    assert payload["mcpServers"]["my-mcp"] == {
+        "type": "http",
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": f"Bearer {SECRET}"},
     }

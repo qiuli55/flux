@@ -10,30 +10,40 @@ connector action（主规格 §12.7），这里只管理「哪些外部 MCP 服�
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from flux.config import Settings
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.mcp_probe import McpProbeClient, McpProbeResult
-from flux.errors import ConflictError, NotFoundError, ValidationError
+from flux.errors import ConfigurationError, ConflictError, NotFoundError, ValidationError
 from flux.logging import get_logger
+
+if TYPE_CHECKING:
+    from flux.core.key_vault.service import KeyVaultService
 
 logger = get_logger(__name__)
 
 #: 连接器名字长上限；也会作为 MCP 配置里的 server key
 _MAX_NAME_CHARS = 64
 _MAX_URL_CHARS = 2048
+#: Bearer 认证密钥长度上限（与密钥库条目同量级）
+_MAX_SECRET_CHARS = 4096
 _MAX_FILE_BYTES = 1 << 20
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _RESERVED_NAMES = {"flux"}
+
+_AUTH_NONE = "none"
+_AUTH_BEARER = "bearer"
 
 _STATUS_CONNECTED = "connected"
 _STATUS_ERROR = "error"
@@ -156,6 +166,35 @@ def validate_connector_url(url: str) -> str:
     return value
 
 
+def _mask_secret(secret: str) -> str:
+    """只保留末 4 位（不足 4 位按实际长度），前面统一用掩码。"""
+    return f"••••{secret[-4:]}"
+
+
+def _normalize_auth(auth: Mapping[str, Any] | None) -> tuple[str, str]:
+    """解析请求里的 `auth`，返回 `(type, secret)`；`type=none` 时 secret 恒为空。"""
+    if not auth:
+        return _AUTH_NONE, ""
+    auth_type = str(auth.get("type") or _AUTH_NONE).strip().lower()
+    if auth_type == _AUTH_NONE:
+        # 无需认证时忽略并丢弃 secret，绝不落盘。
+        return _AUTH_NONE, ""
+    if auth_type != _AUTH_BEARER:
+        raise ValidationError("认证方式只支持 none 或 bearer")
+    secret = str(auth.get("secret") or "")
+    if not secret:
+        raise ValidationError("使用 Bearer 认证时请填写认证密钥")
+    if len(secret) > _MAX_SECRET_CHARS:
+        raise ValidationError(f"认证密钥不能超过 {_MAX_SECRET_CHARS} 个字符")
+    return _AUTH_BEARER, secret
+
+
+def _auth_headers(auth_type: str, secret: str) -> dict[str, str]:
+    if auth_type == _AUTH_BEARER and secret:
+        return {"Authorization": f"Bearer {secret}"}
+    return {}
+
+
 @dataclass
 class _StoredConnector:
     id: str
@@ -166,8 +205,18 @@ class _StoredConnector:
     error: str = ""
     created_at: str = ""
     last_checked_at: str = ""
+    #: 配置版本：新建从 1 起；存量记录缺少该字段时按 1 读取。
+    version: int = 1
+    auth_type: str = _AUTH_NONE
+    #: `KeyVaultService.seal_text` 产物的 base64，绝不写入明文。
+    auth_sealed: str = ""
+    #: 末 4 位掩码，供列表/详情展示，不参与解密。
+    auth_hint: str = ""
 
     def public(self) -> dict[str, Any]:
+        auth: dict[str, Any] = {"type": self.auth_type or _AUTH_NONE}
+        if self.auth_type == _AUTH_BEARER:
+            auth.update({"saved": True, "hint": self.auth_hint or "••••"})
         return {
             "id": self.id,
             "name": self.name,
@@ -183,9 +232,14 @@ class _StoredConnector:
             "action": "",
             "created_at": self.created_at,
             "last_checked_at": self.last_checked_at,
+            "version": self.version,
+            "auth": auth,
         }
 
     def to_record(self) -> dict[str, Any]:
+        auth: dict[str, Any] = {"type": self.auth_type or _AUTH_NONE}
+        if self.auth_type == _AUTH_BEARER:
+            auth.update({"secret": self.auth_sealed, "hint": self.auth_hint})
         return {
             "id": self.id,
             "name": self.name,
@@ -195,7 +249,17 @@ class _StoredConnector:
             "error": self.error,
             "created_at": self.created_at,
             "last_checked_at": self.last_checked_at,
+            "version": self.version,
+            "auth": auth,
         }
+
+
+def _version_of(raw: Any) -> int:
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return value if value >= 1 else 1
 
 
 def _record_of(raw: Any) -> _StoredConnector | None:
@@ -207,6 +271,17 @@ def _record_of(raw: Any) -> _StoredConnector | None:
     if not connector_id or not name or not url:
         return None
     tools = raw.get("tools")
+    auth = raw.get("auth")
+    auth_type = _AUTH_NONE
+    auth_sealed = ""
+    auth_hint = ""
+    if isinstance(auth, dict):
+        candidate = str(auth.get("type") or _AUTH_NONE).strip().lower()
+        sealed = str(auth.get("secret") or "")
+        if candidate == _AUTH_BEARER and sealed:
+            auth_type = _AUTH_BEARER
+            auth_sealed = sealed
+            auth_hint = str(auth.get("hint") or "") or "••••"
     return _StoredConnector(
         id=connector_id,
         name=name,
@@ -216,6 +291,10 @@ def _record_of(raw: Any) -> _StoredConnector | None:
         error=str(raw.get("error") or ""),
         created_at=str(raw.get("created_at") or ""),
         last_checked_at=str(raw.get("last_checked_at") or ""),
+        version=_version_of(raw.get("version")),
+        auth_type=auth_type,
+        auth_sealed=auth_sealed,
+        auth_hint=auth_hint,
     )
 
 
@@ -227,13 +306,34 @@ class McpConnectorService:
         settings: Settings,
         *,
         prober: McpProbeClient | None = None,
+        key_vault: KeyVaultService | None = None,
     ) -> None:
         self._settings = settings
         self._prober = prober or McpProbeClient()
+        # 认证密钥复用密钥库的同一把主密钥；不在本服务里另读主密钥或另做加密。
+        self._key_vault = key_vault
 
     @property
     def path(self) -> Path:
         return self._settings.mcp_connectors_path
+
+    # --- 认证密钥 ---
+
+    def _seal_secret(self, secret: str) -> str:
+        if self._key_vault is None:
+            raise ConfigurationError("认证密钥加密未配置，无法保存认证信息")
+        return base64.b64encode(self._key_vault.seal_text(secret)).decode("ascii")
+
+    def _open_secret(self, sealed: str) -> str:
+        if self._key_vault is None:
+            raise ConfigurationError("认证密钥加密未配置，无法读取已保存的认证信息")
+        return self._key_vault.open_text(base64.b64decode(sealed))
+
+    def _headers_for(self, record: _StoredConnector) -> dict[str, str]:
+        """已保存连接器的探测/运行时认证头；无认证返回空字典。"""
+        if record.auth_type != _AUTH_BEARER or not record.auth_sealed:
+            return {}
+        return _auth_headers(_AUTH_BEARER, self._open_secret(record.auth_sealed))
 
     # --- 存储 ---
 
@@ -290,14 +390,20 @@ class McpConnectorService:
 
     # --- 新增 / 探测 / 删除 ---
 
-    async def add(self, name: str, url: str) -> dict[str, Any]:
+    async def add(
+        self,
+        name: str,
+        url: str,
+        auth: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """先探测，通过才保存；失败抛 ValidationError（带可读原因）。"""
         clean_name = validate_connector_name(name)
         clean_url = validate_connector_url(url)
+        auth_type, secret = _normalize_auth(auth)
         records = self._load()
         if any(item.name.lower() == clean_name.lower() for item in records):
             raise ConflictError(f"已经有一个同名连接器：{clean_name}")
-        result = await self._prober.probe(clean_url)
+        result = await self._prober.probe(clean_url, headers=_auth_headers(auth_type, secret))
         if not result.ok:
             # 不落盘：失败不能表现为「已连接」。
             raise ValidationError(
@@ -314,6 +420,10 @@ class McpConnectorService:
             error="",
             created_at=now,
             last_checked_at=now,
+            version=1,
+            auth_type=auth_type,
+            auth_sealed=self._seal_secret(secret) if auth_type == _AUTH_BEARER else "",
+            auth_hint=_mask_secret(secret) if auth_type == _AUTH_BEARER else "",
         )
         records.append(record)
         self._save(records)
@@ -325,6 +435,100 @@ class McpConnectorService:
         )
         return record.public()
 
+    async def update(
+        self,
+        connector_id: str,
+        *,
+        expected_version: int,
+        name: str | None = None,
+        url: str | None = None,
+        auth: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """原位修改自定义连接器：新配置探测通过后才替换并让 version 加 1。
+
+        - `auth=None` 沿用旧认证；`auth.type=none` 清除密钥；`type=bearer` 可沿用旧密钥。
+        - 失败时旧配置（name/url/auth/status/tools/version）保持不变，绝不「先新增再删除」。
+        """
+        records = self._load()
+        record = next((item for item in records if item.id == connector_id), None)
+        if record is None:
+            raise NotFoundError(
+                f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+            )
+        if int(expected_version) != record.version:
+            raise ConflictError(
+                "连接器配置已被修改，请刷新后重试。",
+                details={
+                    "connector_id": connector_id,
+                    "expected_version": expected_version,
+                    "current_version": record.version,
+                },
+            )
+
+        new_name = validate_connector_name(name) if name is not None else record.name
+        new_url = validate_connector_url(url) if url is not None else record.url
+        if any(item.id != record.id and item.name.lower() == new_name.lower() for item in records):
+            raise ConflictError(f"已经有一个同名连接器：{new_name}")
+
+        auth_type, secret, auth_sealed, auth_hint = self._resolve_update_auth(record, auth)
+        result = await self._prober.probe(new_url, headers=_auth_headers(auth_type, secret))
+        if not result.ok:
+            # 不落盘：旧配置原样保留，草稿留给客户端表单。
+            raise ValidationError(
+                f"连接器测试失败：{result.error}",
+                details={"url": new_url, "reason": result.error, "probe": result.public()},
+            )
+
+        now = _now_iso()
+        record.name = new_name
+        record.url = new_url
+        record.status = _STATUS_CONNECTED
+        record.tools = list(result.tools)
+        record.error = ""
+        record.last_checked_at = now
+        record.version += 1
+        record.auth_type = auth_type
+        record.auth_sealed = auth_sealed
+        record.auth_hint = auth_hint
+        self._save(records)
+        logger.info(
+            "自定义 MCP 连接器已更新 connector=%s name=%s version=%d tools=%d",
+            record.id,
+            record.name,
+            record.version,
+            len(record.tools or []),
+        )
+        return record.public()
+
+    def _resolve_update_auth(
+        self, record: _StoredConnector, auth: Mapping[str, Any] | None
+    ) -> tuple[str, str, str, str]:
+        """计算 PATCH 后的认证三元组 `(type, 明文 secret, 密文, hint)`。"""
+        if auth is None:
+            # 省略 auth：保留旧认证；探测仍使用已保存的密钥。
+            if record.auth_type == _AUTH_BEARER and record.auth_sealed:
+                secret = self._open_secret(record.auth_sealed)
+                return _AUTH_BEARER, secret, record.auth_sealed, record.auth_hint
+            return _AUTH_NONE, "", "", ""
+
+        auth_type = str(auth.get("type") or _AUTH_NONE).strip().lower()
+        if auth_type == _AUTH_NONE:
+            # 显式清除已保存的认证密钥。
+            return _AUTH_NONE, "", "", ""
+        if auth_type != _AUTH_BEARER:
+            raise ValidationError("认证方式只支持 none 或 bearer")
+
+        secret = str(auth.get("secret") or "")
+        if secret:
+            if len(secret) > _MAX_SECRET_CHARS:
+                raise ValidationError(f"认证密钥不能超过 {_MAX_SECRET_CHARS} 个字符")
+            return _AUTH_BEARER, secret, self._seal_secret(secret), _mask_secret(secret)
+        # bearer 但未提供新密钥：旧配置已有密钥则沿用，否则要求填写。
+        if record.auth_type == _AUTH_BEARER and record.auth_sealed:
+            old_secret = self._open_secret(record.auth_sealed)
+            return _AUTH_BEARER, old_secret, record.auth_sealed, record.auth_hint
+        raise ValidationError("使用 Bearer 认证时请填写认证密钥")
+
     async def probe(self, connector_id: str) -> dict[str, Any]:
         """重新探测已保存的连接器，并更新状态与工具清单。"""
         records = self._load()
@@ -333,7 +537,9 @@ class McpConnectorService:
             raise NotFoundError(
                 f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
             )
-        result: McpProbeResult = await self._prober.probe(record.url)
+        result: McpProbeResult = await self._prober.probe(
+            record.url, headers=self._headers_for(record)
+        )
         record.last_checked_at = _now_iso()
         if result.ok:
             record.status = _STATUS_CONNECTED
@@ -365,8 +571,10 @@ class McpConnectorService:
     # --- 运行时注入 ---
 
     def servers(self) -> dict[str, dict[str, Any]]:
-        """Run 注入视图：只返回已连接的自定义服务器（`{name: {url}}`）。
+        """Run 注入视图：只返回已连接的自定义服务器。
 
+        无认证时是 `{name: {url}}`；带 Bearer 时额外注入
+        `{"headers": {"Authorization": "Bearer …"}}`，供各运行时原样写入配置。
         失败（error）的连接器不注入，避免拖慢 Agent 启动；用户重新测试通过后自动恢复。
         """
         result: dict[str, dict[str, Any]] = {}
@@ -376,7 +584,16 @@ class McpConnectorService:
             name = record.name.strip()
             if not name or name.lower() in _RESERVED_NAMES or name in result:
                 continue
-            result[name] = {"url": record.url}
+            item: dict[str, Any] = {"url": record.url}
+            try:
+                headers = self._headers_for(record)
+            except ConfigurationError:
+                # 单个连接器密钥无法解密（例如主密钥更换）不应拖垮整个 Run。
+                logger.warning("自定义 MCP 连接器认证密钥无法解密，跳过注入 name=%s", name)
+                continue
+            if headers:
+                item["headers"] = headers
+            result[name] = item
         return result
 
 
