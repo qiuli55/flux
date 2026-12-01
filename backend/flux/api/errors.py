@@ -16,6 +16,24 @@ from flux.logging import get_logger
 
 logger = get_logger(__name__)
 
+#: loc 里出现这些字段名时整条错误的 input 都不回显（值本身就是敏感原文）。
+_SENSITIVE_LOC_PARTS = frozenset({"password", "refresh_token", "code", "secret"})
+#: input 是嵌套结构（例如整个请求体）时，按键名递归脱敏；`code` 不在此列，保持原行为。
+_SENSITIVE_INPUT_KEYS = frozenset({"secret", "password", "refresh_token"})
+_REDACTED = "[REDACTED]"
+
+
+def _redact_input(value: object) -> object:
+    """递归把请求体里敏感键的值替换为占位符，保持其余字段原样回显。"""
+    if isinstance(value, dict):
+        return {
+            key: _REDACTED if str(key) in _SENSITIVE_INPUT_KEYS else _redact_input(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_input(item) for item in value]
+    return value
+
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AIOSError)
@@ -32,9 +50,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         errors = exc.errors()
         for error in errors:
             if request.url.path.endswith("/cloud/login") or any(
-                part in {"password", "refresh_token", "code"} for part in error.get("loc", ())
+                part in _SENSITIVE_LOC_PARTS for part in error.get("loc", ())
             ):
                 error.pop("input", None)
+                continue
+            # 漏传字段时 pydantic 会把整个请求体塞进 input，里面可能嵌套着 auth.secret。
+            if "input" in error:
+                error["input"] = _redact_input(error["input"])
         return JSONResponse(
             status_code=422,
             content=fail(

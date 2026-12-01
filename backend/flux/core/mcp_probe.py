@@ -28,6 +28,27 @@ DEFAULT_TIMEOUT_SECONDS = 8.0
 PROTOCOL_VERSION = "2025-06-18"
 _CLIENT_INFO = {"name": "flux", "version": "1.0"}
 
+#: 请求头无法编码/含非法字符时的固定文案；绝不透传 httpx/h11 的原文（可能含密钥）。
+_INVALID_AUTH_HEADER_ERROR = "认证头无效，请检查认证密钥是否只包含可打印的 ASCII 字符。"
+
+
+def _redact_headers(text: str, headers: Mapping[str, str] | None) -> str:
+    """纵深防御：错误文本里若出现请求头值（含 Bearer token）就替换成 `***`。"""
+    if not text or not headers:
+        return text
+    candidates: set[str] = set()
+    for raw in headers.values():
+        value = str(raw)
+        if not value:
+            continue
+        candidates.add(value)
+        # httpx/h11 的报错有时只截取 `Bearer <token>` 里的 token 部分。
+        candidates.update(part for part in value.split() if part)
+    # 先替换长串，避免短串先命中后长串不再匹配。
+    for candidate in sorted(candidates, key=len, reverse=True):
+        text = text.replace(candidate, "***")
+    return text
+
 
 @dataclass(frozen=True)
 class McpProbeResult:
@@ -171,11 +192,16 @@ class McpProbeClient:
             return McpProbeResult(
                 ok=False, error=f"连接超时（{self._timeout:g} 秒），服务器没有响应 MCP 握手。"
             )
+        # LocalProtocolError 是 HTTPError 的子类，必须在通用捕获之前处理：
+        # 非法头值的报错原文会带上密钥，绝不能透传给前端。
+        except (httpx.LocalProtocolError, UnicodeEncodeError):
+            return McpProbeResult(ok=False, error=_INVALID_AUTH_HEADER_ERROR)
         except httpx.HTTPError as exc:
-            detail = str(exc).strip() or exc.__class__.__name__
+            detail = _redact_headers(str(exc).strip() or exc.__class__.__name__, request_headers)
             return McpProbeResult(ok=False, error=f"无法连接服务器：{detail}")
         except OSError as exc:
-            return McpProbeResult(ok=False, error=f"无法连接服务器：{exc}")
+            detail = _redact_headers(str(exc), request_headers)
+            return McpProbeResult(ok=False, error=f"无法连接服务器：{detail}")
 
     async def _probe(
         self,
@@ -208,8 +234,10 @@ class McpProbeClient:
                 message = await _read_rpc(resp)
         except httpx.TimeoutException:
             raise
+        except (httpx.LocalProtocolError, UnicodeEncodeError):
+            return McpProbeResult(ok=False, error=_INVALID_AUTH_HEADER_ERROR)
         except httpx.HTTPError as exc:
-            detail = str(exc).strip() or exc.__class__.__name__
+            detail = _redact_headers(str(exc).strip() or exc.__class__.__name__, extra_headers)
             return McpProbeResult(ok=False, error=f"无法连接服务器：{detail}")
 
         if message is None:
@@ -237,6 +265,9 @@ class McpProbeClient:
             ):
                 # 通知没有响应体；拿到状态即关闭，避免 SSE 长连接把探测拖到超时。
                 pass
+        except (httpx.LocalProtocolError, UnicodeEncodeError):
+            # 头值非法时后续 tools/list 也必然失败，直接返回固定文案。
+            return McpProbeResult(ok=False, error=_INVALID_AUTH_HEADER_ERROR)
         except (httpx.TimeoutException, httpx.HTTPError):
             logger.debug("MCP initialized 通知未成功，继续 tools/list", exc_info=True)
 
@@ -261,8 +292,10 @@ class McpProbeClient:
                 tools_message = await _read_rpc(resp)
         except httpx.TimeoutException:
             raise
+        except (httpx.LocalProtocolError, UnicodeEncodeError):
+            return McpProbeResult(ok=False, error=_INVALID_AUTH_HEADER_ERROR)
         except httpx.HTTPError as exc:
-            detail = str(exc).strip() or exc.__class__.__name__
+            detail = _redact_headers(str(exc).strip() or exc.__class__.__name__, extra_headers)
             return McpProbeResult(ok=False, error=f"tools/list 请求失败：{detail}")
 
         if tools_message is None:

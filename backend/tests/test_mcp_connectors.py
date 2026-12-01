@@ -9,7 +9,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import tomllib
+
+try:  # Python 3.11+ 标准库自带
+    import tomllib
+except ModuleNotFoundError:  # 3.10 用 tomli（见 pyproject 条件依赖）
+    import tomli as tomllib
+
 from fastapi.testclient import TestClient
 
 from flux.config import Settings
@@ -53,6 +58,56 @@ class _FakeProber:
                 server_name="fake",
             )
         return McpProbeResult(ok=False, error=self.error)
+
+
+class _InterleavingProber:
+    """等两个探测都开始后再同时放行，用于制造确定性的并发交错。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._all_started = asyncio.Event()
+
+    async def probe(self, url: str, *, headers: Mapping[str, str] | None = None) -> McpProbeResult:
+        self.calls += 1
+        if self.calls >= 2:
+            self._all_started.set()
+        await self._all_started.wait()
+        return McpProbeResult(
+            ok=True,
+            tools=("search",),
+            protocol_version="2025-06-18",
+            server_name="interleaving",
+        )
+
+
+class _BlockingProber:
+    """第一次探测会一直阻塞到测试显式放行，便于模拟探测期间的并发写。"""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def probe(self, url: str, *, headers: Mapping[str, str] | None = None) -> McpProbeResult:
+        self.started.set()
+        await self.release.wait()
+        return McpProbeResult(ok=True, tools=("search",))
+
+
+class _FirstCallBlockingProber:
+    """首次探测阻塞（旧结果），之后的探测立即返回（update 用）。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def probe(self, url: str, *, headers: Mapping[str, str] | None = None) -> McpProbeResult:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            await self.release.wait()
+            return McpProbeResult(ok=False, error="旧探测结果")
+        return McpProbeResult(ok=True, tools=("new-tool",))
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -560,7 +615,8 @@ def test_remove_custom_connector(tmp_path: Path) -> None:
         prober=_FakeProber(ok=True),  # type: ignore[arg-type]
     )
     item = asyncio.run(service.add("demo", "https://example.com/mcp"))
-    assert service.remove(item["id"])["removed"] is True
+    removed = asyncio.run(service.remove(item["id"]))
+    assert removed["removed"] is True
     assert service.list_custom() == []
 
 
@@ -583,6 +639,195 @@ def test_github_missing_repo_scope_needs_reconnect(tmp_path: Path) -> None:
     github = next(item for item in items if item["id"] == "github")
     assert github["status"] == "needs_reauth"
     assert "repo" in github["error"]
+
+
+# --- 并发 ---
+
+
+def test_concurrent_update_same_expected_version_has_single_winner(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    created = asyncio.run(service.add("demo", "https://example.com/mcp"))
+    prober = _InterleavingProber()
+    service._prober = prober  # type: ignore[assignment]
+
+    async def run() -> list[object]:
+        return await asyncio.gather(
+            service.update(created["id"], expected_version=1, name="one"),
+            service.update(created["id"], expected_version=1, name="two"),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(run())
+    successes = [item for item in results if isinstance(item, dict)]
+    conflicts = [item for item in results if isinstance(item, ConflictError)]
+    assert len(successes) == 1
+    assert len(conflicts) == 1
+    current = service.list_custom()[0]
+    assert current["version"] == 2
+    assert current["name"] in {"one", "two"}
+
+
+def test_concurrent_add_same_name_keeps_single_record(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    service._prober = _InterleavingProber()  # type: ignore[assignment]
+
+    async def run() -> list[object]:
+        return await asyncio.gather(
+            service.add("demo", "https://example.com/a"),
+            service.add("DEMO", "https://example.com/b"),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(run())
+    assert len([item for item in results if isinstance(item, dict)]) == 1
+    assert len([item for item in results if isinstance(item, ConflictError)]) == 1
+    assert len(service.list_custom()) == 1
+    stored = json.loads(service.path.read_text(encoding="utf-8"))["connectors"]
+    assert len(stored) == 1
+
+
+def test_update_during_probe_cannot_resurrect_removed_connector(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    created = asyncio.run(service.add("demo", "https://example.com/mcp"))
+    prober = _BlockingProber()
+    service._prober = prober  # type: ignore[assignment]
+
+    async def run() -> None:
+        update_task = asyncio.create_task(
+            service.update(created["id"], expected_version=1, name="new")
+        )
+        await prober.started.wait()
+        await service.remove(created["id"])
+        prober.release.set()
+        with pytest.raises(NotFoundError):
+            await update_task
+
+    asyncio.run(run())
+    assert service.list_custom() == []
+    stored = json.loads(service.path.read_text(encoding="utf-8"))["connectors"]
+    assert stored == []
+
+
+def test_probe_during_remove_raises_not_found_and_does_not_write_back(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    created = asyncio.run(service.add("demo", "https://example.com/mcp"))
+    prober = _BlockingProber()
+    service._prober = prober  # type: ignore[assignment]
+
+    async def run() -> None:
+        probe_task = asyncio.create_task(service.probe(created["id"]))
+        await prober.started.wait()
+        await service.remove(created["id"])
+        prober.release.set()
+        with pytest.raises(NotFoundError):
+            await probe_task
+
+    asyncio.run(run())
+    assert service.list_custom() == []
+
+
+def test_probe_result_discarded_when_update_wins(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    created = asyncio.run(service.add("demo", "https://example.com/mcp"))
+    prober = _FirstCallBlockingProber()
+    service._prober = prober  # type: ignore[assignment]
+
+    async def run() -> dict[str, object]:
+        probe_task = asyncio.create_task(service.probe(created["id"]))
+        await prober.started.wait()
+        await service.update(created["id"], expected_version=1, name="new")
+        prober.release.set()
+        return await probe_task
+
+    probed = asyncio.run(run())
+    # 旧探测结果被丢弃：返回的是 update 之后的当前记录，错误状态没有被写回。
+    assert probed["name"] == "new"
+    assert probed["version"] == 2
+    assert probed["status"] == "connected"
+    assert probed["tools"] == ["new-tool"]
+    assert probed["error"] is None
+    current = service.list_custom()[0]
+    assert current["name"] == "new"
+    assert current["version"] == 2
+    assert current["status"] == "connected"
+
+
+# --- 认证密钥边界 ---
+
+
+@pytest.mark.parametrize(
+    ("secret", "message"),
+    [
+        ("   ", "认证密钥不能全为空白字符"),
+        ("\t\n", "认证密钥不能全为空白字符"),
+        (" abc123", "认证密钥首尾不能有空格或换行"),
+        ("abc123\n", "认证密钥首尾不能有空格或换行"),
+        ("abc\nxyz", "认证密钥只能包含可打印的 ASCII 字符"),
+        ("abc 123", "认证密钥只能包含可打印的 ASCII 字符"),
+        ("密钥abc", "认证密钥只能包含可打印的 ASCII 字符"),
+    ],
+)
+def test_add_rejects_invalid_secret_before_probe(tmp_path: Path, secret: str, message: str) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.add(
+                "demo",
+                "https://example.com/mcp",
+                auth={"type": "bearer", "secret": secret},
+            )
+        )
+
+    assert str(excinfo.value) == message
+    assert secret not in str(excinfo.value)
+    assert prober.calls == []
+    assert not service.path.exists()
+
+
+@pytest.mark.parametrize(
+    ("secret", "message"),
+    [
+        ("   ", "认证密钥不能全为空白字符"),
+        ("\t\n", "认证密钥不能全为空白字符"),
+        (" abc123", "认证密钥首尾不能有空格或换行"),
+        ("abc123\n", "认证密钥首尾不能有空格或换行"),
+        ("abc\nxyz", "认证密钥只能包含可打印的 ASCII 字符"),
+        ("abc 123", "认证密钥只能包含可打印的 ASCII 字符"),
+        ("密钥abc", "认证密钥只能包含可打印的 ASCII 字符"),
+    ],
+)
+def test_update_rejects_invalid_secret_and_keeps_old_config(
+    tmp_path: Path, secret: str, message: str
+) -> None:
+    service = _service(tmp_path)
+    created = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+    prober = _FakeProber(ok=True)
+    service._prober = prober  # type: ignore[assignment]
+    before = service.list_custom()[0]
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.update(
+                created["id"],
+                expected_version=1,
+                url="https://example.com/new",
+                auth={"type": "bearer", "secret": secret},
+            )
+        )
+
+    assert str(excinfo.value) == message
+    assert secret not in str(excinfo.value)
+    assert prober.calls == []  # 非法密钥不触发探测
+    assert service.list_custom()[0] == before  # 旧配置与旧密钥原样保留
+    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SECRET}"
 
 
 # --- API ---
@@ -891,6 +1136,176 @@ def test_api_reprobe_uses_saved_bearer_secret(client: TestClient) -> None:
     response = client.post(f"/api/v1/mcp-connectors/{created['id']}/probe")
     assert response.status_code == 200
     assert prober.headers[-1] == {"Authorization": f"Bearer {SECRET}"}
+
+
+SECRET_ECHO = "SECRET-ECHO-12345"
+
+
+@pytest.mark.parametrize(
+    ("secret", "message"),
+    [
+        ("\t \n", "认证密钥不能全为空白字符"),
+        ("  SECRET-EDGE-SPACE  ", "认证密钥首尾不能有空格或换行"),
+        ("SECRET-EDGE\nLINE", "认证密钥只能包含可打印的 ASCII 字符"),
+        ("SECRET-EDGE-密钥", "认证密钥只能包含可打印的 ASCII 字符"),
+    ],
+)
+def test_api_add_rejects_invalid_secret(client: TestClient, secret: str, message: str) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": secret},
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["message"] == message
+    assert secret not in response.text
+    assert prober.calls == []
+    assert not Path(container.settings.mcp_connectors_path).exists()
+
+
+def test_api_patch_invalid_secret_keeps_old_config(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": SECRET},
+        },
+    ).json()["data"]
+    prober.calls.clear()
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={
+            "expected_version": 1,
+            "url": "https://example.com/new",
+            "auth": {"type": "bearer", "secret": "SECRET-EDGE\nLINE"},
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["message"] == "认证密钥只能包含可打印的 ASCII 字符"
+    assert "SECRET-EDGE" not in response.text
+    assert prober.calls == []
+    current = next(
+        item
+        for item in client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+        if item["id"] == created["id"]
+    )
+    assert current["url"] == "https://example.com/mcp"
+    assert current["version"] == 1
+    assert current["auth"] == {"type": "bearer", "saved": True, "hint": "••••1234"}
+    assert (
+        container.mcp_connectors.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SECRET}"
+    )
+
+
+def test_api_patch_missing_expected_version_does_not_echo_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "demo", "url": "https://example.com/mcp"},
+    ).json()["data"]
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={
+            "name": "renamed",
+            "auth": {"type": "bearer", "secret": SECRET_ECHO},
+        },
+    )
+
+    assert response.status_code == 422
+    assert SECRET_ECHO not in response.text
+    errors = response.json()["data"]
+    assert any(error.get("loc") == ["body", "expected_version"] for error in errors)
+
+
+def test_api_post_missing_url_redacts_secret_but_keeps_other_input(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "保留名字",
+            "auth": {"type": "bearer", "secret": SECRET_ECHO},
+        },
+    )
+
+    assert response.status_code == 422
+    assert SECRET_ECHO not in response.text
+    errors = response.json()["data"]
+    url_error = next(error for error in errors if error.get("loc") == ["body", "url"])
+    assert url_error["input"]["name"] == "保留名字"
+    assert url_error["input"]["auth"]["secret"] == "[REDACTED]"
+
+
+def test_api_secret_too_long_does_not_echo_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+    secret = ("SECRET-ECHO-" * 400)[:4097]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": secret},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "SECRET-ECHO" not in response.text
+    assert "SECRET-ECHO" not in json.dumps(response.json(), ensure_ascii=False)
+
+
+def test_api_secret_with_newline_does_not_echo_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": "SECRET-ECHO-LINE\nTAIL-UNIQUE"},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "SECRET-ECHO-LINE" not in response.text
+    assert "TAIL-UNIQUE" not in response.text
+
+
+def test_api_secret_with_non_ascii_does_not_echo_secret(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    container.mcp_connectors._prober = _FakeProber(ok=True)  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "demo",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": "SECRET-ECHO-密钥"},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "SECRET-ECHO" not in response.text
+    assert "SECRET-ECHO-密钥" not in response.text
 
 
 def test_old_connector_action_api_is_untouched(client: TestClient) -> None:

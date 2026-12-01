@@ -9880,6 +9880,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "同名连接器"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -9987,6 +9990,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "404": {
+            "description": "连接器不存在"
+          },
+          "409": {
+            "description": "版本已变更或同名冲突"
           },
           "422": {
             "content": {

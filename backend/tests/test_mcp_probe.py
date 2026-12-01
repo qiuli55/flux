@@ -184,6 +184,92 @@ def test_probe_reports_network_failure() -> None:
     assert "无法连接服务器" in result.error
 
 
+INVALID_AUTH_HEADER_ERROR = "认证头无效，请检查认证密钥是否只包含可打印的 ASCII 字符。"
+
+
+def test_probe_local_protocol_error_returns_fixed_message_without_secret() -> None:
+    secret = "sk-local-protocol-LEAK"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.LocalProtocolError(f"Illegal header value b'Bearer {secret}'")
+
+    result = asyncio.run(
+        _client(handler).probe(
+            "https://example.com/mcp", headers={"Authorization": f"Bearer {secret}"}
+        )
+    )
+
+    assert result.ok is False
+    assert result.error == INVALID_AUTH_HEADER_ERROR
+    assert secret not in result.error
+
+
+def test_probe_unicode_encode_error_returns_fixed_message_without_secret() -> None:
+    secret = "sk-unicode-LEAK"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise UnicodeEncodeError("ascii", secret, 0, 1, "ordinal not in range(128)")
+
+    result = asyncio.run(
+        _client(handler).probe(
+            "https://example.com/mcp", headers={"Authorization": f"Bearer {secret}"}
+        )
+    )
+
+    assert result.ok is False
+    assert result.error == INVALID_AUTH_HEADER_ERROR
+    assert secret not in result.error
+
+
+def test_probe_non_ascii_header_returns_fixed_message_without_secret() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    # 真实 httpx 在构造请求头时就会因非 ASCII 抛 UnicodeEncodeError。
+    result = asyncio.run(
+        _client(handler).probe(
+            "https://example.com/mcp", headers={"Authorization": "Bearer 密钥-LEAK"}
+        )
+    )
+
+    assert result.ok is False
+    assert result.error == INVALID_AUTH_HEADER_ERROR
+    assert "密钥-LEAK" not in result.error
+    assert "LEAK" not in result.error
+
+
+def test_probe_newline_in_header_does_not_raise_or_leak_secret() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text="bad request")
+
+    result = asyncio.run(
+        _client(handler).probe(
+            "https://example.com/mcp", headers={"Authorization": "Bearer abc\nxyz"}
+        )
+    )
+
+    assert result.ok is False
+    assert "abc" not in result.error
+    assert "xyz" not in result.error
+
+
+def test_probe_redacts_secret_from_generic_network_error() -> None:
+    secret = "sk-redact-LEAK"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"connect failed with {secret}", request=request)
+
+    result = asyncio.run(
+        _client(handler).probe(
+            "https://example.com/mcp", headers={"Authorization": f"Bearer {secret}"}
+        )
+    )
+
+    assert result.ok is False
+    assert secret not in result.error
+    assert "***" in result.error
+
+
 def test_probe_skips_notifications_before_the_jsonrpc_response() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         payload = _rpc(request)

@@ -10,6 +10,7 @@ connector action（主规格 §12.7），这里只管理「哪些外部 MCP 服�
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -189,6 +190,22 @@ def _reject_secret_without_auth(auth_type: str, auth: Mapping[str, Any]) -> None
         raise ValidationError("未启用认证时不能填写密钥")
 
 
+def _validate_secret(secret: str) -> None:
+    """校验 Bearer 认证密钥的字符边界；错误文案绝不包含密钥原文。
+
+    HTTP 头值只能容纳可打印 ASCII：含空白、换行或非 ASCII 时 httpx/h11 会在
+    构造请求头时抛异常（甚至会带上原文），必须在落库/探测前直接拒绝。
+    """
+    if not secret.strip():
+        raise ValidationError("认证密钥不能全为空白字符")
+    if secret != secret.strip():
+        raise ValidationError("认证密钥首尾不能有空格或换行")
+    if any(not (0x21 <= ord(ch) <= 0x7E) for ch in secret):
+        raise ValidationError("认证密钥只能包含可打印的 ASCII 字符")
+    if len(secret) > _MAX_SECRET_CHARS:
+        raise ValidationError(f"认证密钥不能超过 {_MAX_SECRET_CHARS} 个字符")
+
+
 def _normalize_auth(auth: Mapping[str, Any] | None) -> tuple[str, str]:
     """解析请求里的 `auth`，返回 `(type, secret)`；`type=none` 时 secret 恒为空。"""
     if not auth:
@@ -203,8 +220,7 @@ def _normalize_auth(auth: Mapping[str, Any] | None) -> tuple[str, str]:
     secret = str(auth.get("secret") or "")
     if not secret:
         raise ValidationError("使用 Bearer 认证时请填写认证密钥")
-    if len(secret) > _MAX_SECRET_CHARS:
-        raise ValidationError(f"认证密钥不能超过 {_MAX_SECRET_CHARS} 个字符")
+    _validate_secret(secret)
     return _AUTH_BEARER, secret
 
 
@@ -331,6 +347,9 @@ class McpConnectorService:
         self._prober = prober or McpProbeClient()
         # 认证密钥复用密钥库的同一把主密钥；不在本服务里另读主密钥或另做加密。
         self._key_vault = key_vault
+        # 串行化「读文件 → 改内存 → 写文件」这段同步逻辑，避免并发丢更新。
+        # 网络探测必须在锁外进行，锁内不允许出现 await。
+        self._lock = asyncio.Lock()
 
     @property
     def path(self) -> Path:
@@ -422,6 +441,7 @@ class McpConnectorService:
         records = self._load()
         if any(item.name.lower() == clean_name.lower() for item in records):
             raise ConflictError(f"已经有一个同名连接器：{clean_name}")
+        # 网络探测不持锁：避免串行化慢服务器；锁内只做同步的文件读写。
         result = await self._prober.probe(clean_url, headers=_auth_headers(auth_type, secret))
         if not result.ok:
             # 不落盘：失败不能表现为「已连接」。
@@ -444,8 +464,13 @@ class McpConnectorService:
             auth_sealed=self._seal_secret(secret) if auth_type == _AUTH_BEARER else "",
             auth_hint=_mask_secret(secret) if auth_type == _AUTH_BEARER else "",
         )
-        records.append(record)
-        self._save(records)
+        async with self._lock:
+            # 探测期间可能有并发 add 写入同名连接器，必须重新在最新文件上检查。
+            records = self._load()
+            if any(item.name.lower() == clean_name.lower() for item in records):
+                raise ConflictError(f"已经有一个同名连接器：{clean_name}")
+            records.append(record)
+            self._save(records)
         logger.info(
             "自定义 MCP 连接器已添加 name=%s url=%s tools=%d",
             record.name,
@@ -468,28 +493,36 @@ class McpConnectorService:
         - `auth=None` 沿用旧认证；`auth.type=none` 清除密钥；`type=bearer` 可沿用旧密钥。
         - 失败时旧配置（name/url/auth/status/tools/version）保持不变，绝不「先新增再删除」。
         """
-        records = self._load()
-        record = next((item for item in records if item.id == connector_id), None)
-        if record is None:
-            raise NotFoundError(
-                f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
-            )
-        if int(expected_version) != record.version:
-            raise ConflictError(
-                "连接器配置已被修改，请刷新后重试。",
-                details={
-                    "connector_id": connector_id,
-                    "expected_version": expected_version,
-                    "current_version": record.version,
-                },
-            )
+        # 第一段锁：校验版本/重名/认证，并取出探测所需的快照；随后释放锁做网络探测。
+        async with self._lock:
+            records = self._load()
+            record = next((item for item in records if item.id == connector_id), None)
+            if record is None:
+                raise NotFoundError(
+                    f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+                )
+            if int(expected_version) != record.version:
+                raise ConflictError(
+                    "连接器配置已被修改，请刷新后重试。",
+                    details={
+                        "connector_id": connector_id,
+                        "expected_version": expected_version,
+                        "current_version": record.version,
+                    },
+                )
 
-        new_name = validate_connector_name(name) if name is not None else record.name
-        new_url = validate_connector_url(url) if url is not None else record.url
-        if any(item.id != record.id and item.name.lower() == new_name.lower() for item in records):
-            raise ConflictError(f"已经有一个同名连接器：{new_name}")
+            new_name = validate_connector_name(name) if name is not None else record.name
+            new_url = validate_connector_url(url) if url is not None else record.url
+            if any(
+                item.id != record.id and item.name.lower() == new_name.lower() for item in records
+            ):
+                raise ConflictError(f"已经有一个同名连接器：{new_name}")
 
-        auth_type, secret, auth_sealed, auth_hint = self._resolve_update_auth(record, auth)
+            # 旧密钥沿用是在快照记录上解析的；第二段锁里只要 version 未变，
+            # 就说明记录没有被别人改过，可以直接使用这里算出的认证三元组。
+            auth_type, secret, auth_sealed, auth_hint = self._resolve_update_auth(record, auth)
+
+        # 探测不持锁：慢服务器不能阻塞其它连接器的读写。
         result = await self._prober.probe(new_url, headers=_auth_headers(auth_type, secret))
         if not result.ok:
             # 不落盘：旧配置原样保留，草稿留给客户端表单。
@@ -499,25 +532,48 @@ class McpConnectorService:
             )
 
         now = _now_iso()
-        record.name = new_name
-        record.url = new_url
-        record.status = _STATUS_CONNECTED
-        record.tools = list(result.tools)
-        record.error = ""
-        record.last_checked_at = now
-        record.version += 1
-        record.auth_type = auth_type
-        record.auth_sealed = auth_sealed
-        record.auth_hint = auth_hint
-        self._save(records)
+        # 第二段锁：在探测期间可能发生了 update/remove/add，必须基于最新文件重新校验。
+        async with self._lock:
+            records = self._load()
+            current = next((item for item in records if item.id == connector_id), None)
+            if current is None:
+                # 探测期间已被删除：绝不能把旧的连接器写回文件。
+                raise NotFoundError(
+                    f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+                )
+            if int(expected_version) != current.version:
+                raise ConflictError(
+                    "连接器配置已被修改，请刷新后重试。",
+                    details={
+                        "connector_id": connector_id,
+                        "expected_version": expected_version,
+                        "current_version": current.version,
+                    },
+                )
+            if any(
+                item.id != current.id and item.name.lower() == new_name.lower() for item in records
+            ):
+                raise ConflictError(f"已经有一个同名连接器：{new_name}")
+
+            current.name = new_name
+            current.url = new_url
+            current.status = _STATUS_CONNECTED
+            current.tools = list(result.tools)
+            current.error = ""
+            current.last_checked_at = now
+            current.version += 1
+            current.auth_type = auth_type
+            current.auth_sealed = auth_sealed
+            current.auth_hint = auth_hint
+            self._save(records)
         logger.info(
             "自定义 MCP 连接器已更新 connector=%s name=%s version=%d tools=%d",
-            record.id,
-            record.name,
-            record.version,
-            len(record.tools or []),
+            current.id,
+            current.name,
+            current.version,
+            len(current.tools or []),
         )
-        return record.public()
+        return current.public()
 
     def _resolve_update_auth(
         self, record: _StoredConnector, auth: Mapping[str, Any] | None
@@ -540,8 +596,8 @@ class McpConnectorService:
 
         secret = str(auth.get("secret") or "")
         if secret:
-            if len(secret) > _MAX_SECRET_CHARS:
-                raise ValidationError(f"认证密钥不能超过 {_MAX_SECRET_CHARS} 个字符")
+            # 非法密钥直接 422，不能静默回退到旧密钥。
+            _validate_secret(secret)
             return _AUTH_BEARER, secret, self._seal_secret(secret), _mask_secret(secret)
         # bearer 但未提供新密钥：旧配置已有密钥则沿用，否则要求填写。
         if record.auth_type == _AUTH_BEARER and record.auth_sealed:
@@ -557,34 +613,50 @@ class McpConnectorService:
             raise NotFoundError(
                 f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
             )
+        # 探测期间配置可能被 PATCH/删除，先记下版本快照，回来后据此判断能否写回。
+        probed_version = record.version
         result: McpProbeResult = await self._prober.probe(
             record.url, headers=self._headers_for(record)
         )
-        record.last_checked_at = _now_iso()
-        if result.ok:
-            record.status = _STATUS_CONNECTED
-            record.tools = list(result.tools)
-            record.error = ""
-        else:
-            record.status = _STATUS_ERROR
-            record.error = result.error or "连接失败"
-        self._save(records)
+        async with self._lock:
+            records = self._load()
+            current = next((item for item in records if item.id == connector_id), None)
+            if current is None:
+                raise NotFoundError(
+                    f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+                )
+            if current.version != probed_version:
+                # 探测期间配置已被修改：这次结果基于旧配置，丢弃且不写盘。
+                logger.info(
+                    "自定义 MCP 连接器探测期间配置已变更，丢弃结果 connector=%s", connector_id
+                )
+                return current.public()
+            current.last_checked_at = _now_iso()
+            if result.ok:
+                current.status = _STATUS_CONNECTED
+                current.tools = list(result.tools)
+                current.error = ""
+            else:
+                current.status = _STATUS_ERROR
+                current.error = result.error or "连接失败"
+            self._save(records)
         logger.info(
             "自定义 MCP 连接器探测 connector=%s ok=%s tools=%d",
-            record.name,
+            current.name,
             result.ok,
             len(result.tools),
         )
-        return record.public()
+        return current.public()
 
-    def remove(self, connector_id: str) -> dict[str, Any]:
-        records = self._load()
-        kept = [item for item in records if item.id != connector_id]
-        if len(kept) == len(records):
-            raise NotFoundError(
-                f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
-            )
-        self._save(kept)
+    async def remove(self, connector_id: str) -> dict[str, Any]:
+        async with self._lock:
+            records = self._load()
+            kept = [item for item in records if item.id != connector_id]
+            if len(kept) == len(records):
+                raise NotFoundError(
+                    f"连接器不存在：{connector_id}", details={"connector_id": connector_id}
+                )
+            self._save(kept)
         logger.info("自定义 MCP 连接器已移除 connector=%s", connector_id)
         return {"removed": True, "id": connector_id}
 

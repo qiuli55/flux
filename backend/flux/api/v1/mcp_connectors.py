@@ -22,7 +22,10 @@ async def list_connectors(container: Container = Depends(get_container)) -> dict
     return ok(container.mcp_connectors.list_all(container.github.status()))
 
 
-@router.post("")
+@router.post(
+    "",
+    responses={409: {"description": "同名连接器"}},
+)
 async def add_connector(
     payload: McpConnectorCreateRequest,
     container: Container = Depends(get_container),
@@ -32,7 +35,13 @@ async def add_connector(
     return ok(await container.mcp_connectors.add(payload.name, payload.url, auth=auth))
 
 
-@router.patch("/{connector_id}")
+@router.patch(
+    "/{connector_id}",
+    responses={
+        404: {"description": "连接器不存在"},
+        409: {"description": "版本已变更或同名冲突"},
+    },
+)
 async def update_connector(
     connector_id: str,
     payload: McpConnectorUpdateRequest,
@@ -64,7 +73,7 @@ async def delete_connector(
     connector_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     """移除自定义连接器。"""
-    return ok(container.mcp_connectors.remove(connector_id))
+    return ok(await container.mcp_connectors.remove(connector_id))
 
 
 __all__ = ["router"]
