@@ -20,6 +20,7 @@ from flux.core.agent_runtime.claude_account import ClaudeAccountService
 from flux.core.agent_runtime.codex_account import CodexAccountService
 from flux.core.agent_runtime.dsh_client import FluxDshClient
 from flux.core.agent_runtime.installation import InstallationRepository, InstallationService
+from flux.core.agent_runtime.installer import AgentLifecycleService
 from flux.core.agent_runtime.manager import AgentManager
 from flux.core.agent_runtime.repository import AgentRepository
 from flux.core.agent_runtime.run_repository import AgentRunRepository
@@ -162,6 +163,8 @@ class Container:
     agent_repo: AgentRepository = field(init=False)
     run_repo: AgentRunRepository = field(init=False)
     installations: InstallationService = field(init=False)
+    #: 执行 Agent 的官方安装器生命周期（安装 / 升级 / 卸载，仅桌面端）
+    agent_lifecycle: AgentLifecycleService = field(init=False)
     capability_import: CapabilityImportService = field(init=False)
     #: ChatGPT 账号（Codex 订阅通道）：设备码登录与 Run 时的 auth.json 注入
     codex_account: CodexAccountService = field(init=False)
@@ -243,6 +246,7 @@ class Container:
             bus=self.bus,
             adapters=cli_adapters,
         )
+        self.agent_lifecycle = AgentLifecycleService(self.installations)
         # 能力导入（批次③ §5）：扫描本机 Agent / Skill / Connector → Flux 标准对象 → 注册表。
         # 扫描源是代码常量（不给设置项、REST 不收路径）；Agent 事实从 installations
         # 只读投影（AgentScanner 扫描时先刷新 installation 事实），运行时执行仍归各自组件。

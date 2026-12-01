@@ -25,6 +25,10 @@ from flux.container import Container
 from flux.core.agent_runtime.manager import AGENT_KIND_EXTERNAL
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
+from flux.core.agent_runtime.thinking import (
+    ensure_thinking_level_supported,
+    normalize_level,
+)
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
 from flux.core.context.budget import history_message_limit
@@ -73,6 +77,7 @@ from flux.schemas.api import (
     TaskMessageCreateRequest,
     TaskModelRequest,
     TaskStartRequest,
+    ThinkingLevelRequest,
 )
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -268,6 +273,10 @@ async def create_task(
     model, key_id = await container.key_vault.resolve_selection(
         runtime=runtime, model=payload.model or "", key_id=payload.key_id
     )
+    # 思考档位同样由当前 runtime + 模型判定；不支持时中文拒绝，不静默改成「关闭」。
+    thinking_level = ensure_thinking_level_supported(
+        runtime, model or (payload.model or ""), payload.thinking_level, action="设置"
+    )
     avatar_shape, avatar_color = normalize_avatar(payload.avatar_shape, payload.avatar_color)
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
@@ -280,6 +289,7 @@ async def create_task(
         agent_id=agent_id,
         decision_mode=payload.decision_mode,
         permission_mode=payload.permission_mode,
+        thinking_level=thinking_level,
         model=model,
         api_key_id=key_id,
         origin=payload.origin,
@@ -956,6 +966,45 @@ async def set_permission_mode(
         previous,
         payload.mode,
         effective_from,
+    )
+    return ok(result)
+
+
+@router.post("/{task_id}/thinking-level")
+async def set_thinking_level(
+    task_id: str,
+    payload: ThinkingLevelRequest,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """切换思考档位（R2）：只影响下一轮 Run，正在跑的 Run 按启动时快照跑完。
+
+    当前执行 Agent / 模型不支持该档位时中文拒绝；「关闭」在任何引擎上都可接受。
+    """
+    task_uuid = _task_id(task_id)
+    task = await container.task_repo.get(task_uuid)
+    runtime = _task_runtime(container, task)
+    model = str(getattr(task, "model", "") or "")
+    level = ensure_thinking_level_supported(runtime, model, payload.level, action="设置")
+    previous = normalize_level(getattr(task, "thinking_level", None))
+    task = await container.task_repo.set_thinking_level(task_uuid, level)
+    effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"
+    result = {
+        **task_projection(container, task),
+        "previous_level": previous,
+        "effective_from": effective_from,
+    }
+    await container.task_stream.publish(
+        task_uuid,
+        "thinking_level_changed",
+        {"thinking_level": level, "previous_level": previous},
+    )
+    logger.info(
+        "task.thinking_level_changed task=%s from=%s to=%s runtime=%s model=%s",
+        task_uuid,
+        previous,
+        level,
+        runtime,
+        model or "默认",
     )
     return ok(result)
 

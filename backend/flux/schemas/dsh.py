@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from flux.enums import PermissionMode
@@ -22,6 +24,8 @@ class DshRunCreateRequest(BaseModel):
     key_id: str | None = Field(default=None, max_length=64)
     #: 本轮权限模式（共享工作台输入栏旁的选择器）：内置 DSH 四种模式均由 Flux 闸门执行。
     permission_mode: PermissionMode = PermissionMode.NORMAL
+    #: 思考档位（R2）：内置 DSH 当前只能开 / 关思考，非 none 档位会被中文拒绝。
+    thinking_level: Literal["none", "low", "medium", "high"] = "none"
 
 
 __all__ = ["DshRunCreateRequest"]

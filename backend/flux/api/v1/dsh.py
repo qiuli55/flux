@@ -17,6 +17,7 @@ from flux.core.agent_runtime.model_catalog import (
     vault_models_for_runtime,
 )
 from flux.core.agent_runtime.runtimes.base import RUNTIME_DSH
+from flux.core.agent_runtime.thinking import ensure_thinking_level_supported
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.schemas.dsh import DshRunCreateRequest
 
@@ -48,6 +49,10 @@ async def start_run(
     model, key_id = await container.key_vault.resolve_selection(
         runtime=RUNTIME_DSH, model=payload.model or "", key_id=payload.key_id
     )
+    # 思考档位：内置 DSH 的 DeepSeek 通道只有开 / 关，非 none 档位中文拒绝。
+    thinking_level = ensure_thinking_level_supported(
+        RUNTIME_DSH, model or (payload.model or ""), payload.thinking_level, action="设置"
+    )
     channel = (
         await container.key_vault.channel_for_key(str(key_id), model or "")
         if key_id is not None and model
@@ -60,6 +65,7 @@ async def start_run(
         model=model,
         channel=channel,
         permission_mode=mode,
+        thinking_level=thinking_level,
     )
     return ok(run.to_dict())
 

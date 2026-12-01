@@ -335,6 +335,60 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
   );
 }
 
+/** 思考档位（与后端 flux.core.agent_runtime.thinking 一致）。 */
+export const THINKING_LEVEL_VALUES = ["none", "low", "medium", "high"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVEL_VALUES)[number];
+
+export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
+  none: "关闭",
+  low: "低",
+  medium: "中",
+  high: "高",
+};
+
+/** localStorage / 请求参数里的字符串是否是可识别的思考档位。 */
+export function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  return (
+    typeof value === "string" &&
+    (THINKING_LEVEL_VALUES as readonly string[]).includes(value)
+  );
+}
+
+/** GET /agent-runtime/thinking：后端对「runtime + 模型」是否支持档位的权威结论。 */
+export interface ThinkingLevelOption {
+  value: ThinkingLevel;
+  label: string;
+  available: boolean;
+}
+
+export interface ThinkingCapability {
+  runtime: string;
+  model: string;
+  supported: boolean;
+  levels: ThinkingLevelOption[];
+  default: ThinkingLevel;
+  /** 不支持 / 部分可用时的中文说明 */
+  reason: string;
+  /** 档位 → 原生参数的可读副本（用于核对「高」与「关闭」确实不同） */
+  native: Record<string, string>;
+}
+
+/** GET/POST /agent-lifecycle：官方安装器任务（日志可轮询）。 */
+export interface AgentLifecycleJob {
+  job_id: string;
+  agent: string;
+  action: "install" | "upgrade" | "uninstall";
+  source: string;
+  command: string;
+  status: "running" | "succeeded" | "failed";
+  logs: string[];
+  error: string;
+  exit_code: number | null;
+  started_at: number;
+  finished_at: number | null;
+  settled: boolean;
+}
+
 /** 需求确认的一项：六个固定维度之一（文档 P0-06） */
 export interface ConfirmationItem {
   label: string;
@@ -387,6 +441,8 @@ export interface Task {
   decision_mode: DecisionMode;
   /** 对话级权限模式：输入栏旁选择器与「执行 Agent」默认设置共用这四个取值 */
   permission_mode: PermissionMode;
+  /** 思考档位：作用于下一轮执行；由 runtime + 模型决定是否可用 */
+  thinking_level?: ThinkingLevel;
   confirmation: TaskConfirmation | null;
   /** 决策点历史（含已决与待决） */
   decisions: DecisionRecord[];
@@ -679,6 +735,8 @@ export interface DshRun {
   task_id: string | null;
   /** 本轮权限模式（Run 启动时的快照） */
   permission_mode: PermissionMode;
+  /** 本轮思考档位（Run 启动时的快照；后端不支持时为 none） */
+  thinking_level?: ThinkingLevel;
   last_state_change_at: string | null;
 }
 

@@ -311,6 +311,12 @@ kbd {
 }
 .perm-select select:disabled { cursor: default; }
 .perm-select .perm-caret { margin-left: -10px; color: var(--text-3); font-size: 11px; line-height: 1; pointer-events: none; }
+/* 思考档位：不支持时与选择器同排显示中文原因（不静默保留一个假选中值） */
+.thinking-select-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.thinking-select-wrap .perm-select-note {
+  font-size: 11px; color: var(--text-4); white-space: nowrap;
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+}
 .ag-compose-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strat-pill .sp-caret { font-style: normal; color: var(--text-3); font-size: 11px; line-height: 1; transition: transform .18s ease; }
 .strat-pill.is-open .sp-caret { transform: rotate(180deg); }

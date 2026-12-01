@@ -8,18 +8,22 @@
  * - IDE 右栏「一点一点改代码」
  * - Solo 中栏「单 Agent」模式
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
 import {
   isPermissionMode,
+  isThinkingLevel,
   type AgentHandle,
   type DshRun,
   type DshStatus,
   type PermissionMode,
+  type ThinkingCapability,
+  type ThinkingLevel,
 } from "../../api/types";
 import { PermissionModeSelect } from "../permission/PermissionModeSelect";
+import { ThinkingLevelSelect } from "../thinking/ThinkingLevelSelect";
 import { usePrefs } from "../../shell/prefs";
 
 /** 对话里的一条：用户指令，或 Agent 的回执 */
@@ -47,6 +51,8 @@ interface ModelChoice {
   value: string;
   label: string;
   keyId: string | null;
+  /** 分栏标题：内置模型 / 密钥库账号名 */
+  group: string;
 }
 
 /** 这次 Run 要展示的文本：优先终态总结，其次累积的助手片段，最后才是错误原因 */
@@ -84,6 +90,16 @@ function readPermission(storageKey: string): PermissionMode | null {
     return isPermissionMode(value) ? value : null;
   } catch {
     return null;
+  }
+}
+
+/** 读回该命名空间上次选的思考档位；非法值回退「关闭」。 */
+function readThinkingLevel(storageKey: string): ThinkingLevel {
+  try {
+    const value = window.localStorage.getItem(`${storageKey}.thinking`);
+    return isThinkingLevel(value) ? value : "none";
+  } catch {
+    return "none";
   }
 }
 
@@ -134,6 +150,12 @@ export function AgentChatPanel({
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     () => readPermission(storageKey) ?? prefs.permissionMode,
   );
+  // 本面板每一轮 DSH Run 的思考档位；档位只作用于下一次发送。
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() =>
+    readThinkingLevel(storageKey),
+  );
+  const [thinkingCapability, setThinkingCapability] =
+    useState<ThinkingCapability | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<string>("");
@@ -161,11 +183,18 @@ export function AgentChatPanel({
       .then((data) => {
         if (!alive) return;
         setModelChoices([
-          ...data.models.map((model) => ({ value: model, label: model, keyId: null })),
+          ...data.models.map((model) => ({
+            value: model,
+            label: model,
+            keyId: null,
+            group: "内置模型",
+          })),
           ...data.key_models.map((item) => ({
             value: `${item.key_id}::${item.model}`,
-            label: `${item.model} · ${item.key_name}`,
+            label: `${item.model} · ${item.provider_title}`,
             keyId: item.key_id,
+            // 按账号分栏：同一把 key（账号）下的模型归到一组
+            group: item.key_name,
           })),
         ]);
       })
@@ -195,6 +224,36 @@ export function AgentChatPanel({
   const selectedFromVault = Boolean(
     modelChoices.find((choice) => choice.value === selectedModel)?.keyId,
   );
+  /** 模型下拉按「内置模型 / 密钥库账号」分栏（optgroup），不做连通状态标记。 */
+  const modelGroups = useMemo(() => {
+    const groups = new Map<string, ModelChoice[]>();
+    for (const choice of modelChoices) {
+      const bucket = groups.get(choice.group) ?? [];
+      bucket.push(choice);
+      groups.set(choice.group, bucket);
+    }
+    return [...groups.entries()];
+  }, [modelChoices]);
+
+  /* 思考档位能力：本面板的执行通道是内置 DSH，能力以后端结论为准。
+     换模型 / 换会话都会重新查询，不支持时选择器立即禁用并展示中文原因。 */
+  useEffect(() => {
+    let alive = true;
+    const model = selectedModel.includes("::")
+      ? selectedModel.split("::", 2)[1]
+      : selectedModel;
+    void api
+      .getThinkingCapability("dsh", model)
+      .then((capability) => {
+        if (alive) setThinkingCapability(capability);
+      })
+      .catch(() => {
+        if (alive) setThinkingCapability(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedModel, storageKey, agentId]);
 
   /* 切换命名空间：读回该会话的对话与上次会话 id（复用即同一会话） */
   useEffect(() => {
@@ -204,6 +263,7 @@ export function AgentChatPanel({
     setError(null);
     setBusy(false);
     setRunId(null);
+    setThinkingLevel(readThinkingLevel(storageKey));
   }, [storageKey]);
 
   /* 切换命名空间 / 修改默认设置：恢复该会话记住的权限模式，没有则用默认值 */
@@ -252,6 +312,8 @@ export function AgentChatPanel({
         model || undefined,
         keyId || null,
         permissionMode,
+        // 只发后端确认支持的档位；选择器在不支持时已禁用，避免把无效档位发出去。
+        thinkingCapability?.supported ? thinkingLevel : undefined,
       );
       sessionRef.current = run.session_id;
       window.localStorage.setItem(`${storageKey}.session`, run.session_id);
@@ -269,7 +331,17 @@ export function AgentChatPanel({
         ),
       );
     }
-  }, [draft, busy, dshReady, agentId, storageKey, selectedModel, permissionMode]);
+  }, [
+    draft,
+    busy,
+    dshReady,
+    agentId,
+    storageKey,
+    selectedModel,
+    permissionMode,
+    thinkingLevel,
+    thinkingCapability,
+  ]);
 
   /** 停止当前 Run（后端会先把进程树清干净再返回） */
   const stop = useCallback(async () => {
@@ -291,6 +363,18 @@ export function AgentChatPanel({
       setPermissionMode(next);
       try {
         window.localStorage.setItem(`${storageKey}.permission`, next);
+      } catch {
+        /* 存储不可用时仅本会话生效 */
+      }
+    },
+    [storageKey],
+  );
+
+  const changeThinkingLevel = useCallback(
+    (next: ThinkingLevel) => {
+      setThinkingLevel(next);
+      try {
+        window.localStorage.setItem(`${storageKey}.thinking`, next);
       } catch {
         /* 存储不可用时仅本会话生效 */
       }
@@ -380,8 +464,14 @@ export function AgentChatPanel({
             <option value="">
               默认（{dsh?.enabled ? `${dsh.provider}/${dsh.model}` : "运行时默认"}）
             </option>
-            {modelChoices.map((choice) => (
-              <option key={choice.value} value={choice.value}>{choice.label}</option>
+            {modelGroups.map(([group, choices]) => (
+              <optgroup key={group} label={group}>
+                {choices.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
           <span className="ap-model">{selectedFromVault ? "来自密钥库" : "原生模型"}</span>
@@ -425,6 +515,12 @@ export function AgentChatPanel({
       <div className="ag-compose">
         {composeTop}
         <div className="ag-compose-tools">
+          <ThinkingLevelSelect
+            value={thinkingLevel}
+            capability={thinkingCapability}
+            onChange={changeThinkingLevel}
+            disabled={busy}
+          />
           <PermissionModeSelect
             value={permissionMode}
             onChange={changePermission}

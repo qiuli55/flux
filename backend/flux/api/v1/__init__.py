@@ -3,6 +3,8 @@
 from fastapi import APIRouter
 
 from flux.api.v1 import (
+    agent_lifecycle,
+    agent_runtime,
     agents,
     artifacts,
     billing,
@@ -33,9 +35,11 @@ from flux.api.v1 import (
 api_v1_router = APIRouter()
 api_v1_router.include_router(health.router)
 api_v1_router.include_router(agents.router)
+api_v1_router.include_router(agent_runtime.router)
 api_v1_router.include_router(billing.router)
 api_v1_router.include_router(keys.router)
 api_v1_router.include_router(installations.router)
+api_v1_router.include_router(agent_lifecycle.router)
 api_v1_router.include_router(tasks.router)
 # 群聊已从产品下线：`core/group` 暂时保留，但不再对外挂载 /api/v1/groups。
 api_v1_router.include_router(workspace.router)

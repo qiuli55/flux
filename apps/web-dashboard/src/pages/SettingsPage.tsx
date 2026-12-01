@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { API_BASE, api, ApiError } from "../api/client";
 import { toast } from "../app/toast";
+import { ExecAgentSettings } from "../components/agent/ExecAgentSettings";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
 import { PERMISSION_MODE_OPTIONS } from "../components/permission/PermissionModeSelect";
 import { Icon } from "../shell/Icon";
@@ -154,27 +155,30 @@ export function SettingsPage() {
           ) : null}
 
           {tab === "agent" ? (
-            <Card pad>
-              <div className="fx-set-group-head">
-                <SectionTitle>执行 Agent</SectionTitle>
-                <div className="fx-section-sub">
-                  这里用于设置默认权限模式，新建对话和任务时会采用；单次对话可在输入栏旁临时调整。
+            <>
+              <ExecAgentSettings onOpenKeyVault={() => setTab("keys")} />
+              <Card pad>
+                <div className="fx-set-group-head">
+                  <SectionTitle>默认权限模式</SectionTitle>
+                  <div className="fx-section-sub">
+                    新建对话和任务时会采用；单次对话可在输入栏旁临时调整。
+                  </div>
                 </div>
-              </div>
-              <Row
-                title="默认权限模式"
-                desc="新建对话 / 任务时采用；单次对话可在输入栏旁临时覆盖。"
-              >
-                <Segmented
-                  value={prefs.permissionMode}
-                  options={PERMISSION_MODE_OPTIONS}
-                  onChange={(value) => setPref("permissionMode", value)}
-                />
-              </Row>
-              <p className="fx-d" style={{ marginTop: 10 }}>
-                Plan · 只读不会执行 shell 或改代码；免审核会放行全部审批，请只在明确离开设备时使用。
-              </p>
-            </Card>
+                <Row
+                  title="默认权限模式"
+                  desc="新建对话 / 任务时采用；单次对话可在输入栏旁临时覆盖。"
+                >
+                  <Segmented
+                    value={prefs.permissionMode}
+                    options={PERMISSION_MODE_OPTIONS}
+                    onChange={(value) => setPref("permissionMode", value)}
+                  />
+                </Row>
+                <p className="fx-d" style={{ marginTop: 10 }}>
+                  Plan · 只读不会执行 shell 或改代码；免审核会放行全部审批，请只在明确离开设备时使用。
+                </p>
+              </Card>
+            </>
           ) : null}
 
           {tab === "workspace" ? (
@@ -193,7 +197,24 @@ export function SettingsPage() {
             </Card>
           ) : null}
 
-          {tab === "keys" ? <KeyVaultPanel /> : null}
+          {tab === "keys" ? (
+            <>
+              <div className="fx-set-row" style={{ marginBottom: 12 }}>
+                <div className="fx-info">
+                  <div className="fx-t">执行 Agent</div>
+                  <div className="fx-d">
+                    密钥与模型供应商归属于执行 Agent；可从这里返回执行 Agent 卡片。
+                  </div>
+                </div>
+                <div className="fx-ctl">
+                  <Button variant="ghost" onClick={() => setTab("agent")}>
+                    返回执行 Agent
+                  </Button>
+                </div>
+              </div>
+              <KeyVaultPanel />
+            </>
+          ) : null}
 
           {tab === "about" ? (
             <Card pad>

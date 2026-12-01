@@ -62,6 +62,8 @@ class TaskCreateRequest(BaseModel):
     decision_mode: DecisionMode = DecisionMode.AUTO
     # 对话级权限模式（2026-10-25）：新建对话默认「正常模式」
     permission_mode: PermissionMode = PermissionMode.NORMAL
+    # 思考档位（R2）：none / low / medium / high；只有当前 runtime + 模型支持时才接受。
+    thinking_level: Literal["none", "low", "medium", "high"] = "none"
     # 任务级模型选择：model + key_id。key_id 留空 = 原生模型；两者都留空 = Agent 默认。
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
@@ -131,6 +133,18 @@ class PermissionModeRequest(BaseModel):
     """
 
     mode: PermissionMode
+
+
+class ThinkingLevelRequest(BaseModel):
+    """切换思考档位（R2）：只影响下一轮 Run，不支持时后端中文拒绝。"""
+
+    level: Literal["none", "low", "medium", "high"]
+
+
+class AgentUninstallRequest(BaseModel):
+    """卸载执行 Agent 前的显式确认（取消接入不经过这里）。"""
+
+    confirm: bool = False
 
 
 class TaskAgentRequest(BaseModel):

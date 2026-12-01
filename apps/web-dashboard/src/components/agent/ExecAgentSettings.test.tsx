@@ -1,0 +1,177 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { api } from "../../api/client";
+import type { Installation } from "../../api/types";
+import { ExecAgentSettings } from "./ExecAgentSettings";
+
+vi.mock("../../api/client", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../api/client")>();
+  return {
+    ...original,
+    ApiError: original.ApiError,
+    api: {
+      scanInstallations: vi.fn(),
+      listInstallations: vi.fn(),
+      connectInstallation: vi.fn(),
+      removeInstallation: vi.fn(),
+      installAgent: vi.fn(),
+      upgradeAgent: vi.fn(),
+      uninstallAgent: vi.fn(),
+      getAgentLifecycleJob: vi.fn(),
+      getCodexAccount: vi.fn(),
+      startCodexLogin: vi.fn(),
+      getCodexLogin: vi.fn(),
+      logoutCodex: vi.fn(),
+      getClaudeAccount: vi.fn(),
+      startClaudeLogin: vi.fn(),
+      getClaudeLogin: vi.fn(),
+      submitClaudeCode: vi.fn(),
+      logoutClaude: vi.fn(),
+    },
+  };
+});
+vi.mock("../../app/toast", () => ({ toast: vi.fn() }));
+
+const ROWS: Installation[] = [
+  {
+    id: "1",
+    name: "codex",
+    adapter: "codex",
+    status: "NOT_INSTALLED",
+    executable: "codex",
+    path: null,
+    version: null,
+    source: "path",
+    auth_status: "missing",
+    capabilities: [],
+    detail: {},
+  },
+  {
+    id: "2",
+    name: "opencode",
+    adapter: "opencode",
+    status: "VERIFIED",
+    executable: "opencode",
+    path: "/usr/bin/opencode",
+    version: "1.18.29",
+    source: "path",
+    auth_status: "ok",
+    capabilities: [],
+    detail: {},
+  },
+  {
+    id: "3",
+    name: "claude-code",
+    adapter: "claude-code",
+    status: "READY",
+    executable: "claude",
+    path: "/usr/bin/claude",
+    version: "2.1.323",
+    source: "path",
+    auth_status: "ok",
+    capabilities: [],
+    detail: {},
+  },
+];
+
+const runningJob = {
+  job_id: "job-1",
+  agent: "codex",
+  action: "install" as const,
+  source: "官方安装脚本",
+  command: "install",
+  status: "running" as const,
+  logs: ["$ install"],
+  error: "",
+  exit_code: null,
+  started_at: 0,
+  finished_at: null,
+  settled: false,
+};
+
+beforeEach(() => {
+  vi.mocked(api.scanInstallations).mockResolvedValue(ROWS);
+  vi.mocked(api.listInstallations).mockResolvedValue(ROWS);
+  vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
+  vi.mocked(api.getClaudeAccount).mockResolvedValue({ logged_in: false });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  delete (window as unknown as { fluxDesktop?: unknown }).fluxDesktop;
+});
+
+function asDesktop() {
+  (window as unknown as { fluxDesktop?: unknown }).fluxDesktop = {
+    isDesktop: true,
+    platform: "linux",
+  };
+}
+
+it("shows the three installation states and the built-in runtime note", async () => {
+  delete (window as unknown as { fluxDesktop?: unknown }).fluxDesktop;
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  expect(await screen.findByText("未安装")).toBeTruthy();
+  expect(screen.getAllByText("已安装未接入").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("已接入").length).toBeGreaterThan(0);
+  expect(screen.getByText(/内置运行时，无需安装/)).toBeTruthy();
+});
+
+it("hides install controls on Web and explains desktop-only actions", async () => {
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "升级" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "卸载" })).toBeNull();
+  expect(screen.getAllByText("请在桌面端安装").length).toBeGreaterThan(0);
+});
+
+it("shows official installer buttons on desktop", async () => {
+  asDesktop();
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  expect(await screen.findByRole("button", { name: "安装" })).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "升级" }).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("button", { name: "卸载" }).length).toBeGreaterThan(0);
+});
+
+it("cancel-connect removes the registration without uninstalling", async () => {
+  vi.mocked(api.removeInstallation).mockResolvedValue({ agent: "claude-code", removed: true });
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  fireEvent.click(await screen.findByRole("button", { name: "取消接入" }));
+  await waitFor(() => expect(api.removeInstallation).toHaveBeenCalledWith("claude-code"));
+  expect(api.uninstallAgent).not.toHaveBeenCalled();
+});
+
+it("uninstall requires an explicit confirmation", async () => {
+  asDesktop();
+  vi.mocked(api.uninstallAgent).mockResolvedValue({ ...runningJob, action: "uninstall" });
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  fireEvent.click((await screen.findAllByRole("button", { name: "卸载" }))[0]!);
+  expect(screen.getByText(/卸载成功后会重新扫描并清除/)).toBeTruthy();
+  expect(api.uninstallAgent).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
+  await waitFor(() => expect(api.uninstallAgent).toHaveBeenCalled());
+});
+
+it("reaches the official subscription login from the agent card", async () => {
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  fireEvent.click(await screen.findByRole("button", { name: "登录 ChatGPT 账号" }));
+  expect(await screen.findByText("登录 ChatGPT（Codex 订阅）")).toBeTruthy();
+  await waitFor(() => expect(api.getCodexAccount).toHaveBeenCalled());
+});
+
+it("links the agent cards to the key vault", async () => {
+  const onOpenKeyVault = vi.fn();
+  render(<ExecAgentSettings onOpenKeyVault={onOpenKeyVault} />);
+  await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
+  fireEvent.click((await screen.findAllByRole("button", { name: "密钥与供应商" }))[0]!);
+  expect(onOpenKeyVault).toHaveBeenCalled();
+});
