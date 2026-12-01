@@ -1,4 +1,8 @@
-"""Desktop backend entry: migrate the selected database, then serve on loopback."""
+"""Desktop backend entry: migrate the selected database, then serve on loopback.
+
+``--desktop-input`` 是一个独立模式：只跑一次桌面输入注入（读 stdin JSON、写 stdout
+JSON），不迁移数据库、也不启动 uvicorn。正式安装包用它替代对系统 Python 的依赖。
+"""
 
 from __future__ import annotations
 
@@ -7,13 +11,29 @@ import os
 from pathlib import Path
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, required=True)
-    args = parser.parse_args()
-    if not 1 <= args.port <= 65535:
-        parser.error("port must be between 1 and 65535")
+    # 端口只在启动服务时必填；--desktop-input 模式不需要。
+    parser.add_argument("--port", type=int)
+    parser.add_argument(
+        "--desktop-input",
+        action="store_true",
+        help="只执行一次桌面输入注入（stdin JSON → stdout JSON），不启动服务",
+    )
+    return parser
 
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
+
+
+def run_desktop_input() -> None:
+    from flux.desktop_input import main as desktop_input_main
+
+    desktop_input_main()
+
+
+def serve(port: int) -> None:
     # Environment is supplied by the desktop host before importing Flux settings.
     from alembic import command
     from alembic.config import Config
@@ -34,7 +54,7 @@ def main() -> None:
         uvicorn.Config(
             app,
             host="127.0.0.1",
-            port=args.port,
+            port=port,
             log_level=os.environ.get("FLUX_LOG_LEVEL", "info").lower(),
             proxy_headers=False,
         )
@@ -48,6 +68,19 @@ def main() -> None:
 
     threading.Thread(target=watch_parent, daemon=True).start()
     server.run()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.desktop_input:
+        run_desktop_input()
+        return
+    if args.port is None:
+        parser.error("--port is required unless --desktop-input is used")
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
+    serve(args.port)
 
 
 if __name__ == "__main__":

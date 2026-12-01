@@ -12,6 +12,13 @@ interface BrowserState {
 interface AgentBrowserState extends BrowserState { active: boolean; session_key: string }
 interface ShareRequest { request_id: string; session_key: string }
 interface ShareSource { id: string; name: string; kind: "window" | "screen"; thumbnail?: string }
+interface ShareSourceList {
+  sources: ShareSource[];
+  /** 当前环境是否能可靠分享单个窗口；false 时列表里只有屏幕源。 */
+  window_supported: boolean;
+  /** 不支持窗口分享时的中文说明。 */
+  note?: string;
+}
 interface ShareResult {
   granted: boolean;
   message?: string;
@@ -49,7 +56,7 @@ const sharing = Object.freeze({
     subscribe("desktop:share-requested", callback),
   respond: (result: ShareResult): Promise<void> =>
     ipcRenderer.invoke("desktop:share-result", result),
-  onSourceRequest: (callback: (sources: ShareSource[]) => void): (() => void) =>
+  onSourceRequest: (callback: (payload: ShareSourceList) => void): (() => void) =>
     subscribe("desktop:share-source-request", callback),
   selectSource: (id: string): Promise<boolean> =>
     ipcRenderer.invoke("desktop:share-source-selected", id),

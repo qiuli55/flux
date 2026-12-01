@@ -32,6 +32,14 @@ export interface DesktopShareSource {
   thumbnail?: string;
 }
 
+export interface DesktopShareSourceList {
+  sources: DesktopShareSource[];
+  /** 当前环境是否能可靠分享单个窗口；false 时列表里只有屏幕源。 */
+  window_supported: boolean;
+  /** 不支持窗口分享时的中文说明。 */
+  note?: string;
+}
+
 export interface DesktopShareResult {
   granted: boolean;
   message?: string;

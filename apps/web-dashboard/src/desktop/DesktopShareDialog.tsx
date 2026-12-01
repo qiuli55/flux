@@ -12,7 +12,7 @@ import { Modal } from "../shell/Overlay";
 import type {
   DesktopShareRequest,
   DesktopShareResult,
-  DesktopShareSource,
+  DesktopShareSourceList,
 } from "./types";
 
 type DesktopBridge = NonNullable<Window["fluxDesktop"]>;
@@ -20,7 +20,7 @@ type DesktopBridge = NonNullable<Window["fluxDesktop"]>;
 export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
   const sharing = bridge.sharing;
   const [request, setRequest] = useState<DesktopShareRequest | null>(null);
-  const [sources, setSources] = useState<DesktopShareSource[] | null>(null);
+  const [sourceList, setSourceList] = useState<DesktopShareSourceList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -33,14 +33,14 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
       settled.current = false;
       selectedSource.current = "";
       setRequest(next);
-      setSources(null);
+      setSourceList(null);
       setError(null);
     });
   }, [sharing]);
 
   useEffect(() => {
     if (!sharing) return;
-    return sharing.onSourceRequest((list) => setSources(list));
+    return sharing.onSourceRequest((list) => setSourceList(list));
   }, [sharing]);
 
   // 关闭「操作桌面」/ 结束分享时，主进程会广播；必须立即停掉本机媒体轨。
@@ -51,7 +51,7 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
       streamRef.current = null;
       settled.current = true;
       setRequest(null);
-      setSources(null);
+      setSourceList(null);
       setBusy(false);
     });
   }, [sharing]);
@@ -64,7 +64,7 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
         await sharing?.respond(result);
       } finally {
         setRequest(null);
-        setSources(null);
+        setSourceList(null);
         setBusy(false);
       }
     },
@@ -110,14 +110,15 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
   }, [request, sharing, settle]);
 
   const cancel = useCallback(async () => {
-    if (sources) {
+    if (sourceList) {
       // 让主进程拒绝挂起的 getDisplayMedia。
       await sharing?.selectSource("");
     }
     await settle({ granted: false, message: "你取消了分享，Agent 不能操作桌面。" });
-  }, [sources, sharing, settle]);
+  }, [sourceList, sharing, settle]);
 
   if (!request) return null;
+  const sources = sourceList?.sources ?? null;
 
   return (
     <Modal
@@ -132,10 +133,10 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || Boolean(sources)}
+            disabled={busy || Boolean(sourceList)}
             onClick={() => void start()}
           >
-            {busy ? "等待选择…" : "选择窗口或屏幕"}
+            {busy ? "等待选择…" : sources && !sourceList?.window_supported ? "选择屏幕或区域" : "选择窗口或屏幕"}
           </button>
         </>
       }
@@ -144,6 +145,11 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
         请选择一个窗口或一块屏幕分享给 Agent。Agent 只能操作你分享的范围，
         不会默认控制整个桌面。结束分享、关闭「操作桌面」或会话结束后会立即停止。
       </p>
+      {sourceList && !sourceList.window_supported && sourceList.note ? (
+        <p className="fx-d" role="note">
+          {sourceList.note}
+        </p>
+      ) : null}
       {sources ? (
         <div style={{ display: "grid", gap: 6, maxHeight: 240, overflow: "auto" }}>
           {sources.map((source) => (
@@ -153,7 +159,7 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
               className="btn btn-ghost"
               onClick={() => {
                 selectedSource.current = source.id;
-                setSources(null);
+                setSourceList(null);
                 void sharing?.selectSource(source.id);
               }}
             >

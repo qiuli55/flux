@@ -28,9 +28,12 @@ from flux.core.mcp.tools.base import (
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import Capability, TaskMessageRole
 from flux.errors import PermissionDeniedError, ValidationError
+from flux.logging import get_logger
 
 #: 浏览器命令的统一入口；所有动作都经桌面命令通道，不在后端假装执行。
 _BROWSER_URL_SCHEMES = frozenset({"http", "https"})
+
+logger = get_logger(__name__)
 
 
 def _session_key(ctx: ToolContext) -> str:
@@ -204,7 +207,17 @@ async def browser_read(ctx: ToolContext, params: dict[str, Any]) -> dict[str, An
 async def browser_screenshot(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
     reject_unknown(params, set())
     result = await _browser_dispatch(ctx, "browser.screenshot", {})
-    return {"captured": True, **result}
+    title = str(result.get("title") or "").strip()
+    label = title or str(result.get("url") or "").strip()
+    message = f"已截取 Agent 浏览器{f'：{label}' if label else ''}"
+    message_id = await _record_screenshot(
+        ctx, source="agent-browser", label=label, content=message, result=result
+    )
+    return {
+        "captured": True,
+        **result,
+        **({"message_id": message_id} if message_id else {}),
+    }
 
 
 async def browser_click(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
@@ -281,7 +294,22 @@ async def desktop_control(ctx: ToolContext, params: dict[str, Any]) -> dict[str,
         result = await hosts.dispatch(
             "desktop.screenshot", session_key, {"region": region.to_dict()}
         )
-        return {"action": action, "captured": True, **result}
+        label = str(region.label or "").strip()
+        if not label:
+            label = "屏幕" if region.kind == "screen" else "窗口"
+        message_id = await _record_screenshot(
+            ctx,
+            source="desktop-share",
+            label=label,
+            content=f"已截取分享范围：{label}",
+            result=result,
+        )
+        return {
+            "action": action,
+            "captured": True,
+            **result,
+            **({"message_id": message_id} if message_id else {}),
+        }
 
     result = await hosts.session_input(session_key, action, params)
     return {"action": action, "shared": True, "session_key": session_key, **result}
@@ -340,6 +368,68 @@ async def _task_uuid(ctx: ToolContext) -> uuid.UUID:
             f"{ctx.tool_name} 找不到当前 Run 归属的任务", details={"run_id": run_id}
         )
     return run.task_id
+
+
+def _non_negative_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _record_screenshot(
+    ctx: ToolContext,
+    *,
+    source: str,
+    label: str,
+    content: str,
+    result: dict[str, Any],
+) -> str | None:
+    """截图成功后给当前任务落一条 kind=screenshot 消息，供会话里直接预览。
+
+    只使用 data_url，不写「创作」或独立 artifact 文件。消息落库失败只记 warning：
+    截图本身已经成功，不能反过来把结果判成失败。
+    """
+
+    data_url = str(result.get("data_url") or "")
+    if not data_url:
+        return None
+    payload: dict[str, Any] = {
+        "data_url": data_url,
+        "width": _non_negative_int(result.get("width")),
+        "height": _non_negative_int(result.get("height")),
+        "source": source,
+    }
+    if label:
+        payload["label"] = label
+    url = str(result.get("url") or "").strip()
+    if url:
+        payload["url"] = url
+    try:
+        task_id = await _task_uuid(ctx)
+        row = (
+            await ctx.container.task_repo.add_messages(
+                task_id,
+                [
+                    MessageDraft(
+                        role=TaskMessageRole.ASSISTANT.value,
+                        kind="screenshot",
+                        content=content,
+                        payload=payload,
+                    )
+                ],
+            )
+        )[0]
+    except Exception:  # noqa: BLE001 - 截图成功不应因消息落库失败而失败
+        logger.warning("截图消息落库失败 source=%s", source, exc_info=True)
+        return None
+    with contextlib.suppress(Exception):
+        await ctx.container.task_stream.publish(
+            task_id,
+            "screenshot",
+            {"message_id": str(row.id), "kind": "screenshot", "source": source},
+        )
+    return str(row.id)
 
 
 # --- 工具规格 ---

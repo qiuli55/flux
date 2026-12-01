@@ -202,6 +202,16 @@ kbd {
 .bubble { display: inline-block; padding: 8px 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
 .msg-text { color: var(--text-2); font-size: 12.5px; }
 .msg-text.dim { color: var(--text-3); margin-top: 8px; }
+.msg-shot { margin: 8px 0 0; max-width: 520px; }
+.msg-shot-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.msg-shot figcaption { margin-top: 4px; color: var(--text-3); font-size: 11px; }
 .clarify { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); overflow: hidden; }
 .clarify-head { display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px 12px; color: var(--text-2); font-size: 12px; }
 .clarify-head .chev { margin-left: auto; transition: transform .18s ease; font-style: normal; }

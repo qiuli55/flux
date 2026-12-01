@@ -1,6 +1,6 @@
 /**
  * 桌面控制的纯逻辑：分享范围、坐标夹紧、可执行动作白名单。
- * 真正的输入注入在 resources/desktop_input.py（本机 ctypes），这里不启动 GUI。
+ * 真正的输入注入在 backend/flux/desktop_input.py（本机 ctypes），这里不启动 GUI。
  */
 
 export interface ShareRegion {
@@ -29,6 +29,99 @@ export interface ShareInfo {
 
 const KINDS = new Set(["window", "screen", "region"]);
 export const INPUT_ACTIONS = new Set(["click", "type", "key", "scroll"]);
+
+/* ---------------- 分享源：当前环境能否可靠定位单个窗口 ---------------- */
+
+export interface WindowShareEnvironment {
+  platform: string;
+  /** X11 显示服务器（Linux）。没有它就定位不到窗口。 */
+  display?: string;
+  /** Wayland 显示服务器（纯 Wayland 会话没有 DISPLAY）。 */
+  waylandDisplay?: string;
+  /** XDG_SESSION_TYPE（wayland / x11）。 */
+  sessionType?: string;
+}
+
+export interface WindowShareSupport {
+  supported: boolean;
+  /** 不支持时的中文说明；支持时为空串。 */
+  reason: string;
+}
+
+export const WINDOW_SHARE_UNSUPPORTED_NOTE = "当前环境无法单独分享窗口，请改为分享屏幕或区域。";
+export const WINDOW_SHARE_UNSUPPORTED_FAILURE =
+  "当前环境无法单独分享窗口，已停止本次操作；不会改为分享整个桌面。";
+
+/**
+ * 判断当前环境是否能可靠定位「用户分享的单个窗口」。
+ *
+ * Linux 的窗口定位走 X11（XQueryTree + 窗口标题 + 几何）。纯 Wayland / 没有 DISPLAY 时
+ * 无法可靠定位，分享源只应提供屏幕（区域由系统选择器处理），并且要明确告诉用户原因；
+ * Windows / macOS 使用各自的原生窗口枚举，保持可用。
+ */
+export function windowShareSupport(env: WindowShareEnvironment): WindowShareSupport {
+  if (env.platform !== "linux") return { supported: true, reason: "" };
+  if ((env.display ?? "").trim()) return { supported: true, reason: "" };
+  // 纯 Wayland（有 WAYLAND_DISPLAY 却没有 DISPLAY）或干脆没有显示服务器。
+  const wayland = (env.waylandDisplay ?? "").trim();
+  const session = (env.sessionType ?? "").trim().toLowerCase();
+  const pureWayland = Boolean(wayland) || session === "wayland";
+  return {
+    supported: false,
+    reason: pureWayland
+      ? `当前是 Wayland 会话，无法可靠定位单个窗口。${WINDOW_SHARE_UNSUPPORTED_NOTE}`
+      : WINDOW_SHARE_UNSUPPORTED_NOTE,
+  };
+}
+
+/** 按能力过滤分享源：无法定位窗口时只留屏幕源，绝不把窗口塞给用户再失败。 */
+export function filterShareSources<T extends { id: string }>(
+  sources: T[],
+  windowSupported: boolean,
+): T[] {
+  if (windowSupported) return [...sources];
+  return sources.filter((source) => !source.id.startsWith("window:"));
+}
+
+/* ---------------- Agent 浏览器：侧栏 / 独立窗口 / 拒绝 ---------------- */
+
+export interface AgentBrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type AgentBrowserPlacement =
+  | { mode: "sidebar"; bounds: AgentBrowserRect }
+  | { mode: "window" }
+  | { mode: "reject"; message: string };
+
+export const AGENT_BROWSER_NO_SURFACE_MESSAGE = "无法显示 Agent 浏览器窗口，已停止本次操作。";
+
+/**
+ * 决定 Agent 浏览器的可见表面：
+ * - Solo 侧栏能展示（有真实 bounds）时留在侧栏；
+ * - 侧栏看不到时强制弹出独立窗口；
+ * - 连窗口都创建不了就拒绝，绝不把视图偷偷叠到别的页面上继续操作。
+ */
+export function planAgentBrowserPlacement(input: {
+  sidebarBounds: AgentBrowserRect | null;
+  canCreateWindow: boolean;
+}): AgentBrowserPlacement {
+  const bounds = input.sidebarBounds;
+  if (
+    bounds &&
+    Number.isFinite(bounds.width) &&
+    Number.isFinite(bounds.height) &&
+    bounds.width > 0 &&
+    bounds.height > 0
+  ) {
+    return { mode: "sidebar", bounds };
+  }
+  if (input.canCreateWindow) return { mode: "window" };
+  return { mode: "reject", message: AGENT_BROWSER_NO_SURFACE_MESSAGE };
+}
 
 /** 把 Agent 的相对坐标夹到分享范围内；越界只会被夹紧，不会落到范围外。 */
 export function clampPoint(

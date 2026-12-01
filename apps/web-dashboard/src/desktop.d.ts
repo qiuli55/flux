@@ -4,7 +4,7 @@ import type {
   DesktopBrowserState,
   DesktopShareRequest,
   DesktopShareResult,
-  DesktopShareSource,
+  DesktopShareSourceList,
 } from "./desktop/types";
 
 interface FluxDesktopState {
@@ -29,7 +29,7 @@ export interface FluxDesktopAgentBrowser {
 export interface FluxDesktopSharing {
   onRequest: (callback: (request: DesktopShareRequest) => void) => () => void;
   respond: (result: DesktopShareResult) => Promise<void>;
-  onSourceRequest: (callback: (sources: DesktopShareSource[]) => void) => () => void;
+  onSourceRequest: (callback: (payload: DesktopShareSourceList) => void) => () => void;
   selectSource: (id: string) => Promise<boolean>;
   end: () => Promise<void>;
   /** 后端 / 开关要求立即结束分享时触发，渲染进程必须停止本机媒体轨。 */

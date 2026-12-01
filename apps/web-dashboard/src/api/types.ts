@@ -532,6 +532,16 @@ export interface TaskMessagePayload {
   /** 历史数据里的旧字段，保留兼容渲染 */
   clarify?: { label: string; value: string }[];
   steps?: string[];
+  /** kind=screenshot 的消息：分享范围内的真实 PNG（data_url，不落独立文件） */
+  data_url?: string;
+  width?: number;
+  height?: number;
+  /** 截图来源：agent-browser（Agent 浏览器）/ desktop-share（用户分享范围） */
+  source?: "agent-browser" | "desktop-share" | string;
+  /** 来源说明（窗口标题 / 屏幕名称 / 页面标题） */
+  label?: string;
+  /** Agent 浏览器截图时的页面地址 */
+  url?: string;
 }
 
 /** 任务对话消息（GET /api/v1/tasks/{id}/messages） */

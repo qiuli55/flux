@@ -11,7 +11,12 @@ from fastapi.testclient import TestClient
 
 from flux.core.agent_capabilities import AGENT_CAPABILITY_DEFAULTS
 from flux.core.mcp.auth import AgentIdentity
-from flux.core.mcp.tools.capability_tools import browser_click, browser_open, browser_read
+from flux.core.mcp.tools.capability_tools import (
+    browser_click,
+    browser_open,
+    browser_read,
+    browser_screenshot,
+)
 from flux.enums import DshRunStatus, TaskStatus
 from flux.errors import ConflictError, PermissionDeniedError
 
@@ -170,6 +175,51 @@ def test_browser_open_really_reaches_desktop_and_returns_navigation(client: Test
 
     clicked = asyncio.run(browser_click(ctx, {"x": 10, "y": 20}))
     assert clicked["clicked"] is True
+
+
+def test_browser_screenshot_writes_a_preview_message(client: TestClient) -> None:
+    client.put(f"{PREFIX}/agent-capabilities/dsh", json={"builtin_browser": True})
+    task = _create_task(client)
+    run_id = _attach_run(client, task["id"])
+    data_url = (
+        "data:image/png;base64,"
+        "Cxk7cLb65AkGbisHf92pQYU9RJH2UzI3eVgMsmDQGtnGjK"
+        "7a9vKBJsymgXH+MxxvEwYDG+dNKO/y7Lfr95j+huxfksh/"
+        "nk4UmwF+FdfQ6pC7BL54FHKvVhF6RwMzlagl"
+    )
+    calls: list = []
+    _fake_host(
+        client,
+        calls,
+        replies={
+            "browser.screenshot": {
+                "captured": True,
+                "url": "https://example.com/",
+                "title": "Example Domain",
+                "width": 640,
+                "height": 480,
+                "format": "png",
+                "bytes": 24,
+                "data_url": data_url,
+            }
+        },
+    )
+    ctx = _ctx(client, run_id, _caps(builtin_browser=True))
+
+    result = asyncio.run(browser_screenshot(ctx, {}))
+    assert result["captured"] is True
+    assert result["message_id"]
+
+    messages = client.get(f"{PREFIX}/tasks/{task['id']}/messages").json()["data"]
+    screenshots = [item for item in messages if item["kind"] == "screenshot"]
+    assert len(screenshots) == 1
+    message = screenshots[0]
+    assert message["payload"]["data_url"] == data_url
+    assert message["payload"]["width"] == 640
+    assert message["payload"]["height"] == 480
+    assert message["payload"]["source"] == "agent-browser"
+    assert message["payload"]["label"] == "Example Domain"
+    assert "Agent 浏览器" in message["content"]
 
 
 def test_browser_rejects_dangerous_schemes_before_touching_desktop(client: TestClient) -> None:

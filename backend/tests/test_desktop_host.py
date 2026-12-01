@@ -207,6 +207,65 @@ def test_agent_desktop_control_requires_share_and_clamps_click(client: TestClien
     assert "尚未分享" in excinfo.value.message
 
 
+def test_desktop_screenshot_writes_a_preview_message(client: TestClient) -> None:
+    client.put(f"{PREFIX}/agent-capabilities/dsh", json={"desktop_control": True})
+    task = _create_task(client)
+    run_id = _attach_run(client, task["id"])
+    data_url = (
+        "data:image/png;base64,"
+        "Cxk7cLb65AkGbisHf92pQYU9RJH2UzI3eVgMsmDQGtnGjK"
+        "7a9vKBJsymgXH+MxxvEwYDG+dNKO/y7Lfr95j+huxfksh/"
+        "nk4UmwF+FdfQ6pC7BL54FHKvVhF6RwMzlagl"
+    )
+    calls: list[tuple[str, str, dict]] = []
+    _fake_host(
+        client,
+        calls,
+        replies={
+            "desktop.share": {
+                "shared": True,
+                "source_id": "screen:1",
+                "kind": "screen",
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 720,
+                "scale_factor": 1.0,
+                "label": "主屏",
+            },
+            "desktop.screenshot": {
+                "captured": True,
+                "width": 1280,
+                "height": 720,
+                "format": "png",
+                "bytes": 24,
+                "data_url": data_url,
+            },
+        },
+    )
+    ctx = SimpleNamespace(
+        container=_container(client),
+        identity=_identity(_enable(desktop_control=True), run_id=run_id),
+        tool_name="desktop.control",
+    )
+    asyncio.run(desktop_control(ctx, {"action": "request_share"}))
+
+    result = asyncio.run(desktop_control(ctx, {"action": "screenshot"}))
+    assert result["captured"] is True
+    assert result["message_id"]
+
+    messages = client.get(f"{PREFIX}/tasks/{task['id']}/messages").json()["data"]
+    screenshots = [item for item in messages if item["kind"] == "screenshot"]
+    assert len(screenshots) == 1
+    message = screenshots[0]
+    assert message["payload"]["data_url"] == data_url
+    assert message["payload"]["width"] == 1280
+    assert message["payload"]["height"] == 720
+    assert message["payload"]["source"] == "desktop-share"
+    assert message["payload"]["label"] == "主屏"
+    assert "分享范围" in message["content"]
+
+
 def test_agent_desktop_control_requires_computer_online(client: TestClient) -> None:
     client.put(f"{PREFIX}/agent-capabilities/dsh", json={"desktop_control": True})
     task = _create_task(client)

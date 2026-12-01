@@ -2,14 +2,20 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import {
+  AGENT_BROWSER_NO_SURFACE_MESSAGE,
   INPUT_ACTIONS,
+  WINDOW_SHARE_UNSUPPORTED_FAILURE,
+  WINDOW_SHARE_UNSUPPORTED_NOTE,
   assertInputAction,
   clampPoint,
   cropBoxForRegion,
+  filterShareSources,
   findShareDisplay,
   geometryForSource,
+  planAgentBrowserPlacement,
   resolveShareRegion,
   selectShareSource,
+  windowShareSupport,
 } from "../dist/desktopControl.js";
 
 const DISPLAYS = [
@@ -143,4 +149,77 @@ test("desktop input actions are whitelisted", () => {
   for (const action of ["exec", "evaluate", "", null]) {
     assert.throws(() => assertInputAction(action), /未知的桌面输入动作/);
   }
+});
+
+test("window sharing is reliable on X11 and native platforms, not on pure Wayland", () => {
+  for (const platform of ["win32", "darwin"]) {
+    assert.deepEqual(windowShareSupport({ platform }), { supported: true, reason: "" });
+  }
+  assert.equal(
+    windowShareSupport({ platform: "linux", display: ":0", sessionType: "x11" }).supported,
+    true,
+  );
+  // XWayland 会话仍有 DISPLAY，能定位 X11 窗口。
+  assert.equal(
+    windowShareSupport({
+      platform: "linux",
+      display: ":0",
+      waylandDisplay: "wayland-0",
+      sessionType: "wayland",
+    }).supported,
+    true,
+  );
+
+  const pureWayland = windowShareSupport({
+    platform: "linux",
+    waylandDisplay: "wayland-0",
+    sessionType: "wayland",
+  });
+  assert.equal(pureWayland.supported, false);
+  assert.match(pureWayland.reason, /当前环境无法单独分享窗口/);
+
+  const noDisplay = windowShareSupport({ platform: "linux" });
+  assert.equal(noDisplay.supported, false);
+  assert.equal(noDisplay.reason, WINDOW_SHARE_UNSUPPORTED_NOTE);
+});
+
+test("share sources drop windows when they cannot be located, and the failure stops", () => {
+  const sources = [
+    { id: "window:1", name: "编辑器" },
+    { id: "screen:1", name: "主屏" },
+    { id: "screen:2", name: "副屏" },
+  ];
+  assert.deepEqual(
+    filterShareSources(sources, false).map((source) => source.id),
+    ["screen:1", "screen:2"],
+  );
+  assert.deepEqual(filterShareSources(sources, true), sources);
+  // 失败文案只说停止，绝不提「改成分享整个桌面」。
+  assert.match(WINDOW_SHARE_UNSUPPORTED_FAILURE, /已停止本次操作/);
+  assert.match(WINDOW_SHARE_UNSUPPORTED_FAILURE, /不会改为分享整个桌面/);
+});
+
+test("agent browser stays in the sidebar when visible, otherwise pops a window", () => {
+  const sidebar = { x: 10, y: 20, width: 400, height: 700 };
+  assert.deepEqual(
+    planAgentBrowserPlacement({ sidebarBounds: sidebar, canCreateWindow: true }),
+    { mode: "sidebar", bounds: sidebar },
+  );
+  assert.deepEqual(
+    planAgentBrowserPlacement({ sidebarBounds: null, canCreateWindow: true }),
+    { mode: "window" },
+  );
+  // 侧栏看不到又不能弹窗时必须拒绝，不能偷偷叠到别的页面继续操作。
+  const rejected = planAgentBrowserPlacement({ sidebarBounds: null, canCreateWindow: false });
+  assert.equal(rejected.mode, "reject");
+  assert.equal(rejected.message, AGENT_BROWSER_NO_SURFACE_MESSAGE);
+  assert.match(rejected.message, /已停止本次操作/);
+  // 尺寸为 0 的「伪可见」区域不算侧栏可见。
+  assert.deepEqual(
+    planAgentBrowserPlacement({
+      sidebarBounds: { x: 0, y: 0, width: 0, height: 700 },
+      canCreateWindow: true,
+    }),
+    { mode: "window" },
+  );
 });

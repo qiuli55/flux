@@ -14,13 +14,19 @@ import {
 } from "./browser.js";
 import { dataDirectory, findPython, loadPreferences, savePreferences } from "./config.js";
 import type { DesktopPreferences, DesktopState } from "./contracts.js";
+import { desktopInputCommand } from "./desktopInput.js";
 import {
+  AGENT_BROWSER_NO_SURFACE_MESSAGE,
+  WINDOW_SHARE_UNSUPPORTED_FAILURE,
   clampPoint,
   cropBoxForRegion,
+  filterShareSources,
   findShareDisplay,
   geometryForSource,
+  planAgentBrowserPlacement,
   resolveShareRegion,
   selectShareSource,
+  windowShareSupport,
   type ShareInfo,
   type ShareRegion,
 } from "./desktopControl.js";
@@ -63,7 +69,20 @@ let userBrowserView: WebContentsView | null = null;
 let userBrowserBounds: ViewRect | null = null;
 let userBrowserState: BrowserState = emptyBrowserState();
 const agentBrowserViews = new Map<string, WebContentsView>();
+/** 每个 Agent 会话当前把 WebContentsView 挂在哪个表面：主窗口侧栏 / 某个独立弹窗。 */
+const agentViewHosts = new Map<string, "main" | BrowserWindow>();
+const agentBrowserWindows = new Map<string, BrowserWindow>();
 let agentBrowserBounds: ViewRect | null = null;
+
+/** 当前环境能否可靠定位单个窗口（决定分享源是否包含窗口）。 */
+function windowSharingAvailable(): boolean {
+  return windowShareSupport({
+    platform: process.platform,
+    display: process.env.DISPLAY,
+    waylandDisplay: process.env.WAYLAND_DISPLAY,
+    sessionType: process.env.XDG_SESSION_TYPE,
+  }).supported;
+}
 let lastShareSources: ShareSource[] = [];
 let pendingShare: {
   resolve: (info: ShareInfo) => void;
@@ -178,34 +197,132 @@ function agentView(sessionKey: string): WebContentsView {
   view.webContents.on("did-finish-load", () => emitAgentBrowserState(sessionKey, true));
   agentBrowserViews.set(sessionKey, view);
   if (mainWindow) mainWindow.contentView.addChildView(view);
+  agentViewHosts.set(sessionKey, "main");
   view.setVisible(false);
   emitAgentBrowserState(sessionKey, true);
   return view;
+}
+
+function closeAgentWindow(sessionKey: string): void {
+  const win = agentBrowserWindows.get(sessionKey);
+  agentBrowserWindows.delete(sessionKey);
+  if (win && !win.isDestroyed()) win.close();
+}
+
+function detachAgentView(sessionKey: string, view: WebContentsView): void {
+  const host = agentViewHosts.get(sessionKey);
+  if (host === "main") {
+    if (mainWindow) {
+      try { mainWindow.contentView.removeChildView(view); } catch { /* already detached */ }
+    }
+  } else if (host && !host.isDestroyed()) {
+    try { host.contentView.removeChildView(view); } catch { /* already detached */ }
+  }
 }
 
 function destroyAgentView(sessionKey: string): void {
   const view = agentBrowserViews.get(sessionKey);
   if (!view) return;
   agentBrowserViews.delete(sessionKey);
-  if (mainWindow) {
-    try { mainWindow.contentView.removeChildView(view); } catch { /* already detached */ }
-  }
+  detachAgentView(sessionKey, view);
+  agentViewHosts.delete(sessionKey);
+  closeAgentWindow(sessionKey);
   if (!view.webContents.isDestroyed()) view.webContents.close();
   emitAgentBrowserState(sessionKey, false);
 }
 
-async function waitForAgentBounds(view: WebContentsView): Promise<void> {
+/** 等待渲染进程上报侧栏可视区域（最多 1.5 秒）；没有就返回 null。 */
+async function waitForSidebarBounds(): Promise<ViewRect | null> {
   const deadline = Date.now() + 1500;
   while (!agentBrowserBounds && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const bounds = agentBrowserBounds ?? userBrowserBounds ?? (mainWindow
-    ? { x: Math.max(0, mainWindow.getContentBounds().width - 380), y: 80, width: 380, height: Math.max(240, mainWindow.getContentBounds().height - 120) }
-    : null);
-  if (bounds) {
-    view.setBounds(bounds);
-    view.setVisible(true);
+  return agentBrowserBounds;
+}
+
+function ensureAgentWindow(sessionKey: string): BrowserWindow {
+  const existing = agentBrowserWindows.get(sessionKey);
+  if (existing && !existing.isDestroyed()) return existing;
+  // 纸白石墨的独立窗口：只作为 Agent 浏览器视图的可见容器。
+  const win = new BrowserWindow({
+    ...windowChrome(process.platform),
+    title: "Agent 浏览器",
+    width: 1000,
+    height: 760,
+    minWidth: 480,
+    minHeight: 360,
+    backgroundColor: "#f6f4ef",
+    show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  finishWindowChrome(win);
+  const fit = () => {
+    const view = agentBrowserViews.get(sessionKey);
+    if (!view || win.isDestroyed()) return;
+    const [width, height] = win.getContentSize();
+    view.setBounds({ x: 0, y: 0, width, height });
+  };
+  win.on("resize", fit);
+  win.on("closed", () => {
+    if (agentBrowserWindows.get(sessionKey) === win) agentBrowserWindows.delete(sessionKey);
+  });
+  agentBrowserWindows.set(sessionKey, win);
+  return win;
+}
+
+/** 把视图挂到主窗口侧栏；从独立窗口移回时关闭空白窗口。 */
+function placeAgentViewInSidebar(sessionKey: string, view: WebContentsView, bounds: ViewRect): void {
+  if (agentViewHosts.get(sessionKey) !== "main") {
+    detachAgentView(sessionKey, view);
+    closeAgentWindow(sessionKey);
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.addChildView(view);
+    agentViewHosts.set(sessionKey, "main");
   }
+  view.setBounds(bounds);
+  view.setVisible(true);
+}
+
+/** 把视图放进独立窗口并显示 / 聚焦；创建或显示失败时抛中文错误。 */
+function placeAgentViewInWindow(sessionKey: string, view: WebContentsView): void {
+  let win: BrowserWindow;
+  try {
+    win = ensureAgentWindow(sessionKey);
+  } catch (error) {
+    throw new Error(
+      `无法创建 Agent 浏览器窗口：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (agentViewHosts.get(sessionKey) !== win) {
+    detachAgentView(sessionKey, view);
+    win.contentView.addChildView(view);
+    agentViewHosts.set(sessionKey, win);
+  }
+  const [width, height] = win.getContentSize();
+  view.setBounds({ x: 0, y: 0, width, height });
+  view.setVisible(true);
+  win.show();
+  win.focus();
+  if (win.isDestroyed() || !win.isVisible()) {
+    throw new Error(AGENT_BROWSER_NO_SURFACE_MESSAGE);
+  }
+}
+
+/**
+ * 让 Agent 浏览器在用户眼前：侧栏可见就留在侧栏；否则必须弹出独立窗口。
+ * 绝不把视图偷偷叠到非 Solo 页面上继续操作。
+ */
+async function presentAgentView(sessionKey: string, view: WebContentsView): Promise<void> {
+  const sidebar = await waitForSidebarBounds();
+  const placement = planAgentBrowserPlacement({
+    sidebarBounds: sidebar,
+    canCreateWindow: app.isReady(),
+  });
+  if (placement.mode === "reject") throw new Error(placement.message);
+  if (placement.mode === "sidebar") {
+    placeAgentViewInSidebar(sessionKey, view, placement.bounds);
+    return;
+  }
+  placeAgentViewInWindow(sessionKey, view);
 }
 
 async function loadUrl(view: WebContentsView, url: string): Promise<void> {
@@ -243,7 +360,13 @@ async function runBrowserCommand(command: DesktopCommand): Promise<Record<string
     return { closed: true };
   }
   const view = agentView(sessionKey);
-  await waitForAgentBounds(view);
+  try {
+    await presentAgentView(sessionKey, view);
+  } catch (error) {
+    // 用户看不见就不能继续操作：拆掉该会话，不再导航 / 点击。
+    destroyAgentView(sessionKey);
+    throw error;
+  }
   const wc = view.webContents;
   const payload = command.payload;
 
@@ -284,6 +407,8 @@ async function runBrowserCommand(command: DesktopCommand): Promise<Record<string
     const png = image.toPNG();
     return {
       captured: true,
+      url: wc.getURL(),
+      title: wc.getTitle(),
       width: size.width,
       height: size.height,
       format: "png",
@@ -327,19 +452,29 @@ async function chooseShareSource(): Promise<ShareSource | null> {
     types: ["window", "screen"],
     thumbnailSize: { width: 160, height: 90 },
   });
-  lastShareSources = sources;
+  // 纯 Wayland / 没有 X11 显示服务器时定位不到单个窗口：只提供屏幕源，
+  // 并在界面说明原因，绝不把注定失败的窗口塞给用户。
+  const support = windowShareSupport({
+    platform: process.platform,
+    display: process.env.DISPLAY,
+    waylandDisplay: process.env.WAYLAND_DISPLAY,
+    sessionType: process.env.XDG_SESSION_TYPE,
+  });
+  const visible = filterShareSources(sources, support.supported);
+  lastShareSources = visible;
   if (!mainWindow || mainWindow.isDestroyed()) return null;
   return await new Promise<ShareSource | null>((resolve) => {
     pendingSourceResolve = resolve;
-    mainWindow!.webContents.send(
-      "desktop:share-source-request",
-      sources.map((source) => ({
+    mainWindow!.webContents.send("desktop:share-source-request", {
+      sources: visible.map((source) => ({
         id: source.id,
         name: source.name,
         kind: source.id.startsWith("screen:") ? "screen" : "window",
         thumbnail: source.thumbnail?.isEmpty() ? undefined : source.thumbnail?.toDataURL(),
       })),
-    );
+      window_supported: support.supported,
+      note: support.supported ? undefined : support.reason,
+    });
     setTimeout(() => {
       if (pendingSourceResolve === resolve) {
         pendingSourceResolve = null;
@@ -401,6 +536,10 @@ function regionForShare(info: ShareInfo): ShareRegion {
     };
   }
   // 窗口：宽高来自视频轨道（物理像素），换算回 DIP；窗口原点由注入器按标题解析。
+  // 当前环境无法可靠定位窗口时明确失败并停止：绝不悄悄改成分享整个桌面。
+  if (!windowSharingAvailable()) {
+    throw new Error(WINDOW_SHARE_UNSUPPORTED_FAILURE);
+  }
   // 没有窗口标题就无法确定范围，直接拒绝而不是默认整屏。
   if (!base.label) {
     throw new Error("无法确定用户分享的窗口范围，请重新分享并选择窗口。");
@@ -451,14 +590,35 @@ async function requestShare(sessionKey: string): Promise<ShareRegion> {
 }
 
 async function runDesktopInput(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const python = await findPython(repoRoot).catch(() => {
-    throw new Error("需要电脑：找不到本机 Python，无法执行桌面输入。");
+  // 正式包用打包好的 flux-backend（与本地后端同一套运行时），不依赖系统 Python；
+  // 开发机用 .venv / 配置的 Python 跑同一个 desktop_entry.py --desktop-input。
+  const python = app.isPackaged
+    ? ""
+    : await findPython(repoRoot).catch(() => {
+        throw new Error("开发环境未找到后端 Python，无法执行桌面输入。");
+      });
+  const { command, args } = desktopInputCommand({
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    platform: process.platform,
+    desktopEntry: join(repoRoot, "backend/desktop_entry.py"),
+    python,
   });
-  const script = app.isPackaged
-    ? join(process.resourcesPath, "desktop_input.py")
-    : join(here, "../resources/desktop_input.py");
+  if (app.isPackaged) {
+    await access(command).catch(() => {
+      throw new Error("当前安装缺少桌面输入运行时，无法执行桌面操作。");
+    });
+  }
+  const env = app.isPackaged
+    ? process.env
+    : { ...process.env, PYTHONPATH: join(repoRoot, "backend") };
   return await new Promise<Record<string, unknown>>((resolve, reject) => {
-    const child = spawn(python, [script], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      env,
+      cwd: app.isPackaged ? undefined : join(repoRoot, "backend"),
+    });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -678,6 +838,12 @@ function installIpc(): void {
     try { trusted(event); } catch { return; }
     agentBrowserBounds = rendererRect(BrowserWindow.fromWebContents(event.sender), rect);
     for (const [sessionKey, view] of agentBrowserViews) {
+      // 已经弹到独立窗口的会话不受侧栏显示 / 隐藏影响，继续保持可见。
+      const host = agentViewHosts.get(sessionKey);
+      if (host !== "main" && host !== undefined) {
+        emitAgentBrowserState(sessionKey, true);
+        continue;
+      }
       if (agentBrowserBounds) {
         view.setBounds(agentBrowserBounds);
         view.setVisible(true);
@@ -807,7 +973,9 @@ async function createWindow(): Promise<void> {
     if (mainWindow === win) mainWindow = null;
     userBrowserView = null;
     userBrowserBounds = null;
-    agentBrowserViews.clear();
+    for (const sessionKey of [...agentBrowserViews.keys()]) destroyAgentView(sessionKey);
+    for (const sessionKey of [...agentBrowserWindows.keys()]) closeAgentWindow(sessionKey);
+    agentViewHosts.clear();
     agentBrowserBounds = null;
     pendingShare?.reject(new Error("桌面窗口已关闭，分享未完成。"));
     pendingShare = null;
