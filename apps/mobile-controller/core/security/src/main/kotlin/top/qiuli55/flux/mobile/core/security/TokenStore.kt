@@ -94,4 +94,14 @@ class EncryptedTokenStore(
         val expires = parts[2].toLongOrNull()?.let(Instant::ofEpochSecond)
         return StoredTokens(accessToken = access, refreshToken = refresh, accessTokenExpiresAt = expires)
     }
+
+    companion object {
+        /**
+         * 生产组合：Keystore 密钥 `flux.session.v1` + 会话持久化。
+         *
+         * `:app` 的 DI 用 `FluxDataStores.session(context)` 作为 [storage]。
+         */
+        fun usingKeystore(storage: TokenStorage): TokenStore =
+            EncryptedTokenStore(KeystoreCipherBox(KeystoreCipherBox.ALIAS_SESSION), storage)
+    }
 }

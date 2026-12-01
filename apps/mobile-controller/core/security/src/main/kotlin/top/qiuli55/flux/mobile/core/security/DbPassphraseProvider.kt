@@ -68,5 +68,13 @@ class DbPassphraseProvider(
     companion object {
         /** SQLCipher 口令长度（05 第 3.1 节）。 */
         const val PASSPHRASE_BYTES = 32
+
+        /**
+         * 生产组合：Keystore 密钥 `flux.db.wrap.v1`。
+         *
+         * [noBackupDir] 传 `context.noBackupFilesDir`（05 第 3.1 节）。
+         */
+        fun usingKeystore(noBackupDir: File): DbPassphraseProvider =
+            DbPassphraseProvider(KeystoreCipherBox(KeystoreCipherBox.ALIAS_DB_WRAP), noBackupDir)
     }
 }
