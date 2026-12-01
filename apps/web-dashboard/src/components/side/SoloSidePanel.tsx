@@ -394,7 +394,7 @@ export function SoloSidePanel({
     <section className="card side-card sb-home">
       <div className="sb-sec">常用站点</div>
       <ul className="sb-list">
-        {siteRow(HOME_BROWSER, window.fluxDesktop?.isDesktop ? "桌面真浏览器" : "Web 嵌入")}
+        {siteRow(HOME_BROWSER, window.fluxDesktop?.isDesktop ? "桌面真浏览器" : "需要电脑")}
         {siteRow(HOME_PLUGINS, `已导入 ${caps.length}`)}
         {siteRow(HOME_CONNECTORS, `本机 ${installations.length}`)}
         {siteRow(SCAN_PAGE)}

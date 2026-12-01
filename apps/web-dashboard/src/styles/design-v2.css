@@ -1050,7 +1050,7 @@ body.bottom-closed .ide-bottom { display: none; }
 .sb-addr { flex: 1; min-width: 0; display: flex; align-items: center; height: 24px; padding: 0 9px; border: 1px solid var(--tn-line); border-radius: var(--tn-r-full); background: var(--tn-panel-2); color: var(--tn-text-3); font-family: var(--tn-mono); font-size: var(--tn-fs-xs); }
 .sb-addr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 内置浏览器：地址栏 + 视图容器。桌面端容器由 Electron 的 WebContentsView 覆盖，
-   这里只负责预留位置；Web 端是受控 iframe。 */
+   这里只负责预留位置；Web 端不内嵌网页，只显示「需要电脑」。 */
 .sb-browser { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
 .sb-address { display: flex; align-items: center; gap: 6px; }
 .sb-address-input { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border: 1px solid var(--tn-line); border-radius: var(--tn-r-full); background: var(--tn-panel-2); color: var(--tn-text); font-family: var(--tn-mono); font-size: var(--tn-fs-xs); }

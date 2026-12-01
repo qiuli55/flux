@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { BuiltinBrowser } from "./BuiltinBrowser";
+import { AgentBrowserPanel, BuiltinBrowser } from "./BuiltinBrowser";
 
 afterEach(() => {
   cleanup();
@@ -26,17 +26,20 @@ function asDesktopBrowser() {
   return { navigate, action };
 }
 
-it("Web 端提供地址栏和受控 iframe，并说明站点可能拒绝嵌入", async () => {
+it("Web 端不嵌入 iframe：打开地址给出需要电脑的中文失败", async () => {
   render(<BuiltinBrowser />);
-  expect(screen.getByText(/有的站点会拒绝被嵌入/)).toBeTruthy();
-  const input = screen.getByRole("textbox", { name: "地址栏" });
-  fireEvent.change(input, { target: { value: "https://example.com" } });
-  fireEvent.click(screen.getByRole("button", { name: "打开" }));
-  await waitFor(() => {
-    const frame = document.querySelector("iframe");
-    expect(frame?.getAttribute("src")).toBe("https://example.com/");
+  expect(screen.getByText(/Web 工作台不会内嵌网页/)).toBeTruthy();
+  expect(screen.getByText("需要电脑")).toBeTruthy();
+
+  fireEvent.change(screen.getByRole("textbox", { name: "地址栏" }), {
+    target: { value: "https://example.com" },
   });
-  expect(screen.getByText(/Agent 在 Web 上不能操作浏览器/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "打开" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("需要电脑");
+  expect(alert.textContent).toContain("桌面端");
+  expect(document.querySelector("iframe")).toBeNull();
 });
 
 it("Web 端对危险协议给出中文拒绝，不生成 iframe", async () => {
@@ -49,6 +52,13 @@ it("Web 端对危险协议给出中文拒绝，不生成 iframe", async () => {
     "textContent",
     "内置浏览器只允许打开 http / https 地址。",
   );
+  expect(document.querySelector("iframe")).toBeNull();
+});
+
+it("AgentBrowserPanel 在 Web 上显示需要电脑，绝不渲染 iframe", () => {
+  render(<AgentBrowserPanel />);
+  expect(screen.getByText("需要电脑")).toBeTruthy();
+  expect(screen.getByText(/打开或操作它需要电脑/)).toBeTruthy();
   expect(document.querySelector("iframe")).toBeNull();
 });
 

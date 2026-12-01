@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BackendHost } from "./backend.js";
 import {
+  attachBrowserNavigationGuard,
   BROWSER_HOME,
   emptyBrowserState,
   resolveBrowserUrl,
@@ -159,7 +160,19 @@ function wireBrowserState(view: WebContentsView, update: () => void): void {
   }
 }
 
-function makeBrowserView(partition: string): WebContentsView {
+/**
+ * 正在等待导航结果的 loadUrl 回调：守卫一旦拦截，立刻用中文失败，
+ * 不必等到 20 秒超时，也不把取消导航包装成含糊的加载错误码。
+ */
+const browserNavigationBlockHandlers = new WeakMap<Electron.WebContents, Set<(message: string) => void>>();
+
+function notifyBrowserNavigationBlocked(wc: Electron.WebContents, message: string): void {
+  const handlers = browserNavigationBlockHandlers.get(wc);
+  if (!handlers) return;
+  for (const handler of [...handlers]) handler(message);
+}
+
+function makeBrowserView(partition: string, label: "user" | "agent"): WebContentsView {
   const view = new WebContentsView({
     webPreferences: {
       partition,
@@ -171,15 +184,17 @@ function makeBrowserView(partition: string): WebContentsView {
   });
   view.setBackgroundColor("#ffffff");
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  view.webContents.on("will-navigate", (event, url) => {
-    if (!resolveHttpUrl(url, blockedOrigins()).ok) event.preventDefault();
+  // 用户内置浏览器与 Agent 浏览器共用同一套拦截规则，只是中文文案按场景区分。
+  attachBrowserNavigationGuard(view.webContents, blockedOrigins, {
+    label,
+    onBlocked: (message) => notifyBrowserNavigationBlocked(view.webContents, message),
   });
   return view;
 }
 
 function ensureUserBrowser(): WebContentsView {
   if (userBrowserView && !userBrowserView.webContents.isDestroyed()) return userBrowserView;
-  const view = makeBrowserView("persist:flux-user-browser");
+  const view = makeBrowserView("persist:flux-user-browser", "user");
   wireBrowserState(view, () => {
     const wc = view.webContents;
     userBrowserState = {
@@ -202,7 +217,10 @@ function agentView(sessionKey: string): WebContentsView {
   const existing = agentBrowserViews.get(sessionKey);
   if (existing && !existing.webContents.isDestroyed()) return existing;
   // Agent 与用户浏览器、系统浏览器完全隔离：自己的 partition、自己的视图。
-  const view = makeBrowserView(`persist:flux-agent-browser-${sessionKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`);
+  const view = makeBrowserView(
+    `persist:flux-agent-browser-${sessionKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+    "agent",
+  );
   wireBrowserState(view, () => emitAgentBrowserState(sessionKey, true));
   view.webContents.on("did-finish-load", () => emitAgentBrowserState(sessionKey, true));
   agentBrowserViews.set(sessionKey, view);
@@ -340,17 +358,48 @@ async function presentAgentView(sessionKey: string, view: WebContentsView): Prom
 async function loadUrl(view: WebContentsView, url: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const wc = view.webContents;
-    const timer = setTimeout(() => { cleanup(); reject(new Error("页面加载超时，操作未完成。")); }, 20_000);
-    const cleanup = () => { clearTimeout(timer); wc.removeListener("did-finish-load", ok); wc.removeListener("did-fail-load", fail); };
-    const ok = () => { cleanup(); resolve(); };
+    let settled = false;
+    const handlers =
+      browserNavigationBlockHandlers.get(wc) ?? new Set<(message: string) => void>();
+    browserNavigationBlockHandlers.set(wc, handlers);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      wc.removeListener("did-finish-load", ok);
+      wc.removeListener("did-fail-load", fail as never);
+      handlers.delete(onBlocked);
+    };
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const failWith = (message: string, stopNavigation = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (stopNavigation) {
+        try { wc.stop(); } catch { /* 导航已停止 */ }
+      }
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => failWith("页面加载超时，操作未完成。"), 20_000);
+    const ok = () => succeed();
     const fail = (_event: Electron.Event, code: number, description: string, _url: string, isMainFrame: boolean) => {
       if (!isMainFrame) return;
-      cleanup();
-      reject(new Error(`页面加载失败（${code} ${description}），操作未完成。`));
+      failWith(`页面加载失败（${code} ${description}），操作未完成。`);
     };
+    // 守卫在 will-navigate / will-redirect 命中时立即让本次加载中文失败；
+    // 若随后 did-fail-load 因取消导航（-3）触发，settled 保证不会覆盖这条原因。
+    const onBlocked = (message: string) => failWith(message, true);
+
+    handlers.add(onBlocked);
     wc.once("did-finish-load", ok);
     wc.once("did-fail-load", fail as never);
-    void wc.loadURL(url).catch((error) => { cleanup(); reject(error); });
+    void wc.loadURL(url).catch((error) => {
+      failWith(error instanceof Error && error.message ? error.message : "页面加载失败，操作未完成。");
+    });
   });
 }
 

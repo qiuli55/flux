@@ -51,11 +51,12 @@ it("no longer shows the browser placeholder and opens a real address bar", async
   expect(screen.queryByText(/后续接入/)).toBeNull();
 });
 
-it("desktop sidebar explains the real browser and Web explains embedding limits", async () => {
+it("desktop sidebar explains the real browser and Web honestly asks for a computer", async () => {
   render(<Harness />);
   await waitFor(() => expect(api.listCapabilities).toHaveBeenCalled());
   fireEvent.click(screen.getByRole("button", { name: /内置浏览器/ }));
-  expect(await screen.findByText(/Web 端用受控 iframe 浏览/)).toBeTruthy();
+  expect(await screen.findByText(/打开浏览器需要电脑/)).toBeTruthy();
+  expect(document.querySelector("iframe")).toBeNull();
 
   cleanup();
   (window as unknown as { fluxDesktop?: unknown }).fluxDesktop = {

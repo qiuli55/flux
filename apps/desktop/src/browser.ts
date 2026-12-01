@@ -1,7 +1,9 @@
 /**
- * 内置浏览器 / Agent 浏览器的纯逻辑：URL 策略与 WebContentsView 边界换算。
+ * 内置浏览器 / Agent 浏览器的纯逻辑：URL 策略、导航守卫与 WebContentsView 边界换算。
  * 不启动 GUI，node:test 可以直接覆盖（dist 编译产物）。
  */
+
+import type { WebContents } from "electron";
 
 export const BROWSER_HOME = "https://www.bing.com";
 
@@ -128,6 +130,94 @@ export function resolveHttpUrl(input: string, blockedOrigins: readonly string[] 
     };
   }
   return { ok: true, url: parsed.toString() };
+}
+
+type NavigationBlockedReason = "origin" | "scheme";
+
+/** Electron 导航事件的公共部分（Event<WebContentsWill*EventParams> 都带这些字段）。 */
+interface NavigationEvent {
+  url?: string;
+  isMainFrame?: boolean;
+  preventDefault: () => void;
+}
+
+export interface BrowserNavigationGuardOptions {
+  /** 拦截文案面向哪个视图：规则相同，只是中文措辞不同。 */
+  label?: "agent" | "user";
+  /** 命中拦截时回调；message 是可直接展示的中文失败原因。 */
+  onBlocked?: (message: string) => void;
+}
+
+/**
+ * 用与 resolveHttpUrl / originBlocked 同一套规则判断目标地址。
+ * 返回 null 表示允许；否则给出拦截原因。
+ */
+function navigationBlockedReason(
+  target: string,
+  blockedOrigins: readonly string[],
+): NavigationBlockedReason | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(target);
+  } catch {
+    return "scheme";
+  }
+  if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) return "scheme";
+  return originBlocked(parsed, blockedOrigins) ? "origin" : null;
+}
+
+function navigationBlockedMessage(reason: NavigationBlockedReason, label: "agent" | "user"): string {
+  if (reason === "origin") {
+    return label === "user"
+      ? "不能在内置浏览器里打开 Flux 工作台或后端自身，导航已取消，操作未完成。"
+      : "不能把 Agent 浏览器指向 Flux 工作台或后端自身，导航已取消，操作未完成。";
+  }
+  return label === "user"
+    ? "内置浏览器只允许打开 http / https 地址，导航已取消，操作未完成。"
+    : "Agent 浏览器只允许打开 http / https 地址，导航已取消，操作未完成。";
+}
+
+/**
+ * 给内置 / Agent 浏览器视图挂上统一的导航守卫。
+ *
+ * will-navigate、will-redirect 以及主框架的 will-frame-navigate 都会改变最终加载的地址，
+ * 必须用同一套规则校验：只允许 http/https，且拒绝工作台 / 本机后端（localhost 与
+ * 127.0.0.1 同端口同样拦截）。命中时取消导航并回调中文失败原因，绝不继续加载。
+ *
+ * 返回卸载函数。will-frame-navigate 只处理主框架，避免把页面自己创建的
+ * about:blank 子框架当成恶意跳转。
+ */
+export function attachBrowserNavigationGuard(
+  webContents: WebContents,
+  getBlockedOrigins: () => readonly string[],
+  options: BrowserNavigationGuardOptions = {},
+): () => void {
+  const label = options.label ?? "agent";
+
+  const guard = (details: NavigationEvent, legacyUrl?: string): void => {
+    const target = details.url ?? legacyUrl;
+    if (typeof target !== "string" || !target) return;
+    const reason = navigationBlockedReason(target, getBlockedOrigins());
+    if (!reason) return;
+    details.preventDefault();
+    options.onBlocked?.(navigationBlockedMessage(reason, label));
+  };
+
+  const listener = (details: NavigationEvent, legacyUrl?: string) => guard(details, legacyUrl);
+  const frameListener = (details: NavigationEvent) => {
+    if (details.isMainFrame === false) return;
+    guard(details);
+  };
+
+  webContents.on("will-navigate", listener);
+  webContents.on("will-redirect", listener);
+  webContents.on("will-frame-navigate", frameListener);
+
+  return () => {
+    webContents.removeListener("will-navigate", listener);
+    webContents.removeListener("will-redirect", listener);
+    webContents.removeListener("will-frame-navigate", frameListener);
+  };
 }
 
 /**

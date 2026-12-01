@@ -1,13 +1,28 @@
 import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 
 import {
+  attachBrowserNavigationGuard,
   BROWSER_HOME,
   emptyBrowserState,
   resolveBrowserUrl,
   resolveHttpUrl,
   viewBounds,
 } from "../dist/browser.js";
+
+const BLOCKED = ["http://127.0.0.1:5180"];
+
+function makeWebContents() {
+  return new EventEmitter();
+}
+
+function emitNavigation(wc, event, url, extra = {}) {
+  const details = { url, isMainFrame: true, preventDefault: () => { details.prevented = true; }, ...extra };
+  if (event === "will-frame-navigate") wc.emit(event, details);
+  else wc.emit(event, details, url, false, true, 0, 0);
+  return details;
+}
 
 test("user address bar accepts http/https, hostnames and search text", () => {
   assert.deepEqual(resolveBrowserUrl("https://example.com/a"), {
@@ -45,6 +60,92 @@ test("agent navigation only allows complete http/https URLs", () => {
   for (const input of ["example.com", "file:///etc/passwd", "javascript:1", ""]) {
     assert.equal(resolveHttpUrl(input).ok, false);
   }
+});
+
+test("navigation guard blocks both will-navigate and will-redirect to blocked origins", () => {
+  for (const eventName of ["will-navigate", "will-redirect", "will-frame-navigate"]) {
+    const wc = makeWebContents();
+    const messages = [];
+    attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: (message) => messages.push(message) });
+
+    const details = emitNavigation(wc, eventName, "http://127.0.0.1:5180/api/v1/health");
+
+    assert.equal(details.prevented, true, `${eventName} must be cancelled`);
+    assert.equal(messages.length, 1, `${eventName} must report one failure`);
+    assert.match(messages[0], /Agent 浏览器/);
+    assert.match(messages[0], /工作台或后端自身/);
+    assert.match(messages[0], /导航已取消/);
+  }
+});
+
+test("navigation guard covers redirects, not just will-navigate", () => {
+  const wc = makeWebContents();
+  const messages = [];
+  attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: (message) => messages.push(message) });
+
+  // 只有 will-redirect：30x 跳转同样必须被取消，不能只靠 will-navigate。
+  const redirect = emitNavigation(wc, "will-redirect", "http://127.0.0.1:5180/solo");
+  assert.equal(redirect.prevented, true);
+  assert.equal(messages.length, 1);
+});
+
+test("navigation guard allows ordinary http/https navigations and redirects", () => {
+  for (const eventName of ["will-navigate", "will-redirect", "will-frame-navigate"]) {
+    const wc = makeWebContents();
+    let blocked = 0;
+    attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: () => { blocked += 1; } });
+
+    assert.equal(emitNavigation(wc, eventName, "https://example.com/a").prevented, undefined);
+    assert.equal(emitNavigation(wc, eventName, "http://localhost:5173/preview").prevented, undefined);
+    assert.equal(blocked, 0);
+  }
+});
+
+test("navigation guard treats localhost and 127.0.0.1 on the same port as blocked", () => {
+  const wc = makeWebContents();
+  const messages = [];
+  attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: (message) => messages.push(message) });
+
+  const alias = emitNavigation(wc, "will-redirect", "http://localhost:5180/api/v1/health");
+  assert.equal(alias.prevented, true);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /工作台或后端自身/);
+});
+
+test("navigation guard rejects dangerous schemes on navigation", () => {
+  for (const eventName of ["will-navigate", "will-redirect"]) {
+    const wc = makeWebContents();
+    const messages = [];
+    attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: (message) => messages.push(message) });
+
+    const details = emitNavigation(wc, eventName, "file:///etc/passwd");
+    assert.equal(details.prevented, true);
+    assert.match(messages[0], /只允许打开 http \/ https 地址/);
+    assert.match(messages[0], /导航已取消/);
+  }
+});
+
+test("user browser guard uses the built-in browser wording", () => {
+  const wc = makeWebContents();
+  const messages = [];
+  attachBrowserNavigationGuard(wc, () => BLOCKED, {
+    label: "user",
+    onBlocked: (message) => messages.push(message),
+  });
+
+  const details = emitNavigation(wc, "will-redirect", "http://127.0.0.1:5180/solo");
+  assert.equal(details.prevented, true);
+  assert.match(messages[0], /不能在内置浏览器里打开 Flux 工作台或后端自身/);
+});
+
+test("will-frame-navigate only guards the main frame so subframe about:blank is not blocked", () => {
+  const wc = makeWebContents();
+  let blocked = 0;
+  attachBrowserNavigationGuard(wc, () => BLOCKED, { onBlocked: () => { blocked += 1; } });
+
+  const subframe = emitNavigation(wc, "will-frame-navigate", "about:blank", { isMainFrame: false });
+  assert.equal(subframe.prevented, undefined);
+  assert.equal(blocked, 0);
 });
 
 test("renderer bounds are converted to DIP and clamped inside the window", () => {
