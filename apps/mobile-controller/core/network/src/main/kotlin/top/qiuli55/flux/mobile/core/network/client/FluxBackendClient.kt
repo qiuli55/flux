@@ -9,6 +9,7 @@ import top.qiuli55.flux.mobile.core.common.Clock
 import top.qiuli55.flux.mobile.core.common.DefaultDispatcherProvider
 import top.qiuli55.flux.mobile.core.common.DispatcherProvider
 import top.qiuli55.flux.mobile.core.common.SystemClock
+import top.qiuli55.flux.mobile.core.network.catalog.Source
 
 /**
  * Flux 后端客户端。
@@ -30,12 +31,23 @@ class FluxBackendClient(
     /** 当前设备的业务基址。 */
     val baseUrl: String = FluxUrls.relayBase(cloudBaseUrl, deviceId)
 
-    /** 普通请求客户端（含公共请求头）。 */
+    private val endpointMatcher = EndpointMatcher(this.baseUrl, Source.FLUX_BACKEND)
+
+    /** 普通请求客户端（含公共请求头与鉴权拦截器）。 */
     internal val httpClient: OkHttpClient = baseHttpClient.newBuilder()
         .connectTimeout(FluxTimeouts.CONNECT_MILLIS, TimeUnit.MILLISECONDS)
         .readTimeout(FluxTimeouts.READ_MILLIS, TimeUnit.MILLISECONDS)
         .writeTimeout(FluxTimeouts.WRITE_MILLIS, TimeUnit.MILLISECONDS)
         .addInterceptor(FluxHeadersInterceptor(appVersion))
+        .addInterceptor(
+            AuthInterceptor(
+                tokenProvider = tokenProvider,
+                clock = clock,
+                endpointMatcher = endpointMatcher,
+                // Flux 后端 /api/v1 全部经过鉴权依赖。
+                authPolicy = AuthPolicy.ALWAYS,
+            ),
+        )
         .build()
 
     /** 上传附件：读写 180 秒（04 第 7.1 节）。 */
