@@ -48,6 +48,54 @@ test("installer only supports per-current-user installation", () => {
   assert.match(macro, /StrCpy \$isForceCurrentInstall "1"/);
 });
 
+test("preInit refuses /allusers with exit code 3", () => {
+  const macro = nsh.match(/!macro preInit([\s\S]*?)!macroend/)?.[1];
+  assert.ok(macro, "installer.nsh 应定义 preInit");
+  // 先切到正确的注册表视图，再读 HKLM。
+  assert.match(macro, /check64BitAndSetRegView/);
+  assert.match(macro, /\$\{GetParameters\} \$R0/);
+  assert.match(macro, /\$\{GetOptions\} \$R0 "\/allusers" \$R1/);
+  assert.match(nsh, /!define FLUX_EXIT_ALLUSERS_ARG 3/);
+  assert.match(macro, /SetErrorLevel \$\{FLUX_EXIT_ALLUSERS_ARG\}/);
+  assert.match(
+    macro,
+    /Flux 只支持为当前用户安装，不支持 \/allusers。请去掉 \/allusers 参数后重试。/,
+  );
+  // 静默安装不弹窗，直接以退出码结束。
+  assert.match(macro, /\$\{if\} \$\{Silent\}/);
+  assert.match(macro, /SetErrorLevel \$\{FLUX_EXIT_ALLUSERS_ARG\}[\s\S]*?Quit/);
+});
+
+test("preInit refuses a legacy all-users installation with exit code 4", () => {
+  const macro = nsh.match(/!macro preInit([\s\S]*?)!macroend/)?.[1];
+  assert.ok(macro);
+  assert.match(macro, /ReadRegStr \$R2 HKLM "\$\{INSTALL_REGISTRY_KEY\}" InstallLocation/);
+  assert.match(macro, /\$\{if\} \$R2 != ""/);
+  assert.match(nsh, /!define FLUX_EXIT_LEGACY_ALLUSERS 4/);
+  assert.match(macro, /SetErrorLevel \$\{FLUX_EXIT_LEGACY_ALLUSERS\}/);
+  assert.match(macro, /检测到旧的所有用户安装，请先在 设置→应用 中卸载。/);
+  assert.match(macro, /SetErrorLevel \$\{FLUX_EXIT_LEGACY_ALLUSERS\}[\s\S]*?Quit/);
+  // 两个拒绝分支都同时覆盖交互（弹窗）和静默（不弹窗）路径。
+  assert.equal([...macro.matchAll(/Quit/g)].length, 4);
+});
+
+test("preInit is compiled only into the installer and does not use customInit", () => {
+  const macroIndex = nsh.indexOf("!macro preInit");
+  assert.ok(macroIndex > 0);
+
+  const guardIndex = nsh.lastIndexOf("!ifndef BUILD_UNINSTALLER", macroIndex);
+  assert.ok(guardIndex >= 0 && guardIndex < macroIndex, "preInit 前应有 BUILD_UNINSTALLER 守卫");
+  // 守卫与宏之间不能提前闭合，否则卸载器构建也会展开 preInit。
+  assert.doesNotMatch(nsh.slice(guardIndex, macroIndex), /!endif/);
+
+  const macroEnd = nsh.indexOf("!macroend", macroIndex);
+  const closeIndex = nsh.indexOf("!endif", macroEnd);
+  assert.ok(closeIndex > macroEnd, "宏结束后应闭合 BUILD_UNINSTALLER 块");
+
+  // customInit 晚于 initMultiUser，不能用来做这件事。
+  assert.doesNotMatch(nsh, /!macro customInit\b/);
+});
+
 test("interactive uninstall offers an unchecked, zh-CN data deletion checkbox", () => {
   assert.match(nsh, /!macro customUnWelcomePage/);
   assert.match(nsh, /同时删除 Flux 本地数据/);
@@ -106,6 +154,18 @@ test("safe delete avoids following junctions/symlinks and reports leftovers", ()
   assert.match(fn, /部分 Flux 本地数据未能删除：\$R9，请手动删除/);
 });
 
+test("rmdir target is passed through the environment, not inlined into cmd", () => {
+  const fn = nsh.match(/Function un\.FluxSafeRemoveTree([\s\S]*?)FunctionEnd/)?.[1];
+  assert.ok(fn);
+  // cmd 即使在引号里也会展开 %VAR%：路径必须经环境变量传入，命令里只引用变量名。
+  assert.match(fn, /SetEnvironmentVariableW\(w "FLUX_RMDIR_TARGET", w "\$R9"\)/);
+  assert.match(fn, /nsExec::Exec '\$\{FLUX_RMDIR_CMD\} "%FLUX_RMDIR_TARGET%"'/);
+  // 不再把 $R9 直接拼进 cmd 命令字符串。
+  assert.doesNotMatch(fn, /nsExec::Exec[^\n]*\$R9/);
+  // 用完清空，避免影响后续调用。
+  assert.match(fn, /SetEnvironmentVariableW\(w "FLUX_RMDIR_TARGET", w ""\)/);
+});
+
 test("safe delete reads GetFileAttributesW output from $R8, not $8", () => {
   const fn = nsh.match(/Function un\.FluxSafeRemoveTree([\s\S]*?)FunctionEnd/)?.[1];
   assert.ok(fn);
@@ -122,6 +182,18 @@ test("find-backend macro never clobbers the retry counter in $R1", () => {
   assert.doesNotMatch(macro, /Pop\s+\$R1\b/);
   assert.match(macro, /Pop\s+\$R3\b/);
   assert.match(macro, /Pop\s+\$R0\b/);
+});
+
+test("find-backend passes the install directory through the environment", () => {
+  const macro = nsh.match(/!macro fluxFindBackendPid([\s\S]*?)!macroend/)?.[1];
+  assert.ok(macro);
+  // $INSTDIR 不能拼进 PowerShell 字符串：引号/`$` 会破坏命令，改走环境变量。
+  const execLine = macro.split("\n").find((line) => line.includes("nsExec::ExecToStack"));
+  assert.ok(execLine, "宏里应有 nsExec::ExecToStack 调用");
+  assert.doesNotMatch(execLine, /\$INSTDIR/);
+  assert.match(macro, /SetEnvironmentVariableW\(w "FLUX_INSTDIR", w "\$INSTDIR"\)/);
+  assert.match(macro, /\$\$env:FLUX_INSTDIR/);
+  assert.doesNotMatch(macro, /[^$]\$env:FLUX_INSTDIR/);
 });
 
 test("safe delete helper is compiled only into the uninstaller", () => {
@@ -153,7 +225,7 @@ test("backend is stopped only when running from this install directory", () => {
   assert.doesNotMatch(nsh, /\/IM\s+["']?flux-backend/i);
   assert.match(nsh, /Get-CimInstance Win32_Process/);
   assert.match(nsh, /Name='flux-backend\.exe'/);
-  assert.match(nsh, /StartsWith\('\$INSTDIR\\',/);
+  assert.match(nsh, /StartsWith\(\$\$d,/);
   assert.match(nsh, /taskkill \/PID \$R0/);
   assert.match(nsh, /Stop-Process -Id \$R0 -Force/);
 

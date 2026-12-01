@@ -709,7 +709,10 @@ class CliRuntime:
                 token_id, token_raw = await self._issue_token(
                     agent_id, run_id, mode, task_id=task_key if pool_key else ""
                 )
-                runtime_env = self._write_runtime_config(
+                # 写配置包含磁盘 IO，Windows 上还会复制整个 skills 目录；放线程池，
+                # 避免阻塞事件循环拖住其他 Run 的收发。
+                runtime_env = await asyncio.to_thread(
+                    self._write_runtime_config,
                     config_dir,
                     token_raw,
                     "" if pool_key else run_id,
@@ -2397,12 +2400,91 @@ def _should_copy_user_skills() -> bool:
     return os.name == "nt"
 
 
+#: Windows FILE_ATTRIBUTE_REPARSE_POINT：目录联接（junction）也带这个属性。
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_link_like(path: Path) -> bool:
+    """路径本身是否是软链/目录联接（不跟随，只看这个条目）。"""
+    try:
+        if path.is_symlink():
+            return True
+        # 3.12+ 才有 os.path.isjunction；3.10/3.11 退回 st_file_attributes。
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(path):
+            return True
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+        return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        return False
+
+
+def _copy_skills_tree(src_root: Path, dst_root: Path) -> None:
+    """复制 skills 目录，跳过指向 skills 根目录之外的软链/目录联接。
+
+    不能用 `shutil.copytree(..., symlinks=False)`：它会把链接目标的内容整段复制
+    进来，用户 skills 里一个指向别处的链接就可能把外部文件带进隔离目录。规则：
+    - 链接解析后仍在 src_root 内：按普通文件/目录复制；
+    - 解析到 src_root 之外或链接损坏：跳过并记 warning，不抛出；
+    - 用已访问的解析结果防住链接造成的环；
+    - 单个条目出错只记 warning，继续复制其它条目。
+    """
+    root_real = src_root.resolve()
+    dst_root.mkdir(parents=True, exist_ok=True)
+    visited: set[Path] = {root_real}
+
+    def copy_entry(source: Path, dest: Path) -> None:
+        try:
+            if _is_link_like(source):
+                try:
+                    resolved = source.resolve(strict=False)
+                except (OSError, RuntimeError) as exc:
+                    logger.warning("codex skills 跳过无法解析的链接 path=%s err=%s", source, exc)
+                    return
+                try:
+                    resolved.relative_to(root_real)
+                except ValueError:
+                    logger.warning(
+                        "codex skills 跳过指向技能目录之外的链接 path=%s target=%s",
+                        source,
+                        resolved,
+                    )
+                    return
+                if resolved.is_dir():
+                    if resolved in visited:
+                        logger.warning(
+                            "codex skills 跳过循环链接 path=%s target=%s", source, resolved
+                        )
+                        return
+                    visited.add(resolved)
+                    dest.mkdir(parents=True, exist_ok=True)
+                    for child in sorted(resolved.iterdir()):
+                        copy_entry(child, dest / child.name)
+                elif resolved.is_file():
+                    shutil.copyfile(resolved, dest)
+                return
+
+            if source.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                for child in sorted(source.iterdir()):
+                    copy_entry(child, dest / child.name)
+            else:
+                # copy2 保留权限/时间，与 copytree 的默认行为一致
+                shutil.copy2(source, dest)
+        except OSError as exc:
+            logger.warning("codex skills 复制失败 path=%s err=%s", source, exc)
+
+    for entry in sorted(src_root.iterdir()):
+        copy_entry(entry, dst_root / entry.name)
+
+
 def _link_user_assets(user_home: Path, home: Path) -> None:
     """把用户全局 CODEX_HOME 的 skills 注入隔离 home，并复制 AGENTS.md。
 
     POSIX 上 skills 用目录软链只读复用：用户改一处，所有 Run 立即生效，也不改写
     用户目录。Windows 上创建目录软链通常需要额外权限，且软链/目录联接会让删除
     隔离目录时存在误伤目标的风险，因此改为复制一份，副本与用户源目录互不影响。
+    复制时跳过指向 skills 目录之外的链接，避免把外部文件带进隔离目录。
     注入失败只记 warning——用户资产缺失不该让本次 Run 起不来。
     """
     skills = user_home / "skills"
@@ -2410,7 +2492,7 @@ def _link_user_assets(user_home: Path, home: Path) -> None:
     if skills.is_dir() and not link.exists() and not link.is_symlink():
         if _should_copy_user_skills():
             try:
-                shutil.copytree(skills, link, symlinks=False, dirs_exist_ok=True)
+                _copy_skills_tree(skills, link)
             except OSError as exc:
                 logger.warning("codex skills 目录未能复制 src=%s err=%s", skills, exc)
         else:

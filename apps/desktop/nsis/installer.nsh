@@ -22,6 +22,13 @@
 !include "nsDialogs.nsh"
 !include "UAC.nsh"
 !include "getProcessInfo.nsh"
+; ${GetParameters} / ${GetOptions}（preInit 用来识别 /allusers）。
+; multiUser.nsh 也会包含它，头文件自身有 include guard，重复包含无副作用。
+!include "FileFunc.nsh"
+
+; 安装器拒绝启动时的退出码。
+!define FLUX_EXIT_ALLUSERS_ARG 3
+!define FLUX_EXIT_LEGACY_ALLUSERS 4
 
 ; _CHECK_APP_RUNNING reads $pid.  electron-builder only declares it when no
 ; customCheckAppRunning macro is supplied, and we reuse the built-in check.
@@ -65,6 +72,57 @@ LangString fluxBackendClosing 2052 "正在关闭 Flux 本地服务（flux-backen
 !macroend
 
 ; ---------------------------------------------------------------------------
+; Installation mode: refuse anything that would install for all users.
+;
+; `customInstallMode` only removes the UI option; a silent install can still be
+; started with /allusers, and an older per-machine (all users) installation may
+; still be registered under HKLM.  Neither is supported: installing the current
+; user version on top of an all-users install would leave two installations
+; pointing at the same GUID and make uninstall/reinstall ambiguous.
+;
+; preInit runs in .onInit before initMultiUser (and before electron-builder
+; would elevate for a per-machine install), so refusing here means no files are
+; touched.  It must not run in the BUILD_UNINSTALLER pass: .onInit is expanded
+; there as well, only to write the uninstaller, and the uninstaller must keep
+; working for existing installs.
+; ---------------------------------------------------------------------------
+!ifndef BUILD_UNINSTALLER
+!macro preInit
+  ; Make HKLM reads use the right registry view (32/64-bit).  The macro is
+  ; idempotent, and running it early is harmless.
+  !insertmacro check64BitAndSetRegView
+
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "/allusers" $R1
+  ${ifNot} ${Errors}
+    ${if} ${Silent}
+      SetErrorLevel ${FLUX_EXIT_ALLUSERS_ARG}
+      Quit
+    ${else}
+      MessageBox MB_OK|MB_ICONSTOP "Flux 只支持为当前用户安装，不支持 /allusers。请去掉 /allusers 参数后重试。"
+      SetErrorLevel ${FLUX_EXIT_ALLUSERS_ARG}
+      Quit
+    ${endif}
+  ${endif}
+
+  ; HKLM record = a legacy per-machine (all users) installation.  HKCU is the
+  ; supported current-user installation and is handled by the normal upgrade
+  ; path, so only HKLM is checked here.
+  ReadRegStr $R2 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${if} $R2 != ""
+    ${if} ${Silent}
+      SetErrorLevel ${FLUX_EXIT_LEGACY_ALLUSERS}
+      Quit
+    ${else}
+      MessageBox MB_OK|MB_ICONSTOP "检测到旧的所有用户安装，请先在 设置→应用 中卸载。"
+      SetErrorLevel ${FLUX_EXIT_LEGACY_ALLUSERS}
+      Quit
+    ${endif}
+  ${endif}
+!macroend
+!endif
+
+; ---------------------------------------------------------------------------
 ; Stop the bundled backend before any files are touched.
 ;
 ; Flux.exe is handled by _CHECK_APP_RUNNING below.  flux-backend.exe is spawned
@@ -80,8 +138,15 @@ LangString fluxBackendClosing 2052 "正在关闭 Flux 本地服务（flux-backen
 ;   $R1 = forced-stop retry counter (owned by fluxStopBackend)
 ;   $R2 = return value of taskkill / Stop-Process (discarded)
 ;   $R3 = return value of nsExec::ExecToStack (discarded)
+;   $0  = SetEnvironmentVariableW return value (discarded)
+; $INSTDIR can contain characters that would terminate the PowerShell string
+; (quotes) or be expanded by PowerShell ($).  Never interpolate it into the
+; command text: pass it through the process environment and let PowerShell read
+; $env:FLUX_INSTDIR.  The value is used as a plain prefix, not re-parsed.
 !macro fluxFindBackendPid
-  nsExec::ExecToStack `"$PowerShellPath" -NoProfile -NonInteractive -Command "$$p = Get-CimInstance Win32_Process -Filter \"Name='flux-backend.exe'\" | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith('$INSTDIR\', [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 -ExpandProperty ProcessId; if ($$p) { [Console]::Out.Write([string]$$p) }"`
+  ; $0 is safe here: the backend-stop loop only relies on $R0..$R3.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "FLUX_INSTDIR", w "$INSTDIR")i .r0'
+  nsExec::ExecToStack `"$PowerShellPath" -NoProfile -NonInteractive -Command "$$d = $$env:FLUX_INSTDIR.TrimEnd('\') + '\'; $$p = Get-CimInstance Win32_Process -Filter \"Name='flux-backend.exe'\" | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 -ExpandProperty ProcessId; if ($$p) { [Console]::Out.Write([string]$$p) }"`
   Pop $R3  ; nsExec return value, unused; must not clobber the $R1 retry counter
   Pop $R0  ; PID text, empty when this installation has no running backend
 !macroend
@@ -223,6 +288,8 @@ LangString fluxBackendClosing 2052 "正在关闭 Flux 本地服务（flux-backen
 ;      the link (RMDir without /r, or Delete for a file link);
 ;   3. otherwise uses `cmd /C rmdir /s /q`, which also removes nested
 ;      junctions / directory symlinks without descending into their targets.
+;      The path is handed to cmd through FLUX_RMDIR_TARGET so literal `%...%`
+;      sequences in a directory name are not expanded by cmd.
 ;
 ; Defined only for the uninstaller so the installer build does not carry an
 ; unreferenced un.* function.
@@ -232,6 +299,7 @@ Function un.FluxSafeRemoveTree
   Exch $R9
   Push $R8
   Push $R7
+  Push $0
 
   ; System plugin output registers are case-sensitive: `.R8` is $R8, while
   ; `.r8` would be the unrelated $8 and leave $R8 (read below) stale.
@@ -253,8 +321,16 @@ Function un.FluxSafeRemoveTree
     Goto flux_safe_remove_done
   ${endif}
 
-  nsExec::Exec '${FLUX_RMDIR_CMD} "$R9"'
+  ; cmd expands %VAR% even inside double quotes, so a directory literally named
+  ; e.g. "a%TEMP%b" would be rewritten before rmdir sees it.  Pass the path via
+  ; the environment and let cmd expand the variable once: the *value* is never
+  ; re-expanded, so % sequences in the path stay literal.  (Escaping '%' on a
+  ; cmd /C command line is unreliable; switching to the recursive NSIS RMDir
+  ; form is not an option because it follows junctions/symlinks.)
+  System::Call 'kernel32::SetEnvironmentVariableW(w "FLUX_RMDIR_TARGET", w "$R9")i .r0'
+  nsExec::Exec '${FLUX_RMDIR_CMD} "%FLUX_RMDIR_TARGET%"'
   Pop $R7
+  System::Call 'kernel32::SetEnvironmentVariableW(w "FLUX_RMDIR_TARGET", w "")i .r0'
 
   ; DirExists is not provided by every LogicLib version bundled with
   ; electron-builder, so detect a directory via the wildcard FileExists form.
@@ -264,6 +340,7 @@ Function un.FluxSafeRemoveTree
   ${endif}
 
   flux_safe_remove_done:
+  Pop $0
   Pop $R7
   Pop $R8
   Pop $R9

@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -748,6 +749,50 @@ def test_link_user_assets_copies_skills_on_windows(
     assert (source / "demo" / "SKILL.md").read_text(encoding="utf-8") == "原始内容"
 
 
+def test_link_user_assets_copy_skips_links_outside_skills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复制模式不跟随外部链接：外部文件不进副本；内部链接照常复制，循环链接不死循环。"""
+    monkeypatch.setattr(
+        "flux.core.agent_runtime.runtimes.cli._should_copy_user_skills",
+        lambda: True,
+    )
+    user_home = tmp_path / "user-codex"
+    skills = user_home / "skills"
+    (skills / "demo").mkdir(parents=True)
+    (skills / "demo" / "SKILL.md").write_text("普通内容", encoding="utf-8")
+    (skills / "real").mkdir()
+    (skills / "real" / "internal.txt").write_text("内部内容", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("外部内容", encoding="utf-8")
+
+    try:
+        (skills / "outside-dir").symlink_to(outside, target_is_directory=True)
+        (skills / "outside-file.txt").symlink_to(outside / "secret.txt")
+        (skills / "inside-link").symlink_to(skills / "real", target_is_directory=True)
+        # 自指链接（解析回 skills 根目录）：必须被已访问集合挡住。
+        (skills / "loop").symlink_to(skills, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("当前环境无法创建符号链接")
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    _link_user_assets(user_home, home)
+
+    copied = home / "skills"
+    assert (copied / "demo" / "SKILL.md").read_text(encoding="utf-8") == "普通内容"
+    # 指向 skills 内部的链接按普通内容复制。
+    assert (copied / "inside-link" / "internal.txt").read_text(encoding="utf-8") == "内部内容"
+    # 指向外部的链接整条跳过：既没有链接，也没有目标内容。
+    assert not (copied / "outside-dir").exists()
+    assert not (copied / "outside-file.txt").exists()
+    assert not any(path.name == "secret.txt" for path in copied.rglob("*"))
+    # 副本里不应残留任何符号链接。
+    assert not any(path.is_symlink() for path in copied.rglob("*"))
+
+
 def test_link_user_assets_symlinks_skills_on_posix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1052,6 +1097,54 @@ def test_cli_prepare_sets_pwd_to_workspace(tmp_path: Path) -> None:
     assert launch.cwd == str(tmp_path)
     assert launch.env["PWD"] == str(tmp_path)
     assert launch.env["FLUX_WORKSPACE"] == str(tmp_path)
+
+
+def test_cli_prepare_writes_runtime_config_off_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写配置含磁盘 IO（Windows 还会复制整个 skills 目录），不能阻塞事件循环。"""
+    from flux.core.agent_runtime.runtimes.cli import CliRuntime
+
+    settings = Settings(
+        workspace_root=str(tmp_path),
+        dsh_workspace=str(tmp_path / "ws"),
+        dsh_home=str(tmp_path / "home"),
+        dsh_mcp_enabled=False,
+        codex_account_home=str(tmp_path / "codex-account"),
+    )
+    monkeypatch.setenv("FLUX_CODEX_USER_HOME", str(tmp_path / "user-codex"))
+    runtime = CliRuntime(
+        runtime_id=RUNTIME_CODEX,
+        adapter=SimpleNamespace(_path="/usr/local/bin/codex"),
+        settings=settings,
+        supervisor=None,
+    )
+
+    original = runtime._write_runtime_config
+    written_on: list[int] = []
+
+    def _wrapped(*args: object, **kwargs: object) -> dict[str, str]:
+        written_on.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_write_runtime_config", _wrapped)
+    event_loop_thread = threading.get_ident()
+
+    launch = asyncio.run(
+        runtime.prepare(
+            task=SimpleNamespace(id="t1"),
+            agent=SimpleNamespace(id_str="a1"),
+            run_id="r1",
+            instruction="hi",
+        )
+    )
+
+    assert written_on, "prepare 应写入运行时配置"
+    # asyncio.run 在测试主线程起事件循环；to_thread 必须在另一个线程执行。
+    assert written_on[0] != event_loop_thread
+    home = tmp_path / "home" / "runs" / "task-t1" / "codex-home"
+    assert launch.env["CODEX_HOME"] == str(home)
+    assert launch.env["PWD"] == str(tmp_path)
 
 
 def test_codex_config_writes_deepseek_provider_block(
