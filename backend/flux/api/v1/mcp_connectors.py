@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
-from flux.schemas.api import McpConnectorCreateRequest
+from flux.schemas.api import McpConnectorCreateRequest, McpConnectorUpdateRequest
 
 router = APIRouter(prefix="/mcp-connectors", tags=["mcp-connectors"])
 
@@ -22,13 +22,42 @@ async def list_connectors(container: Container = Depends(get_container)) -> dict
     return ok(container.mcp_connectors.list_all(container.github.status()))
 
 
-@router.post("")
+@router.post(
+    "",
+    responses={409: {"description": "同名连接器"}},
+)
 async def add_connector(
     payload: McpConnectorCreateRequest,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """探测自定义 MCP 服务器；initialize + tools/list 通过后才保存并标记已连接。"""
-    return ok(await container.mcp_connectors.add(payload.name, payload.url))
+    auth = payload.auth.model_dump() if payload.auth is not None else None
+    return ok(await container.mcp_connectors.add(payload.name, payload.url, auth=auth))
+
+
+@router.patch(
+    "/{connector_id}",
+    responses={
+        404: {"description": "连接器不存在"},
+        409: {"description": "版本已变更或同名冲突"},
+    },
+)
+async def update_connector(
+    connector_id: str,
+    payload: McpConnectorUpdateRequest,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """修改自定义连接器：用新配置重新探测，通过后原位替换并让 version 加 1。"""
+    auth = payload.auth.model_dump() if payload.auth is not None else None
+    return ok(
+        await container.mcp_connectors.update(
+            connector_id,
+            expected_version=payload.expected_version,
+            name=payload.name,
+            url=payload.url,
+            auth=auth,
+        )
+    )
 
 
 @router.post("/{connector_id}/probe")
@@ -44,7 +73,7 @@ async def delete_connector(
     connector_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     """移除自定义连接器。"""
-    return ok(container.mcp_connectors.remove(connector_id))
+    return ok(await container.mcp_connectors.remove(connector_id))
 
 
 __all__ = ["router"]
