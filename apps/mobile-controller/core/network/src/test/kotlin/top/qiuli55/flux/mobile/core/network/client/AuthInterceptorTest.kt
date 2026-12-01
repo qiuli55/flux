@@ -119,6 +119,29 @@ class AuthInterceptorTest {
     }
 
     @Test
+    fun `并发 401 续期失败也只尝试一次`() = runBlocking {
+        unauthorizedAlways()
+        val provider = FakeTokenProvider(
+            initial = AuthToken("old-token", clock.nowEpochMillis() + 1_800_000),
+            clock = clock,
+            refreshDelayMillis = 100,
+            refreshResult = AuthRefreshResult.FAILED,
+        )
+        val client = fluxClient(provider)
+
+        val codes = coroutineScope {
+            (1..8).map {
+                async(Dispatchers.IO) {
+                    client.execute(client.request("/api/v1/health").get().build()).use { it.code }
+                }
+            }.awaitAll()
+        }
+
+        assertTrue("续期失败后应保持 401：$codes", codes.all { it == 401 })
+        assertEquals(1, provider.refreshCount.get())
+    }
+
+    @Test
     fun `普通写请求收到 401 不重发`() = runBlocking {
         unauthorizedAlways()
         val provider = newProvider()
@@ -234,6 +257,7 @@ class AuthInterceptorTest {
         initial: AuthToken?,
         private val clock: Clock,
         private val refreshDelayMillis: Long = 30,
+        private val refreshResult: AuthRefreshResult = AuthRefreshResult.REFRESHED,
     ) : AuthTokenProvider {
 
         @Volatile
@@ -246,8 +270,10 @@ class AuthInterceptorTest {
         override suspend fun refresh(): AuthRefreshResult {
             refreshCount.incrementAndGet()
             if (refreshDelayMillis > 0) delay(refreshDelayMillis)
-            token = AuthToken("new-token", clock.nowEpochMillis() + 1_800_000)
-            return AuthRefreshResult.REFRESHED
+            if (refreshResult == AuthRefreshResult.REFRESHED) {
+                token = AuthToken("new-token", clock.nowEpochMillis() + 1_800_000)
+            }
+            return refreshResult
         }
     }
 }

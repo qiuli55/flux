@@ -48,6 +48,9 @@ class AuthInterceptor(
     private val refreshMutex = Mutex()
     private val refreshGeneration = AtomicLong(0)
 
+    /** 最近一次续期是否成功；只在持有 [refreshMutex] 时读写。 */
+    private var lastRefreshSucceeded = false
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val requiresAuth = authPolicy == AuthPolicy.ALWAYS ||
@@ -96,30 +99,32 @@ class AuthInterceptor(
     private suspend fun refreshOnce(force: Boolean, staleToken: String?): Boolean {
         val generationAtEntry = refreshGeneration.get()
         return refreshMutex.withLock {
-            // 等锁期间已有别的请求续期成功：直接复用结果。
-            if (refreshGeneration.get() != generationAtEntry) return@withLock true
+            // 等锁期间别的请求已经尝试过续期：无论成功失败都复用结果，保证只续一次。
+            if (refreshGeneration.get() != generationAtEntry) return@withLock lastRefreshSucceeded
 
             val current = tokenProvider.current()
             if (!force && current != null && !current.isExpiringSoon(clock)) {
                 // 提前续期：别人已经换过新令牌。
+                lastRefreshSucceeded = true
                 refreshGeneration.incrementAndGet()
                 return@withLock true
             }
             if (force && staleToken != null && current != null && current.value != staleToken) {
                 // 401 请求发出后令牌已被别的请求换掉。
+                lastRefreshSucceeded = true
                 refreshGeneration.incrementAndGet()
                 return@withLock true
             }
 
-            when (tokenProvider.refresh()) {
-                AuthRefreshResult.REFRESHED -> {
-                    refreshGeneration.incrementAndGet()
-                    true
-                }
+            val succeeded = when (tokenProvider.refresh()) {
+                AuthRefreshResult.REFRESHED -> true
                 AuthRefreshResult.SIGNED_OUT,
                 AuthRefreshResult.FAILED,
                 -> false
             }
+            lastRefreshSucceeded = succeeded
+            refreshGeneration.incrementAndGet()
+            succeeded
         }
     }
 

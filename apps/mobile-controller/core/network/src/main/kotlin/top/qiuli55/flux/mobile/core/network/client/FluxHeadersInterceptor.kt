@@ -35,7 +35,7 @@ class FluxHeadersInterceptor(
         if (original.header("X-Flux-Client") == null) {
             builder.header("X-Flux-Client", clientHeader)
         }
-        val isWrite = original.body != null && original.method.uppercase() in WRITE_METHODS
+        val isWrite = original.method.uppercase() in WRITE_METHODS
         if (isWrite && original.header("Idempotency-Key") == null) {
             builder.header("Idempotency-Key", randomUuidV4())
         }

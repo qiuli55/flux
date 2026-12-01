@@ -53,6 +53,11 @@ object FluxUrls {
         if (markerIndex < 0) return false
         val tail = url.substring(markerIndex + DEVICE_RELAY_MARKER.length)
         val deviceId = tail.substringBefore('/')
-        return deviceId.isNotBlank() && tail.startsWith("$deviceId/p")
+        if (deviceId.isBlank()) return false
+        val afterDevice = tail.removePrefix(deviceId)
+        return afterDevice == "/p" ||
+            afterDevice.startsWith("/p/") ||
+            afterDevice.startsWith("/p?") ||
+            afterDevice.startsWith("/p#")
     }
 }

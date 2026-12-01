@@ -78,6 +78,16 @@ class FluxHeadersInterceptorTest {
     }
 
     @Test
+    fun `DELETE 没有请求体也补幂等键`() = runBlocking {
+        server.enqueue(MockResponse().setBody("{}"))
+        val client = client()
+
+        client.execute(client.request("/api/auth/logout").delete().build()).close()
+
+        assertTrue(isUuidV4(server.takeRequest().getHeader("Idempotency-Key")!!))
+    }
+
+    @Test
     fun `SSE 的 Accept 不被覆盖`() = runBlocking {
         server.enqueue(MockResponse().setBody("event: x\ndata: {}\n\n"))
         val client = client()

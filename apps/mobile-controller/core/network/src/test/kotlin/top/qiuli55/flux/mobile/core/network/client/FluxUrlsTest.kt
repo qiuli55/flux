@@ -29,6 +29,7 @@ class FluxUrlsTest {
         assertTrue(FluxUrls.isRelay("$base/api/v1/tasks"))
         assertFalse(FluxUrls.isRelay("https://flux.example.com"))
         assertFalse(FluxUrls.isRelay("https://flux.example.com/api/devices/device-1"))
+        assertFalse(FluxUrls.isRelay("https://flux.example.com/api/devices/device-1/pfoo"))
     }
 
     @Test(expected = IllegalArgumentException::class)
