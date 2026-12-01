@@ -12,7 +12,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
-import type { AgentHandle, DshRun, DshStatus } from "../../api/types";
+import {
+  isPermissionMode,
+  type AgentHandle,
+  type DshRun,
+  type DshStatus,
+  type PermissionMode,
+} from "../../api/types";
+import { PermissionModeSelect } from "../permission/PermissionModeSelect";
+import { usePrefs } from "../../shell/prefs";
 
 /** 对话里的一条：用户指令，或 Agent 的回执 */
 export interface AgentTurn {
@@ -69,6 +77,16 @@ function readChat(storageKey: string): AgentTurn[] {
   }
 }
 
+/** 读回该命名空间上次选的权限模式；非法值回退 null，交给默认设置。 */
+function readPermission(storageKey: string): PermissionMode | null {
+  try {
+    const value = window.localStorage.getItem(`${storageKey}.permission`);
+    return isPermissionMode(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Props {
   /** localStorage 命名空间：会话 id 与对话记录按它分开存（如 flux.solo.agent.<taskId>） */
   storageKey: string;
@@ -108,9 +126,14 @@ export function AgentChatPanel({
   aboveCompose,
   composeTop,
 }: Props) {
+  const prefs = usePrefs();
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  // 本面板每一轮 DSH Run 的权限模式；默认取设置的默认值，按会话记住上次选择。
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(
+    () => readPermission(storageKey) ?? prefs.permissionMode,
+  );
   const [runId, setRunId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<string>("");
@@ -183,6 +206,11 @@ export function AgentChatPanel({
     setRunId(null);
   }, [storageKey]);
 
+  /* 切换命名空间 / 修改默认设置：恢复该会话记住的权限模式，没有则用默认值 */
+  useEffect(() => {
+    setPermissionMode(readPermission(storageKey) ?? prefs.permissionMode);
+  }, [storageKey, prefs.permissionMode]);
+
   /* 就地留存（只留最近 40 条，避免 localStorage 无限增长） */
   useEffect(() => {
     window.localStorage.setItem(`${storageKey}.chat`, JSON.stringify(turns.slice(-40)));
@@ -223,6 +251,7 @@ export function AgentChatPanel({
         agentId,
         model || undefined,
         keyId || null,
+        permissionMode,
       );
       sessionRef.current = run.session_id;
       window.localStorage.setItem(`${storageKey}.session`, run.session_id);
@@ -240,7 +269,7 @@ export function AgentChatPanel({
         ),
       );
     }
-  }, [draft, busy, dshReady, agentId, storageKey, selectedModel]);
+  }, [draft, busy, dshReady, agentId, storageKey, selectedModel, permissionMode]);
 
   /** 停止当前 Run（后端会先把进程树清干净再返回） */
   const stop = useCallback(async () => {
@@ -256,6 +285,18 @@ export function AgentChatPanel({
     setTurns([]);
     setError(null);
   }, []);
+
+  const changePermission = useCallback(
+    (next: PermissionMode) => {
+      setPermissionMode(next);
+      try {
+        window.localStorage.setItem(`${storageKey}.permission`, next);
+      } catch {
+        /* 存储不可用时仅本会话生效 */
+      }
+    },
+    [storageKey],
+  );
 
   /* 轮询当前 Run：进度写在对话里；终态后回调上层刷新 */
   useEffect(() => {
@@ -383,6 +424,13 @@ export function AgentChatPanel({
 
       <div className="ag-compose">
         {composeTop}
+        <div className="ag-compose-tools">
+          <PermissionModeSelect
+            value={permissionMode}
+            onChange={changePermission}
+            disabled={busy}
+          />
+        </div>
         <textarea
           aria-label="Agent 指令"
           className="ag-input"

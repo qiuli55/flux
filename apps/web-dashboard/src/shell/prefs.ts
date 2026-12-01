@@ -5,11 +5,15 @@
  */
 import { useSyncExternalStore } from "react";
 
+import { isPermissionMode, type PermissionMode } from "../api/types";
+
 export interface Prefs {
   wide: boolean;
   statusbar: boolean;
   reduceMotion: boolean;
   theme: "light" | "dark";
+  /** 新建对话 / 任务采用的默认权限模式；可在单次对话输入栏临时覆盖 */
+  permissionMode: PermissionMode;
 }
 
 const KEY = "flux.fx.prefs";
@@ -18,6 +22,7 @@ const DEFAULTS: Prefs = {
   statusbar: true,
   reduceMotion: false,
   theme: "light",
+  permissionMode: "normal",
 };
 
 function read(): Prefs {
@@ -36,6 +41,9 @@ function read(): Prefs {
           ? value.reduceMotion
           : DEFAULTS.reduceMotion,
       theme: value.theme === "dark" ? "dark" : "light",
+      permissionMode: isPermissionMode(value.permissionMode)
+        ? value.permissionMode
+        : DEFAULTS.permissionMode,
     };
   } catch {
     return { ...DEFAULTS };

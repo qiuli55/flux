@@ -7,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { API_BASE, api, ApiError } from "../api/client";
 import { toast } from "../app/toast";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
+import { PERMISSION_MODE_OPTIONS } from "../components/permission/PermissionModeSelect";
 import { Icon } from "../shell/Icon";
 import { resetPrefs, setPref, usePrefs } from "../shell/prefs";
 import { useSection } from "../app/router";
@@ -20,10 +21,11 @@ import {
 } from "../shell/ui";
 import { Modal } from "../shell/Overlay";
 
-type Tab = "appearance" | "workspace" | "keys" | "about";
+type Tab = "appearance" | "agent" | "workspace" | "keys" | "about";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "appearance", label: "外观", icon: "eye" },
+  { id: "agent", label: "执行 Agent", icon: "cpu" },
   { id: "workspace", label: "工作区", icon: "folder" },
   { id: "keys", label: "密钥库", icon: "key" },
   { id: "about", label: "关于", icon: "book" },
@@ -62,7 +64,7 @@ function Kv({ k, v }: { k: string; v: string }) {
 
 export function SettingsPage() {
   const [tab, setTab] = useSection<Tab>(
-    ["appearance", "workspace", "keys", "about"],
+    ["appearance", "agent", "workspace", "keys", "about"],
     "appearance",
   );
   const [root, setRoot] = useState<string>("—");
@@ -148,6 +150,30 @@ export function SettingsPage() {
                   onChange={(v) => setPref("reduceMotion", v)}
                 />
               </Row>
+            </Card>
+          ) : null}
+
+          {tab === "agent" ? (
+            <Card pad>
+              <div className="fx-set-group-head">
+                <SectionTitle>执行 Agent</SectionTitle>
+                <div className="fx-section-sub">
+                  这里用于设置默认权限模式，新建对话和任务时会采用；单次对话可在输入栏旁临时调整。
+                </div>
+              </div>
+              <Row
+                title="默认权限模式"
+                desc="新建对话 / 任务时采用；单次对话可在输入栏旁临时覆盖。"
+              >
+                <Segmented
+                  value={prefs.permissionMode}
+                  options={PERMISSION_MODE_OPTIONS}
+                  onChange={(value) => setPref("permissionMode", value)}
+                />
+              </Row>
+              <p className="fx-d" style={{ marginTop: 10 }}>
+                Plan · 只读不会执行 shell 或改代码；免审核会放行全部审批，请只在明确离开设备时使用。
+              </p>
             </Card>
           ) : null}
 

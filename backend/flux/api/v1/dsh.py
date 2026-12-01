@@ -17,6 +17,7 @@ from flux.core.agent_runtime.model_catalog import (
     vault_models_for_runtime,
 )
 from flux.core.agent_runtime.runtimes.base import RUNTIME_DSH
+from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.schemas.dsh import DshRunCreateRequest
 
 router = APIRouter(prefix="/dsh", tags=["dsh"])
@@ -41,6 +42,9 @@ async def list_models(container: Container = Depends(get_container)) -> dict[str
 async def start_run(
     payload: DshRunCreateRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
+    mode = ensure_permission_mode_supported(
+        RUNTIME_DSH, payload.permission_mode.value, action="running"
+    )
     model, key_id = await container.key_vault.resolve_selection(
         runtime=RUNTIME_DSH, model=payload.model or "", key_id=payload.key_id
     )
@@ -55,6 +59,7 @@ async def start_run(
         agent_id=payload.agent_id,
         model=model,
         channel=channel,
+        permission_mode=mode,
     )
     return ok(run.to_dict())
 

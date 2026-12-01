@@ -19,12 +19,13 @@ import type {
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
   DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
-  TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskReplyOutcome, TaskStartOutcome,
+  TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
+  TaskReplyOutcome, TaskStartOutcome,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -197,13 +198,21 @@ export const api = {
   dshStatus: () => getData<DshStatus>("GET", "/dsh/status"),
   /** 起一次 DSH Run：instruction 必填；session_id 复用即同一会话（留空由后端生成）；
    *  agent_id 指定执行者（留空 = 内置 DSH） */
-  startDshRun: (instruction: string, sessionId?: string, agentId?: string | null, model?: string, keyId?: string | null) =>
+  startDshRun: (
+    instruction: string,
+    sessionId?: string,
+    agentId?: string | null,
+    model?: string,
+    keyId?: string | null,
+    permissionMode?: PermissionMode,
+  ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(agentId ? { agent_id: agentId } : {}),
       ...(model ? { model } : {}),
       ...(keyId ? { key_id: keyId } : {}),
+      ...(permissionMode ? { permission_mode: permissionMode } : {}),
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
   getDshRun: (runId: string) => getData<DshRun>("GET", `/dsh/runs/${encodeURIComponent(runId)}`),
@@ -215,6 +224,8 @@ export const api = {
     description: string;
     project_id: string | null;
     decision_mode?: DecisionMode;
+    /** 新建对话的初始权限模式；留空由后端按「正常」处理 */
+    permission_mode?: PermissionMode;
     agent_id?: string | null;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
@@ -238,6 +249,13 @@ export const api = {
     ),
   setDecisionMode: (taskId: string, mode: DecisionMode) =>
     getData<Task>("POST", `/tasks/${taskId}/decision-mode`, { mode }),
+  /** 切换任务级权限模式；响应里的 permission_mode 是权威值（后端可能因引擎不支持而中文拒绝） */
+  setPermissionMode: (taskId: string, mode: PermissionMode) =>
+    getData<TaskPermissionModeOutcome>(
+      "POST",
+      `/tasks/${taskId}/permission-mode`,
+      { mode },
+    ),
   updateTaskConfirmation: (taskId: string, items: ConfirmationItem[]) =>
     getData<TaskConfirmationOutcome>("PUT", `/tasks/${taskId}/confirmation`, { items }),
   cancelTask: (taskId: string) => getData<Task>("POST", `/tasks/${taskId}/cancel`),

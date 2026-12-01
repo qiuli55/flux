@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from flux.enums import PermissionMode
+
 
 class DshRunCreateRequest(BaseModel):
     """起一次 DSH Run：instruction 必填，session_id 留空则由服务端生成。
@@ -18,6 +20,8 @@ class DshRunCreateRequest(BaseModel):
     #: 任务级模型选择（Web Solo 对话用）：key_id 非空 = 使用密钥库中的模型
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
+    #: 本轮权限模式（共享工作台输入栏旁的选择器）：内置 DSH 四种模式均由 Flux 闸门执行。
+    permission_mode: PermissionMode = PermissionMode.NORMAL
 
 
 __all__ = ["DshRunCreateRequest"]

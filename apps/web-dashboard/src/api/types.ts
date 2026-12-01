@@ -318,6 +318,23 @@ export type TaskStatus =
 /** 任务级决策策略（文档 §5）：auto = AI 按默认方案自决，manual = 遇决策点停下等用户 */
 export type DecisionMode = "auto" | "manual";
 
+/** 对话级权限模式（与后端 flux.enums.PermissionMode 一致） */
+export const PERMISSION_MODE_VALUES = [
+  "plan",
+  "normal",
+  "full",
+  "unattended",
+] as const;
+export type PermissionMode = (typeof PERMISSION_MODE_VALUES)[number];
+
+/** localStorage / 请求参数里的字符串是否是可识别的权限模式。 */
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return (
+    typeof value === "string" &&
+    (PERMISSION_MODE_VALUES as readonly string[]).includes(value)
+  );
+}
+
 /** 需求确认的一项：六个固定维度之一（文档 P0-06） */
 export interface ConfirmationItem {
   label: string;
@@ -368,6 +385,8 @@ export interface Task {
   result: string | null;
   created_at: string;
   decision_mode: DecisionMode;
+  /** 对话级权限模式：输入栏旁选择器与「执行 Agent」默认设置共用这四个取值 */
+  permission_mode: PermissionMode;
   confirmation: TaskConfirmation | null;
   /** 决策点历史（含已决与待决） */
   decisions: DecisionRecord[];
@@ -480,6 +499,13 @@ export interface TaskStartOutcome {
   task: Task;
   run: { run_id: string; status: string };
   message: TaskMessage;
+}
+
+/** POST /api/v1/tasks/{id}/permission-mode 的 data（任务投影 + 切换元信息） */
+export interface TaskPermissionModeOutcome extends Task {
+  previous_mode: PermissionMode;
+  /** 执行中的 Run 按启动时模式跑完；新模式从下一轮 / 下一条消息生效 */
+  effective_from: "next_run" | "next_message";
 }
 
 /** POST /api/v1/tasks/{id}/decisions/choose 的 data */
@@ -651,6 +677,8 @@ export interface DshRun {
   agent_id: string | null;
   /** 该 Run 归属的任务；独立起 Run（IDE 右栏）时为 null */
   task_id: string | null;
+  /** 本轮权限模式（Run 启动时的快照） */
+  permission_mode: PermissionMode;
   last_state_change_at: string | null;
 }
 

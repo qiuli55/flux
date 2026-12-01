@@ -41,6 +41,7 @@ from flux.core.context.projection import (
 from flux.core.event.bus import Events
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
+from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.task_engine.assistant import validate_confirmation_items
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
@@ -231,6 +232,21 @@ def _task_id(value: str) -> uuid.UUID:
         raise NotFoundError(f"任务 {value} 不存在", details={"task_id": value}) from exc
 
 
+def _task_runtime(container: Container, task: Task) -> str:
+    """解析任务当前的执行 runtime；无 Agent / 档案已删时按内置 DSH 处理。
+
+    权限模式的能力判断必须以真实执行者为权威，不能只看请求体。Agent 档案缺失时
+    任务本来就会回退到 DSH（见 TaskRunService._agent），这里保持同一口径。
+    """
+    if task.agent_id is None:
+        return DEFAULT_RUNTIME
+    try:
+        agent = container.agents.get(str(task.agent_id))
+    except NotFoundError:
+        return DEFAULT_RUNTIME
+    return str(getattr(getattr(agent, "spec", None), "runtime", None) or DEFAULT_RUNTIME)
+
+
 @router.post("")
 async def create_task(
     payload: TaskCreateRequest, container: Container = Depends(get_container)
@@ -247,6 +263,8 @@ async def create_task(
                 details={"agent_id": payload.agent_id, "kind": agent.spec.kind},
             )
         runtime = str(getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME))
+    # 方案 B：初始权限模式也必须由该 runtime 可验证执行，不能先建出来再静默降级。
+    ensure_permission_mode_supported(runtime, payload.permission_mode.value, action="setting")
     model, key_id = await container.key_vault.resolve_selection(
         runtime=runtime, model=payload.model or "", key_id=payload.key_id
     )
@@ -913,6 +931,11 @@ async def set_permission_mode(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    # 方案 B：先确认当前执行 Agent 能以可验证方式执行该模式，再落库。
+    # 不支持的 engine 直接中文拒绝，不把任务改成一个未声明的较低 / 较高权限。
+    ensure_permission_mode_supported(
+        _task_runtime(container, task), payload.mode.value, action="setting"
+    )
     previous = task.permission_mode or "normal"
     task = await container.task_repo.set_permission_mode(task_uuid, payload.mode)
     effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"

@@ -30,8 +30,11 @@ import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
 import { BotAvatar } from "../components/group/BotAvatar";
 import { CreateBotDialog } from "../components/group/CreateBotDialog";
+import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
+import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
+import { usePrefs } from "../shell/prefs";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -558,6 +561,20 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const enginePopRef = useRef<HTMLDivElement>(null);
 
   const task = useMemo(() => tasks.find((item) => item.id === taskId) ?? null, [tasks, taskId]);
+  const prefs = usePrefs();
+  // 权限模式：已建任务以任务接口为权威；新任务沿用设置里的默认值。
+  const {
+    mode: permissionMode,
+    busy: permissionBusy,
+    change: changePermissionMode,
+  } = useTaskPermissionMode({
+    taskId,
+    taskPermissionMode: task?.permission_mode ?? null,
+    defaultMode: prefs.permissionMode,
+    onTaskUpdated: (updated) =>
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item))),
+    onError: (error) => toast(errorMessage(error), "error"),
+  });
   const pendingChanges = useMemo(() => changes.filter((c) => c.status === "pending"), [changes]);
   const appliedChanges = useMemo(() => changes.filter((c) => c.status === "applied"), [changes]);
   const reviewChange = useMemo(
@@ -2384,6 +2401,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 </div>
               </div>
             ) : null}
+            <PermissionModeSelect
+              value={permissionMode}
+              onChange={(next) => void changePermissionMode(next)}
+              disabled={permissionBusy}
+            />
             <input
               ref={inputRef}
               aria-label="任务需求或补充说明"
@@ -2625,6 +2647,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         initialName={createBotSeed}
         projectId={projectId}
         decisionMode={strategy}
+        permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
         agentId={taskAgentId}
         onClose={() => {
           setCreateBotOpen(false);

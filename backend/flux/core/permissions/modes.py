@@ -77,6 +77,14 @@ _MODE_SCOPES: dict[str, tuple[Capability, ...]] = {
     ),
 }
 
+#: 用户可见的四模式短标签（需求 §4.3 / §3.1 指定用词，与手机端保持一致）。
+MODE_LABELS: dict[str, str] = {
+    PermissionMode.PLAN.value: "Plan · 只读",
+    PermissionMode.NORMAL.value: "正常",
+    PermissionMode.FULL.value: "完全访问",
+    PermissionMode.UNATTENDED.value: "免审核",
+}
+
 #: flux_context 里给 Agent 自证的边界摘要（三种 runtime 共用）。
 MODE_BOUNDARIES: dict[str, dict[str, object]] = {
     PermissionMode.PLAN.value: {
@@ -163,6 +171,7 @@ def denied_message(mode: str | None, tool_name: str) -> str:
 
 __all__ = [
     "MODE_BOUNDARIES",
+    "MODE_LABELS",
     "MODE_TOOL_WHITELIST",
     "PLAN_ALLOWED_TOOLS",
     "allowed_tools",
