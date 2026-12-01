@@ -104,6 +104,36 @@ async def render_preview_png(
     return png, {**meta, "scale": scale, "cached": False}
 
 
+async def capture_html_png(
+    markup: str,
+    *,
+    width: int,
+    height: int,
+    scale: float = 1.0,
+    cache_dir: Path | None = None,
+    extra_args: tuple[str, ...] = (),
+) -> bytes:
+    """把任意 HTML 按指定视口截成 PNG。
+
+    页面缩略图与设计稿预览共用同一套 Chromium 原语（``find_chromium`` /
+    headless 截图 / ``PreviewUnavailable``），避免再养一套浏览器驱动。缓存键
+    与落盘由调用方负责。
+    """
+    target_dir = cache_dir or default_cache_dir()
+    executable = find_chromium()
+    if executable is None:
+        raise PreviewUnavailable("本机没有可用的 Chromium，无法生成预览图")
+    meta = {"w": max(1, int(width)), "h": max(1, int(height))}
+    return await _capture(
+        executable,
+        target_dir,
+        markup,
+        meta,
+        max(1.0, float(scale)),
+        extra_args=extra_args,
+    )
+
+
 def _cache_path(
     cache_dir: Path,
     design: dict[str, Any],
@@ -146,6 +176,8 @@ async def _capture(
     markup: str,
     meta: dict[str, Any],
     scale: float,
+    *,
+    extra_args: tuple[str, ...] = (),
 ) -> bytes:
     cache_dir.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="capture-", dir=cache_dir))
@@ -162,6 +194,7 @@ async def _capture(
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-dev-shm-usage",
+            *extra_args,
             f"--user-data-dir={work / 'profile'}",
             f"--force-device-scale-factor={scale:g}",
             f"--window-size={max(1, int(meta['w']))},{max(1, int(meta['h']))}",
