@@ -167,8 +167,26 @@ def validate_connector_url(url: str) -> str:
 
 
 def _mask_secret(secret: str) -> str:
-    """只保留末 4 位（不足 4 位按实际长度），前面统一用掩码。"""
-    return f"••••{secret[-4:]}"
+    """生成展示用 hint。
+
+    长度 >= 16 时保留末 4 位（前面掩码）；更短的密钥不暴露任何位，只提示已保存。
+    长度按原文计算（不 strip），确保和落盘保存的值一致。
+    """
+    if len(secret) >= 16:
+        return f"••••{secret[-4:]}"
+    return "已保存"
+
+
+def _request_secret(auth: Mapping[str, Any]) -> str:
+    """请求里的 secret 原文；缺省 / null 视为空字符串。"""
+    raw = auth.get("secret")
+    return "" if raw is None else str(raw)
+
+
+def _reject_secret_without_auth(auth_type: str, auth: Mapping[str, Any]) -> None:
+    """`type=none` 却带了非空 secret 时直接拒绝，绝不静默丢弃。"""
+    if auth_type == _AUTH_NONE and _request_secret(auth).strip():
+        raise ValidationError("未启用认证时不能填写密钥")
 
 
 def _normalize_auth(auth: Mapping[str, Any] | None) -> tuple[str, str]:
@@ -177,7 +195,8 @@ def _normalize_auth(auth: Mapping[str, Any] | None) -> tuple[str, str]:
         return _AUTH_NONE, ""
     auth_type = str(auth.get("type") or _AUTH_NONE).strip().lower()
     if auth_type == _AUTH_NONE:
-        # 无需认证时忽略并丢弃 secret，绝不落盘。
+        # 无需认证时不允许携带密钥：静默丢弃会让用户误以为密钥已生效。
+        _reject_secret_without_auth(auth_type, auth)
         return _AUTH_NONE, ""
     if auth_type != _AUTH_BEARER:
         raise ValidationError("认证方式只支持 none 或 bearer")
@@ -513,7 +532,8 @@ class McpConnectorService:
 
         auth_type = str(auth.get("type") or _AUTH_NONE).strip().lower()
         if auth_type == _AUTH_NONE:
-            # 显式清除已保存的认证密钥。
+            # 显式清除已保存的认证密钥；但带了密钥时拒绝，不能静默丢弃。
+            _reject_secret_without_auth(auth_type, auth)
             return _AUTH_NONE, "", "", ""
         if auth_type != _AUTH_BEARER:
             raise ValidationError("认证方式只支持 none 或 bearer")

@@ -636,7 +636,7 @@ class McpConnectorAuth(BaseModel):
     """自定义连接器的认证方式（04 第 13.2 节）。
 
     `secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。
-    `type=none` 时忽略 `secret`；`type=bearer` 时必须提供非空 `secret`。
+    `type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。
     """
 
     type: Literal["none", "bearer"] = "none"
@@ -654,7 +654,7 @@ class McpConnectorCreateRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
     auth: McpConnectorAuth | None = Field(
         default=None,
-        description="认证方式；缺省等价于 type=none（无需认证）。",
+        description="认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。",
     )
 
 
@@ -671,5 +671,5 @@ class McpConnectorUpdateRequest(BaseModel):
     url: str | None = Field(default=None, min_length=1, max_length=2048)
     auth: McpConnectorAuth | None = Field(
         default=None,
-        description="认证方式；缺省保留旧认证，type=none 清除已保存密钥。",
+        description="认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。",
     )

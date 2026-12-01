@@ -1990,7 +1990,7 @@
         "type": "object"
       },
       "McpConnectorAuth": {
-        "description": "自定义连接器的认证方式（04 第 13.2 节）。\n\n`secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。\n`type=none` 时忽略 `secret`；`type=bearer` 时必须提供非空 `secret`。",
+        "description": "自定义连接器的认证方式（04 第 13.2 节）。\n\n`secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。\n`type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。",
         "properties": {
           "secret": {
             "anyOf": [
@@ -2030,7 +2030,7 @@
                 "type": "null"
               }
             ],
-            "description": "认证方式；缺省等价于 type=none（无需认证）。"
+            "description": "认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。"
           },
           "name": {
             "maxLength": 64,
@@ -2064,7 +2064,7 @@
                 "type": "null"
               }
             ],
-            "description": "认证方式；缺省保留旧认证，type=none 清除已保存密钥。"
+            "description": "认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。"
           },
           "expected_version": {
             "description": "客户端看到的连接器版本；不一致返回 409。",

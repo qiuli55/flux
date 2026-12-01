@@ -29,6 +29,10 @@ from flux.core.mcp_probe import McpProbeResult
 from flux.errors import ConflictError, NotFoundError, ValidationError
 
 SECRET = "sk-test-secret-1234"
+#: < 16 位：hint 不显示末四位，只提示「已保存」。
+SHORT_SECRET = "abcd1234"
+#: 恰好 16 位：仍按末四位脱敏。
+SECRET_16 = "abcdefghijklmnop"
 
 
 class _FakeProber:
@@ -157,7 +161,36 @@ def test_add_with_bearer_auth_encrypts_secret_and_probes_with_header(tmp_path: P
     }
 
 
-def test_add_with_auth_none_ignores_secret_and_probes_without_header(tmp_path: Path) -> None:
+def test_add_with_auth_none_and_secret_is_rejected_before_probe(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.add(
+                "demo",
+                "https://example.com/mcp",
+                auth={"type": "none", "secret": SECRET},
+            )
+        )
+
+    assert str(excinfo.value) == "未启用认证时不能填写密钥"
+    assert prober.calls == []
+    assert not service.path.exists()
+
+    # 仅空白去掉首尾后为空，视为没带密钥，允许继续。
+    item = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "none", "secret": "   "},
+        )
+    )
+    assert item["auth"] == {"type": "none"}
+    assert prober.calls == ["https://example.com/mcp"]
+
+
+def test_add_with_auth_none_without_secret_succeeds(tmp_path: Path) -> None:
     prober = _FakeProber(ok=True)
     service = _service(tmp_path, prober)
 
@@ -165,7 +198,7 @@ def test_add_with_auth_none_ignores_secret_and_probes_without_header(tmp_path: P
         service.add(
             "demo",
             "https://example.com/mcp",
-            auth={"type": "none", "secret": SECRET},
+            auth={"type": "none", "secret": None},
         )
     )
 
@@ -173,6 +206,47 @@ def test_add_with_auth_none_ignores_secret_and_probes_without_header(tmp_path: P
     assert prober.headers[-1] == {}
     assert SECRET not in service.path.read_text(encoding="utf-8")
     assert service.servers() == {"demo": {"url": "https://example.com/mcp"}}
+
+
+def test_add_short_secret_hint_does_not_expose_last_four(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    item = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SHORT_SECRET},
+        )
+    )
+
+    assert item["auth"] == {"type": "bearer", "saved": True, "hint": "已保存"}
+    assert SHORT_SECRET[-4:] not in item["auth"]["hint"]
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SHORT_SECRET}"}
+
+    raw = service.path.read_text(encoding="utf-8")
+    assert SHORT_SECRET not in raw
+    stored = json.loads(raw)["connectors"][0]
+    assert stored["auth"]["hint"] == "已保存"
+    # 运行时仍能解密出完整密钥。
+    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SHORT_SECRET}"
+
+
+def test_add_secret_exactly_16_still_masks_last_four(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+
+    item = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET_16},
+        )
+    )
+
+    assert item["auth"] == {"type": "bearer", "saved": True, "hint": "••••mnop"}
+    stored = json.loads(service.path.read_text(encoding="utf-8"))["connectors"][0]
+    assert stored["auth"]["hint"] == "••••mnop"
 
 
 def test_add_with_bearer_without_secret_is_rejected_before_probe(tmp_path: Path) -> None:
@@ -324,6 +398,99 @@ def test_update_bearer_without_new_secret_reuses_saved_key(tmp_path: Path) -> No
     assert cleared["auth"] == {"type": "none"}
     assert prober.headers[-1] == {}
     assert service.servers() == {"demo": {"url": "https://example.com/new"}}
+
+
+def test_update_with_auth_none_and_secret_is_rejected_and_keeps_old_config(
+    tmp_path: Path,
+) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+    before = service.list_custom()[0]
+    calls_before = len(prober.calls)
+
+    with pytest.raises(ValidationError) as excinfo:
+        asyncio.run(
+            service.update(
+                created["id"],
+                expected_version=1,
+                name="new",
+                url="https://example.com/new",
+                auth={"type": "none", "secret": SECRET},
+            )
+        )
+
+    assert str(excinfo.value) == "未启用认证时不能填写密钥"
+    assert len(prober.calls) == calls_before
+    current = service.list_custom()[0]
+    assert current == before
+    assert current["name"] == "demo"
+    assert current["url"] == "https://example.com/mcp"
+    assert current["version"] == 1
+    assert current["auth"] == {"type": "bearer", "saved": True, "hint": "••••1234"}
+    # 旧密钥仍然可用（没有被清除）。
+    assert service.servers()["demo"]["headers"]["Authorization"] == f"Bearer {SECRET}"
+
+
+def test_update_auth_none_with_null_secret_clears_saved_key(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+
+    cleared = asyncio.run(
+        service.update(
+            created["id"],
+            expected_version=1,
+            auth={"type": "none", "secret": None},
+        )
+    )
+
+    assert cleared["auth"] == {"type": "none"}
+    assert prober.headers[-1] == {}
+    assert service.servers() == {"demo": {"url": "https://example.com/mcp"}}
+    assert (
+        "secret"
+        not in json.loads(service.path.read_text(encoding="utf-8"))["connectors"][0]["auth"]
+    )
+
+
+def test_update_to_short_secret_hides_last_four(tmp_path: Path) -> None:
+    prober = _FakeProber(ok=True)
+    service = _service(tmp_path, prober)
+    created = asyncio.run(
+        service.add(
+            "demo",
+            "https://example.com/mcp",
+            auth={"type": "bearer", "secret": SECRET},
+        )
+    )
+
+    updated = asyncio.run(
+        service.update(
+            created["id"],
+            expected_version=1,
+            auth={"type": "bearer", "secret": SHORT_SECRET},
+        )
+    )
+
+    assert updated["auth"] == {"type": "bearer", "saved": True, "hint": "已保存"}
+    assert SHORT_SECRET[-4:] not in updated["auth"]["hint"]
+    assert prober.headers[-1] == {"Authorization": f"Bearer {SHORT_SECRET}"}
+    raw = service.path.read_text(encoding="utf-8")
+    assert SHORT_SECRET not in raw
+    assert json.loads(raw)["connectors"][0]["auth"]["hint"] == "已保存"
 
 
 def test_legacy_record_without_auth_or_version_loads_as_version_one(tmp_path: Path) -> None:
@@ -524,6 +691,100 @@ def test_api_add_bearer_without_secret_returns_422_without_saving(client: TestCl
     assert response.status_code == 422
     assert "认证密钥" in response.json()["message"]
     assert not Path(container.settings.mcp_connectors_path).exists()
+
+
+def test_api_add_auth_none_with_secret_returns_422_without_probe_or_save(
+    client: TestClient,
+) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "无认证 MCP",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "none", "secret": SECRET},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["message"] == "未启用认证时不能填写密钥"
+    assert prober.calls == []
+    assert not Path(container.settings.mcp_connectors_path).exists()
+
+
+def test_api_add_auth_none_without_secret_succeeds(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+
+    # Pydantic 未填 secret 时 model_dump() 得到 None，必须仍然合法。
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "无认证 MCP",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "none", "secret": None},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["auth"] == {"type": "none"}
+    assert prober.headers[-1] == {}
+
+
+def test_api_patch_auth_none_with_secret_returns_422_and_keeps_config(
+    client: TestClient,
+) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+    created = client.post(
+        "/api/v1/mcp-connectors",
+        json={"name": "old", "url": "https://example.com/old"},
+    ).json()["data"]
+    calls_before = len(prober.calls)
+
+    response = client.patch(
+        f"/api/v1/mcp-connectors/{created['id']}",
+        json={
+            "expected_version": 1,
+            "name": "new",
+            "url": "https://example.com/new",
+            "auth": {"type": "none", "secret": SECRET},
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["message"] == "未启用认证时不能填写密钥"
+    assert len(prober.calls) == calls_before
+
+    items = client.get("/api/v1/mcp-connectors").json()["data"]["items"]
+    current = next(entry for entry in items if entry["id"] == created["id"])
+    assert current["name"] == "old"
+    assert current["url"] == "https://example.com/old"
+    assert current["version"] == 1
+    assert current["auth"] == {"type": "none"}
+
+
+def test_api_add_short_secret_hint_is_saved_without_last_four(client: TestClient) -> None:
+    container: Container = client.app.state.container  # type: ignore[attr-defined]
+    prober = _FakeProber(ok=True)
+    container.mcp_connectors._prober = prober  # type: ignore[assignment]
+
+    response = client.post(
+        "/api/v1/mcp-connectors",
+        json={
+            "name": "短密钥 MCP",
+            "url": "https://example.com/mcp",
+            "auth": {"type": "bearer", "secret": SHORT_SECRET},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["auth"] == {"type": "bearer", "saved": True, "hint": "已保存"}
+    assert SHORT_SECRET not in response.text
+    assert SHORT_SECRET[-4:] not in response.json()["data"]["auth"]["hint"]
+    raw = Path(container.settings.mcp_connectors_path).read_text(encoding="utf-8")
+    assert SHORT_SECRET not in raw
 
 
 def test_api_patch_updates_in_place_and_checks_expected_version(client: TestClient) -> None:
