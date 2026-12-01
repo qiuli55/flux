@@ -5,5 +5,8 @@ plugins {
 }
 
 dependencies {
+    // DispatcherProvider 需要 CoroutineDispatcher（:core:common 仍是纯 JVM 模块）。
+    implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

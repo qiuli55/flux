@@ -7,5 +7,7 @@ plugins {
 dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:model"))
+    // 假 DispatcherProvider 需要 CoroutineDispatcher。
+    implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
 }
