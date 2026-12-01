@@ -130,9 +130,93 @@ npm --prefix apps/desktop run package -- --publish never
 
 - 后端：`apps/desktop/runtime/flux-backend/`
 - 安装包：`apps/desktop/release/`
-- Windows：NSIS 安装器，可选择安装路径。
+- Windows：NSIS 安装器，按当前用户安装，可选择安装路径；开始菜单提供「卸载 Flux」入口。
 - macOS：DMG。
-- Linux：AppImage。
+- Linux：优先 `.deb`，同时保留 AppImage。
 - `.github/workflows/desktop-electron.yml` 提供手动触发的 Windows x64 / Linux x64 / macOS x64 与 arm64 构建，只上传 Actions 制品。
+
+Linux x64 产物文件名由 `artifactName: Flux-${version}-${os}-${arch}.${ext}` 生成（`${os}` 为 `linux`；x64 在 `.deb` 中写作 `amd64`，在 AppImage 中写作 `x86_64`）：
+
+- `Flux-0.1.0-linux-amd64.deb`（首选）
+- `Flux-0.1.0-linux-x86_64.AppImage`（免安装备选）
+
+Debian/Ubuntu 安装建议用 apt 直接安装本地文件，让 apt 按包内 `Depends` 自动补齐桌面运行库：
+
+```bash
+sudo apt install ./Flux-0.1.0-linux-amd64.deb
+```
+
+安装后从应用菜单启动「Flux」即可。随包内置的 PyInstaller 后端会自动启动，不依赖系统 Python，也不需要 FUSE 2。`.deb` 的依赖覆盖 GTK 3、NSS、X11/XTST、AT-SPI、ALSA、GBM 等 Electron 运行库，并用 `|` alternatives 同时兼容 Debian 13 的 t64 包名与 Debian/Ubuntu 旧包名；未声明 `libfuse2`。卸载不会删除用户数据（`~/.flux`、`~/.claude`、`~/.codex`）。
+
+AppImage 仍作为免安装方式，但运行需要 FUSE 2：
+
+```bash
+# Debian / Ubuntu 22.04
+sudo apt install libfuse2
+# Ubuntu 24.04+ 可能是
+sudo apt install libfuse2t64
+```
+
+无法安装 FUSE 2 时可直接解包运行：
+
+```bash
+./Flux-0.1.0-linux-x86_64.AppImage --appimage-extract-and-run
+```
+
+### Windows 安装与卸载
+
+Windows 使用 NSIS 安装器，按当前用户安装，安装时可以选择目录。安装后会创建桌面和开始菜单快捷方式，并在开始菜单放置「卸载 Flux」入口。设置 → 应用（或控制面板 → 程序和功能）中显示「Flux 0.1.0」，发布者为 `Flux contributors`。
+
+卸载会在删除程序文件之前检查并关闭正在运行的 `Flux.exe` 和随包后端 `flux-backend.exe`：先尝试正常关闭，再强制结束；如果仍然无法关闭，会显示中文提示并停止卸载，不会进入半卸载状态。
+
+卸载向导欢迎页有一个默认**未勾选**的「同时删除 Flux 本地数据」复选框：
+
+- 不勾选（默认）：只删除程序文件、桌面/开始菜单快捷方式和卸载注册表项，保留 `%USERPROFILE%\.flux`。
+- 勾选：额外删除 `%USERPROFILE%\.flux`（其中包含 Electron 的 `desktop\` 配置、会话、缓存和崩溃转储）。
+
+覆盖安装或静默卸载（`/S`）不会删除用户数据，也不会显示该复选框。如果设置过 `FLUX_DATA_DIR`，卸载程序无法可靠得知自定义目录，需要手动删除。
+
+### Linux 卸载与用户数据
+
+`.deb` 的包名来自 `package.json` 的 `name`，当前为 `flux-desktop`（可用 `dpkg-deb -f Flux-*.deb Package` 或 `dpkg -l | grep flux` 核对）：
+
+```bash
+sudo apt remove flux-desktop
+```
+
+`.deb` 的维护者字段为 `Flux contributors`，项目主页取自 `package.json` 的 `homepage`，构建时用于填充包元数据（不写入个人邮箱）。
+
+`apt remove` 会卸载程序，并移除 `/usr/share/applications/Flux.desktop` 菜单项和 hicolor 图标；默认保留用户数据。`apt purge flux-desktop` 同样不会删除家目录数据——本项目不提供会删除 `~/.flux` 的 maintainer 脚本。
+
+数据位置：
+
+- Linux：`~/.flux`（含 `desktop/` 子目录：Electron 配置、会话、缓存和崩溃转储）。
+- Windows：`%USERPROFILE%\.flux`（同样含 `desktop\`）。Electron 不使用 `%APPDATA%\Flux`，不要把它当作数据目录删除。
+
+手动删除（先完全退出 Flux）：
+
+```bash
+# Linux
+rm -rf ~/.flux
+```
+
+```powershell
+# Windows PowerShell
+Remove-Item -Recurse -Force "$env:USERPROFILE\.flux"
+```
+
+不要删除 `~/.claude`、`~/.codex`（Windows 为 `%USERPROFILE%\.claude`、`%USERPROFILE%\.codex`），也不要删除工程目录内的 `.flux/` 规范目录。没有应用内卸载按钮；macOS 使用 DMG 方式，本次不提供 macOS 卸载器。
+
+AppImage 没有安装过程，删除 AppImage 文件本身即可卸载。如果使用 appimaged / AppImageLauncher 自动生成了桌面项或图标，可自行清理（下面的文件名以实际生成的为准）：
+
+```bash
+rm -f ~/.local/share/applications/<对应的>.desktop
+rm -rf ~/.local/share/icons/hicolor/*/apps/<对应的>.png
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+```
+
+我们的 AppImage 不保证会自动安装系统级菜单项。
+
+Windows 安装、覆盖升级和卸载的真实机器验证标记为**发版后复测**；当前静态测试只检查配置和脚本，不能代替实机验收。
 
 当前构建配置不包含发布证书，安装包未经正式签名/公证，不能当作正式发行验收。自动更新需接入签名发布源，本次未启用。三端安装包必须在各自系统生成；Windows 本机成功不能替代 macOS/Linux 实机验收。

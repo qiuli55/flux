@@ -22,12 +22,36 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
+  installerLanguages:
+    - zh_CN
+  language: "2052"
+  # Resolved from buildResources, then from the project directory (apps/desktop).
+  include: nsis/installer.nsh
 mac:
   icon: resources/icons/flux.icns
   target: dmg
   category: public.app-category.developer-tools
 linux:
-  icon: resources/icons/flux.png
-  target: AppImage
+  icon: resources/icons/linux
+  target:
+    - AppImage
+    - deb
   category: Development
   executableName: flux
+  syncDesktopName: true
+deb:
+  # FpmTarget requires either an author email or an explicit maintainer.
+  maintainer: Flux contributors
+  depends:
+    - libgtk-3-0 | libgtk-3-0t64
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0 | libatspi2.0-0t64
+    - libuuid1 | libuuid1t64
+    - libsecret-1-0
+    - libasound2 | libasound2t64
+    - libgbm1
+  recommends: []

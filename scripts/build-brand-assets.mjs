@@ -19,7 +19,10 @@ for (const candidate of candidates) {
 if (!executablePath) throw new Error("Set FLUX_BRAND_BROWSER to an installed Chromium/Chrome/Edge executable.");
 const svg = await readFile(join(root, "apps/web-dashboard/public/brand/flux-mark.svg"), "utf8");
 const output = join(root, "apps/desktop/resources/icons");
-await mkdir(output, { recursive: true });
+// electron-builder resolves a Linux icon directory by the `<size>x<size>.png` file names,
+// so the multi-size set lives apart from flux.png / flux.ico / flux.icns.
+const linuxOutput = join(output, "linux");
+await mkdir(linuxOutput, { recursive: true });
 const browser = await chromium.launch({ executablePath, headless: true });
 const images = new Map();
 try {
@@ -55,6 +58,9 @@ icoSizes.forEach((size, index) => {
 const ico = Buffer.concat([icoHeader, ...icoSizes.map((size) => images.get(size))]);
 await writeFile(join(output, "flux.ico"), ico);
 await writeFile(join(output, "flux.png"), images.get(512));
+for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
+  await writeFile(join(linuxOutput, `${size}x${size}.png`), images.get(size));
+}
 const icnsEntries = [[16, "icp4"], [32, "icp5"], [64, "icp6"], [128, "ic07"], [256, "ic08"], [512, "ic09"], [1024, "ic10"]].map(([size, type]) => {
   const header = Buffer.alloc(8);
   header.write(type, 0, "ascii"); header.writeUInt32BE(images.get(size).length + 8, 4);
@@ -66,4 +72,4 @@ icnsHeader.writeUInt32BE(8 + icnsEntries.reduce((total, entry) => total + entry.
 await writeFile(join(output, "flux.icns"), Buffer.concat([icnsHeader, ...icnsEntries]));
 await writeFile(join(root, "apps/desktop-avalonia/Assets/flux.ico"), ico);
 await writeFile(join(root, "apps/desktop-avalonia/Assets/flux.png"), images.get(128));
-console.log("Generated Flux PNG / multi-resolution ICO / ICNS from brand/flux-mark.svg");
+console.log("Generated Flux PNG / multi-resolution ICO / ICNS / Linux icon set from brand/flux-mark.svg");

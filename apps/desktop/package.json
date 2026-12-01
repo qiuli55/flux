@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "description": "Flux 跨平台桌面工作台",
-  "author": "Flux contributors",
+  "homepage": "https://github.com/qiuli55/flux",
+  "desktopName": "Flux",
+  "author": {
+    "name": "Flux contributors"
+  },
   "license": "UNLICENSED",
   "type": "module",
   "main": "dist/main.js",
