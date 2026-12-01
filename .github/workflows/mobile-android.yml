@@ -45,8 +45,9 @@ jobs:
           yes | "${SDKMANAGER}" --licenses > /dev/null
           "${SDKMANAGER}" "platforms;android-34" "build-tools;34.0.0"
 
-      # keystore 不进仓库，仓库 CI 用默认 debug 签名（仅验证编译）；
-      # 配置了 FLUX_KEYSTORE_BASE64 时还原分发签名，保证产物可覆盖安装。
+      # keystore 不进仓库；配置了 FLUX_KEYSTORE_BASE64 时还原官方分发签名。
+      # FE-20 起 release 构建有签名门禁：tag 构建若没有 keystore/口令会直接失败，
+      # 不再回落到 debug 签名。
       - name: Restore signing keystore (optional)
         env:
           FLUX_KEYSTORE_BASE64: ${{ secrets.FLUX_KEYSTORE_BASE64 }}
@@ -56,11 +57,15 @@ jobs:
             printf '%s' "$FLUX_KEYSTORE_BASE64" | base64 -d > keystore/flux-release.jks
             echo "分发签名 keystore 已还原"
           else
-            echo "未配置 FLUX_KEYSTORE_BASE64，使用默认 debug 签名（产物不可分发）"
+            echo "未配置 FLUX_KEYSTORE_BASE64：分支构建仍可跑 debug；tag release 会被签名门禁拦截"
           fi
 
       - name: Run JVM tests
         run: ./gradlew testDebugUnitTest --no-daemon
+
+      # FE-20 / BAN-LOCATION：合并后的 Manifest 不得含位置权限。
+      - name: Check merged manifest permissions
+        run: bash scripts/check-manifest-permissions.sh
 
       - name: Assemble debug APK
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -70,14 +75,24 @@ jobs:
           FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
 
-      # tag 走 release 构建：与历史发版包同一 buildType，签名由上面的 keystore 还原步骤保证。
+      # tag 走 release 构建：签名门禁要求 keystore + 口令齐全，绝不回落 debug 签名。
       - name: Assemble release APK
         if: startsWith(github.ref, 'refs/tags/v')
         run: ./gradlew assembleRelease --no-daemon
         env:
+          FLUX_KEYSTORE_PATH: keystore/flux-release.jks
           FLUX_KEYSTORE_PASSWORD: ${{ secrets.FLUX_KEYSTORE_PASSWORD }}
           FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
+
+      # FE-20：tag 产物发布前校验证书指纹与体积（超限退出非 0）。
+      - name: Verify release APK signature
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash scripts/verify-apk-signature.sh app/build/outputs/apk/release/app-release.apk
+
+      - name: Check release APK size
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python3 scripts/check-apk-size.py app/build/outputs/apk/release/app-release.apk --max-mb 150
 
       # 只上传分支构建的 debug 包，供手动检查；tag 的产物在下一步挂到 Release。
       - name: Upload debug APK
@@ -107,3 +122,34 @@ jobs:
               --title "Flux 移动端 ${VN} (vc${VC})" \
               --notes "Flux 移动端 ${VN}（versionCode ${VC}）"
           fi
+
+  # FE-20：性能只跟踪、不阻断（docs/ENGINEERING.md 5.10）。
+  # 当前只保证 :benchmark 骨架可编译；页面就绪后在这里接入真机/模拟器基准。
+  benchmark:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: apps/mobile-controller
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK components
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(ls -d "${SDK_ROOT}"/cmdline-tools/*/bin/sdkmanager | tail -1)"
+          yes | "${SDKMANAGER}" --licenses > /dev/null
+          "${SDKMANAGER}" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Assemble benchmark module
+        run: ./gradlew :benchmark:assembleDebug --no-daemon
