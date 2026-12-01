@@ -61,3 +61,19 @@ it("导航清单与面包屑分组不含群相关入口", () => {
   ];
   expect(labels.some((label) => label.includes("群"))).toBe(false);
 });
+
+it("顶层入口在用户可见源码里只叫「主助理」，不再出现「项目助理」", () => {
+  const roots = [
+    resolve(process.cwd(), "src"),
+    resolve(process.cwd(), "../desktop/src"),
+    resolve(process.cwd(), "../desktop/resources"),
+  ];
+  const text = roots
+    .flatMap(sourceFiles)
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
+
+  expect(text).toContain("主助理");
+  expect(text).not.toMatch(/项目助理/);
+  expect(text).not.toMatch(/切换到 助理 · 顶层编排/);
+});

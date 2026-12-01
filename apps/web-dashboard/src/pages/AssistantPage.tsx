@@ -36,6 +36,7 @@ import {
   Field,
   Input,
   PageHead,
+  Progress,
   SectionTitle,
   Segmented,
   Stat,
@@ -277,7 +278,7 @@ export function AssistantPage() {
           },
       );
     } else {
-      toast(failMessage(settled[0].reason, "加载助理看板失败"), "error");
+      toast(failMessage(settled[0].reason, "加载主助理看板失败"), "error");
     }
     if (settled[1].status === "fulfilled") setObservations(settled[1].value);
     if (settled[2].status === "fulfilled") setReports(settled[2].value);
@@ -336,6 +337,26 @@ export function AssistantPage() {
 
   const count = (stage: TicketStage) => overview?.counts[stage] ?? 0;
 
+  // 项目进度：只用总览已有的阶段统计与最近时间线，不额外请求数据。
+  const totalTickets = tickets.length;
+  const endedTickets = count("done") + count("stopped");
+  const donePercent =
+    totalTickets === 0 ? 0 : Math.round((endedTickets / totalTickets) * 100);
+  const stageBadges = (
+    [
+      "intake",
+      "planned",
+      "running",
+      "waiting",
+      "reviewing",
+      "done",
+      "stopped",
+    ] as TicketStage[]
+  )
+    .map((stage) => ({ stage, n: count(stage), meta: STAGE_META[stage] }))
+    .filter((item) => item.n > 0);
+  const recentTimeline = timeline.slice(0, 4);
+
   const saveSettings = () => {
     if (!draft) return;
     void run("settings", async () => {
@@ -351,7 +372,7 @@ export function AssistantPage() {
         perThread: String(updated.max_tickets_per_thread),
         depth: String(updated.max_ticket_depth),
       });
-      return "助理设置已保存";
+      return "主助理设置已保存";
     });
   };
 
@@ -402,8 +423,8 @@ export function AssistantPage() {
   return (
     <>
       <PageHead
-        title="助理"
-        desc="顶层编排者：观察外部事件、判断是否接手、把工作拆成工单派给子 Agent，并汇总回来的报告。"
+        title="主助理"
+        desc="主助理掌握全部对话的工作情况和项目进度"
       >
         <Button
           variant="subtle"
@@ -442,9 +463,115 @@ export function AssistantPage() {
       </PageHead>
       {loadError ? (
         <div role="alert" className="fx-notice fx-error">
-          部分助理数据读取失败，请刷新重试。已填写的运行设置会保留。
+          部分主助理数据读取失败，请刷新重试。已填写的运行设置会保留。
         </div>
       ) : null}
+
+      {/* 全局工作情况：放在分区导航之前，进入页面先看到整体态势。 */}
+      <div
+        role="region"
+        aria-label="全局工作情况"
+        className="fx-stats"
+        style={{ marginBottom: 16 }}
+      >
+        <Stat label="观察事件" value={observations.length} icon="eye" />
+        <Stat
+          label="待处理队列"
+          value={overview?.pending_outbox ?? 0}
+          icon="clock"
+        />
+        <Stat
+          label="进行中工单"
+          value={count("running") + count("waiting")}
+          icon="activity"
+        />
+        <Stat
+          label="已收尾工单"
+          value={endedTickets}
+          icon="check"
+        />
+      </div>
+
+      {/* 项目进度：工单阶段分布 + 最近时间线，同样放在分区导航之前。 */}
+      <div role="region" aria-label="项目进度">
+        <Card pad style={{ marginBottom: 16 }}>
+          <div className="fx-between" style={{ marginBottom: 10 }}>
+            <SectionTitle>项目进度</SectionTitle>
+            <span className="fx-dim" style={{ fontSize: 11 }}>
+              工单阶段与最近动态
+            </span>
+          </div>
+          <div className="fx-grid fx-c2">
+            <div>
+              <div className="fx-between" style={{ marginBottom: 6 }}>
+                <span className="fx-dim" style={{ fontSize: 12 }}>
+                  {totalTickets === 0
+                    ? "还没有工单"
+                    : `已收尾 ${endedTickets} / 共 ${totalTickets} 张工单`}
+                </span>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  {donePercent}%
+                </span>
+              </div>
+              <Progress value={donePercent} />
+              {stageBadges.length === 0 ? (
+                <div
+                  className="fx-dim"
+                  style={{ fontSize: 12, marginTop: 10 }}
+                >
+                  {loading
+                    ? "加载中…"
+                    : "对观察事件执行「规划」后，工单阶段分布会出现在这里"}
+                </div>
+              ) : (
+                <div
+                  className="fx-row fx-wrap fx-gap-2"
+                  style={{ marginTop: 10 }}
+                >
+                  {stageBadges.map((item) => (
+                    <Badge key={item.stage} tone={item.meta.tone} dot>
+                      {item.meta.label} {item.n}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <div className="fx-rail-label">最近动态</div>
+              {recentTimeline.length === 0 ? (
+                <div className="fx-dim" style={{ fontSize: 12 }}>
+                  {loading
+                    ? "加载中…"
+                    : "还没有动态，事件、工单与报告会汇总到这里"}
+                </div>
+              ) : (
+                recentTimeline.map((item) => (
+                  <div key={`${item.kind}:${item.id}`} style={detailRow}>
+                    <div className="fx-row fx-gap-2">
+                      <Badge tone={KIND_META[item.kind].tone}>
+                        {KIND_META[item.kind].label}
+                      </Badge>
+                      <span
+                        className="fx-dim fx-ellipsis fx-grow"
+                        style={{ fontSize: 11.5 }}
+                      >
+                        {item.title || "（无标题）"}
+                      </span>
+                      <span
+                        className="fx-dim"
+                        style={{ fontSize: 11, flex: "none" }}
+                      >
+                        {relTime(item.at)}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </Card>
+      </div>
+
       <SectionNav
         value={section}
         onChange={setSection}
@@ -532,25 +659,6 @@ export function AssistantPage() {
             </div>
           )}
         </Card>
-      </div>
-
-      <div className="fx-stats" style={{ marginBottom: 16 }}>
-        <Stat label="观察事件" value={observations.length} icon="eye" />
-        <Stat
-          label="待处理队列"
-          value={overview?.pending_outbox ?? 0}
-          icon="clock"
-        />
-        <Stat
-          label="进行中工单"
-          value={count("running") + count("waiting")}
-          icon="activity"
-        />
-        <Stat
-          label="已收尾工单"
-          value={count("done") + count("stopped")}
-          icon="check"
-        />
       </div>
 
       <div hidden={section !== "events"}>
