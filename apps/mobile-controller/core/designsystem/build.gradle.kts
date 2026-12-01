@@ -37,6 +37,14 @@ tasks.withType<KotlinCompile>().configureEach {
 dependencies {
     implementation(project(":core:common"))
 
+    // Compose 基础能力显式声明，避免依赖 material3 的传递范围。
+    implementation(libs.androidx.compose.ui.text)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.animation.core)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.android)
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.serialization.json)
 
