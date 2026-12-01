@@ -1,0 +1,44 @@
+{
+  "id": "032-uploads-post-success",
+  "spec_id": "032",
+  "spec_section": "7.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/uploads",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "a8eed5f9-a434-4f12-bd6a-b8d3e81f80d6",
+      "Content-Type": "application/octet-stream"
+    },
+    "query": {
+      "name": "notes.txt"
+    },
+    "body": "<binary 28 bytes>"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "e9f758d52ec54d9cb18fe31b9698b78e",
+        "name": "notes.txt",
+        "size": 28,
+        "mime": "",
+        "path": "<redacted-path>"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

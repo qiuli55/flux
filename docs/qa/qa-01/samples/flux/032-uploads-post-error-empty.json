@@ -1,0 +1,40 @@
+{
+  "id": "032-uploads-post-error-empty",
+  "spec_id": "032",
+  "spec_section": "7.1",
+  "outcome": "error-empty",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/uploads",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "3c2a6f5b-fc9f-4c84-815c-038975ed58fd",
+      "Content-Type": "application/octet-stream"
+    },
+    "query": {
+      "name": "empty.txt"
+    },
+    "body": "<binary 0 bytes>"
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "附件内容为空",
+      "data": {
+        "name": "empty.txt"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

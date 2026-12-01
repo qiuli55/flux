@@ -1,0 +1,41 @@
+{
+  "id": "064-claude-login-post-success",
+  "spec_id": "064",
+  "spec_section": "11.2",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+service-stub",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/claude-account/login",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "eaed1a64-5c6b-457a-b393-968109a1ba6e"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "login_id": "claude-login-example",
+        "status": "pending",
+        "url": "https://claude.ai/oauth/authorize",
+        "message": "请在浏览器完成授权后把授权码贴回来",
+        "expires_in": 900
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未访问 Anthropic；start_login 为本地桩。"
+}

@@ -1,0 +1,37 @@
+{
+  "id": "015-tasks-get-empty-success",
+  "spec_id": "015",
+  "spec_section": "6.2",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/tasks",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "ac89782a-e6b0-42f9-8929-39d5b6657f1e"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [],
+      "metadata": {
+        "count": 0
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

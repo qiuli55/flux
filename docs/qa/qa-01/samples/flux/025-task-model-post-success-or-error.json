@@ -1,0 +1,40 @@
+{
+  "id": "025-task-model-post-success-or-error",
+  "spec_id": "025",
+  "spec_section": "6.8",
+  "outcome": "success-or-error",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/model",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "7000719d-9a76-4182-b214-6c9425903ab5"
+    },
+    "query": {},
+    "body": {
+      "model": "claude-sonnet-4-5"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "conflict",
+      "message": "任务 bc07c904-ae4d-4827-8f5a-54e2c2f123b6 正在执行，先停止 Agent 再切换模型",
+      "data": {
+        "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+        "status": "running"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "测试环境未必配置该模型；成功或校验/状态错误都原样保留。"
+}

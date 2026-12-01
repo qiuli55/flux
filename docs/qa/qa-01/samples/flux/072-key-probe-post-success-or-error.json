@@ -1,0 +1,46 @@
+{
+  "id": "072-key-probe-post-success-or-error",
+  "spec_id": "072",
+  "spec_section": "12.5",
+  "outcome": "success-or-error",
+  "recording_mode": "fastapi-testclient+probe-stub",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/keys/dd6ce646-99fd-4faf-8184-ec90cf91c3ea/probe",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "402b6da6-ab37-4c45-b83b-acb39b69b37e"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "ok": false,
+        "skipped": true,
+        "provider": "deepseek",
+        "model": "deepseek-v4-pro",
+        "base_url": "https://api.deepseek.com",
+        "latency_ms": 0,
+        "reply": "",
+        "error": "密钥已停用，未发起连通性校验",
+        "error_code": "key_disabled",
+        "detail": ""
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未访问真实供应商；probe_channel 使用本地桩，避免外网超时。"
+}

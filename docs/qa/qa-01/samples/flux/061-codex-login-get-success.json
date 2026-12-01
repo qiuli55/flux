@@ -1,0 +1,42 @@
+{
+  "id": "061-codex-login-get-success",
+  "spec_id": "061",
+  "spec_section": "11.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+service-stub",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/codex-account/login/codex-login-example",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "e2dfb2d6-7d2c-40f8-8fc7-a815896b6940"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "login_id": "codex-login-example",
+        "status": "pending",
+        "url": "https://auth.openai.com/codex/device",
+        "code": "ABCD-EFGH",
+        "message": "",
+        "expires_in": 800
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,50 @@
+{
+  "id": "016-tasks-post-error-validation",
+  "spec_id": "016",
+  "spec_section": "6.3",
+  "outcome": "error-validation",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "0119dcf4-ee54-453d-8096-3aa555b0bd44"
+    },
+    "query": {},
+    "body": {
+      "description": ""
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "请求参数校验失败",
+      "data": [
+        {
+          "type": "string_too_short",
+          "loc": [
+            "body",
+            "description"
+          ],
+          "msg": "String should have at least 1 character",
+          "input": "",
+          "ctx": {
+            "min_length": 1
+          }
+        }
+      ],
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

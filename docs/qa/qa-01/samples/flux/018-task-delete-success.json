@@ -1,0 +1,40 @@
+{
+  "id": "018-task-delete-success",
+  "spec_id": "018",
+  "spec_section": "6.4",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/tasks/e542f3a6-7b0c-48fc-b95a-e52e641fe13e",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "e6c66d01-bedb-4a6a-8527-01e687876c3c"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "e542f3a6-7b0c-48fc-b95a-e52e641fe13e",
+        "deleted": true,
+        "messages": 0,
+        "runs": 0
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

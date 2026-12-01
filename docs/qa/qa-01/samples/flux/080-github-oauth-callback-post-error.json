@@ -1,0 +1,40 @@
+{
+  "id": "080-github-oauth-callback-post-error",
+  "spec_id": "080",
+  "spec_section": "13.5",
+  "outcome": "error",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/github/oauth/callback",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "8bf921bc-6f60-4fe1-a84d-5bfa4af88c49"
+    },
+    "query": {},
+    "body": {
+      "code": "bad-code",
+      "state": "bad-state"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "授权状态已失效，请重新连接 GitHub",
+      "data": {
+        "param": "state"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "无效 code/state，不向 GitHub 换票成功。"
+}

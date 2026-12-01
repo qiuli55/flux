@@ -1,0 +1,38 @@
+{
+  "id": "036-artifacts-post-error-bad-type",
+  "spec_id": "036",
+  "spec_section": "8.2",
+  "outcome": "error-bad-type",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/artifacts",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "ec16ac68-74c6-4c61-a271-68ffb733e8ca"
+    },
+    "query": {},
+    "body": {
+      "type": "design",
+      "title": "设计稿"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "bad_request",
+      "message": "产物类型只支持 page / doc；设计稿请走设计工作室",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

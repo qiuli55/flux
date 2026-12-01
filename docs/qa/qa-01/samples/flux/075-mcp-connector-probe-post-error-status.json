@@ -1,0 +1,53 @@
+{
+  "id": "075-mcp-connector-probe-post-error-status",
+  "spec_id": "075",
+  "spec_section": "13.3",
+  "outcome": "error-status",
+  "recording_mode": "fastapi-testclient+fake-mcp-prober",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/mcp-connectors/de8ec55755374706b3dce9c665bfcb8e/probe",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "a4b32089-3ffd-4d3f-adea-b03737ac00f2"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "de8ec55755374706b3dce9c665bfcb8e",
+        "name": "我的 MCP",
+        "kind": "custom",
+        "description": "自定义 MCP 服务器",
+        "available": true,
+        "status": "error",
+        "url": "https://example.com/mcp",
+        "tools": [
+          "search",
+          "fetch"
+        ],
+        "account": null,
+        "error": "tools/list 不支持",
+        "featured": false,
+        "action": "",
+        "created_at": "2026-12-01T17:28:42.804229+00:00",
+        "last_checked_at": "2026-12-01T17:28:42.811440+00:00"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "探活失败仍返回 200，status=error（与现有测试一致）。"
+}

@@ -1,0 +1,35 @@
+{
+  "id": "045-design-preview-png-get-success",
+  "spec_id": "045",
+  "spec_section": "8.9",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+mocked-design-studio",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/designs/sample-home/preview.png",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "70db99cb-f521-42a2-b872-3ce46c5b363e"
+    },
+    "query": {
+      "screen": "screen-1"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-disposition": "inline; filename=\"sample-home-screen-1-x2.png\"",
+      "cache-control": "no-store",
+      "x-preview-screen": "screen-1",
+      "x-preview-version": "3",
+      "content-type": "image/png"
+    },
+    "body": null,
+    "body_encoding": "base64",
+    "body_file": "045-design-preview-png-get-success.png"
+  },
+  "notes": "像素为测试用 1×1 PNG；render_preview_png 被替换，避免依赖本机 Chromium。"
+}

@@ -1,0 +1,40 @@
+{
+  "id": "021-task-continue-post-error-conflict",
+  "spec_id": "021",
+  "spec_section": "6.5",
+  "outcome": "error-conflict",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/continue",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "6baa53a9-ed28-4d6f-bce3-8eaecc085271"
+    },
+    "query": {},
+    "body": {
+      "content": "再补充一条"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "conflict",
+      "message": "对话 bc07c904-ae4d-4827-8f5a-54e2c2f123b6 仍在进行中，直接追加消息即可，不需要续跑",
+      "data": {
+        "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+        "status": "running"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "非终态对话续写应 409。"
+}

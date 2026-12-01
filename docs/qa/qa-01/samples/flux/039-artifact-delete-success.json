@@ -1,0 +1,37 @@
+{
+  "id": "039-artifact-delete-success",
+  "spec_id": "039",
+  "spec_section": "8.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/artifacts/db68b4a7-1911-4a36-8791-97591a0fbe73",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "42b64de4-b05c-4eab-a762-621c017b6074"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "db68b4a7-1911-4a36-8791-97591a0fbe73"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,44 @@
+{
+  "id": "thinking-task-thinking-level-post-success",
+  "spec_id": "thinking",
+  "spec_section": "main C6",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/thinking-level",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "22f491f3-b029-4290-9f6f-f76ff7142af4"
+    },
+    "query": {},
+    "body": {
+      "level": "high"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "无法设置思考档位：内置 DSH 当前模型只支持开启或关闭思考，暂不支持低 / 中 / 高档位",
+      "data": {
+        "runtime": "dsh",
+        "model": "",
+        "requested": "high",
+        "reason": "内置 DSH 当前模型只支持开启或关闭思考，暂不支持低 / 中 / 高档位",
+        "supported": false,
+        "levels": []
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未绑定支持该档位的 runtime 时，服务端可能拒绝；以实际响应为准。"
+}

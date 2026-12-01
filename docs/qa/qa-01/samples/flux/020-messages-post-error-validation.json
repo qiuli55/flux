@@ -1,0 +1,40 @@
+{
+  "id": "020-messages-post-error-validation",
+  "spec_id": "020",
+  "spec_section": "6.5",
+  "outcome": "error-validation",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/messages",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "08f71560-d541-4f47-a700-e9534ee71bf2"
+    },
+    "query": {},
+    "body": {
+      "content": "  "
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "消息内容不能为空",
+      "data": {
+        "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+        "attachments": 0
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

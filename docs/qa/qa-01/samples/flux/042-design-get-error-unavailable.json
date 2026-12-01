@@ -1,0 +1,35 @@
+{
+  "id": "042-design-get-error-unavailable",
+  "spec_id": "042",
+  "spec_section": "8.7",
+  "outcome": "error-unavailable",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/designs/sample-home",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "db47dd19-b8d8-4c26-982a-3e64d150d9a9"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "design_studio_unavailable",
+      "message": "设计服务连接失败",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "测试环境未连接设计工作室，预期 503 design_studio_unavailable。成功样例见下方桩录制。"
+}

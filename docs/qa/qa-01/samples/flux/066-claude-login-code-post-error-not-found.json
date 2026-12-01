@@ -1,0 +1,39 @@
+{
+  "id": "066-claude-login-code-post-error-not-found",
+  "spec_id": "066",
+  "spec_section": "11.2",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/claude-account/login/does-not-exist/code",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "643b7c89-e380-4624-a371-09cd6b156c44"
+    },
+    "query": {},
+    "body": {
+      "code": "example-code"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "登录会话不存在或已过期：does-not-exist",
+      "data": {
+        "login_id": "does-not-exist"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

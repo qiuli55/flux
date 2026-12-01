@@ -1,0 +1,46 @@
+{
+  "id": "059-codex-account-get-success",
+  "spec_id": "059",
+  "spec_section": "11.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/codex-account",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "afd7ce17-7c1d-45e7-a2b4-b1d6a1d8f05b"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "logged_in": false,
+        "auth_mode": null,
+        "email": null,
+        "plan": null,
+        "account_id": null,
+        "expires_at": null,
+        "home": "<redacted-path>",
+        "binary": "<redacted-path>",
+        "binary_found": false,
+        "pending_login": null
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未登录状态。home/binary 路径已脱敏。"
+}

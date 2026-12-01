@@ -1,0 +1,103 @@
+{
+  "id": "028-task-events-get-success",
+  "spec_id": "028",
+  "spec_section": "6.10",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/events",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "517a3f97-4924-4a99-9225-004d691c6d2a"
+    },
+    "query": {
+      "after_seq": 0
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [
+        {
+          "seq": 1,
+          "type": "user_message",
+          "data": {
+            "message": {
+              "id": "62b90011-9c34-4485-8a29-e5a75c833a64",
+              "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+              "seq": 1,
+              "role": "user",
+              "kind": "text",
+              "content": "请列出这周还没完成的三件事。",
+              "payload": null,
+              "created_at": "2026-12-01T17:28:42.222195"
+            }
+          }
+        },
+        {
+          "seq": 2,
+          "type": "assistant_start",
+          "data": {}
+        },
+        {
+          "seq": 3,
+          "type": "assistant_delta",
+          "data": {
+            "text": "[local-echo] 收到 2 条消息；最后一条用户输入：请列出这周还没完成的三件事。"
+          }
+        },
+        {
+          "seq": 4,
+          "type": "assistant_message",
+          "data": {
+            "message": {
+              "id": "8825b034-a1d4-4ed0-b665-6a010ad811e4",
+              "task_id": "bc07c904-ae4d-4827-8f5a-54e2c2f123b6",
+              "seq": 2,
+              "role": "assistant",
+              "kind": "text",
+              "content": "[local-echo] 收到 2 条消息；最后一条用户输入：请列出这周还没完成的三件事。",
+              "payload": {
+                "model": {
+                  "provider": "local",
+                  "model": "local-echo",
+                  "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0
+                  },
+                  "latency_ms": 0
+                }
+              },
+              "created_at": "2026-12-01T17:28:42.236337"
+            }
+          }
+        },
+        {
+          "seq": 5,
+          "type": "assistant_delta",
+          "data": {
+            "text": "你好，这是一条测试增量。"
+          }
+        }
+      ],
+      "metadata": {
+        "count": 5,
+        "after_seq": 0
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

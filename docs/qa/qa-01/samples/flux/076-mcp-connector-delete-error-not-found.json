@@ -1,0 +1,37 @@
+{
+  "id": "076-mcp-connector-delete-error-not-found",
+  "spec_id": "076",
+  "spec_section": "13.3",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/mcp-connectors/does-not-exist",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "8540792b-48fc-4fe9-87c2-4074126acbd0"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "连接器不存在：does-not-exist",
+      "data": {
+        "connector_id": "does-not-exist"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "061-codex-login-get-error-not-found",
+  "spec_id": "061",
+  "spec_section": "11.1",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/codex-account/login/does-not-exist",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "9b9f1b25-788d-4999-8e14-f905404f4574"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "登录会话不存在或已过期：does-not-exist",
+      "data": {
+        "login_id": "does-not-exist"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

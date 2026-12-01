@@ -1,0 +1,35 @@
+{
+  "id": "042-design-get-error-not-found",
+  "spec_id": "042",
+  "spec_section": "8.7",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient+mocked-design-studio",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/designs/missing-one",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "6599efd1-59c7-440d-9339-23c7952a207d"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "设计稿不存在",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "034-delivery-file-get-error-not-found",
+  "spec_id": "034",
+  "spec_section": "7.3",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/deliveries/70f630800a134d358c51f835b761fcf0/files/9",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "4e1fc605-9716-486f-8936-dfd7afe3f9a5"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "文件不存在或已过期",
+      "data": {
+        "delivery_id": "70f630800a134d358c51f835b761fcf0"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

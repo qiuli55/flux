@@ -1,0 +1,37 @@
+{
+  "id": "039-artifact-delete-error-not-found",
+  "spec_id": "039",
+  "spec_section": "8.5",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/artifacts/db68b4a7-1911-4a36-8791-97591a0fbe73",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "c515ce5e-e32e-42c3-8fe8-9f00400dbc56"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "产物 db68b4a7-1911-4a36-8791-97591a0fbe73 不存在",
+      "data": {
+        "artifact_id": "db68b4a7-1911-4a36-8791-97591a0fbe73"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

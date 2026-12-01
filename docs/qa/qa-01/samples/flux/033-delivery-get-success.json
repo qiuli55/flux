@@ -1,0 +1,49 @@
+{
+  "id": "033-delivery-get-success",
+  "spec_id": "033",
+  "spec_section": "7.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/deliveries/70f630800a134d358c51f835b761fcf0",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "835c7998-0eab-4e50-a189-9a904ec39d35"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "delivery_id": "70f630800a134d358c51f835b761fcf0",
+        "note": "测试下发",
+        "created_at": "2026-12-01T17:28:42.567660+00:00",
+        "files": [
+          {
+            "index": 0,
+            "name": "说明.txt",
+            "size": 25,
+            "size_label": "25B",
+            "mime": "text/plain",
+            "kind": "text"
+          }
+        ]
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

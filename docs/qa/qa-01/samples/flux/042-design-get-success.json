@@ -1,0 +1,49 @@
+{
+  "id": "042-design-get-success",
+  "spec_id": "042",
+  "spec_section": "8.7",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+mocked-design-studio",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/designs/sample-home",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "05912f6e-b89a-4b47-bf82-b2bc763acef4"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "sample-home",
+        "name": "示例设计稿",
+        "version": 3,
+        "project_id": "p-demo",
+        "screens": [
+          {
+            "id": "screen-1",
+            "name": "首页",
+            "w": 390,
+            "h": 844,
+            "nodes": []
+          }
+        ]
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "上游设计工作室用 httpx.MockTransport 模拟，App 看到的仍是 Flux 信封。"
+}

@@ -1,0 +1,67 @@
+{
+  "id": "thinking-capability-get-error-unknown-runtime",
+  "spec_id": "thinking",
+  "spec_section": "main C6",
+  "outcome": "error-unknown-runtime",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agent-runtime/thinking",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "1f3ff4d2-c3e3-468b-b230-1c1d848859f3"
+    },
+    "query": {
+      "runtime": "not-a-runtime",
+      "model": ""
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "runtime": "not-a-runtime",
+        "model": "",
+        "supported": false,
+        "levels": [
+          {
+            "value": "none",
+            "label": "关闭",
+            "available": false
+          },
+          {
+            "value": "low",
+            "label": "低",
+            "available": false
+          },
+          {
+            "value": "medium",
+            "label": "中",
+            "available": false
+          },
+          {
+            "value": "high",
+            "label": "高",
+            "available": false
+          }
+        ],
+        "default": "none",
+        "reason": "当前执行引擎不支持思考档位",
+        "native": {}
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,39 @@
+{
+  "id": "028-task-events-get-error-bad-request",
+  "spec_id": "028",
+  "spec_section": "6.10",
+  "outcome": "error-bad-request",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/events",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "61c6818b-71e1-4d87-a277-7711772cad9f"
+    },
+    "query": {
+      "after_seq": -1
+    },
+    "body": null
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "bad_request",
+      "message": "after_seq 不能为负数",
+      "data": {
+        "after_seq": -1
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

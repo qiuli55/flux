@@ -1,0 +1,49 @@
+{
+  "id": "074-mcp-connectors-post-error-probe",
+  "spec_id": "074",
+  "spec_section": "13.2",
+  "outcome": "error-probe",
+  "recording_mode": "fastapi-testclient+fake-mcp-prober",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/mcp-connectors",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "915f5cd0-a6c3-4b3b-80f8-36f46844734d"
+    },
+    "query": {},
+    "body": {
+      "name": "坏连接",
+      "url": "https://example.com/mcp"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "连接器测试失败：拒绝连接",
+      "data": {
+        "url": "https://example.com/mcp",
+        "reason": "拒绝连接",
+        "probe": {
+          "ok": false,
+          "tools": [],
+          "tool_count": 0,
+          "protocol_version": "",
+          "server_name": "",
+          "error": "拒绝连接"
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "用 FakeProber 模拟探活失败，不访问外部 MCP；预期 422 且不保存。"
+}

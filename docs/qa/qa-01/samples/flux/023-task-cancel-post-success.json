@@ -1,0 +1,67 @@
+{
+  "id": "023-task-cancel-post-success",
+  "spec_id": "023",
+  "spec_section": "6.7",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/87adf0f8-77cd-4b98-873c-a272290c7bd9/cancel",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "b42c8f39-8afb-4399-b5f1-bfc2cb08d652"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "87adf0f8-77cd-4b98-873c-a272290c7bd9",
+        "description": "空闲任务，稍后开始",
+        "status": "cancelled",
+        "priority": 100,
+        "agent_id": null,
+        "project_id": null,
+        "result": null,
+        "created_at": "2026-12-01T17:28:42.302083",
+        "decision_mode": "auto",
+        "permission_mode": "normal",
+        "thinking_level": "none",
+        "confirmation": null,
+        "decisions": [],
+        "pending_decision": null,
+        "run_id": null,
+        "model": null,
+        "api_key_id": null,
+        "pending_agent_id": null,
+        "origin": "chat",
+        "agent_capabilities": {
+          "report_progress": false,
+          "pop_choices": true,
+          "builtin_browser": false,
+          "desktop_control": false,
+          "create_automations": false
+        },
+        "workspace_root": null,
+        "automation_id": null,
+        "bot_name": null,
+        "avatar_shape": "circle",
+        "avatar_color": "violet"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

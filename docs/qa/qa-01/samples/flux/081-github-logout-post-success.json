@@ -1,0 +1,50 @@
+{
+  "id": "081-github-logout-post-success",
+  "spec_id": "081",
+  "spec_section": "13.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/github/logout",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "d9614419-bc4e-45eb-86fa-df9984dcb07d"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "removed": false,
+        "status": {
+          "logged_in": false,
+          "login": null,
+          "name": null,
+          "avatar_url": null,
+          "token_kind": null,
+          "scopes": null,
+          "updated_at": null,
+          "device_flow_ready": true,
+          "oauth_ready": true,
+          "oauth_redirect_uri": "flux://github-link",
+          "pending_login": null
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

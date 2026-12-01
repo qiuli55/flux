@@ -1,0 +1,50 @@
+{
+  "id": "070-key-patch-success",
+  "spec_id": "070",
+  "spec_section": "12.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "PATCH",
+    "path": "/api/v1/keys/dd6ce646-99fd-4faf-8184-ec90cf91c3ea",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "df7ddb95-b2bf-4987-95e7-1734be90a403"
+    },
+    "query": {},
+    "body": {
+      "enabled": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "dd6ce646-99fd-4faf-8184-ec90cf91c3ea",
+        "name": "DeepSeek 测试钥",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "wire_api": "",
+        "models": [
+          "deepseek-v4-pro"
+        ],
+        "key_hint": "••••5678",
+        "enabled": false,
+        "created_at": "2026-12-01T17:28:42.747852",
+        "updated_at": "2026-12-01T17:28:42.758340"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "022-task-start-post-error-conflict",
+  "spec_id": "022",
+  "spec_section": "6.5",
+  "outcome": "error-conflict",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/87adf0f8-77cd-4b98-873c-a272290c7bd9/start",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "baa931e0-45fc-467b-ab0d-f4fca7e29a55"
+    },
+    "query": {},
+    "body": {
+      "confirmation": null
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "configuration_error",
+      "message": "DSH Agent Runtime 未启用（FLUX_DSH_ENABLED=false）",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "已有 run_id 时再次 start，预期 409。"
+}

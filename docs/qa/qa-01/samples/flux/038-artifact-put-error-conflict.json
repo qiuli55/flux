@@ -1,0 +1,66 @@
+{
+  "id": "038-artifact-put-error-conflict",
+  "spec_id": "038",
+  "spec_section": "8.4",
+  "outcome": "error-conflict",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "PUT",
+    "path": "/api/v1/artifacts/dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "afe9817c-aa2b-4f75-9913-911b33949f28"
+    },
+    "query": {},
+    "body": {
+      "base_version": 1
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "artifact_conflict",
+      "message": "产物已被更新，请把改动合并到当前版本后重试；只有明确要丢弃新版本时才带 force",
+      "data": {
+        "artifact_id": "dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440",
+        "version": 2,
+        "base_version": 1,
+        "title": "落地页 v2",
+        "content": "<h1>你好</h1><p>这是交互页面示例。</p>",
+        "description": "",
+        "icon": "",
+        "label": "",
+        "contract": null,
+        "capabilities": {},
+        "pinned": false,
+        "current": {
+          "id": "dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440",
+          "type": "page",
+          "title": "落地页 v2",
+          "description": "",
+          "icon": "",
+          "label": "",
+          "contract": null,
+          "capabilities": {},
+          "pinned": false,
+          "version": 2,
+          "metadata": {},
+          "summary": "<h1>你好</h1><p>这是交互页面示例。</p>",
+          "created_at": "2026-12-01T17:28:42.633346",
+          "updated_at": "2026-12-01T17:28:42.670393",
+          "content": "<h1>你好</h1><p>这是交互页面示例。</p>"
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "026-task-handoff-post-error-not-found",
+  "spec_id": "026",
+  "spec_section": "6.9",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/00000000-0000-4000-8000-000000000000/handoff",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "be85a544-70ba-4121-acd5-7a64b678365a"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "任务 00000000-0000-4000-8000-000000000000 不存在",
+      "data": {
+        "task_id": "00000000-0000-4000-8000-000000000000"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

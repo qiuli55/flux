@@ -1,0 +1,37 @@
+{
+  "id": "021-task-continue-post-success",
+  "spec_id": "021",
+  "spec_section": "6.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/87adf0f8-77cd-4b98-873c-a272290c7bd9/continue",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "65f43e5d-3013-48fe-a5e7-40bf51c3b415"
+    },
+    "query": {},
+    "body": {
+      "content": "取消之后接着补充一点上下文。"
+    }
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "configuration_error",
+      "message": "DSH Agent Runtime 未启用（FLUX_DSH_ENABLED=false）",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

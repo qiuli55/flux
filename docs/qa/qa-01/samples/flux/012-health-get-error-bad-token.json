@@ -1,0 +1,37 @@
+{
+  "id": "012-health-get-error-bad-token",
+  "spec_id": "012",
+  "spec_section": "4.1",
+  "outcome": "error-bad-token",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/health",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "e42087d6-7b5c-490f-8ea0-7f701be5b583",
+      "X-Forwarded-For": "198.51.100.10",
+      "Authorization": "<redacted>"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "unauthenticated",
+      "message": "缺少或无效的访问令牌",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "错误令牌与缺失令牌都是 401 unauthenticated，不区分原因。"
+}

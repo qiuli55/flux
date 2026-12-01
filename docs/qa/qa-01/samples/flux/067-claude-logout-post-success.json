@@ -1,0 +1,46 @@
+{
+  "id": "067-claude-logout-post-success",
+  "spec_id": "067",
+  "spec_section": "11.2",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/claude-account/logout",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "47bc9657-f0f5-4f4f-b656-d255371200bb"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "removed": false,
+        "status": {
+          "logged_in": false,
+          "auth_mode": null,
+          "home": "<redacted-path>",
+          "binary": "<redacted-path>",
+          "binary_found": true,
+          "created_at": null,
+          "pending_login": null
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

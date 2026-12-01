@@ -1,0 +1,38 @@
+{
+  "id": "071-key-delete-success",
+  "spec_id": "071",
+  "spec_section": "12.4",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/keys/38c579f5-536b-4bb5-868e-79117f764d16",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "f5b2e7c3-b748-4b69-a632-8fb0b6508a25"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "deleted": true,
+        "key_id": "38c579f5-536b-4bb5-868e-79117f764d16"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

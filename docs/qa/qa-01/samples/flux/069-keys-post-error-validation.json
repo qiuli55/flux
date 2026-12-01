@@ -1,0 +1,51 @@
+{
+  "id": "069-keys-post-error-validation",
+  "spec_id": "069",
+  "spec_section": "12.2",
+  "outcome": "error-validation",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/keys",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "800e7532-f740-41b5-90c1-5b6ef2ef07ff"
+    },
+    "query": {},
+    "body": {
+      "name": "缺密钥",
+      "provider": "deepseek"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "validation_error",
+      "message": "请求参数校验失败",
+      "data": [
+        {
+          "type": "missing",
+          "loc": [
+            "body",
+            "api_key"
+          ],
+          "msg": "Field required",
+          "input": {
+            "name": "缺密钥",
+            "provider": "deepseek"
+          }
+        }
+      ],
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

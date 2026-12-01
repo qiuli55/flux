@@ -1,0 +1,37 @@
+{
+  "id": "017-task-get-error-not-found",
+  "spec_id": "017",
+  "spec_section": "6.1",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/tasks/00000000-0000-4000-8000-000000000000",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "299501aa-2629-466a-b187-e19ffd0c648a"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "任务 00000000-0000-4000-8000-000000000000 不存在",
+      "data": {
+        "task_id": "00000000-0000-4000-8000-000000000000"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

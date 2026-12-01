@@ -1,0 +1,38 @@
+{
+  "id": "046-artifact-version-get-error-not-found",
+  "spec_id": "046",
+  "spec_section": "8.10",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/artifacts/dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440/versions/99",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "8449b8bb-50f7-4f62-8a65-44321fb6d943"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "产物 dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440 没有版本 99",
+      "data": {
+        "artifact_id": "dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440",
+        "version": 99
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

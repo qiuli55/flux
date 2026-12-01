@@ -1,0 +1,41 @@
+{
+  "id": "024-task-agent-post-success",
+  "spec_id": "024",
+  "spec_section": "6.8",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/bc07c904-ae4d-4827-8f5a-54e2c2f123b6/agent",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "c9578204-c158-4066-8697-600e779abd73"
+    },
+    "query": {},
+    "body": {
+      "agent_id": "b0f04108-31fb-4526-8d49-1df2fa1cc6ca"
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "conflict",
+      "message": "Claude Code 使用的 claude-code 尚未接入 Flux（当前状态：未发现），切换未生效，仍由原 Agent 执行",
+      "data": {
+        "agent_id": "b0f04108-31fb-4526-8d49-1df2fa1cc6ca",
+        "runtime": "claude-code",
+        "status": null
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

@@ -1,0 +1,72 @@
+{
+  "id": "thinking-capability-get-claude-success",
+  "spec_id": "thinking",
+  "spec_section": "main C6",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agent-runtime/thinking",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "63611214-607f-4b44-9c2c-73f3a8d33810"
+    },
+    "query": {
+      "runtime": "claude-code",
+      "model": ""
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "runtime": "claude-code",
+        "model": "",
+        "supported": true,
+        "levels": [
+          {
+            "value": "none",
+            "label": "关闭",
+            "available": true
+          },
+          {
+            "value": "low",
+            "label": "低",
+            "available": true
+          },
+          {
+            "value": "medium",
+            "label": "中",
+            "available": true
+          },
+          {
+            "value": "high",
+            "label": "高",
+            "available": true
+          }
+        ],
+        "default": "none",
+        "reason": "",
+        "native": {
+          "none": "MAX_THINKING_TOKENS=0",
+          "low": "MAX_THINKING_TOKENS=1024",
+          "medium": "MAX_THINKING_TOKENS=4096",
+          "high": "MAX_THINKING_TOKENS=16384"
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "main 已有接口，BE-03 应复用，不重造。"
+}

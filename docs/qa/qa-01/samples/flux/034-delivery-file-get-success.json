@@ -1,0 +1,31 @@
+{
+  "id": "034-delivery-file-get-success",
+  "spec_id": "034",
+  "spec_section": "7.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/deliveries/70f630800a134d358c51f835b761fcf0/files/0",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "7c078df8-38f9-4f0e-912f-2ab253615979"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-disposition": "inline; filename*=UTF-8''%E8%AF%B4%E6%98%8E.txt",
+      "cache-control": "private, max-age=3600",
+      "content-type": "text/plain; charset=utf-8"
+    },
+    "body": "下发文件示例内容",
+    "body_encoding": "text",
+    "body_file": null
+  },
+  "notes": ""
+}

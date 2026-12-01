@@ -1,0 +1,46 @@
+{
+  "id": "046-artifact-version-get-success",
+  "spec_id": "046",
+  "spec_section": "8.10",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/artifacts/dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440/versions/1",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "956bdedd-e744-49fa-aba2-b81aad868a8d"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "artifact_id": "dd9f1ab4-6e2c-478a-acab-1cc0c1d4c440",
+        "version": 1,
+        "title": "落地页",
+        "description": "",
+        "icon": "",
+        "label": "",
+        "contract": null,
+        "capabilities": {},
+        "created_at": "2026-12-01T17:28:42.633737",
+        "content": "<h1>你好</h1><p>这是交互页面示例。</p>"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

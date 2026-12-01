@@ -1,0 +1,67 @@
+{
+  "id": "thinking-capability-get-dsh-success",
+  "spec_id": "thinking",
+  "spec_section": "main C6",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agent-runtime/thinking",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "a92ce8dd-2b5f-4b0e-99bb-26e7fe514b05"
+    },
+    "query": {
+      "runtime": "dsh",
+      "model": ""
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "runtime": "dsh",
+        "model": "",
+        "supported": false,
+        "levels": [
+          {
+            "value": "none",
+            "label": "关闭",
+            "available": false
+          },
+          {
+            "value": "low",
+            "label": "低",
+            "available": false
+          },
+          {
+            "value": "medium",
+            "label": "中",
+            "available": false
+          },
+          {
+            "value": "high",
+            "label": "高",
+            "available": false
+          }
+        ],
+        "default": "none",
+        "reason": "内置 DSH 当前模型只支持开启或关闭思考，暂不支持低 / 中 / 高档位",
+        "native": {}
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "DSH 当前不支持思考档位，返回 supported=false 与中文 reason。"
+}

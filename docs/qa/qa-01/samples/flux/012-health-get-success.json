@@ -1,0 +1,39 @@
+{
+  "id": "012-health-get-success",
+  "spec_id": "012",
+  "spec_section": "4.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/health",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "15da3494-4c17-4897-a64a-ca4dc75cc2c2"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "status": "ok",
+        "app": "Flux",
+        "env": "test"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

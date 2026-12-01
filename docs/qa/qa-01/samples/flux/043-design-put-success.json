@@ -1,0 +1,65 @@
+{
+  "id": "043-design-put-success",
+  "spec_id": "043",
+  "spec_section": "8.8",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+mocked-design-studio",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:28:41+08:00",
+  "request": {
+    "method": "PUT",
+    "path": "/api/v1/designs/sample-home",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "9904e165-0972-4d10-903b-3528f5d19989"
+    },
+    "query": {},
+    "body": {
+      "base_version": 3,
+      "design": {
+        "name": "示例设计稿",
+        "screens": [
+          {
+            "id": "screen-1",
+            "name": "首页",
+            "w": 390,
+            "h": 844,
+            "nodes": []
+          }
+        ]
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "sample-home",
+        "name": "示例设计稿",
+        "version": 4,
+        "project_id": "p-demo",
+        "screens": [
+          {
+            "id": "screen-1",
+            "name": "首页",
+            "w": 390,
+            "h": 844,
+            "nodes": []
+          }
+        ]
+      },
+      "metadata": {
+        "version": 4
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}
