@@ -12,9 +12,11 @@ import pytest
 from flux.cloud import oauth_nonce
 from flux.cloud.oauth_nonce import (
     COOKIE_NAME_PREFIX,
+    MAX_AGE_DEFAULT,
     MAX_AGE_MAX,
     MAX_AGE_MIN,
     NONCE_LENGTH,
+    REDIRECT_URI_MAX_LENGTH,
     SUPPORTED_PROVIDERS,
     build_clear_cookie,
     build_set_cookie,
@@ -29,6 +31,9 @@ from flux.cloud.oauth_nonce import (
     verify_nonce,
 )
 
+#: base64url 字母表（无填充）。
+BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
 #: 固定哈希向量：字节 0x00..0x1f 的 base64url 无填充编码。
 VECTOR_NONCE = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 
@@ -41,8 +46,12 @@ VECTOR_A_NONCE = "A" * 43
 #: 上面 nonce 的 sha256（同样由 Python 实际计算得出）。
 VECTOR_A_HASH = "0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a"
 
-GITHUB_CALLBACK = "https://flux.qiuli55.top/mobile/api/v1/github/oauth/callback"
-MCP_CALLBACK = "https://flux.qiuli55.top/mobile/api/v1/mcp/oauth/callback"
+#: 生产环境的回调地址。
+GITHUB_CALLBACK = "https://flux.qiuli55.top/api/connectors/github/oauth/callback"
+MCP_CALLBACK = "https://flux.qiuli55.top/api/connectors/mcp/oauth/callback"
+
+GITHUB_PATH = "/api/connectors/github/oauth/"
+MCP_PATH = "/api/connectors/mcp/oauth/"
 
 
 # --------------------------------------------------------------------------- nonce
@@ -59,7 +68,7 @@ def test_new_nonce_shape_and_charset() -> None:
     assert len(nonce) == NONCE_LENGTH == 43
     assert is_valid_nonce(nonce)
     # 字符集只允许 base64url 的字母表。
-    assert set(nonce) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    assert set(nonce) <= set(BASE64URL_ALPHABET)
 
 
 def test_new_nonce_decodes_to_32_bytes() -> None:
@@ -111,6 +120,25 @@ def test_invalid_nonce_rejected(value: str) -> None:
         nonce_hash(value)
 
 
+# 长度与字符集都合法，但末位多余比特不为 0（再编码与原文不一致）的非规范编码。
+NON_CANONICAL_NONCES = [
+    "A" * 42 + "B",
+    "A" * 42 + "C",
+    "A" * 42 + "D",
+    VECTOR_NONCE[:-1] + "9",
+]
+
+
+@pytest.mark.parametrize("value", NON_CANONICAL_NONCES)
+def test_non_canonical_nonce_rejected(value: str) -> None:
+    assert len(value) == NONCE_LENGTH
+    assert set(value) <= set(BASE64URL_ALPHABET)
+    # 正则长度/字符集都通过，但编码本身不是规范形式。
+    assert not is_valid_nonce(value)
+    with pytest.raises(ValueError):
+        nonce_hash(value)
+
+
 @pytest.mark.parametrize("value", [None, 123, b"A" * 43, ["A" * 43]])
 def test_non_str_nonce_rejected(value: object) -> None:
     assert not is_valid_nonce(value)
@@ -144,13 +172,15 @@ def test_cookie_name_rejects_unknown_provider(provider: object) -> None:
 # --------------------------------------------------------------------------- cookie path
 
 
-def test_cookie_path_with_mobile_prefix() -> None:
-    assert cookie_path_from_redirect_uri(GITHUB_CALLBACK) == "/mobile/api/v1/github/oauth/"
-    assert cookie_path_from_redirect_uri(MCP_CALLBACK) == "/mobile/api/v1/mcp/oauth/"
+def test_cookie_path_for_production_callbacks() -> None:
+    assert cookie_path_from_redirect_uri(GITHUB_CALLBACK) == GITHUB_PATH
+    assert cookie_path_from_redirect_uri(MCP_CALLBACK) == MCP_PATH
 
 
 def test_cookie_path_without_prefix() -> None:
-    assert cookie_path_from_redirect_uri("https://example.com/callback") == "/"
+    # 单层回调无法安全限定 Cookie 范围，必须拒绝。
+    with pytest.raises(ValueError):
+        cookie_path_from_redirect_uri("https://example.com/callback")
     assert (
         cookie_path_from_redirect_uri("https://example.com/api/v1/github/oauth/callback")
         == "/api/v1/github/oauth/"
@@ -160,20 +190,37 @@ def test_cookie_path_without_prefix() -> None:
 @pytest.mark.parametrize(
     "redirect_uri",
     [
-        "http://flux.qiuli55.top/mobile/api/v1/github/oauth/callback",  # 非 https
-        "flux.qiuli55.top/mobile/api/v1/github/oauth/callback",  # 无 scheme
-        "https://flux.qiuli55.top/callback?code=1",  # 带 query
-        "https://flux.qiuli55.top/callback#frag",  # 带 fragment
-        "https://flux.qiuli55.top/callback?a=1#b",  # 两者都有
-        "https://flux.qiuli55.top/mobile/api/v1/github/oauth/",  # 以 / 结尾
+        "http://flux.qiuli55.top/api/connectors/github/oauth/callback",  # 非 https
+        "flux.qiuli55.top/api/connectors/github/oauth/callback",  # 无 scheme
+        "https://flux.qiuli55.top/api/connectors/github/oauth/callback?code=1",  # 带 query
+        "https://flux.qiuli55.top/api/connectors/github/oauth/callback#frag",  # 带 fragment
+        "https://flux.qiuli55.top/api/connectors/github/oauth/callback?a=1#b",  # 两者都有
+        "https://flux.qiuli55.top/api/connectors/github/oauth/",  # 以 / 结尾
         "https://flux.qiuli55.top/",  # 根路径
         "https://flux.qiuli55.top",  # 无路径
-        "https://flux.qiuli55.top/a/../b/callback",  # 含 ..
-        "https://flux.qiuli55.top/..",  # .. 段
+        "https://example.com/callback",  # 单层
+        "https://h.example/cb",  # 单层
+        "https://flux.qiuli55.top//callback",  # 开头双斜杠
+        "https://example.com//callback",  # 开头双斜杠
+        "https://example.com/api//callback",  # 中间空段
+        # userinfo 必须显式拒绝，不能解析后忽略。
+        "https://user@flux.qiuli55.top/api/connectors/github/oauth/callback",
+        "https://user:pass@flux.qiuli55.top/api/connectors/github/oauth/callback",
+        "https://flux.qiuli55.top/api/%2e%2e/oauth/callback",  # 百分号编码 ..
+        "https://flux.qiuli55.top/api/%0d%0a/oauth/callback",  # 百分号编码 CRLF
+        "https://flux.qiuli55.top/api/%20/oauth/callback",  # 百分号编码空格
+        "https://flux.qiuli55.top/api/中文/oauth/callback",  # 非 ASCII
+        "https://flux.qiuli55.top/api/​/oauth/callback",  # 零宽字符
+        "https://flux.qiuli55.top/api/a\\b/oauth/callback",  # 反斜线
+        "https://flux.qiuli55.top/a/./b/callback",  # . 段
+        "https://flux.qiuli55.top/a/../b/callback",  # .. 段
+        'https://flux.qiuli55.top/a"b/callback',  # 双引号
+        "https://flux.qiuli55.top/a'b/callback",  # 单引号
         "https://flux.qiuli55.top/a;b/callback",  # 分号
         "https://flux.qiuli55.top/a,b/callback",  # 逗号
         "https://flux.qiuli55.top/a b/callback",  # 空白
         "https://flux.qiuli55.top/a\tb/callback",  # 控制字符
+        "https://flux.qiuli55.top/a\x00b/callback",  # 控制字符
         "",  # 空串
     ],
 )
@@ -188,6 +235,25 @@ def test_cookie_path_rejects_non_str(redirect_uri: object) -> None:
         cookie_path_from_redirect_uri(redirect_uri)  # type: ignore[arg-type]
 
 
+def test_cookie_path_accepts_uri_at_max_length() -> None:
+    head = "https://example.com/api/"
+    tail = "/callback"
+    filler = "a" * (REDIRECT_URI_MAX_LENGTH - len(head) - len(tail))
+    redirect_uri = f"{head}{filler}{tail}"
+    assert len(redirect_uri) == REDIRECT_URI_MAX_LENGTH
+    assert cookie_path_from_redirect_uri(redirect_uri) == f"/api/{filler}/"
+
+
+def test_cookie_path_rejects_uri_over_max_length() -> None:
+    head = "https://example.com/api/"
+    tail = "/callback"
+    filler = "a" * (REDIRECT_URI_MAX_LENGTH - len(head) - len(tail) + 1)
+    redirect_uri = f"{head}{filler}{tail}"
+    assert len(redirect_uri) == REDIRECT_URI_MAX_LENGTH + 1
+    with pytest.raises(ValueError):
+        cookie_path_from_redirect_uri(redirect_uri)
+
+
 # --------------------------------------------------------------------------- set cookie
 
 
@@ -197,10 +263,18 @@ def test_build_set_cookie_fields() -> None:
     assert "HttpOnly" in header
     assert "Secure" in header
     assert "SameSite=Lax" in header
-    assert "Path=/mobile/api/v1/github/oauth/" in header
+    assert f"Path={GITHUB_PATH}" in header
     assert "Max-Age=600" in header
     assert "Domain" not in header
     assert nonce in header
+
+
+def test_build_set_cookie_defaults() -> None:
+    nonce = new_nonce()
+    header = build_set_cookie("github", nonce, GITHUB_CALLBACK)
+    assert MAX_AGE_DEFAULT == 600
+    assert f"Max-Age={MAX_AGE_DEFAULT}" in header
+    assert "Secure" in header
 
 
 def test_build_set_cookie_attribute_set() -> None:
@@ -209,14 +283,32 @@ def test_build_set_cookie_attribute_set() -> None:
     assert set(header.split("; ")) == {
         f"flux_oauth_nonce_mcp={nonce}",
         "Max-Age=900",
-        "Path=/mobile/api/v1/mcp/oauth/",
+        f"Path={MCP_PATH}",
         "HttpOnly",
         "Secure",
         "SameSite=Lax",
     }
 
 
-@pytest.mark.parametrize("max_age", [MAX_AGE_MIN, MAX_AGE_MAX, 600])
+def test_build_set_cookie_secure_true() -> None:
+    header = build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600, secure=True)
+    assert "Secure" in header
+
+
+def test_build_set_cookie_secure_false() -> None:
+    nonce = new_nonce()
+    header = build_set_cookie("github", nonce, GITHUB_CALLBACK, 600, secure=False)
+    assert "Secure" not in header
+    assert set(header.split("; ")) == {
+        f"flux_oauth_nonce_github={nonce}",
+        "Max-Age=600",
+        f"Path={GITHUB_PATH}",
+        "HttpOnly",
+        "SameSite=Lax",
+    }
+
+
+@pytest.mark.parametrize("max_age", [MAX_AGE_MIN, MAX_AGE_MAX, MAX_AGE_DEFAULT])
 def test_build_set_cookie_valid_max_age(max_age: int) -> None:
     nonce = new_nonce()
     assert f"Max-Age={max_age}" in build_set_cookie("github", nonce, GITHUB_CALLBACK, max_age)
@@ -234,6 +326,14 @@ def test_build_set_cookie_rejects_bad_nonce(nonce: object) -> None:
         build_set_cookie("github", nonce, GITHUB_CALLBACK, 600)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("secure", [0, 1, "false", "true", None])
+def test_build_cookies_reject_non_bool_secure(secure: object) -> None:
+    with pytest.raises(ValueError):
+        build_set_cookie("github", new_nonce(), GITHUB_CALLBACK, 600, secure=secure)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        build_clear_cookie("github", GITHUB_CALLBACK, secure=secure)  # type: ignore[arg-type]
+
+
 # --------------------------------------------------------------------------- clear cookie
 
 
@@ -242,23 +342,32 @@ def test_build_clear_cookie() -> None:
     assert header.startswith("flux_oauth_nonce_github=;")
     assert "Max-Age=0" in header
     assert "Domain" not in header
+    assert "Secure" in header
     assert set(header.split("; ")) == {
         "flux_oauth_nonce_github=",
         "Max-Age=0",
-        "Path=/mobile/api/v1/github/oauth/",
+        f"Path={GITHUB_PATH}",
         "HttpOnly",
         "Secure",
         "SameSite=Lax",
     }
 
 
-def test_build_clear_cookie_attributes_match_set_cookie() -> None:
+def test_build_clear_cookie_without_secure() -> None:
+    header = build_clear_cookie("github", GITHUB_CALLBACK, secure=False)
+    assert "Secure" not in header
+    assert f"Path={GITHUB_PATH}" in header
+
+
+@pytest.mark.parametrize("secure", [True, False])
+def test_build_clear_cookie_attributes_match_set_cookie(secure: bool) -> None:
     nonce = new_nonce()
-    set_header = build_set_cookie("mcp", nonce, MCP_CALLBACK, 600)
-    clear_header = build_clear_cookie("mcp", MCP_CALLBACK)
+    set_header = build_set_cookie("mcp", nonce, MCP_CALLBACK, 600, secure=secure)
+    clear_header = build_clear_cookie("mcp", MCP_CALLBACK, secure=secure)
     set_attrs = set(set_header.split("; ")) - {f"flux_oauth_nonce_mcp={nonce}", "Max-Age=600"}
     clear_attrs = set(clear_header.split("; ")) - {"flux_oauth_nonce_mcp=", "Max-Age=0"}
     assert set_attrs == clear_attrs
+    assert ("Secure" in set_header) == ("Secure" in clear_header) == secure
 
 
 # --------------------------------------------------------------------------- read_nonce
@@ -278,6 +387,15 @@ def test_read_nonce_missing_returns_none() -> None:
 def test_read_nonce_invalid_format_returns_none() -> None:
     assert read_nonce({"flux_oauth_nonce_github": "not-a-nonce"}, "github") is None
     assert read_nonce({"flux_oauth_nonce_github": 123}, "github") is None  # type: ignore[dict-item]
+
+
+@pytest.mark.parametrize(
+    "cookies",
+    [None, [], ["flux_oauth_nonce_github"], "flux_oauth_nonce_github=", 123],
+)
+def test_read_nonce_rejects_non_mapping(cookies: object) -> None:
+    with pytest.raises(TypeError):
+        read_nonce(cookies, "github")  # type: ignore[arg-type]
 
 
 def test_read_nonce_rejects_bad_provider() -> None:
@@ -309,6 +427,14 @@ def test_constant_time_equals() -> None:
     assert constant_time_equals("", "")
     assert not constant_time_equals(None, "abc")  # type: ignore[arg-type]
     assert not constant_time_equals("abc", 123)  # type: ignore[arg-type]
+
+
+def test_constant_time_equals_lone_surrogates() -> None:
+    # 孤立代理字符无法按 UTF-8 编码，必须返回 False 而不是抛异常。
+    assert not constant_time_equals("\ud800", "\ud800")
+    assert not constant_time_equals("\ud800", "abc")
+    assert not constant_time_equals("abc", "\ud800")
+    assert not constant_time_equals("\udfff", "\ud800")
 
 
 def test_verify_nonce() -> None:
