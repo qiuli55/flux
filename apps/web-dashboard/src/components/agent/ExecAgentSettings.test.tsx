@@ -89,7 +89,7 @@ const CAPABILITIES = ["codex", "opencode", "claude-code", "dsh"].map((agent) => 
   desktop_control: false,
   create_automations: false,
   desktop_control_available: false,
-  desktop_control_reason: "桌面控制能力尚未就绪，打开后也不会真正操控桌面。",
+  desktop_control_reason: "需要电脑：桌面控制只在本机 Electron 桌面进程在线时可用。",
 }));
 
 const runningJob = {
@@ -217,7 +217,7 @@ it("persists the five capability switches per agent and explains desktop readine
   );
 });
 
-it("shows the desktop-control-not-ready reason when the switch is on", async () => {
+it("explains desktop control with the real capability instead of an unready placeholder", async () => {
   vi.mocked(api.listAgentCapabilities).mockResolvedValue(
     CAPABILITIES.map((row) =>
       row.agent === "dsh" ? { ...row, desktop_control: true } : row,
@@ -225,5 +225,28 @@ it("shows the desktop-control-not-ready reason when the switch is on", async () 
   );
   render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
   await waitFor(() => expect(api.listAgentCapabilities).toHaveBeenCalled());
-  expect((await screen.findAllByText(/尚未就绪/)).length).toBeGreaterThan(0);
+  expect((await screen.findAllByText(/需要电脑/)).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/尚未就绪/)).toBeNull();
+});
+
+it("turning the browser switch off reports an immediate stop", async () => {
+  vi.mocked(api.listAgentCapabilities).mockResolvedValue(
+    CAPABILITIES.map((row) =>
+      row.agent === "codex" ? { ...row, builtin_browser: true } : row,
+    ),
+  );
+  vi.mocked(api.updateAgentCapability).mockResolvedValue({
+    ...CAPABILITIES[0]!,
+    builtin_browser: false,
+  });
+  const { toast } = await import("../../app/toast");
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.listAgentCapabilities).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("switch", { name: "codex 操作内置浏览器" }));
+  await waitFor(() =>
+    expect(api.updateAgentCapability).toHaveBeenCalledWith("codex", {
+      builtin_browser: false,
+    }),
+  );
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("已立即停止")));
 });

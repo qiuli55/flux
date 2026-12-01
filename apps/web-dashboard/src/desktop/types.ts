@@ -1,0 +1,44 @@
+/** 桌面桥的共享类型（preload 暴露的 window.fluxDesktop 的形状）。 */
+
+export interface BrowserViewRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DesktopBrowserState {
+  url: string;
+  title: string;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  loading: boolean;
+}
+
+export interface DesktopAgentBrowserState extends DesktopBrowserState {
+  active: boolean;
+  session_key: string;
+}
+
+export interface DesktopShareRequest {
+  request_id: string;
+  session_key: string;
+}
+
+export interface DesktopShareSource {
+  id: string;
+  name: string;
+  kind: "window" | "screen";
+  thumbnail?: string;
+}
+
+export interface DesktopShareResult {
+  granted: boolean;
+  message?: string;
+  source_id?: string;
+  kind?: "window" | "screen" | "region";
+  width?: number;
+  height?: number;
+  label?: string;
+}
+

@@ -24,7 +24,7 @@ class AgentCapability(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pop_choices: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     #: 操作内置浏览器：关闭时 Agent 调 browser.open 一律中文拒绝
     builtin_browser: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    #: 操作桌面：仅桌面端可开；底层未就绪，只落库并说明不会真正操控桌面
+    #: 操作桌面：仅桌面端可开；需用户用系统选择器分享窗口或屏幕后，Agent 只能操作被分享范围
     desktop_control: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     #: 创建定时任务：关闭时 agent 来源的自动化创建被 403 拒绝
     create_automations: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

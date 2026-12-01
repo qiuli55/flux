@@ -2923,6 +2923,261 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/desktop/commands/next": {
+      "get": {
+        "description": "桌面端取待执行命令；没有命令时回 204（可带 `wait` 做长轮询）。",
+        "operationId": "desktop_next_command_api_v1_desktop_commands_next_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": { "default": 0, "maximum": 30, "minimum": 0, "title": "Wait", "type": "number" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "204": { "description": "没有待执行命令" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Next Command",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/commands/{command_id}/result": {
+      "post": {
+        "description": "桌面端回传命令结果；未知 / 超时的命令不冒充成功。",
+        "operationId": "desktop_command_result_api_v1_desktop_commands__command_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": { "title": "Command Id", "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "ok": { "title": "Ok", "type": "boolean" },
+                  "data": { "title": "Data", "type": ["object", "null"] },
+                  "error": { "default": "", "title": "Error", "type": "string" }
+                },
+                "required": ["ok"],
+                "title": "CommandResult",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Command Result",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/host": {
+      "get": {
+        "description": "工作台读取桌面宿主是否在线。",
+        "operationId": "desktop_host_status_api_v1_desktop_host_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": { "additionalProperties": true, "title": "Response Desktop Host Status Api V1 Desktop Host Get", "type": "object" }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Host Status",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/host/heartbeat": {
+      "post": {
+        "description": "桌面端登记 / 续约；超过 TTL 没心跳即视为不在线。",
+        "operationId": "desktop_heartbeat_api_v1_desktop_host_heartbeat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "host_id": { "title": "Host Id", "type": "string" },
+                  "capabilities": { "default": [], "items": { "type": "string" }, "title": "Capabilities", "type": "array" }
+                },
+                "required": ["host_id"],
+                "title": "HostHeartbeat",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Heartbeat",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/host/unregister": {
+      "post": {
+        "description": "桌面端主动注销（退出 / 重启前）。",
+        "operationId": "desktop_unregister_api_v1_desktop_host_unregister_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "host_id": { "title": "Host Id", "type": "string" },
+                  "capabilities": { "default": [], "items": { "type": "string" }, "title": "Capabilities", "type": "array" }
+                },
+                "required": ["host_id"],
+                "title": "HostHeartbeat",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Unregister",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/share/end": {
+      "post": {
+        "description": "桌面端专用：用户结束分享后立即作废后端记录。",
+        "operationId": "desktop_end_share_api_v1_desktop_share_end_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": { "session_key": { "title": "Session Key", "type": "string" } },
+                "required": ["session_key"],
+                "title": "ShareRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop End Share",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/share/request": {
+      "post": {
+        "description": "桌面端专用：请用户用系统选择器分享一个窗口或一块屏幕。",
+        "operationId": "desktop_request_share_api_v1_desktop_share_request_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": { "session_key": { "title": "Session Key", "type": "string" } },
+                "required": ["session_key"],
+                "title": "ShareRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": { "description": "Successful Response" },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Request Share",
+        "tags": ["desktop"]
+      }
+    },
+    "/api/v1/desktop/status": {
+      "get": {
+        "description": "`/desktop/host` 的别名，供前端状态探测。",
+        "operationId": "desktop_status_api_v1_desktop_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": { "additionalProperties": true, "title": "Response Desktop Status Api V1 Desktop Status Get", "type": "object" }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }],
+        "summary": "Desktop Status",
+        "tags": ["desktop"]
+      }
+    },
     "/api/v1/agent-capabilities": {
       "get": {
         "description": "列出全部已知 Agent 的开关（数据库缺行也带默认值）。",

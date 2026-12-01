@@ -1308,6 +1308,16 @@ export interface AgentCapability {
   desktop_control_reason: string;
 }
 
+/** 本机 Electron 桌面宿主的在线状态（R8）。 */
+export interface DesktopHostStatus {
+  online: boolean;
+  host_id: string;
+  last_seen_seconds: number | null;
+  ttl_seconds: number;
+  capabilities: string[];
+  reason: string;
+}
+
 export type AgentCapabilityPatch = Partial<
   Pick<
     AgentCapability,

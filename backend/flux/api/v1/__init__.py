@@ -16,6 +16,7 @@ from flux.api.v1 import (
     connectors,
     deliveries,
     designs,
+    desktop,
     dsh,
     file_library,
     git,
@@ -40,6 +41,7 @@ api_v1_router.include_router(health.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(agent_runtime.router)
 api_v1_router.include_router(agent_capabilities.router)
+api_v1_router.include_router(desktop.router)
 api_v1_router.include_router(billing.router)
 api_v1_router.include_router(keys.router)
 api_v1_router.include_router(installations.router)

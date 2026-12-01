@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -187,8 +187,11 @@ class TaskStreamRelay:
         recorder: RunTraceRecorder | None = None,
         ingestor: ContextIngestor | None = None,
         literals: Sequence[str] = (),
+        on_run_terminal: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self._hub = hub
+        #: Run 终态清理（可选）：关闭 Agent 浏览器会话、作废桌面分享，避免 Run 结束后仍可控制。
+        self._terminal_cleanup = on_run_terminal
         #: 可控脱敏字面量清单（`FLUX_REDACTION_LITERALS`）：与上下文摄入 / 终端同口径，
         #: 无前缀、低熵的短密钥只能靠它精确命中。默认空清单，行为与只走默认规则一致。
         self._literals = tuple(literals)
@@ -301,6 +304,12 @@ class TaskStreamRelay:
         if self._recorder is not None:
             await self._recorder.flush(run_id)
         self._hub.unbind_run(run_id)
+        if self._terminal_cleanup is not None:
+            # 会话结束必须立即作废浏览器会话与桌面分享；拆除失败不影响 Run 收尾。
+            try:
+                await self._terminal_cleanup(run_id)
+            except Exception:  # noqa: BLE001
+                logger.debug("run terminal desktop cleanup failed run=%s", run_id, exc_info=True)
 
 
 def _event_text(body: dict[str, Any]) -> str:

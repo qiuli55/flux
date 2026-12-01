@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from flux.core.desktop_host import DesktopHostService
 from flux.enums import PermissionMode
 from flux.errors import NotFoundError, PermissionDeniedError, ValidationError
 from flux.logging import get_logger
@@ -43,12 +44,21 @@ AGENT_CAPABILITY_DEFAULTS: dict[str, bool] = {
     "create_automations": False,
 }
 
-#: 桌面控制本批尚未就绪：开关可以落库，但不假装正在操控桌面。
-DESKTOP_CONTROL_REASON = "桌面控制能力尚未就绪，打开后也不会真正操控桌面。"
+#: 桌面宿主不在线时的中文说明：能力已接通，但不是「尚未就绪」，而是需要电脑。
+DESKTOP_CONTROL_OFFLINE_REASON = "需要电脑：桌面控制只在本机 Electron 桌面进程在线时可用。"
+
+#: 桌面控制已接通且宿主在线时的说明：控制前仍需用户用系统选择器明确分享。
+DESKTOP_CONTROL_READY_REASON = (
+    "已接通：每次控制前都需要你用系统选择器分享一个窗口或一块屏幕，"
+    "Agent 只能操作被分享的范围，不会默认控制整个桌面。"
+)
+
+#: 兼容旧名字：不再表示「尚未就绪」，只表示宿主不在线。
+DESKTOP_CONTROL_REASON = DESKTOP_CONTROL_OFFLINE_REASON
 
 
-def desktop_control_reason() -> str:
-    return DESKTOP_CONTROL_REASON
+def desktop_control_reason(online: bool = False) -> str:
+    return DESKTOP_CONTROL_READY_REASON if online else DESKTOP_CONTROL_OFFLINE_REASON
 
 
 def default_capabilities() -> dict[str, bool]:
@@ -72,8 +82,13 @@ def _normalize(values: Mapping[str, Any] | None) -> dict[str, bool]:
 class AgentCapabilityService:
     """``agent_capabilities`` 表的读写与能力判定。"""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        desktop_hosts: DesktopHostService | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._desktop_hosts = desktop_hosts
 
     async def get(self, agent: str) -> dict[str, Any]:
         """取一个 Agent 的开关；没有行也带默认值。未知 Agent 404。"""
@@ -120,7 +135,20 @@ class AgentCapabilityService:
             await session.refresh(row)
             values = {field: bool(getattr(row, field)) for field in AGENT_CAPABILITY_FIELDS}
         logger.info("agent_capabilities.update agent=%s keys=%s", key, sorted(changes))
+        # 关闭浏览器 / 桌面必须立即生效：拆掉该 Agent 正在跑的浏览器会话与分享，
+        # 不等下一次工具调用。
+        await self._teardown_disabled(key, changes)
         return self._view(key, values)
+
+    async def _teardown_disabled(self, agent: str, changes: Mapping[str, Any]) -> None:
+        if self._desktop_hosts is None:
+            return
+        browser_off = changes.get("builtin_browser") is False
+        desktop_off = changes.get("desktop_control") is False
+        if browser_off or desktop_off:
+            await self._desktop_hosts.disconnect_runtime(
+                agent, browser=browser_off, desktop=desktop_off
+            )
 
     async def apply_all(self, values: Mapping[str, Any]) -> list[dict[str, Any]]:
         """把同一组值写入全部已知 Agent；仍然是逐行存储，不是全局单例。"""
@@ -136,6 +164,8 @@ class AgentCapabilityService:
                         setattr(row, field, normalized[field])
             await session.commit()
         logger.info("agent_capabilities.apply_all agents=%d", len(KNOWN_CAPABILITY_AGENTS))
+        for agent in KNOWN_CAPABILITY_AGENTS:
+            await self._teardown_disabled(agent, normalized)
         return await self.list()
 
     async def snapshot_for(self, agent: str | None) -> dict[str, bool]:
@@ -150,11 +180,14 @@ class AgentCapabilityService:
         return {field: bool(view[field]) for field in AGENT_CAPABILITY_FIELDS}
 
     def _view(self, agent: str, values: Mapping[str, bool]) -> dict[str, Any]:
+        # 桌面控制能力已接通：宿主在线即可用；不在线时用中文说明「需要电脑」，
+        # 不再返回「尚未就绪」。
+        online = bool(self._desktop_hosts and self._desktop_hosts.is_online())
         return {
             "agent": agent,
             **{field: bool(values[field]) for field in AGENT_CAPABILITY_FIELDS},
-            "desktop_control_available": False,
-            "desktop_control_reason": DESKTOP_CONTROL_REASON,
+            "desktop_control_available": online,
+            "desktop_control_reason": desktop_control_reason(online),
         }
 
     @staticmethod
@@ -192,18 +225,14 @@ def ensure_browser_allowed(snapshot: Mapping[str, Any] | None) -> None:
 
 
 def ensure_desktop_allowed(snapshot: Mapping[str, Any] | None) -> None:
-    """桌面控制本批未就绪：开与不开都不允许假装成功。"""
+    """只按会话快照判断「是否打开了操作桌面」；在线 / 分享 / 坐标由工具层继续校验。"""
     if not capability_values(snapshot)["desktop_control"]:
         raise PermissionDeniedError(
-            "当前执行 Agent 未开启「操作桌面」，已拒绝本次桌面操作。",
+            "当前执行 Agent 未开启「操作桌面」，已拒绝本次桌面操作。"
+            "请在设置 → 执行 Agent 中打开该开关后再试。",
             code="desktop_control_disabled",
             details={"capability": "desktop_control"},
         )
-    raise PermissionDeniedError(
-        DESKTOP_CONTROL_REASON,
-        code="desktop_control_unavailable",
-        details={"capability": "desktop_control"},
-    )
 
 
 def ensure_automation_creation_allowed(snapshot: Mapping[str, Any] | None) -> None:
@@ -233,6 +262,8 @@ def permission_rank(mode: str | None) -> int:
 __all__ = [
     "AGENT_CAPABILITY_DEFAULTS",
     "AGENT_CAPABILITY_FIELDS",
+    "DESKTOP_CONTROL_OFFLINE_REASON",
+    "DESKTOP_CONTROL_READY_REASON",
     "DESKTOP_CONTROL_REASON",
     "KNOWN_CAPABILITY_AGENTS",
     "PERMISSION_ORDER",

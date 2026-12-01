@@ -21,6 +21,7 @@ import type {
   AgentCapability,
   AgentCapabilityPatch,
   AgentLifecycleJob,
+  DesktopHostStatus,
   ArtifactItem,
   Automation,
   AutomationInput,
@@ -278,6 +279,8 @@ export const api = {
     getData<AgentCapability>("PUT", `/agent-capabilities/${encodeURIComponent(agent)}`, body),
   applyAllAgentCapabilities: (body: AgentCapabilityPatch) =>
     getData<AgentCapability[]>("POST", "/agent-capabilities/apply-all", body),
+  /** 桌面宿主在线状态（R8）：Web 端只读；不在线时工具返回中文「需要电脑」。 */
+  getDesktopStatus: () => getData<DesktopHostStatus>("GET", "/desktop/status"),
   /** 自动化（R6）：列表 / 创建 / 编辑 / 删除 / 立即运行 / 运行历史。 */
   listAutomations: () => getData<Automation[]>("GET", "/automations"),
   createAutomation: (body: AutomationInput) => getData<Automation>("POST", "/automations", body),

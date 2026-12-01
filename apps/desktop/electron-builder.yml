@@ -12,6 +12,9 @@ extraResources:
     to: renderer
   - from: runtime/flux-backend
     to: backend
+  # 桌面输入注入脚本由本机 Python 以标准库运行（不能放进 asar）
+  - from: resources/desktop_input.py
+    to: desktop_input.py
 artifactName: Flux-${version}-${os}-${arch}.${ext}
 win:
   icon: resources/icons/flux.ico

@@ -263,12 +263,12 @@ const CAPABILITY_FIELDS: {
   {
     field: "builtin_browser",
     label: "操作内置浏览器",
-    desc: "允许 Agent 操作内置浏览器；关闭时浏览器操作会被中文拒绝。",
+    desc: "允许 Agent 在桌面端的独立内置浏览器会话中阅读和操作页面；关闭后立即停止。",
   },
   {
     field: "desktop_control",
     label: "操作桌面",
-    desc: "仅桌面端可开；当前能力尚未就绪，打开后也不会真正操控桌面。",
+    desc: "仅桌面端可开；需用系统选择器分享一个窗口或一块屏幕，Agent 只能操作被分享范围。",
   },
   {
     field: "create_automations",
@@ -326,13 +326,17 @@ function CapabilitySwitches({
       })}
       {capability?.desktop_control ? (
         <div className="fx-d" role="note">
-          {capability.desktop_control_reason ||
-            "桌面控制能力尚未就绪，打开后也不会真正操控桌面。"}
+          {capability.desktop_control_available
+            ? capability.desktop_control_reason ||
+              "桌面控制已接通：控制前需要用系统选择器分享一个窗口或一块屏幕。"
+            : capability.desktop_control_reason ||
+              "需要电脑：桌面控制只在本机 Electron 桌面进程在线时可用。"}
         </div>
       ) : null}
       {active ? (
         <div className="fx-d" role="note">
-          该 Agent 有正在进行的会话：设置将在下次对话生效。
+          该 Agent 有正在进行的会话：打开开关将在下次对话生效；关闭「操作内置浏览器」或
+          「操作桌面」会立即停止正在进行的操作。
         </div>
       ) : null}
     </div>
@@ -411,6 +415,15 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
     try {
       const updated = await api.updateAgentCapability(agent, { [field]: value });
       setCapabilities((previous) => ({ ...previous, [agent]: updated }));
+      if (field === "builtin_browser" || field === "desktop_control") {
+        const label =
+          CAPABILITY_FIELDS.find((item) => item.field === field)?.label ?? field;
+        if (!value) {
+          toast(`已关闭「${label}」：正在进行的操作已立即停止`);
+        } else if (activeRuntimes.has(agent)) {
+          toast(`已打开「${label}」：将在下次对话生效`);
+        }
+      }
     } catch (error) {
       toast(errorText(error), "error");
     } finally {

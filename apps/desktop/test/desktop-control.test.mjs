@@ -1,0 +1,146 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+
+import {
+  INPUT_ACTIONS,
+  assertInputAction,
+  clampPoint,
+  cropBoxForRegion,
+  findShareDisplay,
+  geometryForSource,
+  resolveShareRegion,
+  selectShareSource,
+} from "../dist/desktopControl.js";
+
+const DISPLAYS = [
+  { id: 1, label: "主屏", bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  { id: 2, label: "副屏", bounds: { x: 1920, y: 0, width: 1280, height: 720 }, scaleFactor: 1 },
+];
+const SOURCES = [
+  { id: "window:10", name: "编辑器", display_id: "" },
+  { id: "window:11", name: "浏览器", display_id: "" },
+  { id: "screen:1", name: "主屏", display_id: "1" },
+  { id: "screen:2", name: "副屏", display_id: "2" },
+];
+
+const regionOf = (info) => resolveShareRegion(info);
+
+test("agent coordinates are clamped inside the shared region", () => {
+  assert.deepEqual(clampPoint(-50, -50, 800, 600), { x: 0, y: 0 });
+  assert.deepEqual(clampPoint(9999, 9999, 800, 600), { x: 799, y: 599 });
+  assert.deepEqual(clampPoint(10.6, 20.4, 800, 600), { x: 11, y: 20 });
+  assert.throws(() => clampPoint(0, 0, 0, 600), /分享范围尺寸无效/);
+  assert.throws(() => clampPoint(Number.NaN, 0, 800, 600), /坐标必须是有限数字/);
+});
+
+test("share regions must be explicit and never default to the whole desktop", () => {
+  const region = resolveShareRegion({ kind: "screen", width: 1280, height: 720 });
+  assert.equal(region.kind, "screen");
+  assert.equal(region.width, 1280);
+  assert.equal(region.height, 720);
+  assert.equal(region.scale_factor, 1);
+
+  assert.throws(() => resolveShareRegion({ kind: "window", width: 0, height: 100 }), /宽高/);
+  assert.throws(() => resolveShareRegion({ kind: "desktop", width: 10, height: 10 }), /分享类型/);
+  assert.throws(
+    () => resolveShareRegion({ kind: "screen", width: 10, height: 10, scale_factor: 0 }),
+    /缩放/,
+  );
+});
+
+test("screenshot source is matched by source_id, never by first source", () => {
+  const region = regionOf({
+    source_id: "window:11",
+    kind: "window",
+    label: "浏览器",
+    width: 800,
+    height: 600,
+  });
+  assert.equal(selectShareSource(SOURCES, region, DISPLAYS).id, "window:11");
+
+  const missing = regionOf({ source_id: "window:99", kind: "window", width: 10, height: 10 });
+  assert.throws(
+    () => selectShareSource(SOURCES, missing, DISPLAYS),
+    /被分享的窗口或屏幕已不存在/,
+  );
+});
+
+test("screenshot falls back to title / display when the picker omits source_id", () => {
+  const windowRegion = regionOf({ kind: "window", label: "浏览器", width: 800, height: 600 });
+  assert.equal(selectShareSource(SOURCES, windowRegion, DISPLAYS).id, "window:11");
+
+  const noTitle = regionOf({ kind: "window", label: "", width: 800, height: 600 });
+  assert.throws(() => selectShareSource(SOURCES, noTitle, DISPLAYS), /无法确定被分享的窗口/);
+
+  const screenRegion = regionOf({
+    kind: "screen",
+    x: 1920,
+    y: 0,
+    width: 1280,
+    height: 720,
+  });
+  assert.equal(selectShareSource(SOURCES, screenRegion, DISPLAYS).id, "screen:2");
+  assert.equal(findShareDisplay(screenRegion, DISPLAYS)?.id, 2);
+
+  const unknownScreen = regionOf({ kind: "screen", x: 5, y: 5, width: 10, height: 10 });
+  assert.throws(() => selectShareSource(SOURCES, unknownScreen, DISPLAYS), /无法确定被分享的屏幕/);
+});
+
+test("screenshot crop follows the shared region and refuses out-of-range captures", () => {
+  const windowRegion = regionOf({ kind: "window", label: "浏览器", width: 800, height: 600 });
+  const windowSource = SOURCES.find((source) => source.id === "window:11");
+  const windowGeometry = geometryForSource(windowSource, windowRegion, DISPLAYS);
+  assert.deepEqual(cropBoxForRegion(windowRegion, windowGeometry, { width: 1600, height: 1200 }), {
+    x: 0,
+    y: 0,
+    width: 1600,
+    height: 1200,
+  });
+
+  const hidpiDisplays = [
+    { id: 1, label: "主屏", bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 },
+  ];
+  const screenRegion = regionOf({
+    source_id: "screen:1",
+    kind: "region",
+    x: 100,
+    y: 50,
+    width: 400,
+    height: 200,
+    scale_factor: 2,
+  });
+  const screenSource = SOURCES.find((source) => source.id === "screen:1");
+  const screenGeometry = geometryForSource(screenSource, screenRegion, hidpiDisplays);
+  // 显示器 1 在原点、2 倍缩放：范围物理像素从 (200,100) 起，裁剪 800x400。
+  assert.deepEqual(cropBoxForRegion(screenRegion, screenGeometry, { width: 3840, height: 2160 }), {
+    x: 200,
+    y: 100,
+    width: 800,
+    height: 400,
+  });
+
+  const outside = regionOf({
+    source_id: "screen:1",
+    kind: "region",
+    x: 1900,
+    y: 0,
+    width: 400,
+    height: 200,
+    scale_factor: 2,
+  });
+  assert.throws(
+    () => cropBoxForRegion(outside, screenGeometry, { width: 3840, height: 2160 }),
+    /分享范围不在被分享的窗口或屏幕内/,
+  );
+});
+
+test("desktop input actions are whitelisted", () => {
+  assert.equal(INPUT_ACTIONS.has("click"), true);
+  assert.equal(INPUT_ACTIONS.has("screenshot"), false);
+  for (const action of ["click", "type", "key", "scroll"]) {
+    assert.doesNotThrow(() => assertInputAction(action));
+  }
+  for (const action of ["exec", "evaluate", "", null]) {
+    assert.throws(() => assertInputAction(action), /未知的桌面输入动作/);
+  }
+});

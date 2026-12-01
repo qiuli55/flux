@@ -3,6 +3,8 @@
 from flux.core.agent_capabilities.service import (
     AGENT_CAPABILITY_DEFAULTS,
     AGENT_CAPABILITY_FIELDS,
+    DESKTOP_CONTROL_OFFLINE_REASON,
+    DESKTOP_CONTROL_READY_REASON,
     KNOWN_CAPABILITY_AGENTS,
     AgentCapabilityService,
     capability_values,
@@ -17,6 +19,8 @@ from flux.core.agent_capabilities.service import (
 __all__ = [
     "AGENT_CAPABILITY_DEFAULTS",
     "AGENT_CAPABILITY_FIELDS",
+    "DESKTOP_CONTROL_OFFLINE_REASON",
+    "DESKTOP_CONTROL_READY_REASON",
     "KNOWN_CAPABILITY_AGENTS",
     "AgentCapabilityService",
     "capability_values",

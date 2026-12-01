@@ -187,18 +187,28 @@ def test_builtin_browser_off_rejects_agent_browser_operation() -> None:
     assert "当前执行 Agent 未开启" in excinfo.value.message
 
 
-def test_desktop_control_is_stored_but_reported_unavailable(client: TestClient) -> None:
+def test_desktop_control_is_stored_and_requires_computer(client: TestClient) -> None:
     response = client.put(f"{PREFIX}/agent-capabilities/dsh", json={"desktop_control": True})
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["desktop_control"] is True
+    # 没有桌面宿主心跳时不可用，但原因已经是「需要电脑」，不再是「尚未就绪」。
     assert data["desktop_control_available"] is False
-    assert "尚未就绪" in data["desktop_control_reason"]
+    assert "尚未就绪" not in data["desktop_control_reason"]
+    assert "需要电脑" in data["desktop_control_reason"]
 
-    ctx = SimpleNamespace(identity=_identity({"desktop_control": True}))
-    with pytest.raises(PermissionDeniedError) as excinfo:
-        asyncio.run(desktop_control(ctx, {"action": "click"}))
-    assert "尚未就绪" in excinfo.value.message
+    task = _create_task(client)
+    run_id = _attach_run(client, task["id"])
+    ctx = SimpleNamespace(
+        container=_container(client),
+        identity=_identity({"desktop_control": True}, run_id=run_id),
+        tool_name="desktop.control",
+    )
+    from flux.errors import ConflictError
+
+    with pytest.raises(ConflictError) as excinfo:
+        asyncio.run(desktop_control(ctx, {"action": "request_share"}))
+    assert "需要电脑" in excinfo.value.message
 
 
 def test_report_progress_is_filtered_when_off(client: TestClient) -> None:

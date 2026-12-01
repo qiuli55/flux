@@ -43,6 +43,7 @@ from flux.core.context.redact import RedactionStore
 from flux.core.context.repository import ContextStepRepository
 from flux.core.context.store import ContentStore
 from flux.core.context.trust import VerificationLedger
+from flux.core.desktop_host import DesktopHostService
 from flux.core.event.bus import EventBus, Events
 from flux.core.file_library import FileLibraryService
 from flux.core.git_integration.client import GitClient
@@ -147,6 +148,8 @@ class Container:
     #: Artifacts 成品（页面 / 文档）落 artifacts 表；设计稿仍由 Luma 代理聚合
     artifacts: ArtifactRepository = field(init=False)
     task_repo: TaskRepository = field(init=False)
+    #: 本机 Electron 桌面宿主（R8）：在线登记、命令往返、桌面分享范围（进程内）
+    desktop_hosts: DesktopHostService = field(init=False)
     #: 执行 Agent 的五个附加能力开关（R5）：按 Agent 独立落库
     agent_capabilities: AgentCapabilityService = field(init=False)
     #: 自动化（R6）：仓储 / 服务 / 进程内调度器
@@ -234,8 +237,11 @@ class Container:
         #: 内建 CLI Agent Adapter 集合：installation 状态机与 P2-1 的 CLI runtime 共用同一批实例
         cli_adapters = build_default_adapters()
         self.task_repo = TaskRepository(self.session_factory)  # type: ignore[attr-defined]
+        # 桌面宿主只在本进程内存里登记：本地后端重启后由 Electron 重新心跳。
+        self.desktop_hosts = DesktopHostService()
         self.agent_capabilities = AgentCapabilityService(
-            self.session_factory  # type: ignore[attr-defined]
+            self.session_factory,  # type: ignore[attr-defined]
+            desktop_hosts=self.desktop_hosts,
         )
         # assistant 正文（审批卡 / 决策 / DSH 收尾 / 摘要 / 各类卡片 / 微信回复）落库前
         # 统一识别未完成密钥前缀；来源是配置，与投影 / 流式 flush 共用同一口径。
@@ -528,6 +534,7 @@ class Container:
             self.run_trace,
             self.context_ingestor,
             literals=self.settings.redaction_literal_list,
+            on_run_terminal=lambda run_id: self.desktop_hosts.disconnect_session(f"run-{run_id}"),
         ).attach(self.bus)
         # 回补率观测（§6.7）：纯内存计数，不落库；打包记 offer、取回记 fetch
         self.context_backfill = BackfillObserver()
