@@ -3,13 +3,15 @@ package top.qiuli55.flux.mobile.core.designsystem.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.style.Hyphens
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.sp
+import top.qiuli55.flux.mobile.core.designsystem.R
 
 /**
  * 字体族（docs/ENGINEERING.md 5.6.4）。
@@ -21,8 +23,16 @@ import androidx.compose.ui.unit.sp
 object FluxFonts {
     val sans: FontFamily = FontFamily.Default
 
-    // FE-01 第三步置为打包子集；此处先保留系统衬线作为占位，替换后同样生效。
-    val serif: FontFamily = FontFamily.Serif
+    /**
+     * 打包的 Noto Serif SC 子集（400 / 700 两档）。
+     *
+     * 只含 GB2312 一级常用字、规格固定文案与 ASCII；子集外的字由系统衬线回退。
+     * 生成方式见 `tools/subset_serif.py`，许可证见 assets/licenses。
+     */
+    val serif: FontFamily = FontFamily(
+        Font(R.font.noto_serif_sc_regular, FontWeight.Normal),
+        Font(R.font.noto_serif_sc_bold, FontWeight.Bold),
+    )
 }
 
 /**
