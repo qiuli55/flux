@@ -92,6 +92,13 @@ SPEC_TABLES = {
     "task_memory_cards",
     # 任务 ↔ 外部 Agent 会话绑定（opencode / codex 跨轮续聊）。
     "task_runtime_sessions",
+    # R5：执行 Agent 的五个附加能力开关，按 Agent 独立存储。
+    "agent_capabilities",
+    # R6：自动化与运行历史（软删后历史保留）。
+    "automations",
+    "automation_runs",
+    # R7：用户上传 / Agent 投递文件的只读索引。
+    "file_library",
     # 助理（Supervisor）编排层：外部事实 → 无状态判断 → 工单 → 派活 → 报告。
     # 执行仍归 tasks / agent_runs，这里只保存编排状态；13 张表同属一个迁移
     # （e1b7c4a9d2f6），因此一并纳入契约。

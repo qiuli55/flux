@@ -18,6 +18,15 @@ const AssistantPage = lazy(() =>
 const SkillsPage = lazy(() =>
   import("../pages/SkillsPage").then((m) => ({ default: m.SkillsPage })),
 );
+const ArtifactsPage = lazy(() =>
+  import("../pages/ArtifactsPage").then((m) => ({ default: m.ArtifactsPage })),
+);
+const AutomationsPage = lazy(() =>
+  import("../pages/AutomationsPage").then((m) => ({ default: m.AutomationsPage })),
+);
+const FileLibraryPage = lazy(() =>
+  import("../pages/FileLibraryPage").then((m) => ({ default: m.FileLibraryPage })),
+);
 const BillingPage = lazy(() =>
   import("../pages/BillingPage").then((m) => ({ default: m.BillingPage })),
 );
@@ -78,6 +87,9 @@ export function WorkspaceContent({
             <IdePage onBackToSolo={() => navigate("solo")} />
           ) : null}
           {view === "assistant" ? <AssistantPage /> : null}
+          {view === "artifacts" ? <ArtifactsPage /> : null}
+          {view === "automations" ? <AutomationsPage /> : null}
+          {view === "library" ? <FileLibraryPage /> : null}
           {view === "skills" ? <SkillsPage /> : null}
           {view === "billing" ? <BillingPage /> : null}
           {view === "diagnostics" ? <DiagnosticsPage /> : null}

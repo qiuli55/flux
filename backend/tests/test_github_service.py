@@ -43,6 +43,8 @@ def _service(tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response])
         env="test",
         log_level="WARNING",
         github_client_id="client-test",
+        # 显式钉死：开发机仓库根 .env 若配了 client_secret，会让「未配置 secret」断言漂移。
+        github_client_secret=None,
         github_account_file=str(tmp_path / "gh" / "account.json"),
     )
     service = GitHubService(settings, _FakeVault())  # type: ignore[arg-type]

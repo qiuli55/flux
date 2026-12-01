@@ -460,6 +460,20 @@ export interface Task {
   avatar_shape?: string;
   /** bot 头像颜色（见 AVATAR_COLORS） */
   avatar_color?: string;
+  /** 会话启动时的执行 Agent 附加能力快照（R5）；旧数据为空对象 */
+  agent_capabilities?: Partial<
+    Record<
+      | "report_progress"
+      | "pop_choices"
+      | "builtin_browser"
+      | "desktop_control"
+      | "create_automations",
+      boolean
+    >
+  >;
+  /** 自动化运行任务的工作目录 / 来源（R6） */
+  workspace_root?: string | null;
+  automation_id?: string | null;
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */
@@ -518,6 +532,16 @@ export interface TaskMessagePayload {
   /** 历史数据里的旧字段，保留兼容渲染 */
   clarify?: { label: string; value: string }[];
   steps?: string[];
+  /** kind=screenshot 的消息：分享范围内的真实 PNG（data_url，不落独立文件） */
+  data_url?: string;
+  width?: number;
+  height?: number;
+  /** 截图来源：agent-browser（Agent 浏览器）/ desktop-share（用户分享范围） */
+  source?: "agent-browser" | "desktop-share" | string;
+  /** 来源说明（窗口标题 / 屏幕名称 / 页面标题） */
+  label?: string;
+  /** Agent 浏览器截图时的页面地址 */
+  url?: string;
 }
 
 /** 任务对话消息（GET /api/v1/tasks/{id}/messages） */
@@ -1281,3 +1305,125 @@ export interface SupervisorDispatchThreadResult {
   outcomes: SupervisorDispatchOutcome[];
 }
 
+
+/** 执行 Agent 的五个附加能力开关（R5；后端按 Agent 独立存储）。 */
+export interface AgentCapability {
+  agent: string;
+  report_progress: boolean;
+  pop_choices: boolean;
+  builtin_browser: boolean;
+  desktop_control: boolean;
+  create_automations: boolean;
+  desktop_control_available: boolean;
+  desktop_control_reason: string;
+}
+
+/** 本机 Electron 桌面宿主的在线状态（R8）。 */
+export interface DesktopHostStatus {
+  online: boolean;
+  host_id: string;
+  last_seen_seconds: number | null;
+  ttl_seconds: number;
+  capabilities: string[];
+  reason: string;
+}
+
+export type AgentCapabilityPatch = Partial<
+  Pick<
+    AgentCapability,
+    | "report_progress"
+    | "pop_choices"
+    | "builtin_browser"
+    | "desktop_control"
+    | "create_automations"
+  >
+>;
+
+/** 自动化定时规则（R6）。 */
+export interface AutomationSchedule {
+  kind: "daily" | "weekdays" | "weekly";
+  time: string;
+  weekday?: number | string;
+}
+
+export type AutomationTrigger = "scheduled" | "manual";
+export type AutomationRunStatus = "running" | "succeeded" | "failed" | "cancelled" | "skipped";
+
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  status: AutomationRunStatus;
+  task_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  reason: string | null;
+  trigger: AutomationTrigger;
+  created_at: string | null;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  agent: string;
+  prompt: string;
+  working_directory: string;
+  trigger: AutomationTrigger;
+  enabled: boolean;
+  schedule: AutomationSchedule | null;
+  timezone: string;
+  permission_mode: PermissionMode;
+  source: string;
+  created_by_agent: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  deleted_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  latest_run: AutomationRun | null;
+}
+
+export interface AutomationInput {
+  name: string;
+  agent: string;
+  prompt: string;
+  working_directory: string;
+  trigger: AutomationTrigger;
+  enabled: boolean;
+  schedule?: AutomationSchedule | null;
+  timezone?: string;
+  permission_mode: PermissionMode;
+  source?: "user" | "agent";
+  created_by_agent?: string | null;
+}
+
+/** 只读文件库条目（R7）。 */
+export interface FileLibraryItem {
+  id: string;
+  file_name: string;
+  path: string;
+  mime: string;
+  type: "pdf" | "office" | "image" | "audio" | "video";
+  source: "user_upload" | "agent_generated";
+  task_id: string | null;
+  agent: string | null;
+  last_seen_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  missing: boolean;
+  missing_reason: string | null;
+  task_title: string | null;
+}
+
+/** 创作列表项（GET /artifacts 的 page/doc/design 投影）。 */
+export interface ArtifactItem {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  icon: string;
+  label: string;
+  pinned: boolean;
+  version: number;
+  updated_at: string;
+  summary?: string;
+}

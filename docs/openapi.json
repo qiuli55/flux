@@ -54,6 +54,100 @@
         "title": "ActiveAgentRequest",
         "type": "object"
       },
+      "AgentCapabilityApplyAll": {
+        "description": "「应用到全部」：一组值写进所有已知 Agent，但仍然是逐行存储。",
+        "properties": {
+          "builtin_browser": {
+            "default": false,
+            "title": "Builtin Browser",
+            "type": "boolean"
+          },
+          "create_automations": {
+            "default": false,
+            "title": "Create Automations",
+            "type": "boolean"
+          },
+          "desktop_control": {
+            "default": false,
+            "title": "Desktop Control",
+            "type": "boolean"
+          },
+          "pop_choices": {
+            "default": true,
+            "title": "Pop Choices",
+            "type": "boolean"
+          },
+          "report_progress": {
+            "default": false,
+            "title": "Report Progress",
+            "type": "boolean"
+          }
+        },
+        "title": "AgentCapabilityApplyAll",
+        "type": "object"
+      },
+      "AgentCapabilityUpdate": {
+        "description": "五个开关的任意子集（缺省字段保持原值 / 默认值）。",
+        "properties": {
+          "builtin_browser": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Builtin Browser"
+          },
+          "create_automations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Create Automations"
+          },
+          "desktop_control": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desktop Control"
+          },
+          "pop_choices": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pop Choices"
+          },
+          "report_progress": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Progress"
+          }
+        },
+        "title": "AgentCapabilityUpdate",
+        "type": "object"
+      },
       "AgentCreateRequest": {
         "description": "登记一个 Agent 档案（身份 + 权限边界）。\n\n模型与 system prompt 不在登记范围内——那是 Agent 自己的事（目标架构 §1）。",
         "properties": {
@@ -318,6 +412,258 @@
           }
         },
         "title": "ApiKeyUpdateRequest",
+        "type": "object"
+      },
+      "AutomationCreateRequest": {
+        "properties": {
+          "agent": {
+            "enum": [
+              "codex",
+              "opencode",
+              "claude-code",
+              "dsh"
+            ],
+            "title": "Agent",
+            "type": "string"
+          },
+          "created_by_agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Agent"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "permission_mode": {
+            "default": "normal",
+            "enum": [
+              "plan",
+              "normal",
+              "full",
+              "unattended"
+            ],
+            "title": "Permission Mode",
+            "type": "string"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutomationSchedule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "default": "user",
+            "enum": [
+              "user",
+              "agent"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "trigger": {
+            "default": "manual",
+            "enum": [
+              "scheduled",
+              "manual"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "working_directory": {
+            "default": "",
+            "title": "Working Directory",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "agent",
+          "prompt"
+        ],
+        "title": "AutomationCreateRequest",
+        "type": "object"
+      },
+      "AutomationSchedule": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "daily",
+              "weekdays",
+              "weekly"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "time": {
+            "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "Time",
+            "type": "string"
+          },
+          "weekday": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekday"
+          }
+        },
+        "required": [
+          "kind",
+          "time"
+        ],
+        "title": "AutomationSchedule",
+        "type": "object"
+      },
+      "AutomationUpdateRequest": {
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "enum": [
+                  "codex",
+                  "opencode",
+                  "claude-code",
+                  "dsh"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "permission_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "plan",
+                  "normal",
+                  "full",
+                  "unattended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission Mode"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutomationSchedule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "working_directory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Working Directory"
+          }
+        },
+        "title": "AutomationUpdateRequest",
         "type": "object"
       },
       "BrainSection": {
@@ -611,6 +957,36 @@
           "refresh_token"
         ],
         "title": "CloudRefreshIn",
+        "type": "object"
+      },
+      "CommandResult": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "CommandResult",
         "type": "object"
       },
       "CompletionAcceptedRequest": {
@@ -1568,6 +1944,27 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HostHeartbeat": {
+        "properties": {
+          "capabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id"
+        ],
+        "title": "HostHeartbeat",
+        "type": "object"
+      },
       "InstallationConnectRequest": {
         "description": "接入一个本机 CLI Agent（或全部已安装的）。\n\n- `agent`：adapter 名（codex / opencode / claude-code），必须是服务端内置 adapter 之一；\n- `all=true`：接入全部**已安装**的 Agent（未安装的跳过，不导致整体失败）；\n- 两者要么给一个，要么给 all，都不给按 422 拒绝（避免\"接入什么\"含糊不清）。",
         "properties": {
@@ -1813,6 +2210,19 @@
           "value"
         ],
         "title": "SecureInputRequest",
+        "type": "object"
+      },
+      "ShareRequest": {
+        "properties": {
+          "session_key": {
+            "title": "Session Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_key"
+        ],
+        "title": "ShareRequest",
         "type": "object"
       },
       "SupervisorActionRequest": {
@@ -2236,7 +2646,8 @@
         "description": "对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。\n\n助理对话同样是一条真实任务（能跑 Agent、选模型），只是不进首页对话列表，\n避免助理的工作会话把用户自己的对话挤下去。读取全部对话时默认也会排除它。",
         "enum": [
           "chat",
-          "assistant"
+          "assistant",
+          "automation"
         ],
         "title": "TaskOrigin",
         "type": "string"
@@ -2576,6 +2987,192 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/agent-capabilities": {
+      "get": {
+        "description": "列出全部已知 Agent 的开关（数据库缺行也带默认值）。",
+        "operationId": "list_agent_capabilities_api_v1_agent_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Agent Capabilities Api V1 Agent Capabilities Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Agent Capabilities",
+        "tags": [
+          "agent-capabilities"
+        ]
+      }
+    },
+    "/api/v1/agent-capabilities/apply-all": {
+      "post": {
+        "description": "把同一组值写入全部已知 Agent；不会替代逐 Agent 存储。",
+        "operationId": "apply_all_agent_capabilities_api_v1_agent_capabilities_apply_all_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCapabilityApplyAll"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Apply All Agent Capabilities Api V1 Agent Capabilities Apply All Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Apply All Agent Capabilities",
+        "tags": [
+          "agent-capabilities"
+        ]
+      }
+    },
+    "/api/v1/agent-capabilities/{agent}": {
+      "get": {
+        "description": "取单个 Agent 的开关；未知 Agent 404。",
+        "operationId": "get_agent_capabilities_api_v1_agent_capabilities__agent__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Agent Capabilities Api V1 Agent Capabilities  Agent  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Agent Capabilities",
+        "tags": [
+          "agent-capabilities"
+        ]
+      },
+      "put": {
+        "description": "更新一个 Agent 的开关（只落库；从该 Agent 的下一次会话生效）。",
+        "operationId": "update_agent_capabilities_api_v1_agent_capabilities__agent__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent",
+            "required": true,
+            "schema": {
+              "title": "Agent",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCapabilityUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Agent Capabilities Api V1 Agent Capabilities  Agent  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Agent Capabilities",
+        "tags": [
+          "agent-capabilities"
+        ]
+      }
+    },
     "/api/v1/agent-lifecycle/jobs/{job_id}": {
       "get": {
         "description": "轮询安装 / 升级 / 卸载任务的实时日志与结果。",
@@ -4052,6 +4649,348 @@
         "summary": "Get Artifact Version",
         "tags": [
           "artifacts"
+        ]
+      }
+    },
+    "/api/v1/automations": {
+      "get": {
+        "description": "列出未软删的自动化；每项带 next_run_at、时区、权限与最近一次运行结果。",
+        "operationId": "list_automations_api_v1_automations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Automations Api V1 Automations Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Automations",
+        "tags": [
+          "automations"
+        ]
+      },
+      "post": {
+        "description": "创建自动化；agent 来源会检查该 Agent 的「创建定时任务」开关。",
+        "operationId": "create_automation_api_v1_automations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Automation Api V1 Automations Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Automation",
+        "tags": [
+          "automations"
+        ]
+      }
+    },
+    "/api/v1/automations/{automation_id}": {
+      "delete": {
+        "description": "软删并停止调度；运行历史保留在库里。",
+        "operationId": "delete_automation_api_v1_automations__automation_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "title": "Automation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Automation Api V1 Automations  Automation Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Automation",
+        "tags": [
+          "automations"
+        ]
+      },
+      "get": {
+        "operationId": "get_automation_api_v1_automations__automation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "title": "Automation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Automation Api V1 Automations  Automation Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Automation",
+        "tags": [
+          "automations"
+        ]
+      },
+      "patch": {
+        "description": "编辑 / 启用停用；改 schedule 时重算 next_run_at，不改创建时时区。",
+        "operationId": "update_automation_api_v1_automations__automation_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "title": "Automation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Automation Api V1 Automations  Automation Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Automation",
+        "tags": [
+          "automations"
+        ]
+      }
+    },
+    "/api/v1/automations/{automation_id}/run": {
+      "post": {
+        "description": "立即运行（停用也可）；上一轮仍在跑时记一条跳过，不并行叠跑。",
+        "operationId": "run_automation_api_v1_automations__automation_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "title": "Automation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Run Automation Api V1 Automations  Automation Id  Run Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Run Automation",
+        "tags": [
+          "automations"
+        ]
+      }
+    },
+    "/api/v1/automations/{automation_id}/runs": {
+      "get": {
+        "operationId": "list_automation_runs_api_v1_automations__automation_id__runs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "title": "Automation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Automation Runs Api V1 Automations  Automation Id  Runs Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Automation Runs",
+        "tags": [
+          "automations"
         ]
       }
     },
@@ -5943,6 +6882,473 @@
         ]
       }
     },
+    "/api/v1/desktop/commands/next": {
+      "get": {
+        "description": "桌面端取待执行命令；没有命令时回 204（可带 ``wait`` 做长轮询）。",
+        "operationId": "desktop_next_command_api_v1_desktop_commands_next_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": 0.0,
+              "maximum": 30.0,
+              "minimum": 0.0,
+              "title": "Wait",
+              "type": "number"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Next Command",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/commands/{command_id}/result": {
+      "post": {
+        "description": "桌面端回传命令结果；未知 / 超时的命令不冒充成功。",
+        "operationId": "desktop_command_result_api_v1_desktop_commands__command_id__result_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "title": "Command Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandResult"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Command Result Api V1 Desktop Commands  Command Id  Result Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Command Result",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host": {
+      "get": {
+        "description": "工作台读取桌面宿主是否在线。",
+        "operationId": "desktop_host_status_api_v1_desktop_host_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Host Status Api V1 Desktop Host Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Host Status",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host/heartbeat": {
+      "post": {
+        "description": "桌面端登记 / 续约；超过 TTL 没心跳即视为不在线。",
+        "operationId": "desktop_heartbeat_api_v1_desktop_host_heartbeat_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostHeartbeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Heartbeat Api V1 Desktop Host Heartbeat Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Heartbeat",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/host/unregister": {
+      "post": {
+        "description": "桌面端主动注销（退出 / 重启前）。",
+        "operationId": "desktop_unregister_api_v1_desktop_host_unregister_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostHeartbeat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Unregister Api V1 Desktop Host Unregister Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Unregister",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/share/end": {
+      "post": {
+        "description": "桌面端专用：用户结束分享后立即作废后端记录。",
+        "operationId": "desktop_end_share_api_v1_desktop_share_end_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop End Share Api V1 Desktop Share End Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop End Share",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/share/request": {
+      "post": {
+        "description": "桌面端专用：请用户用系统选择器分享一个窗口或一块屏幕。",
+        "operationId": "desktop_request_share_api_v1_desktop_share_request_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-desktop",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Desktop"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Request Share Api V1 Desktop Share Request Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Request Share",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
+    "/api/v1/desktop/status": {
+      "get": {
+        "description": "``/desktop/host`` 的别名，供前端状态探测。",
+        "operationId": "desktop_status_api_v1_desktop_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Desktop Status Api V1 Desktop Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Desktop Status",
+        "tags": [
+          "desktop"
+        ]
+      }
+    },
     "/api/v1/dsh/models": {
       "get": {
         "description": "dsh 当前可选的模型：原生模型 + 密钥库中 DeepSeek 协议的模型（Web Solo 用）。",
@@ -6170,6 +7576,251 @@
         "summary": "Status",
         "tags": [
           "dsh"
+        ]
+      }
+    },
+    "/api/v1/file-library": {
+      "get": {
+        "description": "按最近见到时间倒序列出索引；支持类型 / 来源 / Agent / 关键字 / 时间筛选。",
+        "operationId": "list_file_library_api_v1_file_library_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List File Library Api V1 File Library Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List File Library",
+        "tags": [
+          "file-library"
+        ]
+      }
+    },
+    "/api/v1/file-library/{entry_id}": {
+      "get": {
+        "description": "详情；源文件缺失时 missing=true 并带中文说明。",
+        "operationId": "get_file_library_entry_api_v1_file_library__entry_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get File Library Entry Api V1 File Library  Entry Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get File Library Entry",
+        "tags": [
+          "file-library"
+        ]
+      }
+    },
+    "/api/v1/file-library/{entry_id}/preview": {
+      "get": {
+        "description": "文件流：仅在文件存在且可预览时返回；缺失按 404 中文说明。",
+        "operationId": "preview_file_library_entry_api_v1_file_library__entry_id__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preview File Library Entry",
+        "tags": [
+          "file-library"
         ]
       }
     },

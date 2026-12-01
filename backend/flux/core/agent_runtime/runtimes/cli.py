@@ -113,6 +113,8 @@ CLI_TOKEN_SCOPES: tuple[Capability, ...] = (
     Capability.FILE_WRITE,
     Capability.TERMINAL_EXECUTE,
     Capability.GITHUB_CREATE_PR,
+    Capability.BROWSER_OPEN,
+    Capability.DEVICE_COMMAND,
 )
 
 #: 事件流结束哨兵
@@ -640,7 +642,12 @@ class CliRuntime:
             ensure_thinking_level_supported(
                 self.runtime_id, effective_model, thinking_level, action="执行本轮"
             )
-        workspace = self._settings.workspace_root or self._settings.dsh_workspace
+        # 自动化（R6）可给任务指定工作目录；为空时沿用工作区根 / DSH 工作区。
+        workspace = (
+            str(getattr(task, "workspace_root", "") or "").strip()
+            or self._settings.workspace_root
+            or self._settings.dsh_workspace
+        )
         run_dir = Path(self._settings.dsh_home).expanduser() / "runs" / run_id
         task_key = str(getattr(task, "id", "") or "")
         #: 生效执行时限：runtime 能力表默认值 + Settings 通用覆盖（见 config.agent_limits）

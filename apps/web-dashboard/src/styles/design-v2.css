@@ -202,6 +202,16 @@ kbd {
 .bubble { display: inline-block; padding: 8px 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
 .msg-text { color: var(--text-2); font-size: 12.5px; }
 .msg-text.dim { color: var(--text-3); margin-top: 8px; }
+.msg-shot { margin: 8px 0 0; max-width: 520px; }
+.msg-shot-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.msg-shot figcaption { margin-top: 4px; color: var(--text-3); font-size: 11px; }
 .clarify { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); overflow: hidden; }
 .clarify-head { display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px 12px; color: var(--text-2); font-size: 12px; }
 .clarify-head .chev { margin-left: auto; transition: transform .18s ease; font-style: normal; }
@@ -1039,6 +1049,20 @@ body.bottom-closed .ide-bottom { display: none; }
 .sb-btn:disabled { opacity: 0.35; cursor: default; }
 .sb-addr { flex: 1; min-width: 0; display: flex; align-items: center; height: 24px; padding: 0 9px; border: 1px solid var(--tn-line); border-radius: var(--tn-r-full); background: var(--tn-panel-2); color: var(--tn-text-3); font-family: var(--tn-mono); font-size: var(--tn-fs-xs); }
 .sb-addr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 内置浏览器：地址栏 + 视图容器。桌面端容器由 Electron 的 WebContentsView 覆盖，
+   这里只负责预留位置；Web 端不内嵌网页，只显示「需要电脑」。 */
+.sb-browser { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.sb-address { display: flex; align-items: center; gap: 6px; }
+.sb-address-input { flex: 1; min-width: 0; height: 28px; padding: 0 10px; border: 1px solid var(--tn-line); border-radius: var(--tn-r-full); background: var(--tn-panel-2); color: var(--tn-text); font-family: var(--tn-mono); font-size: var(--tn-fs-xs); }
+.sb-address-input:focus { outline: none; border-color: var(--tn-accent-line); }
+.sb-address-actions { display: inline-flex; align-items: center; gap: 1px; }
+.sb-address-actions button { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--tn-r); color: var(--tn-text-3); }
+.sb-address-actions button:hover:not(:disabled) { background: var(--tn-panel-2); color: var(--tn-text); }
+.sb-address-actions button:disabled { opacity: 0.35; cursor: default; }
+.sb-browser-frame { flex: 1; min-height: 320px; width: 100%; border: 1px solid var(--tn-line); border-radius: var(--tn-r); background: #fff; }
+.sb-browser-empty { flex: 1; min-height: 320px; display: grid; place-content: center; border: 1px dashed var(--tn-line); border-radius: var(--tn-r); color: var(--tn-text-3); font-size: var(--tn-fs-sm); }
+.sb-browser-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--tn-text-3); font-size: var(--tn-fs-xs); }
+.sb-browser-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-page { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
 /* 新标签页：竖排「小图标 + 文字」列表（常用站点 + 最近访问）。
    面板被拖宽时把内容居中收窄，避免行被拉成一条长条（像浏览器新标签页那样居中）。 */

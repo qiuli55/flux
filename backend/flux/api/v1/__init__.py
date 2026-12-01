@@ -3,10 +3,12 @@
 from fastapi import APIRouter
 
 from flux.api.v1 import (
+    agent_capabilities,
     agent_lifecycle,
     agent_runtime,
     agents,
     artifacts,
+    automations,
     billing,
     capabilities,
     claude_account,
@@ -14,7 +16,9 @@ from flux.api.v1 import (
     connectors,
     deliveries,
     designs,
+    desktop,
     dsh,
+    file_library,
     git,
     github,
     health,
@@ -36,6 +40,8 @@ api_v1_router = APIRouter()
 api_v1_router.include_router(health.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(agent_runtime.router)
+api_v1_router.include_router(agent_capabilities.router)
+api_v1_router.include_router(desktop.router)
 api_v1_router.include_router(billing.router)
 api_v1_router.include_router(keys.router)
 api_v1_router.include_router(installations.router)
@@ -55,6 +61,8 @@ api_v1_router.include_router(dsh.router)
 api_v1_router.include_router(capabilities.router)
 api_v1_router.include_router(designs.router)
 api_v1_router.include_router(artifacts.router)
+api_v1_router.include_router(automations.router)
+api_v1_router.include_router(file_library.router)
 api_v1_router.include_router(deliveries.router)
 api_v1_router.include_router(uploads.router)
 api_v1_router.include_router(codex_account.router)

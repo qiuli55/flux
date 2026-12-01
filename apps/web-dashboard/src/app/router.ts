@@ -16,6 +16,9 @@ export type View =
   | "solo"
   | "ide"
   | "tasks"
+  | "artifacts"
+  | "automations"
+  | "library"
   | "skills"
   | "billing"
   | "diagnostics"
@@ -27,6 +30,9 @@ export const VIEWS: readonly View[] = [
   "solo",
   "ide",
   "tasks",
+  "artifacts",
+  "automations",
+  "library",
   "skills",
   "billing",
   "diagnostics",

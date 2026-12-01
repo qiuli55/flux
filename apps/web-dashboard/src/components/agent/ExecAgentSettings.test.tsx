@@ -29,6 +29,11 @@ vi.mock("../../api/client", async (importOriginal) => {
       getClaudeLogin: vi.fn(),
       submitClaudeCode: vi.fn(),
       logoutClaude: vi.fn(),
+      listAgentCapabilities: vi.fn(),
+      updateAgentCapability: vi.fn(),
+      applyAllAgentCapabilities: vi.fn(),
+      listTasks: vi.fn(),
+      listAgents: vi.fn(),
     },
   };
 });
@@ -76,6 +81,17 @@ const ROWS: Installation[] = [
   },
 ];
 
+const CAPABILITIES = ["codex", "opencode", "claude-code", "dsh"].map((agent) => ({
+  agent,
+  report_progress: false,
+  pop_choices: true,
+  builtin_browser: false,
+  desktop_control: false,
+  create_automations: false,
+  desktop_control_available: false,
+  desktop_control_reason: "需要电脑：桌面控制只在本机 Electron 桌面进程在线时可用。",
+}));
+
 const runningJob = {
   job_id: "job-1",
   agent: "codex",
@@ -96,6 +112,9 @@ beforeEach(() => {
   vi.mocked(api.listInstallations).mockResolvedValue(ROWS);
   vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.getClaudeAccount).mockResolvedValue({ logged_in: false });
+  vi.mocked(api.listAgentCapabilities).mockResolvedValue(CAPABILITIES);
+  vi.mocked(api.listTasks).mockResolvedValue([]);
+  vi.mocked(api.listAgents).mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -174,4 +193,60 @@ it("links the agent cards to the key vault", async () => {
   await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
   fireEvent.click((await screen.findAllByRole("button", { name: "密钥与供应商" }))[0]!);
   expect(onOpenKeyVault).toHaveBeenCalled();
+});
+
+it("persists the five capability switches per agent and explains desktop readiness", async () => {
+  vi.mocked(api.updateAgentCapability).mockImplementation(async (agent, body) => ({
+    ...CAPABILITIES.find((row) => row.agent === agent)!,
+    ...body,
+  }));
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.listAgentCapabilities).toHaveBeenCalled());
+
+  expect(screen.getAllByText("实时汇报进度").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("弹选择题").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("操作内置浏览器").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("创建定时任务").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("仅桌面可用").length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole("switch", { name: "codex 实时汇报进度" }));
+  await waitFor(() =>
+    expect(api.updateAgentCapability).toHaveBeenCalledWith("codex", {
+      report_progress: true,
+    }),
+  );
+});
+
+it("explains desktop control with the real capability instead of an unready placeholder", async () => {
+  vi.mocked(api.listAgentCapabilities).mockResolvedValue(
+    CAPABILITIES.map((row) =>
+      row.agent === "dsh" ? { ...row, desktop_control: true } : row,
+    ),
+  );
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.listAgentCapabilities).toHaveBeenCalled());
+  expect((await screen.findAllByText(/需要电脑/)).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/尚未就绪/)).toBeNull();
+});
+
+it("turning the browser switch off reports an immediate stop", async () => {
+  vi.mocked(api.listAgentCapabilities).mockResolvedValue(
+    CAPABILITIES.map((row) =>
+      row.agent === "codex" ? { ...row, builtin_browser: true } : row,
+    ),
+  );
+  vi.mocked(api.updateAgentCapability).mockResolvedValue({
+    ...CAPABILITIES[0]!,
+    builtin_browser: false,
+  });
+  const { toast } = await import("../../app/toast");
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  await waitFor(() => expect(api.listAgentCapabilities).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("switch", { name: "codex 操作内置浏览器" }));
+  await waitFor(() =>
+    expect(api.updateAgentCapability).toHaveBeenCalledWith("codex", {
+      builtin_browser: false,
+    }),
+  );
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("已立即停止")));
 });

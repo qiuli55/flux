@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import type {
@@ -471,8 +472,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
-  const [taskId, setTaskId] = useState<string | null>(null);
-  const requestedTaskId = useRef<string | null>(null);
+  // 深链 ?task=<id>：文件库「回到那次对话」与自动化运行历史都走这里。
+  const [searchParams] = useSearchParams();
+  const deepTaskId = searchParams.get("task");
+  const [taskId, setTaskId] = useState<string | null>(deepTaskId);
+  const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const [createBotOpen, setCreateBotOpen] = useState(false);
@@ -686,6 +690,14 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     void loadChanges();
     void loadTasks();
   }, [loadProjects, loadAgents, loadInstallations, loadChanges, loadTasks]);
+
+  // 深链 ?task=<id>：页面已挂载时再次带入新任务也要切换过去。
+  useEffect(() => {
+    if (!deepTaskId) return;
+    requestedTaskId.current = deepTaskId;
+    setTaskId(deepTaskId);
+    void loadTasks();
+  }, [deepTaskId, loadTasks]);
 
   // 单 Agent 模式依赖 DSH 运行时：取一次状态（未启用时输入框禁用）
   useEffect(() => {
@@ -2210,7 +2222,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
               </section>
             ) : null}
 
-            {pendingDecision ? (
+            {pendingDecision && task?.agent_capabilities?.pop_choices !== false ? (
               <section className="card decision-card">
                 <div className="block-head">
                   <span className="bh-ic warn">?</span>

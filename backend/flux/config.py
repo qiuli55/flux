@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # 这是 Flux 的规则，不是 Agent 自己选的；下发在 flux_context.policy 里，Agent 不得绕过。
     proposal_required: bool = True
 
+    # --- 自动化（R6）---
+    # 进程内调度器：默认开启；测试用 Settings 显式关掉，避免后台 tick 干扰断言。
+    automation_scheduler_enabled: bool = True
+    automation_scheduler_interval_seconds: float = 30.0
+
     # --- Git 集成（主规格 §17.6；实施计划 ⑨）---
     # git 命令超时；Git 操作同样只在 workspace_root 下执行
     git_timeout_seconds: float = 30.0

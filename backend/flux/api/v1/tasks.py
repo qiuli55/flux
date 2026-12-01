@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
+from flux.core.agent_capabilities import permission_rank, pop_choices_enabled
 from flux.core.agent_runtime.manager import AGENT_KIND_EXTERNAL
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
@@ -31,6 +32,7 @@ from flux.core.agent_runtime.thinking import (
 )
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
+from flux.core.automations.service import permission_cannot_exceed
 from flux.core.context.budget import history_message_limit
 from flux.core.context.projection import (
     incomplete_secret_start,
@@ -43,6 +45,7 @@ from flux.core.context.projection import (
     task_projection,
 )
 from flux.core.event.bus import Events
+from flux.core.file_library import index_file
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
@@ -62,7 +65,13 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import BadRequestError, ConflictError, NotFoundError, ValidationError
+from flux.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from flux.logging import get_logger
 from flux.models.task import Task
 from flux.schemas.api import (
@@ -212,6 +221,25 @@ async def _record_attachments(
     await container.task_stream.publish(
         task_uuid, "user_message", {"message": redacted_message(container, message)}
     )
+    # R7：用户上传的文档 / 媒体进入只读文件库；只记录路径与来源，不移动 / 复制文件。
+    try:
+        task = await container.task_repo.get(task_uuid)
+        runtime = _task_runtime(container, task)
+    except Exception:  # noqa: BLE001 - 索引失败不能影响附件消息本身
+        runtime = None
+    for item in files:
+        try:
+            await index_file(
+                container.session_factory,  # type: ignore[attr-defined]
+                path=item.path,
+                name=item.name,
+                mime=item.mime,
+                source="user_upload",
+                task_id=task_uuid,
+                agent=runtime,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("文件库索引失败 name=%s", item.name, exc_info=True)
 
 
 def _attachments_brief(files: list[UploadedFile]) -> str:
@@ -278,6 +306,12 @@ async def create_task(
         runtime, model or (payload.model or ""), payload.thinking_level, action="设置"
     )
     avatar_shape, avatar_color = normalize_avatar(payload.avatar_shape, payload.avatar_color)
+    # R5：会话启动时快照当前 Agent 的附加能力；关闭「弹选择题」时新会话强制 auto，
+    # 不把用户挂在一条永远不会出现的决策卡上。
+    agent_capabilities = await container.agent_capabilities.snapshot_for(runtime)
+    decision_mode = (
+        DecisionMode.AUTO if not agent_capabilities["pop_choices"] else payload.decision_mode
+    )
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
@@ -287,7 +321,7 @@ async def create_task(
         priority=payload.priority,
         project_id=project_id,
         agent_id=agent_id,
-        decision_mode=payload.decision_mode,
+        decision_mode=decision_mode,
         permission_mode=payload.permission_mode,
         thinking_level=thinking_level,
         model=model,
@@ -296,6 +330,7 @@ async def create_task(
         bot_name=payload.bot_name,
         avatar_shape=avatar_shape,
         avatar_color=avatar_color,
+        agent_capabilities=agent_capabilities,
     )
     # 从旧对话接手：摘要落成一条 kind=summary 的助手消息。它同时进入助手历史
     # 与 Agent 执行指令（TaskRunService._latest_summary），新对话因此不是"从零开始"，
@@ -946,6 +981,20 @@ async def set_permission_mode(
     ensure_permission_mode_supported(
         _task_runtime(container, task), payload.mode.value, action="setting"
     )
+    # R6：自动化跑出来的任务不得把权限升到高于该自动化保存的模式；需要提权时
+    # 中文失败，不静默升级，也不暗中改成「免审核」。
+    if task.origin == TaskOrigin.AUTOMATION.value and task.automation_id is not None:
+        automation = await container.automation_repo.get(task.automation_id, include_deleted=True)
+        if permission_rank(payload.mode.value) > permission_rank(automation.permission_mode):
+            raise PermissionDeniedError(
+                permission_cannot_exceed(automation.permission_mode),
+                code="automation_permission_exceeded",
+                details={
+                    "automation_id": str(automation.id),
+                    "saved_mode": automation.permission_mode,
+                    "requested_mode": payload.mode.value,
+                },
+            )
     previous = task.permission_mode or "normal"
     task = await container.task_repo.set_permission_mode(task_uuid, payload.mode)
     effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"
@@ -1109,6 +1158,10 @@ async def start_task(
             f"任务 {task_id} 正在等待你做出决策，请先完成选择",
             details={"task_id": task_id},
         )
+    # R5：启动时再核对一次快照——关闭「弹选择题」的会话不能把 manual 策略带进 Run。
+    capabilities = getattr(task, "agent_capabilities", None) or {}
+    if not pop_choices_enabled(capabilities) and task.decision_mode != DecisionMode.AUTO.value:
+        task = await container.task_repo.set_decision_mode(task_uuid, DecisionMode.AUTO)
 
     result = await container.task_run_service.start(task, payload.confirmation)
     return ok(
@@ -1140,7 +1193,13 @@ async def raise_decision(
             f"任务 {task_id} 尚未开始执行，此时没有执行中的决策点",
             details={"task_id": task_id},
         )
-    mode = DecisionMode(task.decision_mode)
+    # R5：该 Agent 关闭「弹选择题」时，即使任务被改成 manual，也按 auto 当场拍板，
+    # 不把任务挂起等一张不会渲染的选择题卡。
+    mode = (
+        DecisionMode.AUTO
+        if not pop_choices_enabled(getattr(task, "agent_capabilities", None))
+        else DecisionMode(task.decision_mode)
+    )
     if mode is DecisionMode.MANUAL and task.pending_decision() is not None:
         pending = task.pending_decision() or {}
         raise ConflictError(
