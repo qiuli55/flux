@@ -43,8 +43,14 @@ android {
             // 沿用约定插件指派的 AGP debug 签名；仅本地/CI 使用，不对外分发。
         }
         release {
-            isMinifyEnabled = false
+            // FE-20：release 开 R8 混淆 + 资源裁剪。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // ENGINEERING 5.7：release 只出 arm64-v8a；只影响 release，debug 与测试不受限。
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
     }
 
