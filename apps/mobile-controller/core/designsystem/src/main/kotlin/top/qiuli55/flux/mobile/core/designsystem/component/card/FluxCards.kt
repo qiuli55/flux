@@ -1037,10 +1037,21 @@ fun FluxEmptyIllustration(
                         strokeWidth = 2.dp.toPx(),
                     )
                 }
-                drawCircle(
-                    color = colors.accent,
-                    radius = 20.dp.toPx(),
-                    center = Offset(size.width - 20.dp.toPx(), size.height - 20.dp.toPx()),
+            }
+            // 右下角 40 dp 圆 + plus，强调「新建」。
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 10.dp, y = 10.dp)
+                    .size(40.dp)
+                    .background(colors.accent, FluxTheme.shapes.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = FluxIcons.plus,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = colors.onAccent,
                 )
             }
         }
