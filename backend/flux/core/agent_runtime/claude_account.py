@@ -30,7 +30,7 @@ from typing import Any
 from flux.config import Settings
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.context.redact import redact
-from flux.errors import ConfigurationError, NotFoundError, ValidationError
+from flux.errors import BadRequestError, ConfigurationError, NotFoundError, ValidationError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -65,11 +65,28 @@ _PENDING_STATUSES = ("starting", "pending")
 
 
 def claude_account_home(settings: Settings) -> Path:
-    """订阅登录态目录（`FLUX_CLAUDE_ACCOUNT_HOME`）。"""
+    """旧版单账号登录态目录（`FLUX_CLAUDE_ACCOUNT_HOME`）。
+
+    新代码优先使用 `claude_accounts_root` 下的按账号隔离目录；本函数保留为
+    旧登录态的迁移来源，并在没有账号时作为旧接口的兜底路径。
+    """
     raw = (settings.claude_account_home or "").strip()
     if raw:
         return Path(raw).expanduser()
     return Path.home() / ".flux" / "claude-account"
+
+
+def claude_accounts_root(settings: Settings) -> Path:
+    """多账号根目录：`~/.flux/claude-accounts/<account_id>/`。"""
+    return settings.claude_accounts_root_path
+
+
+def primary_claude_account_home(settings: Settings) -> Path:
+    """旧接口 / Run 注入使用的「主账号」目录；没有账号时退回旧单账号目录。"""
+    service = ClaudeAccountService(settings)
+    service._ensure_migrated()  # noqa: SLF001 - 模块级 helper 与实例共用同一迁移逻辑
+    account_id = service.primary_account_id()
+    return service.account_home(account_id) if account_id else claude_account_home(settings)
 
 
 def strip_terminal_escapes(text: str) -> str:
@@ -127,6 +144,8 @@ def _redact(text: str, limit: int = 400, *, literals: Sequence[str] = ()) -> str
 class _LoginSession:
     login_id: str
     process: Any
+    #: 本次登录写入哪个账号目录（不同账号的 pending 状态互不共享）
+    account_id: str = ""
     master_fd: int | None = None
     using_pty: bool = False
     created_at: float = field(default_factory=time.monotonic)
@@ -143,6 +162,7 @@ class _LoginSession:
     def public(self) -> dict[str, Any]:
         return {
             "login_id": self.login_id,
+            "account_id": self.account_id or None,
             "status": self.status,
             "url": self.url,
             "message": self.message,
@@ -167,16 +187,34 @@ class ClaudeAccountService:
 
     @property
     def home(self) -> Path:
+        """旧版单账号目录（兼容旧接口与迁移来源）。"""
         return claude_account_home(self._settings)
 
     @property
+    def accounts_root(self) -> Path:
+        """按账号隔离的根目录。"""
+        return claude_accounts_root(self._settings)
+
+    def account_home(self, account_id: str) -> Path:
+        return self.accounts_root / _safe_account_id(account_id)
+
+    def _account_token_path(self, account_id: str) -> Path:
+        return self.account_home(account_id) / "token"
+
+    def _account_cli_config_dir(self, account_id: str) -> Path:
+        return self.account_home(account_id) / "cli-config"
+
+    @property
     def token_path(self) -> Path:
-        return self.home / "token"
+        """主账号的 token；没有账号时退回旧目录，兼容旧调用方。"""
+        account_id = self.primary_account_id()
+        return self._account_token_path(account_id) if account_id else self.home / "token"
 
     @property
     def cli_config_dir(self) -> Path:
         """登录过程给 CLI 的隔离配置目录，避免读写用户全局 `~/.claude`。"""
-        return self.home / "cli-config"
+        account_id = self.primary_account_id()
+        return self._account_cli_config_dir(account_id) if account_id else self.home / "cli-config"
 
     def binary_path(self) -> str:
         override = (os.environ.get("FLUX_CLAUDE_CODE_CLI_BINARY") or "").strip()
@@ -184,9 +222,10 @@ class ClaudeAccountService:
             return override
         return shutil.which("claude") or "claude"
 
-    def token(self) -> str | None:
+    def token(self, account_id: str | None = None) -> str | None:
         """读取订阅令牌；不存在或格式异常返回 None。绝不记录令牌内容。"""
-        path = self.token_path
+        wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
+        path = self._account_token_path(wanted) if wanted else self.home / "token"
         try:
             if not path.is_file() or path.stat().st_size > _MAX_TOKEN_BYTES:
                 return None
@@ -198,48 +237,133 @@ class ClaudeAccountService:
             return None
         return value
 
-    def has_token(self) -> bool:
-        return self.token() is not None
+    def has_token(self, account_id: str | None = None) -> bool:
+        return self.token(account_id) is not None
 
-    def _save_token(self, token: str) -> None:
+    def _save_token(self, token: str, account_id: str) -> None:
         value = (token or "").strip()
         if not value.startswith("sk-ant-") or len(value) < 24:
             raise ValidationError("Claude 返回的订阅令牌格式无法识别")
-        home = self.home
-        home.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(home, 0o700)
+        home = self.account_home(account_id)
+        _secure_dir(home, create=True)
         tmp = home / ".token.tmp"
         tmp.write_text(value + "\n", encoding="utf-8")
         secure_file(tmp)
-        os.replace(tmp, self.token_path)
-        secure_file(self.token_path)
+        destination = self._account_token_path(account_id)
+        os.replace(tmp, destination)
+        secure_file(destination)
+
+    # --- 账号目录 ---
+
+    def _account_ids(self) -> list[str]:
+        root = self.accounts_root
+        try:
+            names = [
+                path.name
+                for path in root.iterdir()
+                if path.is_dir() and _valid_account_id(path.name)
+            ]
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            return []
+        return sorted(names)
+
+    def _ensure_migrated(self) -> None:
+        """把旧单账号 token 迁移成第一个隔离账号（可重复执行，已迁移则不再覆盖）。"""
+        legacy_token = self.home / "token"
+        if not legacy_token.is_file() or self._account_ids():
+            return
+        # Claude 的 OAuth 令牌是不透明字符串，读不出服务方账号 id：用稳定的 default。
+        account_id = "default"
+        target = self.account_home(account_id)
+        if target.exists():
+            return
+        try:
+            _secure_dir(self.accounts_root)
+            _secure_dir(target, create=True)
+            shutil.move(str(legacy_token), str(target / "token"))
+            secure_file(target / "token")
+        except OSError:
+            logger.warning("claude 订阅登录态迁移失败 legacy=%s target=%s", legacy_token, target)
+            with contextlib.suppress(OSError):
+                if target.is_dir() and not any(target.iterdir()):
+                    target.rmdir()
+            return
+        logger.info("claude 订阅登录态已迁移 account=%s home=%s", account_id, target)
+
+    def primary_account_id(self) -> str | None:
+        """旧接口 / Run 注入使用的主账号：唯一账号，或最近登录（文件最新）的账号。"""
+        self._ensure_migrated()
+        account_ids = self._account_ids()
+        if not account_ids:
+            return None
+
+        def rank(account_id: str) -> tuple[int, float, str]:
+            token = self._account_token_path(account_id)
+            try:
+                mtime = token.stat().st_mtime
+                has_token = token.is_file()
+            except OSError:
+                mtime, has_token = 0.0, False
+            return (1 if has_token else 0, mtime, account_id)
+
+        return max(account_ids, key=rank)
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        """列出全部账号槽（含未登录），旧接口按 primary 取值。"""
+        self._ensure_migrated()
+        primary = self.primary_account_id()
+        return [
+            {**self.status(account_id), "primary": account_id == primary}
+            for account_id in self._account_ids()
+        ]
+
+    def _allocate_account_id(self) -> str:
+        self._ensure_migrated()
+        existing = set(self._account_ids())
+        if "default" not in existing:
+            return "default"
+        for _ in range(10):
+            candidate = f"account-{uuid.uuid4().hex[:12]}"
+            if candidate not in existing:
+                return candidate
+        return f"account-{uuid.uuid4().hex}"
 
     # --- 状态 ---
 
-    def status(self) -> dict[str, Any]:
-        binary = self.binary_path()
-        has_token = self.has_token()
+    def status(self, account_id: str | None = None) -> dict[str, Any]:
+        """账号状态；不传 account_id 时读取主账号（旧接口语义）。"""
+        self._ensure_migrated()
+        wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
+        has_token = self.has_token(wanted) if wanted else False
         payload: dict[str, Any] = {
             "logged_in": has_token,
             "auth_mode": "subscription" if has_token else None,
-            "home": str(self.home),
-            "binary": binary,
-            "binary_found": shutil.which(binary) is not None,
+            "account_id": wanted,
+            "home": str(self.account_home(wanted) if wanted else self.home),
+            "binary": self.binary_path(),
+            "binary_found": shutil.which(self.binary_path()) is not None,
             "created_at": None,
-            "pending_login": self._latest_pending(),
+            "pending_login": self._latest_pending(wanted),
         }
-        if has_token:
+        if has_token and wanted is not None:
             with contextlib.suppress(OSError):
                 payload["created_at"] = datetime.fromtimestamp(
-                    self.token_path.stat().st_mtime, tz=timezone.utc
+                    self._account_token_path(wanted).stat().st_mtime, tz=timezone.utc
                 ).isoformat()
         return payload
 
     # --- 登录 ---
 
-    async def start_login(self) -> dict[str, Any]:
-        """启动官方 `claude setup-token`，等到授权链接出现或进程提前退出。"""
+    async def start_login(
+        self, account_id: str | None = None, *, new_account: bool = False
+    ) -> dict[str, Any]:
+        """启动官方 `claude setup-token`，等到授权链接出现或进程提前退出。
+
+        - `account_id` 指定账号槽（重新登录已有账号）；
+        - `new_account=True` 新建一个账号槽（多账号入口）；
+        - 都不传时沿用旧接口语义：作用于主账号，没有账号则新建。
+        不同 account_id 的 pending 登录互不共享；同一账号进行中的登录返回同一会话。
+        """
         self._reap()
         binary = self.binary_path()
         if shutil.which(binary) is None:
@@ -250,27 +374,33 @@ class ClaudeAccountService:
                     "hint": "安装 Claude Code，或设置 FLUX_CLAUDE_CODE_CLI_BINARY",
                 },
             )
-        existing = self._latest_pending()
+        if account_id:
+            target_account = _safe_account_id(account_id)
+        elif new_account:
+            target_account = self._allocate_account_id()
+        else:
+            target_account = self.primary_account_id() or self._allocate_account_id()
+        existing = self._latest_pending(target_account)
         if existing is not None:
             return existing
 
-        self.cli_config_dir.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(self.home, 0o700)
-            os.chmod(self.cli_config_dir, 0o700)
+        cli_config = self._account_cli_config_dir(target_account)
+        _secure_dir(cli_config, create=True)
 
-        process, master_fd, using_pty = self._spawn(binary)
+        process, master_fd, using_pty = self._spawn(binary, target_account)
         session = _LoginSession(
             login_id=uuid.uuid4().hex[:12],
             process=process,
+            account_id=target_account,
             master_fd=master_fd,
             using_pty=using_pty,
         )
         self._logins[session.login_id] = session
         logger.info(
-            "claude 订阅登录开始 login=%s home=%s pid=%s pty=%s",
+            "claude 订阅登录开始 login=%s account=%s home=%s pid=%s pty=%s",
             session.login_id,
-            self.home,
+            target_account,
+            self.account_home(target_account),
             getattr(process, "pid", None),
             using_pty,
         )
@@ -282,10 +412,11 @@ class ClaudeAccountService:
             session.message = "等待 Claude Code 输出授权链接…"
         return session.public()
 
-    def _spawn(self, binary: str) -> tuple[Any, int | None, bool]:
+    def _spawn(self, binary: str, account_id: str) -> tuple[Any, int | None, bool]:
         """启动登录进程。优先 PTY（CLI 的交互式授权页需要 TTY），失败回退管道。"""
-        env = self._login_env()
+        env = self._login_env(account_id)
         argv = (binary, "setup-token")
+        cwd = str(self._account_cli_config_dir(account_id))
         try:
             import pty
             import subprocess
@@ -298,7 +429,7 @@ class ClaudeAccountService:
                 stdout=slave_fd,
                 stderr=slave_fd,
                 env=env,
-                cwd=str(self.cli_config_dir),
+                cwd=cwd,
                 start_new_session=True,
                 close_fds=True,
             )
@@ -315,7 +446,7 @@ class ClaudeAccountService:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env=env,
-                cwd=str(self.cli_config_dir),
+                cwd=cwd,
                 start_new_session=os.name != "nt",
                 close_fds=True,
             )
@@ -326,7 +457,7 @@ class ClaudeAccountService:
                 details={"binary": binary},
             ) from exc
 
-    def _login_env(self) -> dict[str, str]:
+    def _login_env(self, account_id: str) -> dict[str, str]:
         # 清掉所有 Anthropic / Claude Code 凭据变量：否则 CLI 会判定"已登录"而跳过
         # setup-token，或让父进程的密钥通道混进订阅登录。
         env = {
@@ -336,7 +467,7 @@ class ClaudeAccountService:
         }
         env.update(
             {
-                "CLAUDE_CONFIG_DIR": str(self.cli_config_dir),
+                "CLAUDE_CONFIG_DIR": str(self._account_cli_config_dir(account_id)),
                 "TERM": "dumb",
                 "NO_COLOR": "1",
                 "BROWSER": "/bin/false" if os.name != "nt" else "",
@@ -352,11 +483,22 @@ class ClaudeAccountService:
             self._settle(session, session.process.returncode)
         return session.public()
 
-    def _latest_pending(self) -> dict[str, Any] | None:
-        pending = [item for item in self._logins.values() if item.status in _PENDING_STATUSES]
+    def _latest_pending(self, account_id: str | None = None) -> dict[str, Any] | None:
+        pending = [
+            item
+            for item in self._logins.values()
+            if item.status in _PENDING_STATUSES
+            and (account_id is None or item.account_id == account_id)
+        ]
         if not pending:
             return None
         return max(pending, key=lambda item: item.created_at).public()
+
+    def _session_account_id(self, session: _LoginSession) -> str:
+        """给旧会话（未带 account_id）补一个账号槽，保证令牌写入隔离目录。"""
+        if not session.account_id:
+            session.account_id = self.primary_account_id() or self._allocate_account_id()
+        return session.account_id
 
     async def submit_code(self, login_id: str, code: str) -> dict[str, Any]:
         """把用户在浏览器里拿到的 `code#state` 粘回 CLI 的授权提示。"""
@@ -460,7 +602,7 @@ class ClaudeAccountService:
             token = parse_subscription_token(session.output)
             if token:
                 try:
-                    self._save_token(token)
+                    self._save_token(token, self._session_account_id(session))
                 except (OSError, ValidationError) as exc:
                     session.status = "failed"
                     session.message = f"订阅令牌保存失败：{exc}"
@@ -490,7 +632,8 @@ class ClaudeAccountService:
     def _settle(self, session: _LoginSession, returncode: int | None) -> None:
         if session.status not in _PENDING_STATUSES:
             return
-        if session.token_captured and self.has_token():
+        account_id = self._session_account_id(session)
+        if session.token_captured and self.has_token(account_id):
             session.status = "success"
             session.message = ""
             return
@@ -498,12 +641,17 @@ class ClaudeAccountService:
         token = parse_subscription_token(session.output)
         if token:
             try:
-                self._save_token(token)
+                self._save_token(token, account_id)
                 session.token_captured = True
                 session.status = "success"
                 session.message = ""
                 session.output = _display_text(session.output, self._literals)
-                logger.info("claude 订阅登录成功 login=%s rc=%s", session.login_id, returncode)
+                logger.info(
+                    "claude 订阅登录成功 login=%s account=%s rc=%s",
+                    session.login_id,
+                    account_id,
+                    returncode,
+                )
                 return
             except (OSError, ValidationError):
                 pass
@@ -543,28 +691,61 @@ class ClaudeAccountService:
 
     # --- 退出 ---
 
-    async def logout(self) -> dict[str, Any]:
-        """删除 Flux 保存的订阅令牌，并终止进行中的登录。"""
+    async def logout(self, account_id: str | None = None) -> dict[str, Any]:
+        """删除指定账号（默认主账号）的订阅令牌，只终止该账号进行中的登录。"""
+        self._ensure_migrated()
+        wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
+        if wanted is None:
+            return {"removed": False, "status": self.status()}
         for session in list(self._logins.values()):
-            if session.status in _PENDING_STATUSES:
+            if session.status in _PENDING_STATUSES and session.account_id == wanted:
                 with contextlib.suppress(ProcessLookupError, OSError):
                     session.process.terminate()
                 session.status = "cancelled"
                 session.message = "已退出登录"
         removed = False
+        token_path = self._account_token_path(wanted)
         try:
-            if self.token_path.exists():
-                self.token_path.unlink()
+            if token_path.exists():
+                token_path.unlink()
                 removed = True
         except OSError as exc:
             raise ConfigurationError(
-                "删除 Claude 订阅登录态失败", details={"path": str(self.token_path)}
+                "删除 Claude 订阅登录态失败", details={"path": str(token_path)}
             ) from exc
         # 登录过程的隔离配置也一并清掉（只删 Flux 自己的目录）。
         with contextlib.suppress(OSError):
-            shutil.rmtree(self.cli_config_dir)
-        logger.info("claude 订阅已退出 removed=%s path=%s", removed, self.token_path)
-        return {"removed": removed, "status": self.status()}
+            shutil.rmtree(self._account_cli_config_dir(wanted))
+        logger.info("claude 订阅已退出 account=%s removed=%s path=%s", wanted, removed, token_path)
+        return {"removed": removed, "status": self.status(wanted)}
+
+
+def _valid_account_id(value: str) -> bool:
+    text = str(value or "")
+    return (
+        bool(text)
+        and len(text) <= 64
+        and text not in {".", ".."}
+        and re.fullmatch(r"[A-Za-z0-9._-]+", text) is not None
+    )
+
+
+def _safe_account_id(value: str) -> str:
+    text = str(value or "").strip()
+    if not _valid_account_id(text):
+        raise BadRequestError(
+            f"非法的账号 id：{value!r}",
+            details={"field": "account_id", "value": str(value)},
+        )
+    return text
+
+
+def _secure_dir(path: Path, *, create: bool = False) -> None:
+    """创建（可选）并把目录权限收紧到 0700；失败由调用方按需处理。"""
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
 
 
 def claude_account_env(settings: Settings) -> dict[str, str]:
@@ -583,7 +764,9 @@ __all__ = [
     "ClaudeAccountService",
     "claude_account_env",
     "claude_account_home",
+    "claude_accounts_root",
     "parse_authorize_url",
     "parse_subscription_token",
+    "primary_claude_account_home",
     "strip_terminal_escapes",
 ]

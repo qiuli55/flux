@@ -99,7 +99,9 @@ def test_partial_update_keeps_the_key_when_blank(client: TestClient) -> None:
     assert updated["key_hint"] == created["key_hint"]
 
 
-def test_task_model_can_reference_a_key_and_delete_clears_it(client: TestClient) -> None:
+def test_task_model_can_reference_a_key_and_delete_marks_source_removed(
+    client: TestClient,
+) -> None:
     key = _create_key(client)
     created = client.post(
         f"{PREFIX}/tasks",
@@ -113,12 +115,30 @@ def test_task_model_can_reference_a_key_and_delete_clears_it(client: TestClient)
     task = created.json()["data"]
     assert task["model"] == "deepseek-v4-pro"
     assert task["api_key_id"] == key["id"]
+    assert task["source_removed"] is False
 
     deleted = client.delete(f"{PREFIX}/keys/{key['id']}")
     assert deleted.status_code == 200, deleted.text
     reloaded = client.get(f"{PREFIX}/tasks/{task['id']}").json()["data"]
-    assert reloaded["model"] is None
+    # 不静默回落默认模型：保留原模型 id，只标记来源已移除、清空外键。
+    assert reloaded["model"] == "deepseek-v4-pro"
     assert reloaded["api_key_id"] is None
+    assert reloaded["source_removed"] is True
+    assert reloaded["removed_source_id"] == f"key:{key['id']}"
+
+    # 没有重新选择来源就启动 Run：中文拒绝，绝不改用默认模型或其它密钥。
+    started = client.post(f"{PREFIX}/tasks/{task['id']}/start", json={})
+    assert started.status_code == 409, started.text
+    assert "来源已被移除" in started.json()["message"]
+
+    # 重新选择模型后清除「来源已移除」，可以再次启动。
+    reselected = client.post(
+        f"{PREFIX}/tasks/{task['id']}/model",
+        json={"model": "deepseek-v4-flash"},
+    )
+    assert reselected.status_code == 200, reselected.text
+    assert reselected.json()["data"]["source_removed"] is False
+    assert reselected.json()["data"]["removed_source_id"] is None
 
 
 def test_key_models_are_exposed_per_runtime(client: TestClient) -> None:
@@ -227,6 +247,68 @@ def test_probe_endpoint_uses_vault_key(client: TestClient, monkeypatch: pytest.M
     assert data["ok"] is True
     assert data["latency_ms"] == 12
     assert calls["key_id"] == created["id"]
+
+
+def test_probe_persists_last_probe_and_edit_invalidates_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        return {
+            "ok": True,
+            "skipped": False,
+            "model": "deepseek-v4-pro",
+            "latency_ms": 1180,
+            "error_code": "",
+        }
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+
+    response = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+    assert response.status_code == 200, response.text
+
+    # 服务端持久化：同一进程内再次读取仍在（不是只放在本机内存）。
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    probe = listed["last_probe"]
+    assert probe["ok"] is True
+    assert probe["error_code"] is None
+    assert probe["latency_ms"] == 1180
+    assert probe["model"] == "deepseek-v4-pro"
+    assert probe["checked_at"]
+
+    # 修改会影响连通性的字段 → 旧结论作废，目录显示「未检查」。
+    updated = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"models": ["deepseek-v4-pro", "deepseek-chat"]},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["last_probe"] is None
+    assert client.get(f"{PREFIX}/keys").json()["data"][0]["last_probe"] is None
+
+
+def test_disabled_key_probe_does_not_overwrite_last_probe(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    state = {"disabled": False}
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        if state["disabled"]:
+            return {"ok": False, "skipped": True, "error_code": "key_disabled"}
+        return {"ok": True, "skipped": False, "model": "deepseek-v4-pro", "latency_ms": 1}
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+    assert client.post(f"{PREFIX}/keys/{created['id']}/probe").status_code == 200
+
+    # 停用后探测返回 skipped：不把 skipped 写成通过，也不清除已有结论。
+    client.patch(f"{PREFIX}/keys/{created['id']}", json={"enabled": False})
+    state["disabled"] = True
+    skipped = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+    assert skipped.status_code == 200
+    assert skipped.json()["data"]["skipped"] is True
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    assert listed["last_probe"]["ok"] is True
 
 
 def test_probe_disabled_key_is_skipped(client: TestClient) -> None:

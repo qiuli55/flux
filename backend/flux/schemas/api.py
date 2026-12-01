@@ -632,6 +632,12 @@ class ClaudeLoginCodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
 
 
+class SubscriptionAccountLoginRequest(BaseModel):
+    """多订阅账号登录：`account_id` 留空 = 新建一个账号槽，非空 = 重新登录该账号。"""
+
+    account_id: str | None = Field(default=None, max_length=64)
+
+
 class McpConnectorCreateRequest(BaseModel):
     """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。"""
 

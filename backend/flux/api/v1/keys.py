@@ -64,8 +64,11 @@ async def probe_key(
     """用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。
 
     保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。
+    非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示
+    「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。
     """
     result = await probe_vault_key(container.key_vault, key_id)
+    await container.key_vault.record_probe(key_id, result)
     return ok(result)
 
 
@@ -73,7 +76,7 @@ async def probe_key(
 async def delete_key(
     key_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """删除密钥库条目；引用它的任务会回到 Agent 默认模型（fail-safe）。"""
+    """删除密钥库条目；引用它的任务标记为「来源已移除」，保留模型 id 供界面提示。"""
     await container.key_vault.delete(key_id)
     return ok({"deleted": True, "key_id": key_id})
 

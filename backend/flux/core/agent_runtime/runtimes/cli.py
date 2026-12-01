@@ -43,8 +43,8 @@ except ModuleNotFoundError:  # pragma: no cover - 3.10 用 tomli（见 pyproject
 from flux.config import Settings
 from flux.core.agent_runtime.claude_account import claude_account_env
 from flux.core.agent_runtime.codex_account import (
-    codex_account_home,
     codex_proxy_env,
+    primary_codex_account_home,
     sync_account_auth,
 )
 from flux.core.agent_runtime.model_catalog import PROVIDER_TITLES
@@ -1252,7 +1252,8 @@ class CliRuntime:
         显式 `chatgpt` 供应商：没有账号直接报错——否则要等 Run 跑起来才看到「未登录」。
         """
         provider = (self._settings.codex_provider or "").strip().lower()
-        account_home = codex_account_home(self._settings)
+        # 多账号：Run 使用主账号的隔离目录（无账号时退回旧目录）。
+        account_home = primary_codex_account_home(self._settings)
         if sync_account_auth(account_home, home):
             logger.info("%s：已注入 ChatGPT 账号登录态 account=%s", self.runtime_id, account_home)
             return

@@ -74,6 +74,17 @@ class TaskRunService:
     ) -> RunStartResult:
         container = self._container
         task_uuid = task.id
+        # 来源已移除：绝不静默改用默认模型或其它密钥，必须在起 Run 前中文拒绝。
+        if getattr(task, "source_removed", False):
+            removed = getattr(task, "removed_source_id", None) or "原来源"
+            raise ConflictError(
+                "这条对话使用的模型来源已被移除，无法启动 Run；请重新选择模型或密钥",
+                details={
+                    "task_id": str(task_uuid),
+                    "removed_source_id": removed,
+                    "model": getattr(task, "model", None),
+                },
+            )
 
         confirmation: dict[str, Any] | None = task.confirmation
         if confirmation_request is not None:

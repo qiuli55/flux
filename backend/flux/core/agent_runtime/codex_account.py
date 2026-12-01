@@ -29,7 +29,7 @@ from typing import Any
 from flux.config import Settings
 from flux.core.agent_runtime.platforms import executable_argv, popen_kwargs, secure_file
 from flux.core.billing.plans import PLAN_CODEX
-from flux.errors import ConfigurationError
+from flux.errors import BadRequestError, ConfigurationError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -52,11 +52,28 @@ _PENDING_STATUSES = ("starting", "pending")
 
 
 def codex_account_home(settings: Settings) -> Path:
-    """账号登录态目录（`FLUX_CODEX_ACCOUNT_HOME`）。"""
+    """旧版单账号登录态目录（`FLUX_CODEX_ACCOUNT_HOME`）。
+
+    新代码优先使用 `codex_accounts_root` 下的按账号隔离目录；本函数保留为
+    旧登录态的迁移来源，并在没有账号时作为旧接口的兜底路径。
+    """
     raw = (settings.codex_account_home or "").strip()
     if raw:
         return Path(raw).expanduser()
     return Path.home() / ".flux" / "codex-account"
+
+
+def codex_accounts_root(settings: Settings) -> Path:
+    """多账号根目录：`~/.flux/codex-accounts/<account_id>/`。"""
+    return settings.codex_accounts_root_path
+
+
+def primary_codex_account_home(settings: Settings) -> Path:
+    """旧接口 / Run 注入使用的「主账号」目录；没有账号时退回旧单账号目录。"""
+    service = CodexAccountService(settings)
+    service._ensure_migrated()  # noqa: SLF001 - 模块级 helper 与实例共用同一迁移逻辑
+    account_id = service.primary_account_id()
+    return service.account_home(account_id) if account_id else codex_account_home(settings)
 
 
 def parse_device_auth_output(text: str) -> tuple[str, str]:
@@ -144,6 +161,8 @@ def sync_account_auth(source_home: Path | str, target_home: Path | str) -> bool:
 class _LoginSession:
     login_id: str
     process: Any
+    #: 本次登录写入哪个账号目录（不同账号的 pending 状态互不共享）
+    account_id: str = ""
     created_at: float = field(default_factory=time.monotonic)
     status: str = "starting"
     url: str = ""
@@ -157,6 +176,7 @@ class _LoginSession:
     def public(self) -> dict[str, Any]:
         return {
             "login_id": self.login_id,
+            "account_id": self.account_id or None,
             "status": self.status,
             "url": self.url,
             "code": self.code,
@@ -203,11 +223,26 @@ class CodexAccountService:
 
     @property
     def home(self) -> Path:
+        """旧版单账号目录（兼容旧接口与迁移来源）。"""
         return codex_account_home(self._settings)
 
     @property
+    def accounts_root(self) -> Path:
+        """按账号隔离的根目录。"""
+        return codex_accounts_root(self._settings)
+
+    def account_home(self, account_id: str) -> Path:
+        """某个账号的隔离目录（`<root>/<account_id>/`）。"""
+        return self.accounts_root / _safe_account_id(account_id)
+
+    @property
     def auth_path(self) -> Path:
-        return self.home / "auth.json"
+        """主账号的 auth.json；没有账号时退回旧目录，兼容旧调用方。"""
+        account_id = self.primary_account_id()
+        return self._account_auth_path(account_id) if account_id else self.home / "auth.json"
+
+    def _account_auth_path(self, account_id: str) -> Path:
+        return self.account_home(account_id) / "auth.json"
 
     def binary_path(self) -> str:
         """codex 可执行文件：`FLUX_CODEX_CLI_BINARY` 覆盖优先，否则查 PATH。"""
@@ -216,25 +251,96 @@ class CodexAccountService:
             return override
         return shutil.which("codex") or "codex"
 
+    # --- 账号目录 ---
+
+    def _account_ids(self) -> list[str]:
+        root = self.accounts_root
+        try:
+            names = [
+                path.name
+                for path in root.iterdir()
+                if path.is_dir() and _valid_account_id(path.name)
+            ]
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            return []
+        return sorted(names)
+
+    def _ensure_migrated(self) -> None:
+        """把旧单账号登录态迁移成第一个隔离账号（可重复执行，已迁移则不再覆盖）。"""
+        legacy_auth = self.home / "auth.json"
+        if not legacy_auth.is_file() or self._account_ids():
+            return
+        auth = _load_json_dict(legacy_auth)
+        account_id = _derive_account_id(auth) or "default"
+        target = self.account_home(account_id)
+        if target.exists():
+            # 新根目录里已经有同名账号：绝不拿旧目录覆盖它。
+            return
+        try:
+            _secure_dir(self.accounts_root)
+            _secure_dir(target, create=True)
+            shutil.move(str(legacy_auth), str(target / "auth.json"))
+            secure_file(target / "auth.json")
+        except OSError:
+            logger.warning("codex 账号登录态迁移失败 legacy=%s target=%s", legacy_auth, target)
+            with contextlib.suppress(OSError):
+                if target.is_dir() and not any(target.iterdir()):
+                    target.rmdir()
+            return
+        logger.info("codex 账号登录态已迁移 account=%s home=%s", account_id, target)
+
+    def primary_account_id(self) -> str | None:
+        """旧接口 / Run 注入使用的主账号：唯一账号，或最近登录（文件最新）的账号。"""
+        self._ensure_migrated()
+        account_ids = self._account_ids()
+        if not account_ids:
+            return None
+
+        def rank(account_id: str) -> tuple[int, float, str]:
+            auth = self._account_auth_path(account_id)
+            try:
+                mtime = auth.stat().st_mtime
+                has_auth = auth.is_file()
+            except OSError:
+                mtime, has_auth = 0.0, False
+            return (1 if has_auth else 0, mtime, account_id)
+
+        return max(account_ids, key=rank)
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        """列出全部账号槽（含未登录 / 授权失效），旧接口按 primary 取值。"""
+        self._ensure_migrated()
+        primary = self.primary_account_id()
+        return [
+            {**self.status(account_id), "primary": account_id == primary}
+            for account_id in self._account_ids()
+        ]
+
     # --- 状态 ---
 
-    def status(self) -> dict[str, Any]:
+    def status(self, account_id: str | None = None) -> dict[str, Any]:
+        """账号状态；不传 account_id 时读取主账号（旧接口语义）。"""
+        self._ensure_migrated()
+        wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
         binary = self.binary_path()
         payload: dict[str, Any] = {
             "logged_in": False,
             "auth_mode": None,
             "email": None,
             "plan": None,
-            "account_id": None,
+            "account_id": wanted,
+            "provider_account_id": None,
             "expires_at": None,
-            "home": str(self.home),
+            "expired": False,
+            "home": str(self.account_home(wanted) if wanted else self.home),
             "binary": binary,
             "binary_found": shutil.which(binary) is not None,
-            "pending_login": None,
+            "pending_login": self._latest_pending(wanted),
         }
-        auth = self._read_auth()
+        if wanted is None:
+            return payload
+        auth = self._read_auth(wanted)
         if auth is None:
-            payload["pending_login"] = self._latest_pending()
             return payload
         tokens = auth.get("tokens")
         tokens = tokens if isinstance(tokens, dict) else {}
@@ -246,24 +352,22 @@ class CodexAccountService:
         profile = profile if isinstance(profile, dict) else {}
         email = str(profile.get("email") or claims.get("email") or "").strip()
         api_key = str(auth.get("OPENAI_API_KEY") or "").strip()
+        expires_at = _iso_or_none(claims.get("exp"))
         payload.update(
             {
                 "logged_in": True,
                 "auth_mode": "chatgpt" if id_token else ("api_key" if api_key else "unknown"),
                 "email": email or None,
                 "plan": str(auth_claims.get("chatgpt_plan_type") or "").strip() or None,
-                "account_id": str(
-                    auth_claims.get("chatgpt_account_id") or tokens.get("account_id") or ""
-                ).strip()
-                or None,
-                "expires_at": _iso_or_none(claims.get("exp")),
+                "provider_account_id": _derive_account_id(auth) or None,
+                "expires_at": expires_at,
+                "expired": _expires_at_past(expires_at),
             }
         )
-        payload["pending_login"] = self._latest_pending()
         return payload
 
-    def _read_auth(self) -> dict[str, Any] | None:
-        path = self.auth_path
+    def _read_auth(self, account_id: str) -> dict[str, Any] | None:
+        path = self._account_auth_path(account_id)
         try:
             if not path.is_file() or path.stat().st_size > _MAX_AUTH_BYTES:
                 return None
@@ -275,8 +379,16 @@ class CodexAccountService:
 
     # --- 登录 ---
 
-    async def start_login(self) -> dict[str, Any]:
-        """启动设备码登录：等到授权链接与设备码出现，或进程提前退出。"""
+    async def start_login(
+        self, account_id: str | None = None, *, new_account: bool = False
+    ) -> dict[str, Any]:
+        """启动设备码登录：等到授权链接与设备码出现，或进程提前退出。
+
+        - `account_id` 指定账号槽（重新登录已有账号）；
+        - `new_account=True` 新建一个账号槽（多账号入口）；
+        - 都不传时沿用旧接口语义：作用于主账号，没有账号则新建。
+        不同 account_id 的 pending 登录互不共享；同一账号进行中的登录返回同一会话。
+        """
         self._reap()
         binary = self.binary_path()
         if shutil.which(binary) is None:
@@ -287,22 +399,26 @@ class CodexAccountService:
                     "hint": "安装 @openai/codex 或设置 FLUX_CODEX_CLI_BINARY",
                 },
             )
-        # 已有进行中的登录：直接复用，避免开出两条设备码让用户困惑
-        existing = self._latest_pending()
+        if account_id:
+            target_account = _safe_account_id(account_id)
+        elif new_account:
+            target_account = self._allocate_account_id()
+        else:
+            target_account = self.primary_account_id() or self._allocate_account_id()
+        # 同一账号已有进行中的登录：直接复用，避免开出两条设备码让用户困惑
+        existing = self._latest_pending(target_account)
         if existing is not None:
             return existing
 
-        home = self.home
+        home = self.account_home(target_account)
         try:
-            home.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(OSError):
-                os.chmod(home, 0o700)
+            _secure_dir(home, create=True)
             process = await asyncio.create_subprocess_exec(
                 *executable_argv((binary, "login", "--device-auth")),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env=self._login_env(),
+                env=self._login_env(target_account),
                 cwd=str(home),
                 **popen_kwargs(),
             )
@@ -312,11 +428,16 @@ class CodexAccountService:
                 details={"binary": binary},
             ) from exc
 
-        session = _LoginSession(login_id=uuid.uuid4().hex[:12], process=process)
+        session = _LoginSession(
+            login_id=uuid.uuid4().hex[:12],
+            process=process,
+            account_id=target_account,
+        )
         self._logins[session.login_id] = session
         logger.info(
-            "codex 账号登录开始 login=%s home=%s pid=%s",
+            "codex 账号登录开始 login=%s account=%s home=%s pid=%s",
             session.login_id,
+            target_account,
             home,
             getattr(process, "pid", None),
         )
@@ -337,14 +458,36 @@ class CodexAccountService:
             self._settle(session, session.process.returncode)
         return session.public()
 
-    def _latest_pending(self) -> dict[str, Any] | None:
-        pending = [s for s in self._logins.values() if s.status in _PENDING_STATUSES]
+    def _allocate_account_id(self) -> str:
+        """分配一个稳定的账号槽 id：优先 `default`，再退回随机后缀。"""
+        self._ensure_migrated()
+        existing = set(self._account_ids())
+        if "default" not in existing:
+            return "default"
+        for _ in range(10):
+            candidate = f"account-{uuid.uuid4().hex[:12]}"
+            if candidate not in existing:
+                return candidate
+        return f"account-{uuid.uuid4().hex}"
+
+    def _latest_pending(self, account_id: str | None = None) -> dict[str, Any] | None:
+        pending = [
+            session
+            for session in self._logins.values()
+            if session.status in _PENDING_STATUSES
+            and (account_id is None or session.account_id == account_id)
+        ]
         if not pending:
             return None
         return max(pending, key=lambda item: item.created_at).public()
 
-    def _login_env(self) -> dict[str, str]:
-        env = {**os.environ, "CODEX_HOME": str(self.home), "TERM": "dumb", "NO_COLOR": "1"}
+    def _login_env(self, account_id: str) -> dict[str, str]:
+        env = {
+            **os.environ,
+            "CODEX_HOME": str(self.account_home(account_id)),
+            "TERM": "dumb",
+            "NO_COLOR": "1",
+        }
         # 设备码流程不需要本地浏览器；禁掉防止 CLI 调起桌面浏览器
         env.setdefault("BROWSER", "/bin/false")
         env.update(codex_proxy_env(self._settings))
@@ -387,21 +530,63 @@ class CodexAccountService:
     def _settle(self, session: _LoginSession, returncode: int | None) -> None:
         if session.status not in _PENDING_STATUSES:
             return
-        if returncode == 0 and self.auth_path.is_file():
+        account_id = session.account_id or self.primary_account_id()
+        if account_id is None:
+            account_id = self._allocate_account_id()
+            session.account_id = account_id
+        if returncode == 0 and self._account_auth_path(account_id).is_file():
+            # 登录成功后尽量改用 auth 里的稳定账号 id 作为目录名（如刚登录的 default 槽）。
+            finalized = self._finalize_account(account_id)
+            session.account_id = finalized
             session.status = "success"
             session.message = ""
-            logger.info("codex 账号登录成功 login=%s", session.login_id)
+            logger.info(
+                "codex 账号登录成功 login=%s account=%s",
+                session.login_id,
+                finalized,
+            )
             # 登录即采集一次套餐额度，账单系统立刻有 ChatGPT 的官方口径
             self._schedule_billing_snapshot()
             return
         session.status = "failed"
         session.message = _tail(session.output) or f"codex 登录进程退出码 {returncode}"
         logger.warning(
-            "codex 账号登录失败 login=%s rc=%s tail=%s",
+            "codex 账号登录失败 login=%s account=%s rc=%s tail=%s",
             session.login_id,
+            account_id,
             returncode,
             _tail(session.output),
         )
+
+    def _finalize_account(self, account_id: str) -> str:
+        """登录成功后把账号槽目录名改成 auth 里的稳定 account id（可失败则保持原样）。"""
+        auth = self._read_auth(account_id)
+        if auth is None:
+            return account_id
+        canonical = _derive_account_id(auth)
+        if not canonical or canonical == account_id:
+            return account_id
+        source = self.account_home(account_id)
+        target = self.account_home(canonical)
+        if target == source:
+            return account_id
+        try:
+            if target.exists():
+                # 同一服务方账号已有目录：用最新 auth 覆盖它，避免留下两个同名账号槽。
+                tmp = target / ".auth.json.tmp"
+                tmp.write_bytes((source / "auth.json").read_bytes())
+                secure_file(tmp)
+                os.replace(tmp, target / "auth.json")
+                secure_file(target / "auth.json")
+                shutil.rmtree(source, ignore_errors=True)
+            else:
+                shutil.move(str(source), str(target))
+                secure_file(target / "auth.json")
+        except OSError:
+            logger.warning("codex 账号目录改名失败 account=%s target=%s", account_id, canonical)
+            return account_id
+        logger.info("codex 账号目录已归档 account=%s home=%s", canonical, target)
+        return canonical
 
     async def _enforce_deadline(self, session: _LoginSession) -> None:
         """兜底：OpenAI 侧设备码 15 分钟过期，这里 20 分钟仍未退出就杀掉。"""
@@ -428,16 +613,20 @@ class CodexAccountService:
 
     # --- 退出 ---
 
-    async def logout(self) -> dict[str, Any]:
-        """删除账号目录里的 auth.json；进行中的登录一并终止。"""
+    async def logout(self, account_id: str | None = None) -> dict[str, Any]:
+        """删除指定账号（默认主账号）的 auth.json；只终止该账号进行中的登录。"""
+        self._ensure_migrated()
+        wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
+        if wanted is None:
+            return {"removed": False, "status": self.status()}
         for session in list(self._logins.values()):
-            if session.status in _PENDING_STATUSES:
+            if session.status in _PENDING_STATUSES and session.account_id == wanted:
                 with contextlib.suppress(ProcessLookupError, OSError):
                     session.process.terminate()
                 session.status = "cancelled"
                 session.message = "已退出登录"
         removed = False
-        path = self.auth_path
+        path = self._account_auth_path(wanted)
         try:
             if path.exists():
                 path.unlink()
@@ -447,8 +636,75 @@ class CodexAccountService:
                 "删除 ChatGPT 登录态失败",
                 details={"path": str(path)},
             ) from exc
-        logger.info("codex 账号已退出 removed=%s path=%s", removed, path)
-        return {"removed": removed, "status": self.status()}
+        logger.info("codex 账号已退出 account=%s removed=%s path=%s", wanted, removed, path)
+        return {"removed": removed, "status": self.status(wanted)}
+
+
+def _valid_account_id(value: str) -> bool:
+    text = str(value or "")
+    return (
+        bool(text)
+        and len(text) <= 64
+        and text not in {".", ".."}
+        and re.fullmatch(r"[A-Za-z0-9._-]+", text) is not None
+    )
+
+
+def _safe_account_id(value: str) -> str:
+    text = str(value or "").strip()
+    if not _valid_account_id(text):
+        raise BadRequestError(
+            f"非法的账号 id：{value!r}",
+            details={"field": "account_id", "value": str(value)},
+        )
+    return text
+
+
+def _sanitize_account_id(value: object) -> str:
+    text = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "").strip()).strip("._-")
+    return text[:64]
+
+
+def _derive_account_id(auth: dict[str, Any] | None) -> str:
+    """从 auth.json 推导稳定账号 id（优先 id_token 的 chatgpt_account_id）。"""
+    if not isinstance(auth, dict):
+        return ""
+    tokens = auth.get("tokens")
+    tokens = tokens if isinstance(tokens, dict) else {}
+    claims = decode_jwt_claims(str(tokens.get("id_token") or ""))
+    auth_claims = claims.get("https://api.openai.com/auth")
+    auth_claims = auth_claims if isinstance(auth_claims, dict) else {}
+    raw = auth_claims.get("chatgpt_account_id") or tokens.get("account_id") or ""
+    return _sanitize_account_id(raw)
+
+
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _secure_dir(path: Path, *, create: bool = False) -> None:
+    """创建（可选）并把目录权限收紧到 0700；失败由调用方按需处理。"""
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+
+
+def _expires_at_past(value: object) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    try:
+        expires = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires <= datetime.now(timezone.utc)
 
 
 def _iso_or_none(value: Any) -> str | None:
@@ -471,8 +727,10 @@ def _tail(text: str, limit: int = 400) -> str:
 __all__ = [
     "CodexAccountService",
     "codex_account_home",
+    "codex_accounts_root",
     "codex_proxy_env",
     "decode_jwt_claims",
     "parse_device_auth_output",
+    "primary_codex_account_home",
     "sync_account_auth",
 ]

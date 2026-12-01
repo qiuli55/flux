@@ -341,10 +341,11 @@ class ChatGptCodexUsageSource:
 
 def _codex_tokens(settings: Settings) -> tuple[dict[str, str] | None, str | None]:
     """读账号目录的 auth.json，返回 (access_token/account_id, 错误文案)。"""
-    # 延迟导入：codex_account 会导入 billing.plans，顶层互相引用会形成循环
-    from flux.core.agent_runtime.codex_account import codex_account_home
+    # 延迟导入：codex_account 会导入 billing.plans，顶层互相引用会形成循环。
+    # 多账号：采集主账号的 auth.json，并顺带完成旧单账号登录态的迁移。
+    from flux.core.agent_runtime.codex_account import primary_codex_account_home
 
-    path = codex_account_home(settings) / "auth.json"
+    path = primary_codex_account_home(settings) / "auth.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

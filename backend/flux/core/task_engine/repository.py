@@ -291,6 +291,8 @@ class TaskRepository:
             task.agent_id = agent_id
             task.model = None
             task.api_key_id = None
+            task.source_removed = False
+            task.removed_source_id = None
             task.pending_agent_id = None
             await self._commit(session)
             return task
@@ -326,6 +328,8 @@ class TaskRepository:
             task.pending_agent_id = None
             task.model = None
             task.api_key_id = None
+            task.source_removed = False
+            task.removed_source_id = None
             await self._commit(session)
             return task, pending
 
@@ -335,11 +339,16 @@ class TaskRepository:
         model: str | None,
         api_key_id: uuid.UUID | None = None,
     ) -> Task:
-        """设置任务级模型选择；`api_key_id=None` 表示原生模型，`model=None` 表示回默认。"""
+        """设置任务级模型选择；`api_key_id=None` 表示原生模型，`model=None` 表示回默认。
+
+        用户重新选择模型 / 密钥即视为修复了「来源已移除」，同时清掉提示字段。
+        """
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
             task.model = (model or "").strip() or None
             task.api_key_id = api_key_id if task.model else None
+            task.source_removed = False
+            task.removed_source_id = None
             await self._commit(session)
             return task
 
