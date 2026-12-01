@@ -1,0 +1,315 @@
+"""自动化（R6）：独立会话、调度、启动对账、权限边界与删除语义。"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from flux.core.automations import compute_next_run
+from flux.core.automations.scheduler import parse_timezone
+from flux.core.task_engine.approvals import raise_approval
+from flux.enums import AutomationRunStatus, TaskOrigin, TaskStatus
+from flux.errors import PermissionDeniedError
+
+PREFIX = "/api/v1"
+
+
+def _container(client: TestClient):
+    return client.app.state.container
+
+
+def _fake_runner(container, status: TaskStatus = TaskStatus.COMPLETED):
+    async def run(task):
+        await container.task_repo.set_status(task.id, status)
+
+    return run
+
+
+def _create(client: TestClient, **body) -> dict:
+    payload = {
+        "name": "每日检查",
+        "agent": "dsh",
+        "prompt": "检查依赖",
+        "working_directory": "",
+        "trigger": "manual",
+        "enabled": True,
+        "permission_mode": "normal",
+        **body,
+    }
+    response = client.post(f"{PREFIX}/automations", json=payload)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]
+
+
+def _wait_run(client: TestClient, automation_id: str, *, terminal: bool = True) -> dict:
+    deadline = time.time() + 5
+    latest: dict = {}
+    while time.time() < deadline:
+        rows = client.get(f"{PREFIX}/automations/{automation_id}/runs").json()["data"]
+        if rows:
+            latest = rows[0]
+            if not terminal or latest["status"] != "running":
+                return latest
+        time.sleep(0.03)
+    return latest
+
+
+def test_manual_automation_runs_in_a_new_independent_session(client: TestClient) -> None:
+    item = _create(client, name="手动审计")
+    assert item["trigger"] == "manual"
+    assert item["permission_mode"] == "normal"
+    assert client.get(f"{PREFIX}/automations").json()["data"][0]["id"] == item["id"]
+
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+    response = client.post(f"{PREFIX}/automations/{item['id']}/run")
+    assert response.status_code == 200, response.text
+    run = response.json()["data"]
+    assert run["status"] == "running"
+    assert run["task_id"]
+
+    task = client.get(f"{PREFIX}/tasks/{run['task_id']}").json()["data"]
+    assert task["origin"] == TaskOrigin.AUTOMATION.value
+    assert task["permission_mode"] == "normal"
+    assert task["automation_id"] == item["id"]
+    # 新会话不带旧上下文：没有 summary 消息，任务 id 与上次不同。
+    messages = client.get(f"{PREFIX}/tasks/{run['task_id']}/messages").json()["data"]
+    assert not any(message["kind"] == "summary" for message in messages)
+
+    finished = _wait_run(client, item["id"])
+    assert finished["status"] == "succeeded"
+    assert finished["task_id"] == run["task_id"]
+
+    # 第二次立即运行：仍是全新任务，不复用 task id。
+    container.automations.run_task = _fake_runner(container)
+    second = client.post(f"{PREFIX}/automations/{item['id']}/run").json()["data"]
+    assert second["task_id"] != run["task_id"]
+
+
+def test_weekday_schedule_sets_next_run_and_disabled_tick_does_not_run(
+    client: TestClient,
+) -> None:
+    item = _create(
+        client,
+        trigger="scheduled",
+        schedule={"kind": "weekdays", "time": "09:30"},
+        timezone="Asia/Shanghai",
+    )
+    assert item["next_run_at"]
+    assert item["timezone"] == "Asia/Shanghai"
+
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+
+    # 停用后即使 next_run_at 已过期，tick 也不跑；停用仍可立即运行。
+    asyncio.run(
+        container.automation_repo.update(
+            uuid.UUID(item["id"]),
+            enabled=False,
+            next_run_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+    )
+
+    async def tick_only() -> int:
+        return await container.automation_scheduler.tick()
+
+    assert asyncio.run(tick_only()) == 0
+    immediate = client.post(f"{PREFIX}/automations/{item['id']}/run")
+    assert immediate.status_code == 200
+    assert immediate.json()["data"]["task_id"]
+
+
+def test_tick_runs_enabled_due_automation(client: TestClient) -> None:
+    item = _create(
+        client,
+        trigger="scheduled",
+        schedule={"kind": "daily", "time": "08:00"},
+        timezone="UTC",
+    )
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+    asyncio.run(
+        container.automation_repo.update(
+            uuid.UUID(item["id"]),
+            next_run_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+    )
+
+    async def drive() -> int:
+        handled = await container.automation_scheduler.tick()
+        await container.automations.drain()
+        return handled
+
+    assert asyncio.run(drive()) == 1
+    rows = client.get(f"{PREFIX}/automations/{item['id']}/runs").json()["data"]
+    assert rows[0]["task_id"]
+    updated = client.get(f"{PREFIX}/automations/{item['id']}").json()["data"]
+    assert updated["next_run_at"]
+    assert datetime.fromisoformat(updated["next_run_at"]) > datetime.now(timezone.utc)
+
+
+def test_previous_running_run_is_skipped_without_overlap(client: TestClient) -> None:
+    item = _create(client)
+    container = _container(client)
+    asyncio.run(
+        container.automation_repo.create_run(
+            automation_id=uuid.UUID(item["id"]),
+            status=AutomationRunStatus.RUNNING.value,
+            task_id=None,
+            trigger="manual",
+        )
+    )
+    response = client.post(f"{PREFIX}/automations/{item['id']}/run")
+    assert response.status_code == 200
+    record = response.json()["data"]
+    assert record["status"] == "skipped"
+    assert "上一轮仍在运行" in record["reason"]
+    assert record["task_id"] is None
+    # 没有并行开出新的任务。
+    assert client.get(f"{PREFIX}/tasks").json()["data"] == []
+
+
+def test_startup_reconcile_does_not_replay_every_missed_tick(client: TestClient) -> None:
+    item = _create(
+        client,
+        trigger="scheduled",
+        schedule={"kind": "daily", "time": "07:00"},
+        timezone="UTC",
+    )
+    container = _container(client)
+    old = datetime.now(timezone.utc) - timedelta(days=3)
+    asyncio.run(container.automation_repo.update(uuid.UUID(item["id"]), next_run_at=old))
+
+    async def reconcile() -> int:
+        return await container.automation_scheduler.on_startup_reconcile()
+
+    assert asyncio.run(reconcile()) == 1
+    rows = client.get(f"{PREFIX}/automations/{item['id']}/runs").json()["data"]
+    assert len(rows) == 1
+    assert rows[0]["status"] == "skipped"
+    assert rows[0]["reason"] == "后端不在线，未执行"
+    updated = client.get(f"{PREFIX}/automations/{item['id']}").json()["data"]
+    assert datetime.fromisoformat(updated["next_run_at"]) > datetime.now(timezone.utc)
+    # 列表里能看出最近一次跳过的原因。
+    assert updated["latest_run"]["reason"] == "后端不在线，未执行"
+
+
+def test_permission_defaults_to_normal_and_runs_with_saved_mode(client: TestClient) -> None:
+    normal = _create(client)
+    assert normal["permission_mode"] == "normal"
+    unattended = _create(client, name="无人值守", permission_mode="unattended")
+    assert unattended["permission_mode"] == "unattended"
+
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+    normal_run = client.post(f"{PREFIX}/automations/{normal['id']}/run").json()["data"]
+    unattended_run = client.post(f"{PREFIX}/automations/{unattended['id']}/run").json()["data"]
+    normal_task = client.get(f"{PREFIX}/tasks/{normal_run['task_id']}").json()["data"]
+    unattended_task = client.get(f"{PREFIX}/tasks/{unattended_run['task_id']}").json()["data"]
+    assert normal_task["permission_mode"] == "normal"
+    assert unattended_task["permission_mode"] == "unattended"
+
+
+def test_automation_task_cannot_raise_permission_or_hang_for_approval(
+    client: TestClient,
+) -> None:
+    item = _create(client)
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+    run = client.post(f"{PREFIX}/automations/{item['id']}/run").json()["data"]
+    task_id = run["task_id"]
+
+    promoted = client.post(f"{PREFIX}/tasks/{task_id}/permission-mode", json={"mode": "full"})
+    assert promoted.status_code == 403
+    assert promoted.json()["code"] == "automation_permission_exceeded"
+    message = promoted.json()["message"]
+    assert "不能高于" in message
+    # 用户可见文案用中文权限标签，不直接暴露机器值（如 normal）。
+    assert "正常" in message
+    assert "normal" not in message
+
+    with pytest.raises(PermissionDeniedError) as excinfo:
+        asyncio.run(
+            raise_approval(
+                container,
+                task_id=uuid.UUID(task_id),
+                run_id=None,
+                kind="high_risk_command",
+                title="高风险命令",
+                detail="rm -rf",
+                meta={},
+            )
+        )
+    assert "自动化任务不会等待人工审批" in excinfo.value.message
+
+
+def test_delete_soft_deletes_and_stops_scheduling_but_keeps_history(
+    client: TestClient,
+) -> None:
+    item = _create(client, trigger="scheduled", schedule={"kind": "daily", "time": "06:00"})
+    container = _container(client)
+    container.automations.run_task = _fake_runner(container)
+    run = client.post(f"{PREFIX}/automations/{item['id']}/run").json()["data"]
+    _wait_run(client, item["id"])
+
+    deleted = client.delete(f"{PREFIX}/automations/{item['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json()["data"]["deleted"] is True
+    assert client.get(f"{PREFIX}/automations").json()["data"] == []
+    assert client.get(f"{PREFIX}/automations/{item['id']}").status_code == 404
+    # 历史保留，且关联 task 仍可打开。
+    runs = client.get(f"{PREFIX}/automations/{item['id']}/runs").json()["data"]
+    assert runs and runs[0]["task_id"] == run["task_id"]
+    assert client.get(f"{PREFIX}/tasks/{run['task_id']}").status_code == 200
+
+    async def tick() -> int:
+        return await container.automation_scheduler.tick()
+
+    assert asyncio.run(tick()) == 0
+
+
+def test_timezone_is_stored_and_next_run_uses_it() -> None:
+    # 合法 IANA 名（含 UTC）在无系统时区库的平台（如官方 Windows runner）也应可解析。
+    assert parse_timezone("UTC").key == "UTC"
+    assert parse_timezone("Asia/Shanghai").key == "Asia/Shanghai"
+    now = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)  # 上海 10:00
+    nxt = compute_next_run({"kind": "daily", "time": "09:00"}, "Asia/Shanghai", now=now)
+    assert nxt is not None
+    local = nxt.astimezone(timezone(timedelta(hours=8)))
+    assert local.hour == 9 and local.minute == 0
+    # 上海今天 09:00 已过，下一次是明天。
+    assert local.date() > now.astimezone(timezone(timedelta(hours=8))).date()
+
+
+def test_automation_api_validates_trigger_and_working_directory(client: TestClient) -> None:
+    missing_schedule = client.post(
+        f"{PREFIX}/automations",
+        json={
+            "name": "缺规则",
+            "agent": "dsh",
+            "prompt": "x",
+            "trigger": "scheduled",
+            "permission_mode": "normal",
+        },
+    )
+    assert missing_schedule.status_code == 422
+    assert "schedule" in missing_schedule.json()["message"]
+
+    missing_dir = client.post(
+        f"{PREFIX}/automations",
+        json={
+            "name": "目录不存在",
+            "agent": "dsh",
+            "prompt": "x",
+            "working_directory": "/definitely/not/here",
+            "trigger": "manual",
+            "permission_mode": "normal",
+        },
+    )
+    assert missing_dir.status_code == 422
+    assert "工作目录" in missing_dir.json()["message"]

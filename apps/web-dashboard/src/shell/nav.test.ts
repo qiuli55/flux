@@ -26,6 +26,22 @@ describe("nav 配置", () => {
     }
   });
 
+  it("「资源与管理」按 创作 / 自动化 / 文件库 / 能力资源… 排列", () => {
+    const group = NAV_GROUPS.find((item) => item.label === "资源与管理");
+    expect(group?.items.map((item) => item.id)).toEqual([
+      "artifacts",
+      "automations",
+      "library",
+      "skills",
+      "billing",
+      "diagnostics",
+      "settings",
+    ]);
+    expect(VIEW_GROUP.automations).toBe("资源");
+    expect(VIEW_GROUP.library).toBe("资源");
+    expect(VIEW_GROUP.artifacts).toBe("资源");
+  });
+
   it("主助理是「开始工作」第一项，且不再出现在「工作空间」", () => {
     expect(NAV_MODES[0]).toMatchObject({ id: "assistant", label: "主助理" });
     expect(NAV_MODES.map((item) => item.id).slice(0, 3)).toEqual([

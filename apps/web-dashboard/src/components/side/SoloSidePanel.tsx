@@ -19,10 +19,12 @@ import type {
 } from "../../api/types";
 import { toast } from "../../app/toast";
 import { Icon } from "../../shell/Icon";
+import { AgentBrowserPanel, BuiltinBrowser } from "./BuiltinBrowser";
 
 type PageKind =
   | "newtab"
   | "browser"
+  | "agentbrowser"
   | "plugins"
   | "connectors"
   | "capability"
@@ -54,6 +56,11 @@ const HOME_BROWSER: SidePage = {
   kind: "browser",
   title: "内置浏览器",
 };
+const HOME_AGENT_BROWSER: SidePage = {
+  key: "agentbrowser",
+  kind: "agentbrowser",
+  title: "Agent 浏览器",
+};
 const HOME_PLUGINS: SidePage = {
   key: "plugins",
   kind: "plugins",
@@ -69,6 +76,8 @@ const SCAN_PAGE: SidePage = { key: "scan", kind: "scan", title: "扫描结果" }
 /** 地址栏里显示的伪 URL：只给「浏览器感」一个落点，不是真的网络地址 */
 function pageUrl(page: SidePage): string {
   if (page.kind === "newtab") return "flux://newtab";
+  if (page.kind === "browser") return "flux://browser";
+  if (page.kind === "agentbrowser") return "flux://agent-browser";
   if (page.kind === "capability")
     return `flux://solo/plugins/${page.capId ?? ""}`;
   if (page.kind === "connector")
@@ -81,6 +90,7 @@ function pageUrl(page: SidePage): string {
 function iconOf(kind: PageKind): string {
   if (kind === "newtab") return "grid";
   if (kind === "browser") return "globe";
+  if (kind === "agentbrowser") return "globe";
   if (kind === "plugins") return "store";
   if (kind === "scan") return "search";
   if (kind === "capability") return "puzzle";
@@ -272,6 +282,15 @@ export function SoloSidePanel({
     [activeId],
   );
 
+  // 桌面端 Agent 一打开自己的浏览器会话，就切到「Agent 浏览器」页展示，不偷偷在后台执行。
+  useEffect(() => {
+    const subscribe = window.fluxDesktop?.onAgentBrowser;
+    if (!subscribe) return;
+    return subscribe((next) => {
+      if (next.active) openPage(HOME_AGENT_BROWSER);
+    });
+  }, [openPage]);
+
   const goBack = useCallback(() => {
     setTabs((prev) =>
       prev.map((tab) =>
@@ -375,7 +394,7 @@ export function SoloSidePanel({
     <section className="card side-card sb-home">
       <div className="sb-sec">常用站点</div>
       <ul className="sb-list">
-        {siteRow(HOME_BROWSER, "后续接入")}
+        {siteRow(HOME_BROWSER, window.fluxDesktop?.isDesktop ? "桌面真浏览器" : "需要电脑")}
         {siteRow(HOME_PLUGINS, `已导入 ${caps.length}`)}
         {siteRow(HOME_CONNECTORS, `本机 ${installations.length}`)}
         {siteRow(SCAN_PAGE)}
@@ -391,21 +410,7 @@ export function SoloSidePanel({
     </section>
   );
 
-  const browserPage = (
-    <section className="card side-card">
-      <div className="side-head">
-        <b>内置浏览器</b>
-        <span className="chip chip-dim">后续接入</span>
-      </div>
-      <div className="empty-note">
-        这里以后会是一个受控的内置浏览器，用来直接预览当前工作区跑起来的页面、边看边改。
-        现在还没有接入浏览器能力，所以先留一个诚实的位置，不做假界面。
-      </div>
-      <p className="ext-agent-note">
-        当下要看效果：用 IDE 的终端跑起服务，再到系统浏览器里打开地址。
-      </p>
-    </section>
-  );
+  const browserPage = <BuiltinBrowser />;
 
   const pluginsPage = (
     <section className="card side-card">
@@ -755,6 +760,7 @@ export function SoloSidePanel({
   const pageOf = (page: SidePage) => {
     if (page.kind === "newtab") return newtabPage;
     if (page.kind === "browser") return browserPage;
+    if (page.kind === "agentbrowser") return <AgentBrowserPanel />;
     if (page.kind === "plugins") return pluginsPage;
     if (page.kind === "scan") return scanPage;
     if (page.kind === "capability") return capabilityPage;

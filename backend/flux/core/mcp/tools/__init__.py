@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from flux.core.mcp.tools.artifact_tools import artifact_tools
 from flux.core.mcp.tools.base import ToolContext, ToolSpec
+from flux.core.mcp.tools.capability_tools import capability_tools
 from flux.core.mcp.tools.delivery_tools import delivery_tools
 from flux.core.mcp.tools.design_tools import design_tools
 from flux.core.mcp.tools.github_tools import github_tools
@@ -43,6 +44,7 @@ ALL_TOOLS: tuple[ToolSpec, ...] = (
     *supervisor_tools(),
     *knowledge_tools(),
     *github_tools(),
+    *capability_tools(),
 )
 
 TOOLS: dict[str, ToolSpec] = {tool.name: tool for tool in ALL_TOOLS}

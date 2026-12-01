@@ -264,6 +264,9 @@ export function SoloChat({
             const questions = message.payload?.questions ?? [];
             const confirmation = message.payload?.confirmation ?? [];
             const steps = message.payload?.steps ?? [];
+            // 截图消息带 data_url：直接在会话里预览真实画面，不跳到「创作」。
+            const shotUrl = message.kind === "screenshot" ? message.payload?.data_url : undefined;
+            const shotLabel = message.payload?.label ?? "";
             const { quote, body } = isUser ? splitQuote(message.content) : { quote: null, body: message.content };
             return (
               <div className="msg is-in" key={message.id}>
@@ -284,6 +287,22 @@ export function SoloChat({
                   ) : (
                     <div className="msg-text">{message.content}</div>
                   )}
+                  {typeof shotUrl === "string" && shotUrl ? (
+                    <figure className="msg-shot">
+                      <img
+                        className="msg-shot-img"
+                        src={shotUrl}
+                        alt={message.content || "截图"}
+                        loading="lazy"
+                      />
+                      <figcaption>
+                        {message.payload?.width && message.payload?.height
+                          ? `${message.payload.width} × ${message.payload.height}`
+                          : "截图"}
+                        {shotLabel ? ` · ${shotLabel}` : ""}
+                      </figcaption>
+                    </figure>
+                  ) : null}
                   {confirmation.length > 0 ? (
                     <ClarifyBlock title={`需求确认（${confirmation.length} 个维度）`}>
                       {confirmation.map((item) => (

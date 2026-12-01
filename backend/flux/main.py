@@ -93,6 +93,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 默认每 5 分钟一轮；测试与本地零配置可用 knowledge_enabled / worker 开关关掉。
         if app_settings.knowledge_enabled and app_settings.knowledge_worker_enabled:
             await container.knowledge_worker.start()
+        # 自动化（R6）：启动先对账过期 next_run（不补跑每一拍），再拉起进程内调度循环。
+        # 测试 Settings 显式关掉，避免后台 tick 干扰断言。
+        if app_settings.automation_scheduler_enabled:
+            await container.automation_scheduler.on_startup_reconcile()
+            container.automation_scheduler.start()
         yield
         if log_upload_task is not None and not log_upload_task.done():
             log_upload_task.cancel()
@@ -109,6 +114,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await container.supervisor_worker.stop()
         # 知识库索引同样先停：索引事务不能在引擎 dispose 之后还在写。
         await container.knowledge_worker.stop()
+        # 自动化调度同样先停，避免引擎 dispose 后仍有 tick 写库。
+        await container.automation_scheduler.stop()
         # Container.dispose() owns service shutdown ordering, including Human PTY.
         await container.dispose()
         # 内部旁路的上游连接池随应用一起关闭

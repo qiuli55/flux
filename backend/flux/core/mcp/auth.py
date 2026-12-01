@@ -18,7 +18,7 @@ import hashlib
 import secrets
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
@@ -113,6 +113,8 @@ class AgentIdentity:
     #: 本次 Run 的权限模式（plan / normal / full），由 MCP 层从 agent_runs 快照读取后附加。
     #: 不在令牌里：DSH 内置 Agent 用长期令牌，能力位是写死的超集，只能按 Run 判定模式。
     permission_mode: str = "normal"
+    #: 本次 Run 启动时的执行 Agent 附加能力快照（R5）；空 = 默认值。
+    agent_capabilities: dict[str, bool] = field(default_factory=dict)
 
     def has(self, capability: Capability) -> bool:
         return capability in self.scopes

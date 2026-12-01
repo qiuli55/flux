@@ -57,13 +57,15 @@ class DshRuntime:
                 thinking_level,
                 action="执行本轮",
             )
+        # 自动化（R6）可给任务指定工作目录；为空时沿用容器默认 DSH 工作区。
+        workspace = str(getattr(task, "workspace_root", "") or "").strip() or self._workspace
         # 每个 Run 用独立 session：DSH 的 session id 全局唯一，沿用同一个 id 起第二轮
         # 会直接报 "session already exists"，同一对话续聊就永远起不来。
         return RuntimeLaunch(
             runtime_id=self.runtime_id,
             run_id=run_id,
             instruction=instruction,
-            cwd=self._workspace,
+            cwd=workspace,
             session_id=f"flux-task-{getattr(task, 'id', run_id)}-{run_id}",
             task_id=str(getattr(task, "id", "")) or None,
             agent_id=getattr(agent, "id_str", None),
@@ -83,6 +85,7 @@ class DshRuntime:
             channel=launch.channel,
             permission_mode=launch.permission_mode,
             thinking_level=launch.thinking_level or "none",
+            workspace=launch.cwd,
         )
         return RuntimeProcess(
             runtime_id=self.runtime_id,

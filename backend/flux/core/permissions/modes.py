@@ -62,18 +62,26 @@ _MODE_SCOPES: dict[str, tuple[Capability, ...]] = {
         Capability.FILE_WRITE,
         Capability.TERMINAL_EXECUTE,
         Capability.GITHUB_CREATE_PR,
+        # R5：浏览器 / 桌面的真正的开关在会话快照里；令牌层先允许这类工具进入
+        # MCP 面，才能由能力快照给出「未开启」的中文原因。
+        Capability.BROWSER_OPEN,
+        Capability.DEVICE_COMMAND,
     ),
     PermissionMode.FULL.value: (
         Capability.FILE_READ,
         Capability.FILE_WRITE,
         Capability.TERMINAL_EXECUTE,
         Capability.GITHUB_CREATE_PR,
+        Capability.BROWSER_OPEN,
+        Capability.DEVICE_COMMAND,
     ),
     PermissionMode.UNATTENDED.value: (
         Capability.FILE_READ,
         Capability.FILE_WRITE,
         Capability.TERMINAL_EXECUTE,
         Capability.GITHUB_CREATE_PR,
+        Capability.BROWSER_OPEN,
+        Capability.DEVICE_COMMAND,
     ),
 }
 

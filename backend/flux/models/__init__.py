@@ -4,15 +4,18 @@
 """
 
 from flux.models.agent import Agent, AgentExecutionLog, AgentSkill
+from flux.models.agent_capability import AgentCapability
 from flux.models.agent_installation import AgentInstallation
 from flux.models.agent_run import AgentRun
 from flux.models.agent_token import AgentToken
 from flux.models.api_key import ApiKey
 from flux.models.apply_batch import ApplyBatch
 from flux.models.artifact import Artifact, ArtifactAsset, ArtifactVersion
+from flux.models.automation import Automation, AutomationRun
 from flux.models.base import Base
 from flux.models.connector import ConnectorConfig, ConnectorLog
 from flux.models.context import ContextBlob, ContextStep, ContextStepToken
+from flux.models.file_library import FileLibraryEntry
 from flux.models.group import (
     ChatGroup,
     ChatGroupEpoch,
@@ -52,6 +55,7 @@ from flux.models.workspace import VirtualChange
 
 __all__ = [
     "Agent",
+    "AgentCapability",
     "AgentExecutionLog",
     "AgentInstallation",
     "AgentRun",
@@ -62,6 +66,8 @@ __all__ = [
     "Artifact",
     "ArtifactAsset",
     "ArtifactVersion",
+    "Automation",
+    "AutomationRun",
     "Base",
     "ChatGroup",
     "ChatGroupEpoch",
@@ -71,6 +77,7 @@ __all__ = [
     "ChatGroupMessage",
     "ConnectorConfig",
     "ConnectorLog",
+    "FileLibraryEntry",
     "ContextBlob",
     "ContextStep",
     "ContextStepToken",

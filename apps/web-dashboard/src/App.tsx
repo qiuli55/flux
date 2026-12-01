@@ -16,6 +16,7 @@ import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { AuthGate } from "./app/AuthGate";
 import { DesktopStatus } from "./desktop/DesktopStatus";
 import { DesktopChrome } from "./desktop/DesktopChrome";
+import { DesktopShareDialog } from "./desktop/DesktopShareDialog";
 import { StartupGate } from "./desktop/StartupGate";
 import { StartupScreen } from "./desktop/StartupScreen";
 
@@ -34,6 +35,7 @@ function WorkspaceEntry() {
 }
 
 export default function App() {
+  const desktopBridge = window.fluxDesktop;
   useEffect(() => {
     // Prepare code while Python starts, but never mount API consumers before ready.
     // Web keeps the login-only entry lightweight.
@@ -42,6 +44,7 @@ export default function App() {
   return (
     <>
       <DesktopChrome />
+      {desktopBridge?.sharing ? <DesktopShareDialog bridge={desktopBridge} /> : null}
       <StartupGate>
         <DesktopStatus />
         <AuthGate>

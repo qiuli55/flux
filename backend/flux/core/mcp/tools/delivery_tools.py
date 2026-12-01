@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from flux.core.delivery_store import DELIVERY_MAX_FILES, Delivery, create_delivery
+from flux.core.file_library import index_file
 from flux.core.mcp.tools.base import ToolContext, ToolSpec, optional_str, reject_unknown
 from flux.core.task_engine.repository import MessageDraft
 from flux.core.virtual_workspace.apply_engine import (
@@ -29,6 +30,9 @@ from flux.core.virtual_workspace.path_guard import (
 )
 from flux.enums import Capability, TaskMessageRole
 from flux.errors import NotFoundError, ValidationError
+from flux.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 async def _task_for_run(ctx: ToolContext) -> uuid.UUID:
@@ -103,6 +107,26 @@ async def file_deliver(ctx: ToolContext, params: dict[str, Any]) -> dict[str, An
     delivery = await asyncio.to_thread(
         create_delivery, ctx.container.settings, sources=sources, note=note
     )
+    # R7：Agent 投递的文档 / 媒体进入只读文件库，带上本次对话与执行 Agent。
+    agent = None
+    try:
+        handle = ctx.container.agents.get(ctx.identity.agent_id)
+        agent = str(getattr(getattr(handle, "spec", None), "runtime", "") or "") or None
+    except Exception:  # noqa: BLE001 - 档案解析失败不影响下发本身
+        agent = None
+    for item in delivery.files:
+        try:
+            await index_file(
+                ctx.container.session_factory,  # type: ignore[attr-defined]
+                path=item.path,
+                name=item.name,
+                mime=item.mime,
+                source="agent_generated",
+                task_id=task_id,
+                agent=agent,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("文件库索引失败 name=%s", item.name, exc_info=True)
     message = (
         await ctx.container.task_repo.add_messages(
             task_id,

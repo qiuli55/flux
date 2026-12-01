@@ -12,10 +12,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import type { AgentLifecycleJob, Installation } from "../../api/types";
+import type {
+  AgentCapability,
+  AgentCapabilityPatch,
+  AgentLifecycleJob,
+  Installation,
+} from "../../api/types";
 import { platform } from "../../app/platform";
 import { toast } from "../../app/toast";
-import { Badge, Button, Card, Input, SectionTitle } from "../../shell/ui";
+import { Badge, Button, Card, Input, SectionTitle, Switch } from "../../shell/ui";
 import { Modal } from "../../shell/Overlay";
 
 type AgentName = "codex" | "opencode" | "claude-code";
@@ -240,6 +245,104 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
   );
 }
 
+const CAPABILITY_FIELDS: {
+  field: keyof AgentCapabilityPatch;
+  label: string;
+  desc: string;
+}[] = [
+  {
+    field: "report_progress",
+    label: "实时汇报进度",
+    desc: "运行中持续给出额外进度；关闭时收敛中间进度汇报，时间线仍保留。",
+  },
+  {
+    field: "pop_choices",
+    label: "弹选择题",
+    desc: "遇到可选方案时弹卡让你选；关闭后该 Agent 新会话按自动决策继续。",
+  },
+  {
+    field: "builtin_browser",
+    label: "操作内置浏览器",
+    desc: "允许 Agent 在桌面端的独立内置浏览器会话中阅读和操作页面；关闭后立即停止。",
+  },
+  {
+    field: "desktop_control",
+    label: "操作桌面",
+    desc: "仅桌面端可开；需用系统选择器分享一个窗口或一块屏幕，Agent 只能操作被分享范围。",
+  },
+  {
+    field: "create_automations",
+    label: "创建定时任务",
+    desc: "允许该 Agent 把配置保存为自动化；关闭时 Agent 来源的创建会被拒绝。",
+  },
+];
+
+function CapabilitySwitches({
+  agent,
+  capability,
+  busy,
+  isDesktop,
+  active,
+  onChange,
+}: {
+  agent: string;
+  capability: AgentCapability | undefined;
+  busy: boolean;
+  isDesktop: boolean;
+  active: boolean;
+  onChange: (agent: string, field: keyof AgentCapabilityPatch, value: boolean) => void;
+}) {
+  return (
+    <div
+      style={{
+        display: "grid",
+        gap: 8,
+        marginTop: 4,
+        padding: "10px 12px",
+        border: "1px solid var(--fx-line, #e5e5e0)",
+        borderRadius: 10,
+      }}
+    >
+      <div className="fx-d">附加能力（按该 Agent 独立保存，刷新后仍在）</div>
+      {CAPABILITY_FIELDS.map((item) => {
+        const on = Boolean(capability?.[item.field as keyof AgentCapability]);
+        const desktopOnly = item.field === "desktop_control" && !isDesktop;
+        return (
+          <div key={item.field} style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <div style={{ flex: 1 }}>
+              <div className="fx-t">{item.label}</div>
+              <div className="fx-d">
+                {desktopOnly ? "仅桌面可用" : item.desc}
+              </div>
+            </div>
+            <Switch
+              label={`${agent} ${item.label}`}
+              disabled={busy || desktopOnly}
+              on={on}
+              onChange={(value) => onChange(agent, item.field, value)}
+            />
+          </div>
+        );
+      })}
+      {capability?.desktop_control ? (
+        <div className="fx-d" role="note">
+          {capability.desktop_control_available
+            ? capability.desktop_control_reason ||
+              "桌面控制已接通：控制前需要用系统选择器分享一个窗口或一块屏幕。"
+            : capability.desktop_control_reason ||
+              "需要电脑：桌面控制只在本机 Electron 桌面进程在线时可用。"}
+        </div>
+      ) : null}
+      {active ? (
+        <div className="fx-d" role="note">
+          该 Agent 有正在进行的会话：打开开关将在下次对话生效；关闭「操作内置浏览器」或
+          「操作桌面」会立即停止正在进行的操作。
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 interface Props {
   /** 深链到设置里的「密钥库」页签 */
   onOpenKeyVault: () => void;
@@ -254,6 +357,9 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   const [jobAgent, setJobAgent] = useState<AgentName | null>(null);
   const [login, setLogin] = useState<LoginKind | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState<AgentName | null>(null);
+  const [capabilities, setCapabilities] = useState<Record<string, AgentCapability>>({});
+  const [capabilityBusy, setCapabilityBusy] = useState<string | null>(null);
+  const [activeRuntimes, setActiveRuntimes] = useState<Set<string>>(new Set());
   const pollRef = useRef<number | null>(null);
 
   const reload = useCallback(async (scan: boolean) => {
@@ -271,6 +377,80 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   useEffect(() => {
     void reload(true);
   }, [reload]);
+
+  // R5：附加能力从后端读（刷新后仍在），并找出有进行中会话的 runtime。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const rows = await api.listAgentCapabilities();
+        setCapabilities(Object.fromEntries(rows.map((row) => [row.agent, row])));
+      } catch (error) {
+        toast(errorText(error), "error");
+      }
+      try {
+        const [tasks, agents] = await Promise.all([
+          api.listTasks({ status: "running", limit: 100 }),
+          api.listAgents(),
+        ]);
+        const runtimeById = new Map(
+          agents.map((agent) => [agent.id, agent.spec.runtime ?? "dsh"]),
+        );
+        const active = new Set<string>();
+        for (const task of tasks) {
+          active.add(task.agent_id ? runtimeById.get(task.agent_id) ?? "dsh" : "dsh");
+        }
+        setActiveRuntimes(active);
+      } catch {
+        // 会话探测失败不影响开关本身
+      }
+    })();
+  }, []);
+
+  const changeCapability = async (
+    agent: string,
+    field: keyof AgentCapabilityPatch,
+    value: boolean,
+  ) => {
+    setCapabilityBusy(agent);
+    try {
+      const updated = await api.updateAgentCapability(agent, { [field]: value });
+      setCapabilities((previous) => ({ ...previous, [agent]: updated }));
+      if (field === "builtin_browser" || field === "desktop_control") {
+        const label =
+          CAPABILITY_FIELDS.find((item) => item.field === field)?.label ?? field;
+        if (!value) {
+          toast(`已关闭「${label}」：正在进行的操作已立即停止`);
+        } else if (activeRuntimes.has(agent)) {
+          toast(`已打开「${label}」：将在下次对话生效`);
+        }
+      }
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setCapabilityBusy(null);
+    }
+  };
+
+  const applyAll = async () => {
+    const source = capabilities[AGENTS[0]?.name ?? "codex"];
+    if (!source) return;
+    setCapabilityBusy("all");
+    try {
+      const rows = await api.applyAllAgentCapabilities({
+        report_progress: source.report_progress,
+        pop_choices: source.pop_choices,
+        builtin_browser: source.builtin_browser,
+        desktop_control: source.desktop_control,
+        create_automations: source.create_automations,
+      });
+      setCapabilities(Object.fromEntries(rows.map((row) => [row.agent, row])));
+      toast("已应用到全部执行 Agent（仍按 Agent 逐行保存）");
+    } catch (error) {
+      toast(errorText(error), "error");
+    } finally {
+      setCapabilityBusy(null);
+    }
+  };
 
   // 安装任务轮询：日志实时展示；结束后按后端已重新扫描的事实刷新状态。
   useEffect(() => {
@@ -364,9 +544,17 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
         </div>
       </div>
 
-      <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
+      <div style={{ display: "flex", gap: 8, margin: "12px 0", flexWrap: "wrap" }}>
         <Button variant="ghost" busy={loading} onClick={() => void reload(true)}>
           重新扫描
+        </Button>
+        <Button
+          variant="ghost"
+          busy={capabilityBusy === "all"}
+          onClick={() => void applyAll()}
+          disabled={!capabilities[AGENTS[0]?.name ?? "codex"]}
+        >
+          应用到全部
         </Button>
         <span className="fx-d" style={{ alignSelf: "center" }}>
           事实来自本机扫描，未安装的 Agent 不会显示为可用。
@@ -471,6 +659,17 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
                     : ""}
                 ，或自定义接口 / 密钥库中的模型供应商。
               </div>
+
+              <CapabilitySwitches
+                agent={meta.name}
+                capability={capabilities[meta.name]}
+                busy={capabilityBusy === meta.name}
+                isDesktop={isDesktop}
+                active={activeRuntimes.has(meta.name)}
+                onChange={(agent, field, value) =>
+                  void changeCapability(agent, field, value)
+                }
+              />
             </div>
           );
         })}
@@ -483,6 +682,14 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
           <div className="fx-d" style={{ marginTop: 6 }}>
             内置运行时，无需安装；它不走本机官方安装器，也不能被卸载。
           </div>
+          <CapabilitySwitches
+            agent="dsh"
+            capability={capabilities.dsh}
+            busy={capabilityBusy === "dsh"}
+            isDesktop={isDesktop}
+            active={activeRuntimes.has("dsh")}
+            onChange={(agent, field, value) => void changeCapability(agent, field, value)}
+          />
         </div>
       </div>
 

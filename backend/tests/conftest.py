@@ -64,6 +64,8 @@ def settings(tmp_path) -> Settings:
         # 知识库同理：后台索引会读写对话/docs，用例自己按需显式触发 run_once
         knowledge_enabled=False,
         knowledge_worker_enabled=False,
+        # 自动化调度器同样默认关掉：单测用 on_startup_reconcile() / tick() 直接驱动。
+        automation_scheduler_enabled=False,
         knowledge_embedding_api_key=None,
         memory_prefs_file=str(tmp_path / "memory-prefs.json"),
         # 补全偏好同样落临时目录：不能读写开发机 ~/.flux/completion-prefs.json
@@ -92,6 +94,7 @@ def settings(tmp_path) -> Settings:
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
         # 附件默认落到临时目录：测试绝不能往真实 /opt/flux/uploads 写文件
         uploads_dir=str(tmp_path / "uploads"),
+        deliveries_dir=str(tmp_path / "deliveries"),
         cloud_secret_key=None,
         cloud_login_required=False,
     )

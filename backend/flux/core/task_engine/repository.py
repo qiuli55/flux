@@ -119,6 +119,9 @@ class TaskRepository:
         bot_name: str | None = None,
         avatar_shape: str = "circle",
         avatar_color: str = "violet",
+        agent_capabilities: dict[str, Any] | None = None,
+        workspace_root: str | None = None,
+        automation_id: uuid.UUID | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -150,6 +153,9 @@ class TaskRepository:
                 bot_name=(bot_name or "").strip()[:64] or None,
                 avatar_shape=avatar_shape,
                 avatar_color=avatar_color,
+                agent_capabilities=agent_capabilities,
+                workspace_root=workspace_root,
+                automation_id=automation_id,
             )
             session.add(task)
             await self._commit(session)
@@ -459,9 +465,11 @@ class TaskRepository:
                 seq += 1
                 content = draft.content
                 payload = draft.payload
-                if draft.role == TaskMessageRole.ASSISTANT.value:
+                if draft.role == TaskMessageRole.ASSISTANT.value and draft.kind != "screenshot":
                     # 所有 assistant 落库路径的共同入口：审批卡、决策、DSH 收尾、摘要、
                     # 计划 / 设计 / 交付 / 产物卡片与微信助手回复都从这里过。
+                    # 截图消息例外：payload 是机器生成的真实 PNG data_url，密钥前缀消毒
+                    # 会误伤高熵 base64，导致会话里的图片预览损坏。
                     content, payload = self._sanitize_assistant_fields(content, payload)
                 message = TaskMessage(
                     id=uuid.uuid4(),

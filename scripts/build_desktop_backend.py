@@ -43,6 +43,9 @@ def main() -> None:
         "sqlalchemy.dialects.postgresql.asyncpg",
         "--hidden-import",
         "aiosqlite",
+        # desktop_entry --desktop-input 在函数内懒加载该模块，显式声明避免漏打包。
+        "--hidden-import",
+        "flux.desktop_input",
         "--copy-metadata",
         "deepseek-harness-sdk",
         str(root / "backend" / "desktop_entry.py"),

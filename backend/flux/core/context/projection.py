@@ -275,6 +275,11 @@ def redacted_message(source: Any, message: Any) -> dict[str, Any]:
     不动（用户自己打的前缀不能因为投影被吞掉），只做完整字面量 / 内置规则打码。
     """
     data = message.to_dict()
+    if data.get("kind") == "screenshot":
+        # 截图消息的 payload 是真实 PNG 的 data_url（高熵 base64）。熵检测 / 密钥前缀
+        # 消毒会把图片内容打成占位符，会话里就无法预览；这类内容由桌面端机器生成，
+        # 不含模型正文，原样投影。
+        return data
     if data.get("role") == TaskMessageRole.ASSISTANT.value:
         content = data.get("content")
         if isinstance(content, str):

@@ -547,6 +547,9 @@ async def test_prepare_mcp_patch_writes_dsh_patch_with_a_working_token(tmp_path:
         Capability.FILE_WRITE,
         Capability.TERMINAL_EXECUTE,
         Capability.GITHUB_CREATE_PR,
+        # R5：浏览器 / 桌面工具的拦截依赖令牌先放行到 MCP 面，再由会话快照判定。
+        Capability.BROWSER_OPEN,
+        Capability.DEVICE_COMMAND,
     }
     await engine.dispose()
 
