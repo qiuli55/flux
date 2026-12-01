@@ -272,7 +272,7 @@ export function AutomationsPage() {
       return "免审核是无人值守：运行中不会再弹出任何确认，风险由你承担。";
     }
     if (form.permission_mode === "full") {
-      return "完全访问权限更高：会跳过逐步审批；受保护对象仍需逐次确认。";
+      return "完全访问权限更高：自动化运行中不会等待确认，受保护操作将失败并给出中文说明。";
     }
     return "";
   }, [form.permission_mode]);

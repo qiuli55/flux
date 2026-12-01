@@ -32,6 +32,7 @@ from flux.core.agent_runtime.thinking import (
 )
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
+from flux.core.automations.service import permission_cannot_exceed
 from flux.core.context.budget import history_message_limit
 from flux.core.context.projection import (
     incomplete_secret_start,
@@ -986,8 +987,7 @@ async def set_permission_mode(
         automation = await container.automation_repo.get(task.automation_id, include_deleted=True)
         if permission_rank(payload.mode.value) > permission_rank(automation.permission_mode):
             raise PermissionDeniedError(
-                f"该任务由自动化创建，权限不能高于自动化保存的「"
-                f"{automation.permission_mode}」模式；需要更高权限请先编辑自动化本身。",
+                permission_cannot_exceed(automation.permission_mode),
                 code="automation_permission_exceeded",
                 details={
                     "automation_id": str(automation.id),

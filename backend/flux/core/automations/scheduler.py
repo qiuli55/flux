@@ -13,6 +13,13 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+# Windows 无系统 IANA 时区库，``zoneinfo`` 依赖 ``tzdata`` 包提供时区数据（含 UTC 等）。
+# 显式引入让该运行时依赖不被视为未使用；有系统时区库的平台即使缺包也不影响解析。
+try:  # pragma: no cover - 分支取决于运行平台是否自带系统时区库
+    import tzdata  # noqa: F401
+except ModuleNotFoundError:  # pragma: no cover
+    tzdata = None
+
 from flux.errors import ValidationError
 from flux.logging import get_logger
 

@@ -93,6 +93,9 @@ it("requires an explicit permission mode and explains full/unattended risk", asy
   expect(screen.getByText(/无人值守/)).toBeTruthy();
   fireEvent.change(select, { target: { value: "full" } });
   expect(screen.getByText(/完全访问权限更高/)).toBeTruthy();
+  expect(screen.getByText(/自动化运行中不会等待确认/)).toBeTruthy();
+  expect(screen.getByText(/受保护操作将失败并给出中文说明/)).toBeTruthy();
+  expect(screen.queryByText(/仍需逐次确认/)).toBeNull();
 });
 
 it("runs immediately and can open the new conversation", async () => {

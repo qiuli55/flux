@@ -31,7 +31,7 @@ from flux.core.automations.scheduler import (
     parse_timezone,
 )
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
-from flux.core.permissions.modes import normalize_mode
+from flux.core.permissions.modes import MODE_LABELS, normalize_mode
 from flux.core.task_engine.repository import TaskRepository
 from flux.enums import (
     AgentRole,
@@ -463,8 +463,9 @@ class AutomationService:
 def permission_cannot_exceed(saved: str | None) -> str:
     """给 API 用的权限越权中文说明（运行中任务不能超过自动化保存的模式）。"""
     mode = normalize_mode(saved)
+    label = MODE_LABELS.get(mode, mode)
     return (
-        f"该任务由自动化创建，权限不能高于自动化保存的「{mode}」模式；"
+        f"该任务由自动化创建，权限不能高于自动化保存的「{label}」模式；"
         "需要更高权限请先编辑自动化本身。"
     )
 

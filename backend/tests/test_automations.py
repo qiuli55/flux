@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flux.core.automations import compute_next_run
+from flux.core.automations.scheduler import parse_timezone
 from flux.core.task_engine.approvals import raise_approval
 from flux.enums import AutomationRunStatus, TaskOrigin, TaskStatus
 from flux.errors import PermissionDeniedError
@@ -226,7 +227,11 @@ def test_automation_task_cannot_raise_permission_or_hang_for_approval(
     promoted = client.post(f"{PREFIX}/tasks/{task_id}/permission-mode", json={"mode": "full"})
     assert promoted.status_code == 403
     assert promoted.json()["code"] == "automation_permission_exceeded"
-    assert "不能高于" in promoted.json()["message"]
+    message = promoted.json()["message"]
+    assert "不能高于" in message
+    # 用户可见文案用中文权限标签，不直接暴露机器值（如 normal）。
+    assert "正常" in message
+    assert "normal" not in message
 
     with pytest.raises(PermissionDeniedError) as excinfo:
         asyncio.run(
@@ -269,6 +274,9 @@ def test_delete_soft_deletes_and_stops_scheduling_but_keeps_history(
 
 
 def test_timezone_is_stored_and_next_run_uses_it() -> None:
+    # 合法 IANA 名（含 UTC）在无系统时区库的平台（如官方 Windows runner）也应可解析。
+    assert parse_timezone("UTC").key == "UTC"
+    assert parse_timezone("Asia/Shanghai").key == "Asia/Shanghai"
     now = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)  # 上海 10:00
     nxt = compute_next_run({"kind": "daily", "time": "09:00"}, "Asia/Shanghai", now=now)
     assert nxt is not None
