@@ -18,7 +18,14 @@ import type {
   CapabilityScanReport, Change,
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
   DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
+  AgentCapability,
+  AgentCapabilityPatch,
   AgentLifecycleJob,
+  ArtifactItem,
+  Automation,
+  AutomationInput,
+  AutomationRun,
+  FileLibraryItem,
   IdeCatalog, IdeInstallResult, IdeSession,
   ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   ThinkingCapability, ThinkingLevel,
@@ -263,6 +270,63 @@ export const api = {
     start?: boolean;
   }) => getData<Task>("POST", "/tasks", body),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
+  /** 执行 Agent 附加能力（R5）：按 Agent 独立存储；缺行后端返回默认值。 */
+  listAgentCapabilities: () => getData<AgentCapability[]>("GET", "/agent-capabilities"),
+  getAgentCapability: (agent: string) =>
+    getData<AgentCapability>("GET", `/agent-capabilities/${encodeURIComponent(agent)}`),
+  updateAgentCapability: (agent: string, body: AgentCapabilityPatch) =>
+    getData<AgentCapability>("PUT", `/agent-capabilities/${encodeURIComponent(agent)}`, body),
+  applyAllAgentCapabilities: (body: AgentCapabilityPatch) =>
+    getData<AgentCapability[]>("POST", "/agent-capabilities/apply-all", body),
+  /** 自动化（R6）：列表 / 创建 / 编辑 / 删除 / 立即运行 / 运行历史。 */
+  listAutomations: () => getData<Automation[]>("GET", "/automations"),
+  createAutomation: (body: AutomationInput) => getData<Automation>("POST", "/automations", body),
+  getAutomation: (automationId: string) =>
+    getData<Automation>("GET", `/automations/${encodeURIComponent(automationId)}`),
+  updateAutomation: (automationId: string, body: Partial<AutomationInput>) =>
+    getData<Automation>("PATCH", `/automations/${encodeURIComponent(automationId)}`, body),
+  deleteAutomation: (automationId: string) =>
+    getData<Automation & { deleted: boolean }>(
+      "DELETE",
+      `/automations/${encodeURIComponent(automationId)}`,
+    ),
+  runAutomation: (automationId: string) =>
+    getData<AutomationRun>("POST", `/automations/${encodeURIComponent(automationId)}/run`),
+  listAutomationRuns: (automationId: string) =>
+    getData<AutomationRun[]>("GET", `/automations/${encodeURIComponent(automationId)}/runs`),
+  /** 只读文件库（R7）：没有 rename/delete/move/save-as 接口。 */
+  listFileLibrary: (options?: {
+    type?: string;
+    source?: string;
+    agent?: string;
+    q?: string;
+    since?: string;
+    until?: string;
+  }) =>
+    getData<FileLibraryItem[]>("GET", `/file-library${query(options ?? {})}`),
+  getFileLibraryItem: (fileId: string) =>
+    getData<FileLibraryItem>("GET", `/file-library/${encodeURIComponent(fileId)}`),
+  /** 预览是文件流，不走统一 JSON 信封；带鉴权头取回 Blob。 */
+  async previewFileLibrary(fileId: string): Promise<Blob> {
+    const response = await send("GET", `/file-library/${encodeURIComponent(fileId)}/preview`);
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = (await response.json()) as { message?: string; detail?: string };
+        detail = body.message || body.detail || "";
+      } catch {
+        detail = "";
+      }
+      throw new ApiError(
+        detail || `无法预览该文件（HTTP ${response.status}）`,
+        "file_preview_failed",
+        response.status,
+      );
+    }
+    return response.blob();
+  },
+  /** 创作列表：复用已有 /artifacts（只读投影 + 已发布产物）。 */
+  listArtifacts: () => getData<ArtifactItem[]>("GET", "/artifacts"),
   async listTaskMessages(taskId: string, options?: { limit?: number; before?: number }): Promise<TaskMessagePage> {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };

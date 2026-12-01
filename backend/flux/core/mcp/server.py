@@ -374,6 +374,17 @@ async def mcp_stream(request: Request, container: Container = Depends(get_contai
     )
 
 
+async def _capabilities_for_task(container: Container, task_id: Any) -> dict[str, bool]:
+    """会话启动时快照在任务上的附加能力；读不到就按默认值（不阻断工具面）。"""
+    if task_id is None:
+        return {}
+    try:
+        task = await container.task_repo.get(task_id)
+    except Exception:  # noqa: BLE001 - 任务已删 / 查询失败只影响开关判定
+        return {}
+    return dict(getattr(task, "agent_capabilities", None) or {})
+
+
 def _request_token(request: Request) -> str | None:
     """取调用方令牌：Authorization 头优先，其次 URL 查询参数。
 
@@ -435,6 +446,7 @@ async def _attach_run_id(
             identity,
             run_id=run_id,
             permission_mode=normalize_mode(getattr(row, "permission_mode", None)),
+            agent_capabilities=await _capabilities_for_task(container, row.task_id),
         )
     task_id = (request.headers.get("x-flux-task-id") or "").strip()
     if not task_id:
@@ -469,6 +481,7 @@ async def _attach_run_id(
         identity,
         run_id=str(row.id),
         permission_mode=normalize_mode(getattr(row, "permission_mode", None)),
+        agent_capabilities=await _capabilities_for_task(container, row.task_id),
     )
 
 

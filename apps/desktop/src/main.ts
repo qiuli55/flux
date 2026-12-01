@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { access, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BackendHost } from "./backend.js";
 import { dataDirectory, findPython, loadPreferences, savePreferences } from "./config.js";
@@ -107,6 +107,12 @@ function installIpc(): void {
   ipcMain.handle("desktop:state", (event) => { trusted(event); return state; });
   ipcMain.handle("desktop:restart", async (event) => { trusted(event); await restartBackend(); });
   ipcMain.handle("desktop:choose-workspace", async (event) => { trusted(event); return chooseWorkspace(); });
+  // 文件库「在文件夹中显示」：只接受工作台发来的绝对路径，交给 Electron 原生 shell。
+  ipcMain.handle("desktop:show-item-in-folder", (event, target: unknown) => {
+    trusted(event);
+    if (typeof target !== "string" || !target.trim() || !isAbsolute(target)) throw new Error("路径无效");
+    shell.showItemInFolder(target);
+  });
   ipcMain.handle("desktop:login", async (event) => { trusted(event); await beginLogin(); });
 }
 

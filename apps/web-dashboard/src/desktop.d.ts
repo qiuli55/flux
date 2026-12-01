@@ -11,6 +11,8 @@ export interface FluxDesktopBridge {
   showAppMenu: (menu: "file" | "edit" | "view" | "help", position: { x: number; y: number }) => Promise<void>;
   setChromeTheme: (theme: "light" | "dark") => Promise<void>;
   chooseWorkspaceRoot: () => Promise<string | null>;
+  /** 文件库「在文件夹中显示」（仅桌面端）。 */
+  showItemInFolder?: (path: string) => Promise<void>;
   onWorkspaceChanged: (callback: (root: string) => void) => () => void;
   getState: () => Promise<FluxDesktopState>;
   restartBackend: () => Promise<void>;

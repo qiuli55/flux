@@ -42,6 +42,10 @@ _RESPONSE_KEYS = {
     "pending_agent_id",
     # 对话来源（chat = 首页普通对话 / assistant = 助理对话）
     "origin",
+    # 执行 Agent 附加能力快照（R5）/ 自动化工作目录与来源（R6）
+    "agent_capabilities",
+    "workspace_root",
+    "automation_id",
     # Bot 档案（对话即 bot：名称 + 形状 × 颜色头像）
     "bot_name",
     "avatar_shape",

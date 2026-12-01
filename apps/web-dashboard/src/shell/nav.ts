@@ -13,6 +13,9 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "tasks", label: "任务看板", icon: "layers" },
   ] },
   { label: "资源与管理", items: [
+    { id: "artifacts", label: "创作", icon: "layers" },
+    { id: "automations", label: "自动化", icon: "clock" },
+    { id: "library", label: "文件库", icon: "folder" },
     { id: "skills", label: "能力资源", icon: "puzzle" },
     { id: "billing", label: "成本中心", icon: "chart" },
     { id: "diagnostics", label: "系统诊断", icon: "activity" },
@@ -21,9 +24,11 @@ export const NAV_GROUPS: NavGroup[] = [
 ];
 export const VIEW_LABEL: Record<View, string> = {
   overview: "工作概览", assistant: "主助理", tasks: "任务看板", solo: "任务执行",
-  ide: "代码与审查", skills: "能力资源", billing: "成本中心", diagnostics: "系统诊断", settings: "设置",
+  ide: "代码与审查", artifacts: "创作", automations: "自动化", library: "文件库",
+  skills: "能力资源", billing: "成本中心", diagnostics: "系统诊断", settings: "设置",
 };
 export const VIEW_GROUP: Record<View, string> = {
   overview: "工作空间", assistant: "开始工作", tasks: "工作空间", solo: "开始工作", ide: "开始工作",
+  artifacts: "资源", automations: "资源", library: "资源",
   skills: "资源", billing: "管理", diagnostics: "管理", settings: "管理",
 };

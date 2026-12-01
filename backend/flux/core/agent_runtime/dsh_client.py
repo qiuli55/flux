@@ -88,6 +88,8 @@ MCP_TOKEN_SCOPES = (
     # 远端 GitHub 写操作（commit / PR）：审批闸门在工具层（approval_capable），
     # 令牌层只负责"这类操作在面内"，不在这里做模式区分。
     Capability.GITHUB_CREATE_PR,
+    Capability.BROWSER_OPEN,
+    Capability.DEVICE_COMMAND,
 )
 
 #: DSH 运行库 finish_reason → Run 终态（P1：Agent 失败不能显示为成功）。
@@ -189,6 +191,8 @@ class DshRun:
     permission_mode: str = "normal"
     #: 本轮思考档位快照（内置 DSH 只支持 none；保留字段便于核对界面与请求一致）
     thinking_level: str = "none"
+    #: 本轮工作目录（R6 自动化可指定任务级 workspace_root）；空 = 服务端默认
+    workspace: str = ""
     last_state_change_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -452,6 +456,7 @@ class FluxDshClient:
         channel: ModelChannel | None = None,
         permission_mode: str = "normal",
         thinking_level: str = "none",
+        workspace: str | None = None,
     ) -> DshRun:
         """登记一条 Run（PENDING，落库）并把实际执行交给后台任务。
 
@@ -481,6 +486,7 @@ class FluxDshClient:
             channel=channel,
             permission_mode=permission_mode,
             thinking_level=thinking_level,
+            workspace=str(workspace or "").strip(),
         )
         self._runs[run.run_id] = run
         await self._supervisor.create_run(
@@ -557,7 +563,7 @@ class FluxDshClient:
         try:
             harness = self._harness_factory(
                 dsh_home=self._settings.dsh_home,
-                cwd=self._settings.dsh_workspace,
+                cwd=run.workspace or self._settings.dsh_workspace,
                 provider=provider,
                 model=run.model or self._settings.dsh_model,
                 max_tokens=self._settings.dsh_max_tokens,
@@ -706,7 +712,9 @@ class FluxDshClient:
         """
         return build_runtime_env(
             run_id=run.run_id,
-            workspace=self._settings.workspace_root or self._settings.dsh_workspace,
+            workspace=(
+                run.workspace or self._settings.workspace_root or self._settings.dsh_workspace
+            ),
             task_id=run.task_id,
             agent_id=run.agent_id,
             mcp_endpoint=self._settings.dsh_mcp_url if self._settings.dsh_mcp_enabled else None,

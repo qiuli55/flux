@@ -48,6 +48,8 @@ class TaskOrigin(StrEnum):
 
     CHAT = "chat"
     ASSISTANT = "assistant"
+    #: 定时 / 手动自动化跑出来的独立会话（R6）：每次运行都是新任务，不复用上次上下文。
+    AUTOMATION = "automation"
 
 
 class DecisionMode(StrEnum):
@@ -511,3 +513,49 @@ class RedactionKind(StrEnum):
     TOKEN = "token"
     #: `user:pass@host` 里的认证段（`@host` 保留，不打码）
     CRED = "cred"
+
+
+class AutomationTrigger(StrEnum):
+    """自动化触发方式（R6）：定时或仅手动。"""
+
+    SCHEDULED = "scheduled"
+    MANUAL = "manual"
+
+
+class AutomationScheduleKind(StrEnum):
+    """定时规则的最小集合：每天 / 每个工作日 / 每周某日。"""
+
+    DAILY = "daily"
+    WEEKDAYS = "weekdays"
+    WEEKLY = "weekly"
+
+
+class AutomationRunStatus(StrEnum):
+    """一次自动化运行的历史状态。
+
+    ``running`` 表示已创建独立会话并在执行；``skipped`` 表示上一轮未结束或后端
+    不在线时主动跳过，不是失败。
+    """
+
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+
+
+class FileLibrarySource(StrEnum):
+    """文件库来源：用户上传或 Agent 生成/投递。"""
+
+    USER_UPLOAD = "user_upload"
+    AGENT_GENERATED = "agent_generated"
+
+
+class FileLibraryKind(StrEnum):
+    """文件库类型（只读索引的粗分类）。"""
+
+    PDF = "pdf"
+    OFFICE = "office"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"

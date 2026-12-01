@@ -30,7 +30,14 @@ from flux.core.context.projection import (
 )
 from flux.core.task_engine.decisions import build_decision
 from flux.core.task_engine.repository import MessageDraft
-from flux.enums import DecisionMode, DecisionStatus, DshRunStatus, TaskMessageRole, TaskStatus
+from flux.enums import (
+    DecisionMode,
+    DecisionStatus,
+    DshRunStatus,
+    TaskMessageRole,
+    TaskOrigin,
+    TaskStatus,
+)
 from flux.errors import AIOSError, PermissionDeniedError
 from flux.logging import get_logger
 
@@ -92,6 +99,15 @@ async def raise_approval(
     meta: dict[str, Any],
 ) -> dict[str, Any]:
     """把一条审批请求写成强制 pending 的决策记录 + 对话消息，返回记录本身。"""
+    # R6：自动化任务无人值守，不能挂起等一张不会有人点的审批卡。需要更高权限或
+    # 高风险操作时直接中文失败，也不允许自动升到 full / unattended。
+    task = await container.task_repo.get(task_id)
+    if str(getattr(task, "origin", "")) == TaskOrigin.AUTOMATION.value:
+        raise PermissionDeniedError(
+            "自动化任务不会等待人工审批：本次操作需要更高权限，已失败。",
+            code="automation_approval_unavailable",
+            details={"task_id": str(task_id), "kind": kind},
+        )
     record = build_decision(
         question=title,
         options=[

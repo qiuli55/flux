@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("fluxDesktop", Object.freeze({
   restartBackend: (): Promise<void> => ipcRenderer.invoke("desktop:restart"),
   beginLogin: (): Promise<void> => ipcRenderer.invoke("desktop:login"),
   chooseWorkspaceRoot: (): Promise<string | null> => ipcRenderer.invoke("desktop:choose-workspace"),
+  showItemInFolder: (path: string): Promise<void> => ipcRenderer.invoke("desktop:show-item-in-folder", path),
   onWorkspaceChanged: (callback: (root: string) => void) => subscribe("desktop:workspace-changed", callback),
   onStateChanged: (callback: (state: DesktopState) => void) => subscribe("desktop:state-changed", callback),
 }));

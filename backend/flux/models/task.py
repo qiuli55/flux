@@ -72,6 +72,15 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     origin: Mapped[str] = mapped_column(
         String(16), nullable=False, default="chat", server_default="chat", index=True
     )
+    # 会话启动时的执行 Agent 附加能力快照（R5）：运行中改设置不影响当前会话。
+    # 结构见 flux.core.agent_capabilities：五个布尔值。旧数据为空 = 用默认值。
+    agent_capabilities: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 本次运行的工作目录（R6 自动化）：为空 = 用 runtime / 服务端默认工作区。
+    workspace_root: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # 该任务由哪条自动化创建（R6）：用于禁止把运行中任务权限调到高于已保存模式。
+    automation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, index=True
+    )
     # Bot 档案（2026-11-04）：每条对话都视为一个 bot，群聊里用它展示身份。
     # 头像不允许上传图片，只由「形状 × 颜色」组合而成（取值见 flux.core.group.avatar）。
     bot_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -117,6 +126,9 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 str(self.pending_agent_id) if self.pending_agent_id is not None else None
             ),
             "origin": self.origin or "chat",
+            "agent_capabilities": dict(self.agent_capabilities or {}),
+            "workspace_root": self.workspace_root,
+            "automation_id": (str(self.automation_id) if self.automation_id is not None else None),
             "bot_name": self.bot_name,
             "avatar_shape": self.avatar_shape or "circle",
             "avatar_color": self.avatar_color or "violet",
