@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 
 import httpx
@@ -62,9 +63,13 @@ def artifacts_client(settings: Settings, db_schema: None) -> Iterator[tuple[Test
         return _mock_client(holder["handler"])
 
     app.dependency_overrides[designs.design_client] = override
-    with TestClient(app) as test_client:
-        yield test_client, holder
-    app.dependency_overrides.clear()
+    artifacts_api.clear_design_snapshot_cache()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client, holder
+    finally:
+        artifacts_api.clear_design_snapshot_cache()
+        app.dependency_overrides.clear()
 
 
 def test_page_artifact_crud(artifacts_client) -> None:
@@ -452,8 +457,9 @@ def test_asset_rejects_unsupported_type_and_empty_file(artifacts_client) -> None
     assert empty.json()["data"]["reason"] == "empty_file"
 
 
-def test_list_page_thumbnail_url_and_design_available(artifacts_client) -> None:
+def test_list_page_thumbnail_url_and_design_available(artifacts_client, monkeypatch) -> None:
     client, _ = artifacts_client
+    monkeypatch.setattr(artifacts_api, "find_chromium", lambda: "/usr/bin/chromium")
     page = _create_page(client)
     doc = client.post(
         f"{PREFIX}/artifacts", json={"type": "doc", "title": "文档", "content": "# x"}
@@ -483,6 +489,8 @@ def test_editable_get_put_roundtrip_and_history(artifacts_client) -> None:
     assert body["version"] == 1
     assert [field["key"] for field in body["fields"]] == ["title", "cta", "background"]
     assert body["fields"][2]["value"] == "#FFFCF7"
+    assert body["nested_ignored"] is False
+    assert body["nested_ignored_keys"] == []
 
     updated = client.put(
         f"{PREFIX}/artifacts/{artifact_id}/editable",
@@ -579,7 +587,6 @@ def test_editable_rejects_bad_payloads_and_values(artifacts_client) -> None:
         {"values": {"title": "x"}},
         {"base_version": True, "values": {"title": "x"}},
         {"base_version": 1, "values": ["title"]},
-        {"base_version": 1, "values": {}},
         {"base_version": 1, "values": {"title": 1}},
         {"base_version": 1, "values": {"nope": "x"}},
         {"base_version": 1, "force": "yes", "values": {"title": "x"}},
@@ -607,6 +614,107 @@ def test_editable_rejects_bad_payloads_and_values(artifacts_client) -> None:
     assert detail["content"] == EDITABLE_PAGE
 
 
+def test_editable_empty_values_is_ok_without_bumping_version(artifacts_client) -> None:
+    client, _ = artifacts_client
+    page = _create_page(client)
+    url = f"{PREFIX}/artifacts/{page['id']}/editable"
+
+    response = client.put(url, json={"base_version": 1, "values": {}})
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["version"] == 1
+    assert body["content"] == EDITABLE_PAGE
+    # 不追加历史快照。
+    versions = client.get(f"{PREFIX}/artifacts/{page['id']}/versions").json()
+    assert [item["version"] for item in versions["data"]] == [1]
+
+    # 过期 base_version 与有值时一致：不 force → 409，force → 200 但仍不升版本。
+    first = client.put(url, json={"base_version": 1, "values": {"title": "第一次"}})
+    assert first.status_code == 200
+    stale = client.put(url, json={"base_version": 1, "values": {}})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "artifact_conflict"
+    assert stale.json()["data"]["current"]["version"] == 2
+
+    forced = client.put(url, json={"base_version": 1, "values": {}, "force": True})
+    assert forced.status_code == 200
+    assert forced.json()["data"]["version"] == 2
+    assert "第一次" in forced.json()["data"]["content"]
+
+
+def test_editable_labels_are_chinese_not_keys(artifacts_client) -> None:
+    client, _ = artifacts_client
+    page = _create_page(
+        client,
+        content=(
+            "<body>"
+            '<h1 data-flux-editable="title">标题</h1>'
+            '<p data-flux-editable="subtitle">副标题</p>'
+            '<img data-flux-editable="hero" data-flux-editable-type="image" '
+            'src="https://cdn.example/hero.png">'
+            "</body>"
+        ),
+    )
+    fields = client.get(f"{PREFIX}/artifacts/{page['id']}/editable").json()["data"]["fields"]
+    labels = {field["key"]: field["label"] for field in fields}
+    assert labels == {"title": "文字 1", "subtitle": "文字 2", "hero": "图片 1"}
+    assert all(label != key for key, label in labels.items())
+    assert fields[1]["type"] == "text"
+    assert fields[2]["type"] == "image"
+    assert fields[2]["value"] == "https://cdn.example/hero.png"
+
+
+def test_editable_unknown_type_is_hidden_and_rejected(artifacts_client) -> None:
+    client, _ = artifacts_client
+    page = _create_page(
+        client,
+        content=(
+            "<body>"
+            '<div data-flux-editable="raw" data-flux-editable-type="html"><b>x</b></div>'
+            "</body>"
+        ),
+    )
+    body = client.get(f"{PREFIX}/artifacts/{page['id']}/editable").json()["data"]
+    assert body["fields"] == []
+
+    response = client.put(
+        f"{PREFIX}/artifacts/{page['id']}/editable",
+        json={"base_version": 1, "values": {"raw": "y"}},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "bad_request"
+
+
+def test_editable_nested_declarations_are_reported_and_rejected(artifacts_client) -> None:
+    client, _ = artifacts_client
+    nested_page = (
+        "<body>"
+        '<div data-flux-editable="outer">A'
+        '<span data-flux-editable="inner">B</span>C</div>'
+        "</body>"
+    )
+    page = _create_page(client, content=nested_page)
+
+    body = client.get(f"{PREFIX}/artifacts/{page['id']}/editable").json()["data"]
+    assert [field["key"] for field in body["fields"]] == ["outer"]
+    assert body["nested_ignored"] is True
+    assert body["nested_ignored_keys"] == ["inner"]
+
+    response = client.put(
+        f"{PREFIX}/artifacts/{page['id']}/editable",
+        json={"base_version": 1, "values": {"outer": "只改外层"}},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "validation_error"
+    assert response.json()["data"]["reason"] == "nested_editable"
+    assert "嵌套" in response.json()["message"]
+
+    # 原 HTML 与版本都没变。
+    detail = client.get(f"{PREFIX}/artifacts/{page['id']}").json()["data"]
+    assert detail["version"] == 1
+    assert detail["content"] == nested_page
+
+
 def test_thumbnail_png_returns_image(artifacts_client, monkeypatch) -> None:
     client, _ = artifacts_client
     page = _create_page(client)
@@ -616,7 +724,7 @@ def test_thumbnail_png_returns_image(artifacts_client, monkeypatch) -> None:
         calls.update(artifact_id=artifact_id, version=version, content=content, refresh=refresh)
         return (
             b"\x89PNG\r\n\x1a\nfake",
-            {"width": 330, "height": 462, "scale": 2.0, "cached": False},
+            {"width": 390, "height": 546, "scale": 2.0, "cached": False},
         )
 
     monkeypatch.setattr(artifacts_api, "render_page_thumbnail_png", fake_render)
@@ -625,7 +733,7 @@ def test_thumbnail_png_returns_image(artifacts_client, monkeypatch) -> None:
     assert response.headers["content-type"] == "image/png"
     assert response.content.startswith(b"\x89PNG")
     assert response.headers["x-thumbnail-version"] == "1"
-    assert response.headers["x-thumbnail-size"] == "330x462"
+    assert response.headers["x-thumbnail-size"] == "390x546"
     assert response.headers["x-thumbnail-cached"] == "0"
     assert calls == {
         "artifact_id": page["id"],
@@ -643,14 +751,23 @@ def test_thumbnail_png_without_chromium_is_unavailable(artifacts_client, monkeyp
         raise artifacts_api.PreviewUnavailable("本机没有可用的 Chromium")
 
     monkeypatch.setattr(artifacts_api, "render_page_thumbnail_png", fake_render)
+    monkeypatch.setattr(artifacts_api, "find_chromium", lambda: None)
+
     response = client.get(f"{PREFIX}/artifacts/{page['id']}/thumbnail.png")
     assert response.status_code == 503
     assert response.json()["code"] == "thumbnail_unavailable"
+    assert "Chromium" in response.json()["message"]
 
-    # 列表接口不因缩略图渲染不可用而失败，仍给 page 的 URL。
+    # Chromium 不可用时列表省略字段（不是 null），App 按类型图标降级。
     listed = client.get(f"{PREFIX}/artifacts", params={"type": "page"})
     assert listed.status_code == 200
-    assert listed.json()["data"][0]["thumbnail_url"].endswith("/thumbnail.png")
+    assert "thumbnail_url" not in listed.json()["data"][0]
+
+    # 探测到可执行文件时列表仍给 URL。
+    monkeypatch.setattr(artifacts_api, "find_chromium", lambda: "/usr/bin/chromium")
+    listed_again = client.get(f"{PREFIX}/artifacts", params={"type": "page"})
+    assert listed_again.status_code == 200
+    assert listed_again.json()["data"][0]["thumbnail_url"].endswith("/thumbnail.png")
 
 
 def test_thumbnail_rejects_doc_design_and_missing(artifacts_client) -> None:
@@ -663,3 +780,89 @@ def test_thumbnail_rejects_doc_design_and_missing(artifacts_client) -> None:
     assert client.get(f"{PREFIX}/artifacts/design:landing/thumbnail.png").status_code == 400
     missing = "00000000-0000-0000-0000-000000000000"
     assert client.get(f"{PREFIX}/artifacts/{missing}/thumbnail.png").status_code == 404
+
+
+def test_design_snapshot_is_cached_between_list_requests(artifacts_client) -> None:
+    client, holder = artifacts_client
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True, "designs": []})
+
+    holder["handler"] = handler
+    for _ in range(3):
+        response = client.get(f"{PREFIX}/artifacts")
+        assert response.status_code == 200
+        assert response.json()["metadata"]["design_available"] is True
+    assert calls == ["/api/designs"]
+
+
+def test_design_snapshot_cache_expires_after_30_seconds(artifacts_client, monkeypatch) -> None:
+    client, holder = artifacts_client
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(artifacts_api, "_now", lambda: clock["now"])
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True, "designs": []})
+
+    holder["handler"] = handler
+    assert client.get(f"{PREFIX}/artifacts").status_code == 200
+    clock["now"] += 29.0
+    assert client.get(f"{PREFIX}/artifacts").status_code == 200
+    assert len(calls) == 1
+
+    clock["now"] += 1.5  # 超过 30 秒
+    assert client.get(f"{PREFIX}/artifacts").status_code == 200
+    assert len(calls) == 2
+
+
+def test_design_snapshot_timeout_fails_fast_and_is_cached(artifacts_client) -> None:
+    client, holder = artifacts_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("timed out", request=request)
+
+    holder["handler"] = handler
+    started = time.perf_counter()
+    first = client.get(f"{PREFIX}/artifacts")
+    elapsed = time.perf_counter() - started
+    assert first.status_code == 200
+    assert first.json()["metadata"]["design_available"] is False
+    # 列表用 2 秒短超时，而不是设计工作室默认的 60 秒。
+    assert elapsed < 5.0
+
+    # 失败结果也被缓存：第二次不再打上游，仍然很快。
+    calls = {"count": 0}
+
+    def counting(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        return httpx.Response(200, json={"ok": True, "designs": []})
+
+    holder["handler"] = counting
+    started = time.perf_counter()
+    second = client.get(f"{PREFIX}/artifacts")
+    assert time.perf_counter() - started < 5.0
+    assert second.json()["metadata"]["design_available"] is False
+    assert calls["count"] == 0
+
+
+@pytest.mark.parametrize("failure", ["http_500", "connect_error"])
+def test_design_snapshot_failure_is_false_and_cached(artifacts_client, failure: str) -> None:
+    client, holder = artifacts_client
+    calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["count"] += 1
+        if failure == "http_500":
+            return httpx.Response(500, json={"ok": False, "error": "boom"})
+        raise httpx.ConnectError("down", request=request)
+
+    holder["handler"] = handler
+    for _ in range(2):
+        response = client.get(f"{PREFIX}/artifacts", params={"type": "doc"})
+        assert response.status_code == 200
+        assert response.json()["metadata"]["design_available"] is False
+    assert calls["count"] == 1

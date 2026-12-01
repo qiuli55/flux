@@ -22,9 +22,9 @@ from .design_preview import (
 
 logger = get_logger(__name__)
 
-#: 手机列表卡的预览比例（规格缩略预览约 166×231）；2 倍像素足够清晰。
-THUMBNAIL_WIDTH = 330
-THUMBNAIL_HEIGHT = 462
+#: 手机列表卡视口 390×546（5:7）；2 倍像素输出 780×1092，足够清晰。
+THUMBNAIL_WIDTH = 390
+THUMBNAIL_HEIGHT = 546
 THUMBNAIL_SCALE = 2.0
 
 _ID_SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]+")

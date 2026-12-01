@@ -3937,7 +3937,7 @@
                             "type": "string"
                           },
                           "thumbnail_url": {
-                            "description": "仅 type=page 出现；doc / design 省略",
+                            "description": "仅 type=page 且本机有 Chromium 时出现；doc / design / 无 Chromium 时省略字段",
                             "type": "string"
                           },
                           "title": {
@@ -4489,7 +4489,7 @@
     },
     "/api/v1/artifacts/{artifact_id}/editable": {
       "get": {
-        "description": "读取页面里声明的可编辑项；没有声明时 ``fields`` 为空数组（不是错误）。\n\n每个字段带 ``key`` / ``label`` / ``type`` / ``value``；text 另有 ``max_length``，\ncolor 另有 ``options``。``version`` 是当前产物版本，PUT 时作 ``base_version``。",
+        "description": "读取页面里声明的可编辑项；没有声明时 ``fields`` 为空数组（不是错误）。\n\n每个字段带 ``key`` / ``label`` / ``type`` / ``value``；text 另有 ``max_length``，\ncolor 另有 ``options``。``version`` 是当前产物版本，PUT 时作 ``base_version``。\n页面存在嵌套声明时只返回最外层字段，并用 ``nested_ignored`` /\n``nested_ignored_keys`` 明确告诉客户端内层被忽略。",
         "operationId": "get_artifact_editable_api_v1_artifacts__artifact_id__editable_get",
         "parameters": [
           {
@@ -4537,7 +4537,8 @@
                               "type": {
                                 "enum": [
                                   "text",
-                                  "color"
+                                  "color",
+                                  "image"
                                 ],
                                 "type": "string"
                               },
@@ -4555,13 +4556,26 @@
                           },
                           "type": "array"
                         },
+                        "nested_ignored": {
+                          "description": "页面存在嵌套声明时为 true；内层字段不进 fields",
+                          "type": "boolean"
+                        },
+                        "nested_ignored_keys": {
+                          "description": "被忽略的内层 key（文档顺序、去重）",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
                         "version": {
                           "type": "integer"
                         }
                       },
                       "required": [
                         "version",
-                        "fields"
+                        "fields",
+                        "nested_ignored",
+                        "nested_ignored_keys"
                       ],
                       "type": "object"
                     },
@@ -4610,7 +4624,7 @@
         ]
       },
       "put": {
-        "description": "按 key 改写页面里的声明节点，返回完整创作对象（含 content，version +1）。\n\n请求体：``{\"base_version\": 整数, \"values\": {key: 字符串}, \"force\": 布尔}``。\n允许只提交部分 key；未知 key / 类型不匹配 400，超长 / 非法颜色 422；\n版本冲突原样返回 409 ``artifact_conflict``（``data.current`` 为当前最新版本）。\n保存复用 ``ArtifactRepository.update``，不复制冲突逻辑。",
+        "description": "按 key 改写页面里的声明节点，返回完整创作对象（含 content，version +1）。\n\n请求体：``{\"base_version\": 整数, \"values\": {key: 字符串}, \"force\": 布尔}``。\n允许只提交部分 key；``values: {}`` 合法，只校验版本、不写库不升版本。\n未知 key / 类型不匹配 400，超长 / 非法颜色 / 非法图片地址 / 嵌套声明 422；\n版本冲突原样返回 409 ``artifact_conflict``（``data.current`` 为当前最新版本）。\n保存复用 ``ArtifactRepository.update``，不复制冲突逻辑。",
         "operationId": "update_artifact_editable_api_v1_artifacts__artifact_id__editable_put",
         "parameters": [
           {
@@ -4642,7 +4656,7 @@
                     "additionalProperties": {
                       "type": "string"
                     },
-                    "description": "已声明的 key → 新值；允许只提交部分 key",
+                    "description": "已声明的 key → 新值；允许只提交部分 key。空对象合法，表示不写入只校验版本",
                     "type": "object"
                   }
                 },
@@ -4668,20 +4682,13 @@
                 }
               }
             },
-            "description": "保存成功；返回完整创作对象（含 content），version +1"
+            "description": "保存成功；返回完整创作对象（含 content），version +1。values 为空对象时不写库、不升版本，原样返回当前对象"
           },
           "409": {
             "description": "版本冲突 artifact_conflict；data.current 为最新完整对象"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+            "description": "值级校验失败（validation_error），或页面存在嵌套声明（data.reason=nested_editable）"
           }
         },
         "security": [

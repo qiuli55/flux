@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -24,19 +25,31 @@ from flux.api.v1.designs import design_client, load_design
 from flux.config import Settings
 from flux.container import Container
 from flux.core.artifacts.content import ASSET_MAX_FILE_BYTES, TYPE_DESCRIPTIONS
-from flux.core.artifacts.editable import apply_values, extract_fields
+from flux.core.artifacts.editable import apply_values, scan_page
+from flux.core.design_preview import find_chromium
 from flux.core.page_thumbnail import (
     PreviewUnavailable,
     page_thumbnail_dir,
     page_thumbnail_url,
     render_page_thumbnail_png,
 )
-from flux.errors import AIOSError, BadRequestError, NotFoundError, ValidationError
+from flux.errors import (
+    AIOSError,
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
+
+#: 设计工作室可达性 / 列表项快照的进程内缓存时长（秒）。
+DESIGN_SNAPSHOT_TTL_SECONDS = 30.0
+#: 列表专用的短超时：只探测可达性 / 拉列表，不能把列表拖到全局 60 秒。
+DESIGN_SNAPSHOT_TIMEOUT_SECONDS = 2.0
 
 DESIGN_PREFIX = "design:"
 #: 本表能存的类型；design 是 Luma 的投影，创建仍走 /designs。
@@ -77,7 +90,10 @@ _ARTIFACT_LIST_RESPONSES: dict[int | str, dict[str, Any]] = {
                                     "version": {"type": "integer"},
                                     "thumbnail_url": {
                                         "type": "string",
-                                        "description": "仅 type=page 出现；doc / design 省略",
+                                        "description": (
+                                            "仅 type=page 且本机有 Chromium 时出现；"
+                                            "doc / design / 无 Chromium 时省略字段"
+                                        ),
                                     },
                                 },
                             },
@@ -127,7 +143,7 @@ _EDITABLE_GET_RESPONSES: dict[int | str, dict[str, Any]] = {
                                             "label": {"type": "string"},
                                             "type": {
                                                 "type": "string",
-                                                "enum": ["text", "color"],
+                                                "enum": ["text", "color", "image"],
                                             },
                                             "value": {"type": "string"},
                                             "max_length": {
@@ -143,8 +159,22 @@ _EDITABLE_GET_RESPONSES: dict[int | str, dict[str, Any]] = {
                                         "required": ["key", "label", "type", "value"],
                                     },
                                 },
+                                "nested_ignored": {
+                                    "type": "boolean",
+                                    "description": "页面存在嵌套声明时为 true；内层字段不进 fields",
+                                },
+                                "nested_ignored_keys": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "被忽略的内层 key（文档顺序、去重）",
+                                },
                             },
-                            "required": ["version", "fields"],
+                            "required": [
+                                "version",
+                                "fields",
+                                "nested_ignored",
+                                "nested_ignored_keys",
+                            ],
                         },
                         "metadata": {"type": "object"},
                     },
@@ -156,8 +186,18 @@ _EDITABLE_GET_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 _EDITABLE_PUT_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {"description": "保存成功；返回完整创作对象（含 content），version +1"},
+    200: {
+        "description": (
+            "保存成功；返回完整创作对象（含 content），version +1。"
+            "values 为空对象时不写库、不升版本，原样返回当前对象"
+        )
+    },
     409: {"description": "版本冲突 artifact_conflict；data.current 为最新完整对象"},
+    422: {
+        "description": (
+            "值级校验失败（validation_error），或页面存在嵌套声明（data.reason=nested_editable）"
+        )
+    },
 }
 
 _EDITABLE_PUT_OPENAPI: dict[str, Any] = {
@@ -176,7 +216,10 @@ _EDITABLE_PUT_OPENAPI: dict[str, Any] = {
                         "values": {
                             "type": "object",
                             "additionalProperties": {"type": "string"},
-                            "description": "已声明的 key → 新值；允许只提交部分 key",
+                            "description": (
+                                "已声明的 key → 新值；允许只提交部分 key。"
+                                "空对象合法，表示不写入只校验版本"
+                            ),
                         },
                         "force": {
                             "type": "boolean",
@@ -307,19 +350,29 @@ def _as_int(value: Any) -> int:
         return 0
 
 
-async def _design_snapshot(
-    client: httpx.AsyncClient,
-    *,
-    with_items: bool = True,
-) -> tuple[list[dict[str, Any]], bool]:
-    """读取设计稿列表，并区分「真的没有设计稿」与「工作室不可用」。
+#: (过期时刻, 设计稿列表项, 工作室是否可达)；整进程共享，30 秒内不再请求上游。
+_design_snapshot_cache: tuple[float, list[dict[str, Any]], bool] | None = None
 
-    设计工作室失败时仍只跳过 design 类产物，不让整个产物列表 503；返回值第二项
-    供信封 metadata.design_available 使用。只发一次 GET /api/designs。
-    ``with_items=False`` 时只做可达性探测，不构建列表项（doc/page 列表用）。
-    """
+
+def clear_design_snapshot_cache() -> None:
+    """清空可达性 / 设计稿列表快照；测试夹具用，避免用例互相污染。"""
+    global _design_snapshot_cache
+    _design_snapshot_cache = None
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+async def _fetch_design_snapshot(
+    client: httpx.AsyncClient,
+) -> tuple[list[dict[str, Any]], bool]:
+    """真正请求一次设计工作室；除超时外都用列表专用的 2 秒上限。"""
     try:
-        response = await client.get("/api/designs")
+        response = await client.get("/api/designs", timeout=DESIGN_SNAPSHOT_TIMEOUT_SECONDS)
+    except httpx.TimeoutException:
+        logger.warning("artifacts 列表读取设计稿超时，按不可用处理")
+        return [], False
     except httpx.HTTPError:
         logger.warning("artifacts 列表读取设计稿失败，跳过 design 类产物")
         return [], False
@@ -340,13 +393,38 @@ async def _design_snapshot(
     if not isinstance(designs, list):
         return [], False
     items: list[dict[str, Any]] = []
-    if with_items:
-        for design in designs:
-            if isinstance(design, dict):
-                item = _design_item(design)
-                if item is not None:
-                    items.append(item)
+    for design in designs:
+        if isinstance(design, dict):
+            item = _design_item(design)
+            if item is not None:
+                items.append(item)
     return items, True
+
+
+async def _design_snapshot(
+    client: httpx.AsyncClient,
+    *,
+    with_items: bool = True,
+) -> tuple[list[dict[str, Any]], bool]:
+    """读取设计稿列表，并区分「真的没有设计稿」与「工作室不可用」。
+
+    设计工作室失败时仍只跳过 design 类产物，不让整个产物列表 503；返回值第二项
+    供信封 metadata.design_available 使用。成功、失败、超时都会缓存 30 秒，
+    避免故障时每个列表请求都卡 2 秒；``with_items=False`` 时只取可达性。
+    """
+    global _design_snapshot_cache
+    cached = _design_snapshot_cache
+    now = _now()
+    if cached is not None and now < cached[0]:
+        items, available = cached[1], cached[2]
+    else:
+        items, available = await _fetch_design_snapshot(client)
+        _design_snapshot_cache = (
+            now + DESIGN_SNAPSHOT_TTL_SECONDS,
+            items,
+            available,
+        )
+    return (list(items) if with_items else []), available
 
 
 async def _read_limited_body(request: Request) -> bytes:
@@ -408,12 +486,16 @@ async def list_artifacts(
         rows = await container.artifacts.list(kind)
         items.extend(row.to_dict(include_content=False) for row in rows)
 
-    # 只有交互页面给缩略图地址；doc / design 省略该字段，App 按类型图标降级。
-    for item in items:
-        if item.get("type") == "page":
-            item["thumbnail_url"] = page_thumbnail_url(
-                str(item.get("id") or ""), api_prefix=settings.api_v1_prefix
-            )
+    # 只有交互页面且本机有 Chromium 时才给缩略图地址；doc / design / 无浏览器
+    # 一律省略该字段（不是 null），App 按字段缺失显示类型图标。
+    has_page = any(item.get("type") == "page" for item in items)
+    chromium_available = has_page and find_chromium() is not None
+    if chromium_available:
+        for item in items:
+            if item.get("type") == "page":
+                item["thumbnail_url"] = page_thumbnail_url(
+                    str(item.get("id") or ""), api_prefix=settings.api_v1_prefix
+                )
 
     # 两侧都是 ISO 时间串：按更新时间倒序，缺失时间的排最后。
     items.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
@@ -491,12 +573,17 @@ async def get_artifact_editable(
 
     每个字段带 ``key`` / ``label`` / ``type`` / ``value``；text 另有 ``max_length``，
     color 另有 ``options``。``version`` 是当前产物版本，PUT 时作 ``base_version``。
+    页面存在嵌套声明时只返回最外层字段，并用 ``nested_ignored`` /
+    ``nested_ignored_keys`` 明确告诉客户端内层被忽略。
     """
     artifact = await _load_page(artifact_id, container)
+    page = scan_page(artifact.content or "")
     return ok(
         {
             "version": artifact.version,
-            "fields": extract_fields(artifact.content or ""),
+            "fields": page.fields,
+            "nested_ignored": page.nested_ignored,
+            "nested_ignored_keys": page.nested_ignored_keys,
         }
     )
 
@@ -514,7 +601,8 @@ async def update_artifact_editable(
     """按 key 改写页面里的声明节点，返回完整创作对象（含 content，version +1）。
 
     请求体：``{"base_version": 整数, "values": {key: 字符串}, "force": 布尔}``。
-    允许只提交部分 key；未知 key / 类型不匹配 400，超长 / 非法颜色 422；
+    允许只提交部分 key；``values: {}`` 合法，只校验版本、不写库不升版本。
+    未知 key / 类型不匹配 400，超长 / 非法颜色 / 非法图片地址 / 嵌套声明 422；
     版本冲突原样返回 409 ``artifact_conflict``（``data.current`` 为当前最新版本）。
     保存复用 ``ArtifactRepository.update``，不复制冲突逻辑。
     """
@@ -524,8 +612,6 @@ async def update_artifact_editable(
     values = payload.get("values")
     if not isinstance(values, dict):
         raise BadRequestError("values 必填，且必须是 JSON 对象")
-    if not values:
-        raise BadRequestError("values 不能为空，至少提交一个已声明的字段")
     for key, value in values.items():
         if not isinstance(key, str):
             raise BadRequestError("values 的键必须是字符串")
@@ -536,6 +622,29 @@ async def update_artifact_editable(
         raise BadRequestError("force 必须是布尔值")
 
     artifact = await _load_page(artifact_id, container)
+    if not values:
+        # 空 values 是合法的「无改动保存」：仍按版本规则校验，但不写库、不升版本。
+        if artifact.version != base_version and not force:
+            current = artifact.to_dict(include_content=True)
+            raise ConflictError(
+                "产物已被更新，请把改动合并到当前版本后重试；只有明确要丢弃新版本时才带 force",
+                code="artifact_conflict",
+                details={
+                    "artifact_id": str(artifact.id),
+                    "version": artifact.version,
+                    "base_version": base_version,
+                    "title": artifact.title,
+                    "content": artifact.content or "",
+                    "description": artifact.description or "",
+                    "icon": artifact.icon or "",
+                    "label": artifact.label or "",
+                    "contract": artifact.contract,
+                    "capabilities": artifact.capabilities or {},
+                    "pinned": bool(artifact.pinned),
+                    "current": current,
+                },
+            )
+        return ok(artifact.to_dict())
     new_html = apply_values(artifact.content or "", values)
     updated = await container.artifacts.update(
         artifact_id,

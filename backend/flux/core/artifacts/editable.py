@@ -3,8 +3,8 @@
 页面作者用属性声明哪些节点可以在 App 里改（见 BE-07-NOTES.md）：
 
 - ``data-flux-editable="{key}"``：必填，字段键；同一 key 出现多次视为同一字段。
-- ``data-flux-editable-type``：``text``（默认）或 ``color``；其它值按 ``text`` 处理。
-- ``data-flux-editable-label``：字段标签；缺省回退到 key。
+- ``data-flux-editable-type``：``text``（默认）/ ``color`` / ``image``；其它值整节点忽略。
+- ``data-flux-editable-label``：字段标签；缺省按类型给中文兜底并编号（如「文字 1」）。
 - ``data-flux-editable-max-length``：text 的最大字符数；缺省 200。
 - ``data-flux-editable-options``：color 的可选色板，逗号分隔的 ``#RRGGBB``。
 
@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 from flux.errors import BadRequestError, ValidationError
 
@@ -28,6 +29,15 @@ DEFAULT_TEXT_MAX_LENGTH = 200
 
 #: 允许的颜色写法：恰好 6 位十六进制；GET / PUT 都统一成大写。
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+#: 已知的可编辑类型；其它 ``data-flux-editable-type`` 整节点忽略。
+KNOWN_TYPES = frozenset({"text", "color", "image"})
+
+#: label 缺失/空白时按类型兜底的中文名；同类型按文档顺序从 1 编号。
+FALLBACK_LABELS = {"text": "文字", "color": "颜色", "image": "图片"}
+
+#: image 只接受 http(s) 绝对地址；``javascript:`` / ``data:`` / HTML 片段一律拒绝。
+_IMAGE_URL_FORBIDDEN = frozenset("<>\"'\\ \t\r\n")
 
 _HEX_IN_TEXT_RE = re.compile(r"(?<![0-9A-Fa-f])#([0-9A-Fa-f]{6})(?![0-9A-Fa-f])")
 _URL_FUNC_RE = re.compile(r"url\([^)]*\)", re.IGNORECASE)
@@ -195,6 +205,10 @@ class _Element:
     end_tag_end: int | None = None
     empty: bool = False
     source: str = ""
+    #: 该节点是已知类型的可编辑声明（未知 type / 空 key 不算）。
+    declared_known: bool = False
+    #: 该节点套在一个已声明（已知类型）的祖先里；内层声明不参与读写。
+    nested: bool = False
 
     @property
     def closed(self) -> bool:
@@ -247,6 +261,11 @@ class _Scanner(HTMLParser):
             raw_attrs=raw_attrs,
             source=self._source,
         )
+        key = attrs.get(_ATTR_EDITABLE, "").strip()
+        kind = _kind_from_attrs(attrs)
+        element.declared_known = bool(key) and kind is not None
+        if element.declared_known and any(ancestor.declared_known for ancestor in self._stack):
+            element.nested = True
         is_void = element.tag in _VOID_TAGS
         if self_closing or is_void:
             element.empty = True
@@ -254,7 +273,7 @@ class _Scanner(HTMLParser):
             element.end_tag_end = start_end
         else:
             self._stack.append(element)
-        if attrs.get(_ATTR_EDITABLE, "").strip():
+        if key:
             self.result.declared.append(element)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -297,7 +316,8 @@ def _scan(source: str) -> _ScanResult:
 class _FieldSpec:
     key: str
     type: str
-    label: str
+    #: ``None`` 表示作者没写 label，稍后按类型编号兜底。
+    label: str | None
     max_length: int
     options: list[str]
 
@@ -326,15 +346,20 @@ def _parse_options(raw: str | None) -> list[str]:
     return options
 
 
+def _kind_from_attrs(attrs: Mapping[str, str]) -> str | None:
+    """归一化 ``data-flux-editable-type``；缺省 text，未知类型返回 None。"""
+    raw = attrs.get(_ATTR_TYPE, "").strip().lower() or "text"
+    return raw if raw in KNOWN_TYPES else None
+
+
 def _spec(element: _Element) -> _FieldSpec | None:
     key = element.attrs.get(_ATTR_EDITABLE, "").strip()
     if not key:
         return None
-    kind = element.attrs.get(_ATTR_TYPE, "").strip().lower() or "text"
-    if kind not in {"text", "color"}:
-        # 保守做法：不认识的 type 按 text 处理，至少不会让字段凭空消失。
-        kind = "text"
-    label = element.attrs.get(_ATTR_LABEL, "").strip() or key
+    kind = _kind_from_attrs(element.attrs)
+    if kind is None:
+        return None
+    label = element.attrs.get(_ATTR_LABEL, "").strip() or None
     return _FieldSpec(
         key=key,
         type=kind,
@@ -342,6 +367,10 @@ def _spec(element: _Element) -> _FieldSpec | None:
         max_length=_parse_max_length(element.attrs.get(_ATTR_MAX_LENGTH)),
         options=_parse_options(element.attrs.get(_ATTR_OPTIONS)) if kind == "color" else [],
     )
+
+
+def _kind_of(element: _Element) -> str | None:
+    return _kind_from_attrs(element.attrs)
 
 
 # --------------------------------------------------------------------------- 取值
@@ -406,18 +435,33 @@ def _color_value(element: _Element) -> str:
     return fallback.upper() if COLOR_RE.fullmatch(fallback) else ""
 
 
+def _image_value(element: _Element) -> str:
+    src = element.attrs.get("src", "").strip()
+    if src:
+        return src
+    return element.attrs.get(_ATTR_VALUE, "").strip()
+
+
 def _field_dict(element: _Element, spec: _FieldSpec) -> dict[str, Any]:
+    label = spec.label or ""
     if spec.type == "color":
         return {
             "key": spec.key,
-            "label": spec.label,
+            "label": label,
             "type": "color",
             "value": _color_value(element),
             "options": list(spec.options),
         }
+    if spec.type == "image":
+        return {
+            "key": spec.key,
+            "label": label,
+            "type": "image",
+            "value": _image_value(element),
+        }
     return {
         "key": spec.key,
-        "label": spec.label,
+        "label": label,
         "type": "text",
         "value": _text_content(_inner(element)),
         "max_length": spec.max_length,
@@ -431,7 +475,83 @@ def _inner(element: _Element) -> str:
     return element.source[element.start_end : end]
 
 
+@dataclass
+class _Prepared:
+    """一次扫描的可用声明：外层字段、回写节点与嵌套告警。"""
+
+    specs: dict[str, _FieldSpec]
+    order: list[_FieldSpec]
+    primary: dict[str, _Element]
+    nodes: dict[str, list[_Element]]
+    nested_keys: list[str]
+
+
+def _prepare(result: _ScanResult) -> _Prepared:
+    specs: dict[str, _FieldSpec] = {}
+    order: list[_FieldSpec] = []
+    primary: dict[str, _Element] = {}
+    nodes: dict[str, list[_Element]] = {}
+    nested_keys: list[str] = []
+    seen_nested: set[str] = set()
+    for element in result.declared:
+        if element.nested:
+            # 内层声明不读写，但要报出来，避免客户端以为页面没有内层。
+            if not element.declared_known:
+                continue
+            key = element.attrs.get(_ATTR_EDITABLE, "").strip()
+            if key and key not in seen_nested:
+                seen_nested.add(key)
+                nested_keys.append(key)
+            continue
+        if not element.declared_known:
+            continue
+        spec = _spec(element)
+        if spec is None:
+            continue
+        if spec.type == "text" and not element.text_writable:
+            continue
+        if spec.key not in specs:
+            specs[spec.key] = spec
+            order.append(spec)
+            primary[spec.key] = element
+            nodes[spec.key] = [element]
+        else:
+            nodes[spec.key].append(element)
+    counters = {kind: 0 for kind in FALLBACK_LABELS}
+    for spec in order:
+        if spec.label is None:
+            counters[spec.type] += 1
+            spec.label = f"{FALLBACK_LABELS[spec.type]} {counters[spec.type]}"
+    return _Prepared(
+        specs=specs,
+        order=order,
+        primary=primary,
+        nodes=nodes,
+        nested_keys=nested_keys,
+    )
+
+
 # --------------------------------------------------------------------------- 对外接口
+
+
+@dataclass
+class EditablePage:
+    """GET 需要的完整结果：字段列表与嵌套声明信息。"""
+
+    fields: list[dict[str, Any]]
+    nested_ignored: bool
+    nested_ignored_keys: list[str]
+
+
+def scan_page(source: str) -> EditablePage:
+    """解析页面里的可编辑声明（按文档顺序），并标出被忽略的内层声明。"""
+    prepared = _prepare(_scan(source))
+    fields = [_field_dict(prepared.primary[spec.key], spec) for spec in prepared.order]
+    return EditablePage(
+        fields=fields,
+        nested_ignored=bool(prepared.nested_keys),
+        nested_ignored_keys=list(prepared.nested_keys),
+    )
 
 
 def extract_fields(source: str) -> list[dict[str, Any]]:
@@ -439,18 +559,7 @@ def extract_fields(source: str) -> list[dict[str, Any]]:
 
     没有声明、或声明节点是未闭合的 text 节点时返回空列表；这不是错误。
     """
-    result = _scan(source)
-    fields: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for element in result.declared:
-        spec = _spec(element)
-        if spec is None or spec.key in seen:
-            continue
-        if spec.type == "text" and not element.text_writable:
-            continue
-        seen.add(spec.key)
-        fields.append(_field_dict(element, spec))
-    return fields
+    return scan_page(source).fields
 
 
 def _set_background_color(style: str, color: str) -> str:
@@ -491,10 +600,42 @@ def _rewrite_color_start(raw_start: str, color: str) -> str:
     return rewritten
 
 
+def _safe_image_url(value: str) -> bool:
+    """只放行 http(s) 绝对地址；拒绝 javascript:/data:/HTML 片段与空白。"""
+    if not value or any(char in _IMAGE_URL_FORBIDDEN for char in value):
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
+
+
+def _rewrite_image_start(raw_start: str, url: str) -> str:
+    """把图片地址写回 ``src``；原节点若有 data-flux-editable-value 一并同步。"""
+    attrs = _scan_attrs(raw_start)
+    src_attr = _first_attr(attrs, "src")
+    if src_attr is None:
+        rewritten = _insert_attr(raw_start, "src", url)
+    else:
+        rewritten = _replace_attr_value(raw_start, src_attr, url)
+    value_attr = _first_attr(_scan_attrs(rewritten), _ATTR_VALUE)
+    if value_attr is not None:
+        rewritten = _replace_attr_value(rewritten, value_attr, url)
+    return rewritten
+
+
 def _validate_value(spec: _FieldSpec, key: str, raw: Any) -> str:
     if not isinstance(raw, str):
         raise BadRequestError(f"「{spec.label}」的值必须是字符串")
     value = raw.strip()
+    if spec.type == "image":
+        if not _safe_image_url(value):
+            raise ValidationError(
+                f"「{spec.label}」必须是安全的 http(s) 图片地址",
+                details={"key": key, "reason": "invalid_image_url", "value": value},
+            )
+        return value
     if spec.type == "color":
         if not COLOR_RE.fullmatch(value):
             raise ValidationError(
@@ -555,21 +696,18 @@ def _apply_edits(source: str, edits: list[_Edit]) -> str:
 def apply_values(source: str, values: Mapping[str, Any]) -> str:
     """把 ``values`` 写回页面，只替换声明节点，返回新的 HTML。
 
-    未知 key / 类型不匹配抛 ``BadRequestError``（400）；超长、非法颜色等
-    值级错误抛 ``ValidationError``（422）。未声明任何节点时 ``values`` 非空也
-    按未知 key 处理。
+    未知 key / 类型不匹配抛 ``BadRequestError``（400）；超长、非法颜色 / 图片地址等
+    值级错误抛 ``ValidationError``（422）。页面存在嵌套声明时整体拒绝（422
+    ``nested_editable``），不静默只改外层。未声明任何节点时 ``values`` 非空也按未知
+    key 处理。
     """
-    result = _scan(source)
-    specs: dict[str, _FieldSpec] = {}
-    nodes: dict[str, list[_Element]] = {}
-    for element in result.declared:
-        spec = _spec(element)
-        if spec is None:
-            continue
-        if spec.type == "text" and not element.text_writable:
-            continue
-        specs.setdefault(spec.key, spec)
-        nodes.setdefault(spec.key, []).append(element)
+    prepared = _prepare(_scan(source))
+    if prepared.nested_keys:
+        raise ValidationError(
+            "页面存在嵌套的可编辑项，无法安全保存；请去掉嵌套后再试",
+            details={"reason": "nested_editable", "keys": list(prepared.nested_keys)},
+        )
+    specs = prepared.specs
 
     normalized: dict[str, str] = {}
     for key, raw in values.items():
@@ -581,7 +719,7 @@ def apply_values(source: str, values: Mapping[str, Any]) -> str:
     edits: list[_Edit] = []
     for key, value in normalized.items():
         spec = specs[key]
-        for element in nodes.get(key, []):
+        for element in prepared.nodes.get(key, []):
             element_spec = _spec(element)
             if element_spec is None or element_spec.type != spec.type:
                 # 同 key 的节点类型不一致时，只改与首次声明同类型的节点。
@@ -592,6 +730,14 @@ def apply_values(source: str, values: Mapping[str, Any]) -> str:
                         start=element.start,
                         end=element.start_end,
                         replacement=_rewrite_color_start(element.raw_start, value),
+                    )
+                )
+            elif spec.type == "image":
+                edits.append(
+                    _Edit(
+                        start=element.start,
+                        end=element.start_end,
+                        replacement=_rewrite_image_start(element.raw_start, value),
                     )
                 )
             else:
@@ -611,6 +757,9 @@ def apply_values(source: str, values: Mapping[str, Any]) -> str:
 __all__ = [
     "COLOR_RE",
     "DEFAULT_TEXT_MAX_LENGTH",
+    "KNOWN_TYPES",
+    "EditablePage",
     "apply_values",
     "extract_fields",
+    "scan_page",
 ]
