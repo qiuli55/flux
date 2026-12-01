@@ -28,11 +28,11 @@ def main() -> None:
 
     import uvicorn
 
-    from flux.main import create_app
+    from flux.main import app
 
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(),
+            app,
             host="127.0.0.1",
             port=args.port,
             log_level=os.environ.get("FLUX_LOG_LEVEL", "info").lower(),

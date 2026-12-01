@@ -180,7 +180,9 @@ async function createWindow(): Promise<void> {
   win.on("close", remember);
   win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
   win.once("ready-to-show", () => { if (bounds?.maximized) win.maximize(); win.show(); });
-  await win.loadURL(`${server.origin}${state.phase === "ready" ? "/solo" : "/_desktop/start"}`);
+  // The renderer warms while Python migrates. Its startup gate waits for ready
+  // before mounting auth or issuing workspace requests, without a second navigation.
+  await win.loadURL(`${server.origin}/solo`);
 }
 
 let backendOrigin = "";
@@ -264,16 +266,17 @@ else {
       resourcesDir: join(here, "../resources"),
       onLogin: (code) => {
         if (mainWindow && server) {
-          void mainWindow.loadURL(`${server.origin}/solo?code=${encodeURIComponent(code)}`);
+          const target = new URL(mainWindow.webContents.getURL() || `${server.origin}/solo`);
+          target.searchParams.set("code", code);
+          void mainWindow.loadURL(target.toString());
           mainWindow.show(); mainWindow.focus();
         }
       },
     });
     await server.start();
     prefs.port = Number(new URL(server.origin).port);
-    await persist();
+    void persist().catch(() => undefined);
     installIpc(); menu();
-    await createWindow();
-    await restartBackend();
+    await Promise.all([createWindow(), restartBackend()]);
   }).catch((error) => { showError(error); app.quit(); });
 }

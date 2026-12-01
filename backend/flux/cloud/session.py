@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -39,6 +40,10 @@ _ACCESS_TYP = "access"
 
 class CloudError(RuntimeError):
     """账号云交互失败（网络、状态码或响应格式）。"""
+
+    def __init__(self, message: str, *, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -151,11 +156,24 @@ def clear_session(path: Path) -> None:
 
 
 class CloudClient:
-    """账号云的 HTTP 客户端（只用得到三个接口）。"""
+    """账号云的 HTTP 客户端。账号权威、限流与停用判断仍由云端负责。"""
 
     def __init__(self, base_url: str, *, timeout: float = DEFAULT_TIMEOUT) -> None:
         self.base_url = (base_url or "").rstrip("/")
         self.timeout = timeout
+
+    async def login(self, identifier: str, password: str) -> CloudSession:
+        """使用云端已有的原生密码登录，不保存或记录密码。"""
+        if urlsplit(self.base_url).scheme != "https":
+            raise CloudError("账号云密码登录必须使用 HTTPS")
+        payload = await self._post(
+            "/api/auth/login/token",
+            {
+                "identifier": identifier.strip(),
+                "password": password,
+            },
+        )
+        return self._session_from_tokens(payload)
 
     async def exchange_code(self, code: str) -> CloudSession:
         """用一次性登录码换取令牌（登录回跳闭环的最后一步）。"""
@@ -204,9 +222,19 @@ class CloudClient:
 
     @staticmethod
     def _json_or_raise(response: httpx.Response) -> dict[str, Any]:
-        body = response.text
         if response.status_code >= 400:
-            raise CloudError(f"账号云返回 {response.status_code}：{body[:200]}")
+            # Never echo raw HTML or validation payloads (which may contain the
+            # submitted password). Only intentional auth messages are displayed.
+            message = f"账号云暂不可用（HTTP {response.status_code}），请稍后重试"
+            if response.status_code in {401, 403, 429}:
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                detail = body.get("detail") if isinstance(body, dict) else None
+                if isinstance(detail, str) and 0 < len(detail) <= 200:
+                    message = detail
+            raise CloudError(message, status_code=response.status_code)
         try:
             payload = response.json()
         except ValueError as exc:

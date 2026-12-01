@@ -9,6 +9,21 @@
       document.documentElement.classList.add("flux-has-chrome");
       this.abort = new AbortController();
       const options = { signal: this.abort.signal };
+      // Electron can update its overlay rectangle before CSS env() is invalidated.
+      // Mirror the native CSS-pixel geometry instead of keeping a stale 40px inset.
+      const overlay = navigator.windowControlsOverlay;
+      const geometry = () => {
+        const rect = overlay?.getTitlebarAreaRect();
+        if (!overlay?.visible || !rect || rect.height <= 0) return;
+        const style = document.documentElement.style;
+        style.setProperty("--flux-chrome-height", `${rect.height}px`);
+        style.setProperty("--flux-chrome-width", `${rect.width}px`);
+        style.setProperty("--flux-chrome-x", `${rect.x}px`);
+      };
+      overlay?.addEventListener("geometrychange", geometry, options);
+      window.addEventListener("resize", geometry, options);
+      window.visualViewport?.addEventListener("resize", geometry, options);
+      geometry();
       const buttons = [...this.querySelectorAll("button")];
       const focus = (index) => {
         buttons.forEach((button, i) => { button.tabIndex = i === index ? 0 : -1; });
@@ -74,6 +89,7 @@
     disconnectedCallback() {
       this.abort?.abort(); this.titleObserver?.disconnect(); this.themeObserver?.disconnect();
       document.documentElement.classList.remove("flux-has-chrome");
+      for (const name of ["height", "width", "x"]) document.documentElement.style.removeProperty(`--flux-chrome-${name}`);
     }
   }
   customElements.define("flux-window-bar", FluxWindowBar);

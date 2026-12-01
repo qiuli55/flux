@@ -1,8 +1,8 @@
 # 界面重构覆盖与验收
 
-更新日期：2026-11-30。当前为共享工作台的已验证重构版本，**不是所有平台和所有业务流程均已验收完成**。
+更新日期：2026-12-01。当前为共享工作台的已验证重构版本，**不是所有平台和所有业务流程均已验收完成**。
 
-范围仅限界面、导航和交互。沿用已有业务 API、权限和数据结构，不增加业务能力，不删除已有客户端。保留本次开始前的未提交 Electron 工作；未提交、推送或发布本次修改。
+范围为界面、交互、桌面启动和既有账号登录接入。沿用已有业务 API、权限和数据结构，不新增认证权威或删除已有客户端。启动/登录修复在 `fix/desktop-startup-auth` 完成，按用户要求验证后合入本地 `main`；未部署，也未改动账号云服务器。
 
 ## 技术与维护边界
 
@@ -29,7 +29,7 @@ Avalonia 的原生专属能力尚未全部迁入 React，因此仍保留该客�
 | 成本中心 | 概览、用量、定价/套餐、刷新与详情 |
 | 系统诊断 | 健康/就绪、运行时接线、注册表、CLI 安装 |
 | 设置 | 外观、工作区、密钥库创建/编辑/启停/删除与掩码、关于/偏好重置 |
-| 登录 | 云登录、回调、续期、错误/重试、桌面系统浏览器入口 |
+| 登录 | 既有云端密码登录、回调、续期、错误/重试、桌面系统浏览器入口、注册/找回密码入口 |
 | 桌面壳 | 启动/日志/重试、原生目录选择、菜单/快捷键、状态恢复/退出 |
 | 保留的 Avalonia | 浏览器导航/搜索/历史/代理；设计导入/屏幕/图层/AI/导出/预览/修订；账户/登录/退出；外部 IDE 启动 |
 | 独立 Showcase | 保留现有演示路由/交互，复用主工作台令牌；构建缺失项见下文 |
@@ -65,12 +65,16 @@ Windows 上启动真实 Electron 与 FastAPI，渲染以下 9 条主路由：`ov
 
 | 检查 | 结果 |
 | --- | --- |
-| `npm --prefix apps/web-dashboard test` | 16 个文件，117 项通过（含新增顶栏加载、键盘、失败恢复和主题测试） |
+| `npm --prefix apps/web-dashboard test` | 18 个文件，138 项通过（含静默启动守卫、密码登录/重试、会话存储/续期、单次兑换与原顶栏测试） |
 | `npm --prefix apps/web-dashboard run build` | TypeScript 与 Vite 生产构建通过；Monaco 大分块及 LSP 静态/动态导入提示仍存在 |
-| `npm --prefix apps/desktop test` | 17 项通过：原有 12 项，加顶栏平台配置/主题白名单/菜单参数/图标格式/资源鉴权检查；原生资源静态检查不代替 .NET 编译 |
+| `npm --prefix apps/desktop test` | 18 项通过，增加 Windows 开发启动构建缓存检查；原生资源静态检查不代替 .NET 编译 |
 | `node apps/desktop/test/chrome-smoke.mjs` | Windows 原生菜单弹出、Ctrl+O、40px 顶栏、浅深主题、125% 缩放、最大化/恢复、启动页、独立终端布局、无 preload 浏览器检查通过 |
 | `node apps/desktop/test/smoke.mjs` | 真实后端启动、健康、原生目录桥接、刷新、诊断、退出通过；目录对话框选择由测试驱动提供 |
 | `node apps/desktop/test/interface-smoke.mjs` | 真实后端路由/二级分区/编辑器/文件操作/Agent Terminal/浏览器检查通过，无页面异常或桌面 HTTP 错误响应 |
+| `node apps/desktop/test/login-smoke.mjs` | 隔离数据下的真实启动失败/重试、动画、Web/桌面表单、缩放/窄屏、模拟密码错误/成功、浏览器入口、过期回跳、路由和会话保留通过 |
+| `node apps/desktop/test/startup-smoke.mjs --label=verified --runs=3` | 新建数据目录约 5 秒，重复启动约 2.6 秒；对照初始新建数据目录约 33.9 秒。非安装包、非系统冷缓存基准，不含开发构建 |
+| 后端 `pytest tests/test_cloud_login.py tests/test_models_contract.py tests/test_rest_auth.py -ra` | 35 项通过、2 项 Windows PTY 条件跳过；包括真实云协议的 HTTP mock、密码脱敏、HTTPS、会话续期状态、迁移结构/回滚/数据保留 |
+| 合并前后端全量 `pytest -ra --tb=short -x` | 1753 项通过、24 项平台条件跳过；Windows 独立终端运行，测试进程的 `USERNAME` 使用 `whoami` 完整账户名，避免本机同名电脑/用户的 ACL 解析歧义；未改应用代码或降低权限检查 |
 | 后端 `pytest tests/test_project_files_api.py tests/test_project_files_operations.py tests/test_human_pty.py -ra` | 28 项通过、11 项按 Windows 平台条件跳过 |
 | Avalonia AXAML XML 解析 | 18 个文件通过，仅证明 XML 合法，不是 Avalonia 编译验收 |
 | Git 空白检查 | 通过；保留原工作区已有 CRLF，检查时启用 `cr-at-eol` |
@@ -82,7 +86,11 @@ Windows 上自动化截图曾受窗口遮挡/页面捕获时序影响而超时�
 
 ## 顶栏与品牌更新
 
-本轮顶部与品牌更新：Windows/Linux 改为一体化顶栏，仍保留系统原生窗口按钮和原有菜单功能；启动/登录/主界面/独立终端使用同一份桌面顶栏资源。SVG 母版生成 PNG/ICO/ICNS，工作台、favicon、启动/登录及保留的 Avalonia 图标已同步。Windows 桌面开发快捷方式的图标已更新，启动参数未变。页面截图不包含系统绘制的 caption 按钮，不能用其代替贴靠、多显示器和 DPI 人工验收；Linux 尚未实机测试，Avalonia 图标仅完成源资源接入。
+此前顶部与品牌更新：Windows/Linux 改为一体化顶栏，仍保留系统原生窗口按钮和原有菜单功能；启动/登录/主界面/独立终端使用同一份桌面顶栏资源。SVG 母版生成 PNG/ICO/ICNS，工作台、favicon、启动/登录及保留的 Avalonia 图标已同步。该次品牌更新只调整了快捷方式图标；后续登录开关修正见下文。页面截图不包含系统绘制的 caption 按钮，不能用其代替贴靠、多显示器和 DPI 人工验收；Linux 尚未实机测试，Avalonia 图标仅完成源资源接入。
+
+启动/登录修复补充：顶栏显式同步原生 overlay 几何信息，防止缩放后保留旧的 CSS 高度；原 125% 断言没有减弱，并增加三轮主题/缩放/最大化恢复组合测试。正常启动不显示技术加载文字，失败日志折叠保留。原生密码表单使用已部署账号云的 token 接口，无云端配置或数据库变更。修复了 camelCase 会话写入被按 snake_case 读取、状态请求失败被误当成未配置账号云、兑换失败被吞掉、暂时网络失败清除 refresh token 等问题。
+
+本机 `Flux 工作台` 快捷方式仍直接启动 Electron，已将之前的 `FLUX_CLOUD_LOGIN_REQUIRED=0` 改为 `1`，旧快捷方式备份在仓库忽略的 `.cache/shortcut-backups/`。开发启动脚本则新增源码/配置/产物时间检查，不再每次重建。截图位于 `apps/desktop/artifacts/login/`，包括启动动画、真实失败恢复页、桌面/Web 登录、窄屏和密码错误；登录凭据及返回令牌均为模拟，不代表真实账号端到端授权验收。
 
 ## 尚未完成的验收与平台限制
 

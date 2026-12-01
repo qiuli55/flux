@@ -14,7 +14,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import event, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -55,6 +55,9 @@ def do_run_migrations(connection: Connection) -> None:
         compare_type=True,
         # SQLite 不支持 ALTER COLUMN，批量模式让后续迁移在本地也能跑
         render_as_batch=connection.dialect.name == "sqlite",
+        # The SQLite engine below explicitly begins transactions for DDL too.
+        # Preserve the dialect's normal behavior for PostgreSQL/other databases.
+        **({"transactional_ddl": True} if connection.dialect.name == "sqlite" else {}),
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -66,6 +69,21 @@ async def run_async_migrations() -> None:
     connectable = async_engine_from_config(
         configuration, prefix="sqlalchemy.", poolclass=pool.NullPool
     )
+    if connectable.dialect.name == "sqlite":
+        # Keep SQLite's default synchronous durability and run every migration.
+        # Disable sqlite3 legacy implicit-BEGIN handling: otherwise CREATE TABLE
+        # autocommits each DDL, making first launch slow and partial failure unsafe.
+        @event.listens_for(connectable.sync_engine, "connect")
+        def _migration_sqlite_wal(dbapi_connection, _record):
+            dbapi_connection.isolation_level = None
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+        @event.listens_for(connectable.sync_engine, "begin")
+        def _migration_sqlite_begin(connection):
+            connection.exec_driver_sql("BEGIN")
+
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()

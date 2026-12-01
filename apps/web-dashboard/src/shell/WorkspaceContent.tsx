@@ -61,9 +61,8 @@ export function WorkspaceContent({
     <PageBoundary key={view}>
       <Suspense
         fallback={
-          <div className="flx-load-state" role="status">
+          <div className="flx-load-state" role="status" aria-label="Flux" aria-busy="true">
             <span className="flx-loading-mark" />
-            <p>正在准备工作区…</p>
           </div>
         }
       >

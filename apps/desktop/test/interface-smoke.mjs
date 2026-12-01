@@ -64,6 +64,8 @@ try {
       responses.push(`${response.status()} ${response.url()}`);
   });
   await page.waitForURL(/\/solo$/, { timeout: 120_000 });
+  // Renderer navigation now overlaps migrations; wait for gated workspace readiness.
+  await page.locator(".fx-root").waitFor({ timeout: 120_000 });
   const origin = new URL(page.url()).origin;
   const ready = async () => {
     await page.locator(".fx-view-enter").waitFor();

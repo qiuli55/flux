@@ -49,6 +49,19 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25));
   await page.waitForFunction(() => Math.abs(document.querySelector(".flx-app").getBoundingClientRect().top * 1.25 - 40) < 2);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
+  // Repeat native resize/restore/theme/zoom transitions; keep the original 125%
+  // assertion above and use the same physical-height invariant on every pass.
+  for (let pass = 0; pass < 3; pass++) {
+    await page.getByRole("button", { name: "切换深色主题", exact: true }).click();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25));
+    await page.waitForFunction(() => Math.abs(document.querySelector(".flx-app").getBoundingClientRect().top * 1.25 - 40) < 2);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize());
+    await page.waitForFunction(() => Math.abs(document.querySelector(".flx-app").getBoundingClientRect().top * 1.25 - 40) < 2);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize());
+    await page.getByRole("button", { name: "切换浅色主题", exact: true }).click();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
+    await page.waitForFunction(() => Math.abs(document.querySelector(".flx-app").getBoundingClientRect().top - 40) < 2);
+  }
   // Global native accelerator must still work while its separate menu row is hidden.
   await app.evaluate(({ dialog, BrowserWindow }) => {
     dialog.fluxOpenCount = 0; dialog.fluxKeys = [];
@@ -98,6 +111,20 @@ try {
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: "passed", checks: ["40px shared chrome", "all native menus", "native menu popup", "Ctrl+O accelerator", "theme switching", "125% zoom", "maximize/restore", "boot chrome", "terminal popup chrome and bounds", "browser without desktop chrome"], artifacts, dataDir }, null, 2));
 } catch (error) {
+  const failedPage = app.windows()[0];
+  console.error("CHROME_GEOMETRY", JSON.stringify({
+    renderer: await failedPage?.evaluate(() => ({
+      top: document.querySelector(".flx-app")?.getBoundingClientRect().top,
+      bar: document.querySelector("flux-window-bar")?.getBoundingClientRect().height,
+      ratio: devicePixelRatio, visibility: document.visibilityState,
+      overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+      padding: getComputedStyle(document.body).paddingTop,
+    })).catch(() => undefined),
+    host: await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return { zoom: win.webContents.getZoomFactor(), visible: win.isVisible(), minimized: win.isMinimized() };
+    }).catch(() => undefined),
+  }));
   await captureDesktop(app, join(artifacts, "failure.png")).catch(() => undefined);
   console.error(errors); throw error;
 } finally { await browser?.close(); await app.close(); }
