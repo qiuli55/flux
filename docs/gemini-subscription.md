@@ -182,49 +182,57 @@ CREATE TABLE gemini_subscriptions (
 );
 ```
 
-`payload` 在 Flux 本机用「共享密钥 + user_id」派生的 SecretBox 加密后才上传；
-账号云数据库只保存密文，不接触 refresh token 明文。
+`payload` 在 Flux 本机用「**独立**的 Gemini 账号云加密密钥 + 本机账号云会话 user_id」
+派生的 SecretBox 加密后才上传；账号云数据库只保存密文，不接触 refresh token 明文。
+加密密钥**禁止**回落到 `FLUX_CLOUD_SECRET_KEY`（账号云 JWT 的 HS256 签名密钥）。
 
-### 8.2 内部路由（不在 `/api/v1` 下）
+### 8.2 用户资源路由（不在 `/api/v1` 下）
+
+用户身份由服务端从**已验签的 Bearer JWT** 推导，路径中不携带 user_id，客户端也
+**不得**发送 `X-Flux-User` 自报身份：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/internal/gemini-subscription/{user_id}` | 返回 `{"success":true,"data":{"payload":"..."}}`；无记录返回 404 |
-| PUT | `/internal/gemini-subscription/{user_id}` | 请求体 `{"payload":"..."}`，按 user_id upsert |
-| DELETE | `/internal/gemini-subscription/{user_id}` | 删除记录；不存在也返回成功 |
+| GET | `/api/connectors/gemini-subscription` | 返回 `{"success":true,"data":{"payload":"..."}}`；无记录返回 404 |
+| PUT | `/api/connectors/gemini-subscription` | 请求体 `{"payload":"..."}`，按 JWT 推导的 user_id upsert |
+| DELETE | `/api/connectors/gemini-subscription` | 删除当前 JWT 用户的记录；不存在也返回成功 |
 
-鉴权头（HMAC-SHA256，防篡改 / 重放）：
+鉴权头：
 
 ```
-X-Flux-User: <user_id>
-X-Flux-Timestamp: <unix 秒>
-X-Flux-Signature: hex(HMAC_SHA256(secret, method + "\n" + path + "\n" + user_id + "\n" + timestamp + "\n" + sha256(body)))
+Authorization: Bearer <账号云 access token>
 ```
+
+服务端必须：验签 JWT、校验 `exp` / 签发方、从 `sub`（或账号云用户声明）推导
+user_id；**忽略并拒绝** `X-Flux-User`；不得把 JWT 的 HMAC 签名密钥当作信封密钥。
+
+为防重放，建议服务端对 PUT / DELETE 额外校验 `X-Flux-Timestamp`（±5 分钟）与
+一次性 nonce；各端客户端的 GET 只读请求也应在会话过期时用 refresh token 续期。
 
 ### 8.3 环境变量
 
-账号云（B 机）：
-
-```
-FLUX_GEMINI_CLOUD_SECRET=<与 flux-server 相同的共享密钥>
-```
-
-flux-server：
+flux-server（`FLUX_GEMINI_CLOUD_SYNC=false` 为默认，关闭时完全走本机加密存储）：
 
 ```
 FLUX_GEMINI_CLOUD_SYNC=true
 FLUX_GEMINI_CLOUD_BASE_URL=https://flux.qiuli55.top
-FLUX_GEMINI_CLOUD_SECRET=<同上>
+FLUX_GEMINI_CLOUD_SECRET=<独立随机密钥，至少 32 字节；不得与 FLUX_CLOUD_SECRET_KEY 相同>
 ```
 
-未配置 `FLUX_GEMINI_CLOUD_SECRET` 时回落到 `FLUX_CLOUD_SECRET_KEY`。
-`FLUX_GEMINI_CLOUD_SYNC=false`（默认）时完全走本机加密存储。
+- `FLUX_GEMINI_CLOUD_SECRET` 缺失或与 `FLUX_CLOUD_SECRET_KEY` 相同时，同步自动关闭，
+  状态的 `cloud_ready=false`、`cloud_error` 给出明确中文原因，且不会上传 / 下载凭据。
+- 账号云（B 机）只需要验证 Flux 签发的 Bearer JWT；不需要、也不应接收共享加密密钥。
+- 推荐服务端按用户用 KMS 托管信封密钥，或至少让 flux-server 的独立密钥只用于加密
+  而不参与 JWT 签名。
 
 同步语义：
 
 - 登录 / 保存项目成功 → 本机落盘后推送云端；
 - 状态查询时云端为权威：云端有记录则采用；云端 404 且本机曾同步过 → 清除本机；
-- 退出 → 撤销 token + 删除云端 + 删除本机；
+- 退出 → 先撤销 Google token（检查 HTTP 状态）→ 删除云端 → 删除本机；
+- 撤销或云端删除失败**不假装成功**：撤销失败在响应里提示到 Google 账号权限页手动撤销；
+  云端删除失败会持久化「退出墓碑」并向调用方报错，重启后先重试删除，绝不把旧记录
+  重新采纳为已登录；
 - 云端失败只记 `cloud_error`，保留本机可用状态，不阻塞用户。
 
 **不要** 在 `/workspace/b-account-service` 里 commit；验收通过后再授权部署。

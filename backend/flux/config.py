@@ -402,7 +402,8 @@ class Settings(BaseSettings):
     # 账号云托管（可选，默认关）：开启后企业登录态按 Flux user_id 加密托管到账号云，
     # 实现一端登录全端继承、一端退出全端失效。未部署账号云接口时保持关闭即可。
     gemini_cloud_sync: bool = False
-    # 账号云地址与共享密钥；留空分别回落到 cloud_base_url / cloud_secret_key。
+    # 账号云地址留空回落到 cloud_base_url。加密密钥必须独立配置
+    # （不得与 cloud_secret_key 相同）；缺失 / 相同时同步自动关闭并在状态里说明。
     gemini_cloud_base_url: str | None = None
     gemini_cloud_secret: str | None = None
 

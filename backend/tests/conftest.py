@@ -73,6 +73,9 @@ def settings(tmp_path) -> Settings:
         openai_api_key=None,
         anthropic_api_key=None,
         deepseek_api_key=None,
+        # GitHub OAuth 同理：开发机 shell 里的 FLUX_GITHUB_CLIENT_SECRET 会让
+        # 「未配置」断言变成「已配置」，显式钉死以保证用例与外部环境无关。
+        github_client_secret=None,
         default_provider="local",
         # 密钥库用固定主密钥：用例不读 ~/.flux，也不在开发机留下密钥文件
         key_vault_secret="flux-test-key-vault-secret",

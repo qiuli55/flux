@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -28,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -60,6 +61,22 @@ _FAILED = "failed"
 
 #: 企业通道的范围白名单：任何 Workspace 范围都不应出现在这里（Gmail/日历/云盘属 PR-C1）
 _FORBIDDEN_SCOPE_MARKERS = ("gmail", "calendar", "drive", "chat", "meet", "tasks")
+#: 企业登录换票后必须覆盖的最小范围（多一个少一个都拒绝）
+_REQUIRED_SCOPES = frozenset(
+    {
+        "openid",
+        "email",
+        "profile",
+        "https://www.googleapis.com/auth/cloud-platform",
+    }
+)
+#: Google 可能把 email / profile 别名展开成 userinfo 范围，视为同一授权。
+_SCOPE_ALIASES = {
+    "https://www.googleapis.com/auth/userinfo.email": "email",
+    "https://www.googleapis.com/auth/userinfo.profile": "profile",
+}
+#: 只允许把授权页打开到 Google 官方 OAuth 主机（https）
+_AUTHORIZE_HOST = "accounts.google.com"
 
 
 @dataclass
@@ -175,7 +192,9 @@ class GeminiSubscriptionService:
             data = json.loads(path.read_text(encoding="utf-8"))
             refresh = _open_secret(self._vault, data.get("refresh_token"))
             access = _open_secret(self._vault, data.get("access_token"))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, ConfigurationError):
+            # 密钥库主密钥变化后 open_text 会抛 ConfigurationError：视为登录态不可读，
+            # 状态查询与退出不能因此 500（P3-7）。
             logger.warning("Gemini 企业登录态不可读 path=%s", path)
             self._account = None
             return None
@@ -194,8 +213,9 @@ class GeminiSubscriptionService:
     def _persist(self, record: dict[str, Any]) -> None:
         path = self.account_file
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(path.parent, 0o700)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if os.name != "nt":
+                os.chmod(path.parent, 0o700)
         except OSError:
             pass
         payload = {key: record.get(key) for key in _RECORD_FIELDS}
@@ -204,8 +224,7 @@ class GeminiSubscriptionService:
         payload["updated_at"] = record.get("updated_at") or _now_iso()
         tmp = path.with_name(path.name + ".tmp")
         try:
-            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            secure_file(tmp)
+            _write_private_file(tmp, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
             tmp.replace(path)
         except OSError as exc:
             raise ConfigurationError(
@@ -216,6 +235,41 @@ class GeminiSubscriptionService:
             logger.warning("Gemini 企业登录态文件权限弱化 path=%s", path)
         self._account = record
         self._loaded = True
+
+    # --- 退出墓碑（持久化，跨进程生效）---
+
+    @property
+    def tombstone_file(self) -> Path:
+        """「本机已退出、云端待删除」的持久化标记；不含任何凭据。"""
+        return self._settings.gemini_subscription_path / "logout-pending.json"
+
+    def _has_tombstone(self) -> bool:
+        return self.tombstone_file.is_file()
+
+    def _write_tombstone(self) -> None:
+        path = self.tombstone_file
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            payload = json.dumps(
+                {"cloud_delete_pending": True, "updated_at": _now_iso()},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            _write_private_file(path, payload)
+        except OSError as exc:
+            raise ConfigurationError(
+                "记录 Gemini 账号云待删除状态失败",
+                details={"path": str(path), "error": str(exc)},
+            ) from exc
+        if not secure_file(path):
+            logger.warning("Gemini 退出墓碑文件权限弱化 path=%s", path)
+
+    def _clear_tombstone(self) -> None:
+        try:
+            self.tombstone_file.unlink()
+        except FileNotFoundError:
+            return
+        except OSError:
+            logger.warning("删除 Gemini 退出墓碑失败 path=%s", self.tombstone_file)
 
     def _clear_local(self) -> bool:
         removed = False
@@ -238,10 +292,14 @@ class GeminiSubscriptionService:
     async def _sync_from_cloud(self) -> None:
         """云端是权威：开启托管时，每次状态查询都以云端为准。
 
+        - 存在退出墓碑：先重试云端删除，**禁止**把云端旧记录重新采纳为已登录；
         - 云端有记录：采用（覆盖本机缓存）；
         - 云端明确没有（404）：本机记录若曾同步过，说明另一端已退出 → 清掉本机；
         - 云端失败：保留本机，`cloud_error` 如实告知。
         """
+        if self._has_tombstone():
+            await self._retry_tombstone()
+            return
         if not self._settings.gemini_cloud_sync or self._cloud_suppressed:
             return
         if not self._cloud.enabled:
@@ -261,6 +319,16 @@ class GeminiSubscriptionService:
         elif local is not None:
             # 本机已有登录但还没上云：补一次同步，避免误删有效凭据。
             await self._push_cloud(local)
+
+    async def _retry_tombstone(self) -> None:
+        """有墓碑时先尝试云端删除；删除成功才清墓碑，失败则继续保持未登录。"""
+        self._cloud_suppressed = True
+        if self._settings.gemini_cloud_sync and self._cloud.enabled and await self._cloud.delete():
+            self._clear_tombstone()
+        try:
+            self._clear_local()
+        except ConfigurationError:
+            logger.warning("清理 Gemini 本机登录态失败（墓碑仍在）")
 
     async def _push_cloud(self, record: dict[str, Any]) -> None:
         if not self._settings.gemini_cloud_sync or not self._cloud.enabled:
@@ -323,6 +391,10 @@ class GeminiSubscriptionService:
         project_id = str((record or {}).get("project_id") or "").strip() or None
         location = str((record or {}).get("location") or "").strip() or None
         logged_in = state == "connected"
+        # 开启托管但密钥不合法（缺失 / 与 JWT 签名密钥相同）时，状态里必须能看到原因。
+        cloud_reason = ""
+        if self._settings.gemini_cloud_sync and not self._cloud.enabled:
+            cloud_reason = self._cloud.unavailable_reason()
         return {
             "logged_in": logged_in,
             "authorized": authorized,
@@ -342,7 +414,7 @@ class GeminiSubscriptionService:
             "quota": _quota_payload(),
             "cloud_managed": bool(self._settings.gemini_cloud_sync),
             "cloud_ready": self._cloud.enabled,
-            "cloud_error": self._cloud.last_error or None,
+            "cloud_error": self._cloud.last_error or cloud_reason or None,
             "error": self._last_error or None,
             "updated_at": (record or {}).get("updated_at"),
         }
@@ -376,6 +448,7 @@ class GeminiSubscriptionService:
                 "未配置 Gemini OAuth 回调地址",
                 details={"setting": "FLUX_GEMINI_OAUTH_REDIRECT_URI"},
             )
+        _validate_authorize_base_url(str(self._settings.gemini_oauth_authorize_url or ""))
         self._reap_flows()
         verifier = secrets.token_urlsafe(64)
         state = secrets.token_urlsafe(32)
@@ -401,7 +474,6 @@ class GeminiSubscriptionService:
             "code_challenge_method": "S256",
             "access_type": "offline",
             "prompt": "consent",
-            "include_granted_scopes": "true",
         }
         authorize_url = f"{self._settings.gemini_oauth_authorize_url}?{urlencode(params)}"
         logger.info("Gemini 企业 OAuth 登录开始 login=%s redirect=%s", login_id, redirect_uri)
@@ -433,6 +505,22 @@ class GeminiSubscriptionService:
         )
         payload["project_id"] = str((record or {}).get("project_id") or "").strip() or None
         return payload
+
+    def fail_login(self, state: str, message: str) -> str | None:
+        """浏览器回调带 error 时消费 state 并把会话标为 failed（P3-1）。
+
+        返回被作废的 login_id；state 不存在 / 已消费时返回 None。之后同一 state
+        再换票会因 state 不存在而失败。
+        """
+        login_id = self._states.pop((state or "").strip(), "")
+        flow = self._flows.get(login_id) if login_id else None
+        if flow is None:
+            return None
+        if flow.status == _PENDING:
+            flow.status = _FAILED
+            flow.message = message
+        logger.info("Gemini 企业 OAuth 被取消 / 失败 login=%s", flow.login_id)
+        return flow.login_id
 
     async def complete_oauth(self, code: str, state: str) -> dict[str, Any]:
         """用浏览器带回的 code + state 换票；失败不写登录态、不标已连接。"""
@@ -484,16 +572,28 @@ class GeminiSubscriptionService:
             access_token = str(data.get("access_token") or "")
             if not access_token:
                 raise ProviderError("Google 未返回 access_token")
-            previous = self._load() or {}
-            if not refresh_token and not str(previous.get("refresh_token") or ""):
-                # 没有 refresh_token 就无法在重启 / 跨端后维持登录，不能假装已连接。
-                raise ProviderError(
-                    "Google 未返回 refresh_token，请重新授权（需要 offline 访问权限）"
-                )
+            # P3-5：返回的 scope 必须正好覆盖企业通道所需范围，多一个少一个都拒绝。
+            granted_scope = _validated_scope(str(data.get("scope") or ""))
             profile = await self._fetch_userinfo(access_token)
             email = str(profile.get("email") or "").strip()
             if not email:
                 raise ProviderError("Google 未返回账号邮箱，请重试企业登录")
+            sub = str(profile.get("sub") or "").strip()
+            previous = self._load() or {}
+            previous_refresh = str(previous.get("refresh_token") or "")
+            # P2-3：只有同一 Google 身份才允许沿用旧 refresh / 项目。
+            same_identity = bool(previous) and _same_google_identity(previous, profile)
+            if not refresh_token:
+                # 没有 refresh_token 就无法在重启 / 跨端后维持登录，不能假装已连接。
+                if not previous_refresh:
+                    raise ProviderError(
+                        "Google 未返回 refresh_token，请重新授权（需要 offline 访问权限）"
+                    )
+                if not same_identity:
+                    raise ProviderError(
+                        "Google 未返回 refresh_token，且本次授权的 Google 账号与上次不同；"
+                        "为免跨账号错绑，已拒绝沿用旧凭据，请重新授权"
+                    )
         except (ProviderError, ValidationError, ConfigurationError) as exc:
             flow.status = _FAILED
             flow.message = exc.message
@@ -504,17 +604,19 @@ class GeminiSubscriptionService:
             logger.warning("Gemini OAuth 回调异常 login=%s error=%s", flow.login_id, exc)
             raise ProviderError(flow.message) from exc
 
+        default_location = (self._settings.gemini_default_location or "global").strip()
         record = _normalize_record(
             {
-                "refresh_token": refresh_token or str(previous.get("refresh_token") or ""),
+                "refresh_token": refresh_token or previous_refresh,
                 "access_token": access_token,
                 "expires_at": _expires_at(data),
                 "email": email,
                 "name": str(profile.get("name") or ""),
-                "project_id": previous.get("project_id") or "",
-                "location": previous.get("location")
-                or (self._settings.gemini_default_location or "global").strip(),
-                "scopes": str(data.get("scope") or previous.get("scopes") or ""),
+                "sub": sub,
+                # 换账号时绝不继承旧项目，避免新邮箱配旧项目显示「已连接」。
+                "project_id": previous.get("project_id") if same_identity else "",
+                "location": (previous.get("location") if same_identity else "") or default_location,
+                "scopes": granted_scope,
                 "updated_at": _now_iso(),
                 "cloud_synced": False,
             }
@@ -522,6 +624,8 @@ class GeminiSubscriptionService:
         self._reauth_required = False
         self._last_error = ""
         self._cloud_suppressed = False
+        # 新登录成功：旧的退出墓碑作废，否则重启后会把这次新登录当成待删除。
+        self._clear_tombstone()
         self._persist(record)
         await self._push_cloud(record)
         flow.status = _SUCCESS
@@ -612,13 +716,21 @@ class GeminiSubscriptionService:
         if not access_token:
             self._last_error = "Google 未返回新的 access_token"
             return record
+        scope_value = str(data.get("scope") or "").strip()
+        if scope_value:
+            try:
+                scope_value = _validated_scope(scope_value)
+            except ProviderError as exc:
+                # 刷新返回了企业通道不允许的范围：不采纳这次令牌，如实报错。
+                self._last_error = exc.message
+                return record
         updated = _normalize_record(
             {
                 **record,
                 "access_token": access_token,
                 "expires_at": _expires_at(data),
                 "refresh_token": str(data.get("refresh_token") or refresh_token),
-                "scopes": str(data.get("scope") or record.get("scopes") or ""),
+                "scopes": scope_value or str(record.get("scopes") or ""),
             }
         )
         self._reauth_required = False
@@ -668,11 +780,22 @@ class GeminiSubscriptionService:
 
     async def logout(self) -> dict[str, Any]:
         record = self._load()
-        removed = False
-        if record is not None:
-            await self._revoke(str(record.get("refresh_token") or ""))
-        if self._settings.gemini_cloud_sync and self._cloud.enabled:
-            await self._cloud.delete()
+        revoke_attempted = bool(record and str(record.get("refresh_token") or ""))
+        revoked = True
+        if revoke_attempted:
+            revoked = await self._revoke(str(record.get("refresh_token") or ""))
+
+        cloud_failed = False
+        cloud_managed = bool(self._settings.gemini_cloud_sync and self._cloud.enabled)
+        if cloud_managed and not await self._cloud.delete():
+            # 云端删除失败：先持久化墓碑，再清本机，最后如实报错（不能 200 假装已退出）。
+            cloud_failed = True
+            try:
+                self._write_tombstone()
+            except ConfigurationError:
+                # 墓碑写不进去也不能妨碍清理本机可用凭据。
+                logger.warning("写入 Gemini 退出墓碑失败（仍会清理本机并报错）")
+
         self._cloud_suppressed = True
         removed = self._clear_local()
         self._reauth_required = False
@@ -681,21 +804,63 @@ class GeminiSubscriptionService:
             if flow.status == _PENDING:
                 flow.status = _FAILED
                 flow.message = "已退出登录"
-        logger.info("Gemini 企业登录态已退出 removed=%s", removed)
-        return {"removed": removed, "status": await self.status()}
+        logger.info(
+            "Gemini 企业登录态已退出 removed=%s revoked=%s cloud_failed=%s",
+            removed,
+            revoked,
+            cloud_failed,
+        )
 
-    async def _revoke(self, token: str) -> None:
+        warning = ""
+        if revoke_attempted and not revoked:
+            warning = (
+                "Google 令牌撤销失败，旧授权可能仍然有效；请到 Google 账号权限页"
+                "（https://myaccount.google.com/permissions）手动撤销 Flux 的访问权限"
+            )
+        if cloud_failed:
+            message = (
+                "本机已退出，但账号云托管记录删除失败，云端凭据可能仍然存在；"
+                "已记录退出墓碑，重启后会继续重试删除"
+            )
+            if warning:
+                message = f"{message}。{warning}"
+            raise ProviderError(
+                message,
+                details={
+                    "cloud_error": self._cloud.last_error,
+                    "revoke_failed": not revoked,
+                },
+            )
+
+        if cloud_managed:
+            # 云端删除已成功，墓碑（若有）可以安全清除。
+            self._clear_tombstone()
+        payload: dict[str, Any] = {
+            "removed": removed,
+            "revoked": revoked,
+            "status": await self.status(),
+        }
+        if warning:
+            payload["warning"] = warning
+        return payload
+
+    async def _revoke(self, token: str) -> bool:
+        """撤销 Google 授权；检查 HTTP 状态，失败不假装成功（不打印 token）。"""
         if not token:
-            return
+            return True
         try:
-            await self._http().post(
+            response = await self._http().post(
                 self._settings.gemini_oauth_revoke_url,
                 data={"token": token},
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
         except httpx.HTTPError:
-            # 撤销失败不阻塞退出；本机与账号云凭据照常删除。
-            logger.info("Gemini token 撤销失败（已忽略）")
+            logger.info("Gemini token 撤销失败（网络错误）")
+            return False
+        if response.status_code >= 400:
+            logger.info("Gemini token 撤销失败 status=%s", response.status_code)
+            return False
+        return True
 
     # --- 登录会话维护 ---
 
@@ -735,6 +900,7 @@ class GeminiSubscriptionService:
 _RECORD_FIELDS = (
     "email",
     "name",
+    "sub",
     "project_id",
     "location",
     "scopes",
@@ -751,12 +917,71 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "expires_at": float(raw.get("expires_at") or 0),
         "email": str(raw.get("email") or ""),
         "name": str(raw.get("name") or ""),
+        "sub": str(raw.get("sub") or ""),
         "project_id": str(raw.get("project_id") or ""),
         "location": str(raw.get("location") or ""),
         "scopes": str(raw.get("scopes") or ""),
         "updated_at": str(raw.get("updated_at") or _now_iso()),
         "cloud_synced": bool(raw.get("cloud_synced")),
     }
+
+
+def _write_private_file(path: Path, data: bytes) -> None:
+    """以 0600 原子创建 / 覆盖文件（P3-6），避免先按 umask 落盘再补 chmod。"""
+    flags = os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+
+
+def _same_google_identity(previous: dict[str, Any], profile: dict[str, Any]) -> bool:
+    """判断新旧登录是否同一 Google 身份：优先 sub，没有 sub 再比 email。"""
+    previous_sub = str(previous.get("sub") or "").strip()
+    current_sub = str(profile.get("sub") or "").strip()
+    if previous_sub and current_sub:
+        return previous_sub == current_sub
+    previous_email = str(previous.get("email") or "").strip().lower()
+    current_email = str(profile.get("email") or "").strip().lower()
+    return bool(previous_email and current_email and previous_email == current_email)
+
+
+def _validated_scope(raw: str) -> str:
+    """校验 Google 返回的 scope：必须正好覆盖企业通道所需范围（P3-5）。"""
+    scopes = [item for item in (raw or "").split() if item]
+    if not scopes:
+        raise ProviderError(
+            "Google 未返回授权范围（scope），无法确认只申请了企业通道所需权限；请重新授权"
+        )
+    # Google 偶尔把 email / profile 展开成 userinfo.*；先归一化再比对白名单。
+    granted = {_SCOPE_ALIASES.get(item, item) for item in scopes}
+    missing = _REQUIRED_SCOPES - granted
+    if missing:
+        raise ProviderError(
+            "Google 授权返回的范围缺少企业登录必需项"
+            "（openid / email / profile / cloud-platform），已拒绝连接"
+        )
+    unknown = granted - _REQUIRED_SCOPES
+    if unknown:
+        raise ProviderError(
+            "Google 授权返回了企业通道不允许的范围（如 Gmail / 日历 / 云盘），已拒绝连接"
+        )
+    return " ".join(scopes)
+
+
+def _validate_authorize_base_url(raw: str) -> None:
+    """只允许 https + accounts.google.com 作为授权页基址（P3-4 后端侧）。"""
+    parsed = urlparse((raw or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host != _AUTHORIZE_HOST or parsed.username or parsed.password:
+        raise ConfigurationError(
+            "企业 Google OAuth 授权地址必须使用 https://accounts.google.com",
+            details={"setting": "FLUX_GEMINI_OAUTH_AUTHORIZE_URL"},
+        )
 
 
 def _seal_b64(vault: KeyVaultService, text: str) -> str:

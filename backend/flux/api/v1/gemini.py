@@ -77,6 +77,8 @@ async def complete_oauth_browser(
             if error.strip() == "access_denied"
             else "企业 Google Cloud 授权失败，请回到 Flux 重试"
         )
+        # P3-1：消费 / 作废 state 并把会话标为 failed，之后同一 state 不能再换票。
+        container.gemini_subscription.fail_login(state, message)
         return _result_html("授权未完成", message, ok=False)
     if not code.strip():
         return _result_html(
@@ -138,7 +140,19 @@ def _result_html(title: str, message: str, *, ok: bool) -> HTMLResponse:
         f"{html.escape(message)}</p>"
         "</main></body></html>"
     )
-    return HTMLResponse(body, status_code=200 if ok else 400)
+    # P3-2：回调页不需要外链资源，也不应被缓存 / 被嵌入 / 泄露 referrer。
+    headers = {
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+        "Pragma": "no-cache",
+        "X-Frame-Options": "DENY",
+    }
+    return HTMLResponse(body, status_code=200 if ok else 400, headers=headers)
 
 
 __all__ = ["public_router", "router"]
