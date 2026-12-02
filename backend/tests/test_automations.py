@@ -15,7 +15,7 @@ from flux.core.automations import AutomationService, compute_next_run
 from flux.core.automations.scheduler import parse_timezone
 from flux.core.task_engine.approvals import raise_approval
 from flux.enums import AutomationRunStatus, TaskOrigin, TaskStatus
-from flux.errors import PermissionDeniedError
+from flux.errors import PermissionDeniedError, ValidationError
 
 PREFIX = "/api/v1"
 
@@ -191,18 +191,26 @@ async def test_aclose_cancels_background_execution_before_engine_dispose() -> No
 def test_aclose_tolerates_background_task_on_closed_loop() -> None:
     """dispose 可能在新 loop 里执行：别的（已关闭）loop 上的任务不能让关闭失败。
 
-    `container` / `apply_container` 夹具用 `asyncio.run(instance.dispose())`，若后台
-    任务属于之前那个（已关闭的）loop，跨 loop `cancel()` / `gather()` 会抛
-    `Event loop is closed` / `Future attached to a different loop`，进而中断 dispose。
+    这是跨 loop 的**不得已兜底**：任务属于已经关闭的 loop，既不能 await，也不能
+    再确认它是否结束，只能跳过。`container` / `apply_container` 夹具已改成在同一个
+    事件循环上 ``await instance.dispose()``，正常路径不应再产生这种任务；这里只锁
+    「不抛异常、清空集合、关闭标志生效」，不把「任务仍未结束」当成成功标准。
     """
-    loop = asyncio.new_event_loop()
-    # 关闭 loop 时任务仍挂起：测试退出时 Task.__del__ 的 pending 日志不再输出。
-    loop.set_exception_handler(lambda _loop, _context: None)
-    started = asyncio.Event()
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
 
-    async def slow(_task) -> None:  # noqa: ANN001
-        started.set()
-        await asyncio.Event().wait()
+    class _ClosedLoopTask:
+        def __init__(self) -> None:
+            self.cancel_requested = False
+
+        def done(self) -> bool:
+            return False
+
+        def get_loop(self):
+            return closed_loop
+
+        def cancel(self) -> None:
+            self.cancel_requested = True
 
     service = AutomationService(
         session_factory=None,  # type: ignore[arg-type]
@@ -210,22 +218,209 @@ def test_aclose_tolerates_background_task_on_closed_loop() -> None:
         task_repo=None,  # type: ignore[arg-type]
         capabilities=None,  # type: ignore[arg-type]
         run_repository=None,  # type: ignore[arg-type]
-        run_task=slow,
+        run_task=None,
     )
-    task = SimpleNamespace(id=uuid.uuid4())
-    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
-    background = loop.create_task(service._execute(task, history))  # noqa: SLF001
-    service._background.add(background)  # noqa: SLF001
-    loop.run_until_complete(asyncio.sleep(0))
-    assert started.is_set()
-    assert not background.done()
-    loop.close()
+    task = _ClosedLoopTask()
+    service._background.add(task)  # type: ignore[arg-type]  # noqa: SLF001
 
-    # 新 loop 里调 aclose：只跳过别的 loop 的任务，绝不抛异常中断 dispose。
+    # 新 loop 里调 aclose：不抛异常、集合清空、关闭标志生效即可。
     asyncio.run(service.aclose())
 
     assert service._background == set()  # noqa: SLF001
-    assert not background.done()
+    assert service._closed is True  # noqa: SLF001
+    # loop 已关闭，不能再线程安全地投递 cancel；跳过是预期行为。
+    assert task.cancel_requested is False
+
+
+async def test_aclose_returns_near_timeout_when_cancellation_is_slow() -> None:
+    """后台任务在 CancelledError 里继续 await 时，aclose 不能无限等待。"""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stubborn(_task) -> None:  # noqa: ANN001
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # 故意拖延取消处理：模拟忽略取消 / 收尾很慢的执行器。
+            await release.wait()
+            raise
+
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=None,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=stubborn,
+    )
+    task = SimpleNamespace(id=uuid.uuid4())
+    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
+    background = asyncio.create_task(service._execute(task, history))  # noqa: SLF001
+    service._background.add(background)  # noqa: SLF001
+    await started.wait()
+
+    began = time.monotonic()
+    await service.aclose(timeout=0.05)
+    elapsed = time.monotonic() - began
+
+    # 只验证「超时附近返回」这个目标；不把「后台任务仍未结束」当成成功标准。
+    assert elapsed < 1.0
+    assert service._background == set()  # noqa: SLF001
+    assert service._closed is True  # noqa: SLF001
+
+    # 放行后任务按取消收尾，避免测试结束时留下 pending task。
+    release.set()
+    await asyncio.gather(background, return_exceptions=True)
+    assert background.cancelled()
+
+
+async def test_start_after_close_does_not_spawn_background_task() -> None:
+    """服务关闭后，_start 不得再 create_task 或往 _background 里加任务。"""
+    called = False
+
+    async def runner(_task) -> None:  # noqa: ANN001
+        nonlocal called
+        called = True
+
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=None,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=runner,
+    )
+    await service.aclose()
+
+    with pytest.raises(ValidationError) as excinfo:
+        await service._start(SimpleNamespace(id=uuid.uuid4()), trigger="manual")  # noqa: SLF001
+
+    assert "已关闭" in excinfo.value.message
+    assert service._background == set()  # noqa: SLF001
+    assert called is False
+
+
+async def test_execute_marks_history_and_task_failed_when_cancelled() -> None:
+    """取消后台执行：自动化历史与任务都收成 FAILED（原因「已取消」），并重新抛出取消。"""
+    started = asyncio.Event()
+
+    class _Runs:
+        def __init__(self) -> None:
+            self.updates: list[tuple[object, dict]] = []
+
+        async def update_run(self, run_id, **fields):  # noqa: ANN001, ANN202
+            self.updates.append((run_id, fields))
+
+    class _Tasks:
+        def __init__(self) -> None:
+            self.status = TaskStatus.RUNNING
+
+        async def get(self, task_id):  # noqa: ANN001, ANN202
+            return SimpleNamespace(id=task_id, status=self.status.value)
+
+        async def set_status(self, task_id, status):  # noqa: ANN001, ANN202
+            self.status = status
+            return SimpleNamespace(id=task_id, status=status.value)
+
+    async def hanging(_task) -> None:  # noqa: ANN001
+        started.set()
+        await asyncio.Event().wait()
+
+    runs = _Runs()
+    tasks = _Tasks()
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=tasks,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=hanging,
+    )
+    service._repository = runs  # type: ignore[assignment]  # noqa: SLF001
+    task = SimpleNamespace(id=uuid.uuid4())
+    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
+
+    execution = asyncio.create_task(service._execute(task, history))  # noqa: SLF001
+    await started.wait()
+    execution.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    assert execution.cancelled()
+    assert runs.updates, "取消后必须把自动化历史收成失败"
+    _, fields = runs.updates[-1]
+    assert fields["status"] == AutomationRunStatus.FAILED.value
+    assert fields["reason"] == "已取消"
+    assert fields["finished_at"] is not None
+    assert tasks.status is TaskStatus.FAILED
+
+
+async def test_cancelled_execution_still_completes_failure_marking() -> None:
+    """取消收尾用 shield 保护：标记写库期间再次取消，也不能把标记一起取消。"""
+    started = asyncio.Event()
+
+    class _Runs:
+        def __init__(self) -> None:
+            self.updates: list[tuple[object, dict]] = []
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+            self.done = asyncio.Event()
+
+        async def update_run(self, run_id, **fields):  # noqa: ANN001, ANN202
+            self.entered.set()
+            await self.release.wait()
+            self.updates.append((run_id, fields))
+            self.done.set()
+
+    class _Tasks:
+        def __init__(self) -> None:
+            self.status = TaskStatus.RUNNING
+            self.marked = asyncio.Event()
+
+        async def get(self, task_id):  # noqa: ANN001, ANN202
+            return SimpleNamespace(id=task_id, status=self.status.value)
+
+        async def set_status(self, task_id, status):  # noqa: ANN001, ANN202
+            self.status = status
+            self.marked.set()
+
+    async def hanging(_task) -> None:  # noqa: ANN001
+        started.set()
+        await asyncio.Event().wait()
+
+    runs = _Runs()
+    tasks = _Tasks()
+    service = AutomationService(
+        session_factory=None,  # type: ignore[arg-type]
+        agents=None,
+        task_repo=tasks,  # type: ignore[arg-type]
+        capabilities=None,  # type: ignore[arg-type]
+        run_repository=None,  # type: ignore[arg-type]
+        run_task=hanging,
+    )
+    service._repository = runs  # type: ignore[assignment]  # noqa: SLF001
+    task = SimpleNamespace(id=uuid.uuid4())
+    history = SimpleNamespace(id=uuid.uuid4(), automation_id=uuid.uuid4())
+
+    execution = asyncio.create_task(service._execute(task, history))  # noqa: SLF001
+    await started.wait()
+    execution.cancel()
+    # 第一次取消后进入失败标记；此时再取消一次，shield 必须保护写库不被中断。
+    await runs.entered.wait()
+    execution.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
+
+    runs.release.set()
+    await runs.done.wait()
+    await tasks.marked.wait()
+
+    assert runs.updates
+    _, fields = runs.updates[-1]
+    assert fields["status"] == AutomationRunStatus.FAILED.value
+    assert fields["reason"] == "已取消"
+    assert tasks.status is TaskStatus.FAILED
 
 
 def test_previous_running_run_is_skipped_without_overlap(client: TestClient) -> None:
@@ -272,6 +467,52 @@ def test_startup_reconcile_does_not_replay_every_missed_tick(client: TestClient)
     assert datetime.fromisoformat(updated["next_run_at"]) > datetime.now(timezone.utc)
     # 列表里能看出最近一次跳过的原因。
     assert updated["latest_run"]["reason"] == "后端不在线，未执行"
+
+
+def test_startup_reconcile_settles_stale_running_history(client: TestClient) -> None:
+    """进程重启后残留的 running 历史与任务都要收口为失败，且不影响原有跳过逻辑。"""
+    item = _create(
+        client,
+        trigger="scheduled",
+        schedule={"kind": "daily", "time": "07:00"},
+        timezone="UTC",
+    )
+    container = _container(client)
+    created = client.post(
+        f"{PREFIX}/tasks", json={"description": "重启前还在跑", "start": False}
+    ).json()["data"]
+    task_id = uuid.UUID(created["id"])
+
+    async def seed():
+        await container.task_repo.set_status(task_id, TaskStatus.RUNNING)
+        run = await container.automation_repo.create_run(
+            automation_id=uuid.UUID(item["id"]),
+            status=AutomationRunStatus.RUNNING.value,
+            task_id=task_id,
+            trigger="manual",
+        )
+        # 同时造一条已过期的 next_run，验证原有「不补跑、记跳过」行为仍在。
+        await container.automation_repo.update(
+            uuid.UUID(item["id"]),
+            next_run_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+        return run.id
+
+    stale_run_id = asyncio.run(seed())
+
+    async def reconcile() -> int:
+        return await container.automation_scheduler.on_startup_reconcile()
+
+    assert asyncio.run(reconcile()) == 1
+
+    runs = client.get(f"{PREFIX}/automations/{item['id']}/runs").json()["data"]
+    stale = next(row for row in runs if row["id"] == str(stale_run_id))
+    assert stale["status"] == "failed"
+    assert stale["reason"] == "服务重启中断"
+    assert stale["finished_at"]
+    assert any(row["status"] == "skipped" and row["reason"] == "后端不在线，未执行" for row in runs)
+    task = client.get(f"{PREFIX}/tasks/{created['id']}").json()["data"]
+    assert task["status"] == "failed"
 
 
 def test_permission_defaults_to_normal_and_runs_with_saved_mode(client: TestClient) -> None:

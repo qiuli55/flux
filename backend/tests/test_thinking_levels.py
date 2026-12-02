@@ -153,6 +153,26 @@ def test_unknown_level_string_is_rejected_not_treated_as_none() -> None:
     assert ensure_thinking_level_supported("codex", "gpt-5-codex", "   ") == "none"
 
 
+def test_unknown_level_echo_is_truncated_to_200_chars() -> None:
+    """未知档位回显用户输入时截断到 200 字，避免超长 / 恶意输入撑爆日志与响应。"""
+    value = "turbo-" + "x" * 400
+    with pytest.raises(ValidationError) as excinfo:
+        ensure_thinking_level_supported("codex", "gpt-5-codex", value, action="设置")
+    requested = excinfo.value.details["requested"]
+    assert requested == value[:200]
+    assert len(requested) == 200
+    assert value[:200] in excinfo.value.message
+    # 第 201 字及之后的内容不得出现在消息里。
+    assert value[:201] not in excinfo.value.message
+    assert value[200:] not in excinfo.value.message
+
+    # 短输入行为不变：完整回显。
+    with pytest.raises(ValidationError) as short:
+        ensure_thinking_level_supported("codex", "gpt-5-codex", "turbo", action="设置")
+    assert short.value.details["requested"] == "turbo"
+    assert "turbo" in short.value.message
+
+
 def test_known_level_unsupported_by_engine_is_rejected() -> None:
     """档位本身合法、但当前引擎（内置 DSH 只有开/关）不支持时也中文拒绝。"""
     with pytest.raises(ValidationError) as excinfo:
@@ -209,8 +229,14 @@ def test_create_task_rejects_unsupported_thinking_level(client: TestClient) -> N
     assert "只支持开启或关闭思考" in body["message"]
 
 
-def test_create_task_rejects_unknown_thinking_level_at_api_boundary(client: TestClient) -> None:
-    """API 层同样不能把未知档位当「关闭」：未知值在契约边界即以中文 4xx 拒绝。"""
+def test_create_task_rejects_unknown_thinking_level_as_pydantic_422(
+    client: TestClient,
+) -> None:
+    """未知档位由 Pydantic / 契约层（schema 是 Literal）拦下，返回通用 422。
+
+    未知值到不了 ``ensure_thinking_level_supported``，所以消息是通用的
+    「请求参数校验失败」，而不是能力层的中文档位说明。
+    """
     response = client.post(
         PREFIX + "/tasks",
         json={"description": "未知档位", "thinking_level": "turbo", "start": False},

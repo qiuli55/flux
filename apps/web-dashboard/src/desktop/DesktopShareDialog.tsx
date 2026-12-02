@@ -152,7 +152,7 @@ export function DesktopShareDialog({ bridge }: { bridge: DesktopBridge }) {
         不会默认控制整个桌面。结束分享、关闭「操作桌面」或会话结束后会立即停止。
       </p>
       <p className="fx-d" role="note">
-        macOS 当前仅支持点击和滚轮，键盘输入会失败。
+        macOS 当前仅支持点击和滚轮；键盘输入（type / key）会在确认分享范围时被拒绝。
         Windows / Linux 若只分享了小于目标窗口的区域，键盘输入会被拒绝（为安全起见）。
       </p>
       {!windowSupported && note ? (
