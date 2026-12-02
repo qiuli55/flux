@@ -27,6 +27,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,6 +57,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxButton
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxButtonVariant
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxNote
+import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxChipTone
+import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxAuthHeader
+import top.qiuli55.flux.mobile.core.designsystem.component.input.FluxTextField
+import top.qiuli55.flux.mobile.core.designsystem.icon.FluxIcons
 import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.data.AccountSession
@@ -86,152 +97,92 @@ fun V2LoginScreen(
         CloudAuthBus.codes.collect { code -> vm.exchangeCode(code, onSignedIn) }
     }
 
+    val passwordFocus = remember { FocusRequester() }
+    val canLogin = !state.busy && state.identifier.isNotBlank() && state.password.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().shellBackground()) {
-        val tablet = maxWidth >= 600.dp
         Column(
             Modifier
-                .align(Alignment.Center)
-                .then(Modifier.statusBarsPadding().navigationBarsPadding())
-                .widthIn(max = if (tablet) 420.dp else 520.dp)
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 26.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(bottom = 28.dp),
         ) {
-            Box(
-                Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(V2Colors.accent),
-                contentAlignment = Alignment.Center,
+            FluxAuthHeader(
+                title = "把思路，接着聊。",
+                description = "登录 Flux，继续你的对话与创作。",
+                eyebrow = "账号登录",
+            )
+            Column(
+                Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_flux_mark),
-                    contentDescription = "Flux",
-                    tint = V2Colors.actionInk,
-                    modifier = Modifier.size(34.dp),
+                hint?.let { FluxNote(FluxChipTone.Error, "连接失败", it) }
+                state.notice?.let { FluxNote(FluxChipTone.Success, "账号提示", it) }
+
+                FluxTextField(
+                    value = state.identifier,
+                    onValueChange = vm::onIdentifierChange,
+                    label = "邮箱或用户名",
+                    placeholder = "输入邮箱或用户名",
+                    enabled = !state.busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
                 )
-            }
-            Spacer(Modifier.height(20.dp))
-            Label("登录 Flux", 27f, V2Colors.ink(.95f), FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Label(
-                "同一个账号下的电脑和服务器都会自动连接",
-                12f,
-                V2Colors.ink(.42f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-
-            if (hint != null) {
-                Spacer(Modifier.height(14.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(V2Colors.rose.copy(alpha = .08f))
-                        .border(1.dp, V2Colors.rose.copy(alpha = .18f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Label(hint, 11f, V2Colors.rose700)
-                }
-            }
-
-            if (state.notice != null) {
-                Spacer(Modifier.height(14.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(V2Colors.emerald700.copy(alpha = .08f))
-                        .border(
-                            1.dp,
-                            V2Colors.emerald700.copy(alpha = .18f),
-                            RoundedCornerShape(12.dp),
-                        )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Label(state.notice.orEmpty(), 11f, V2Colors.emerald700)
-                }
-            }
-
-            Spacer(Modifier.height(26.dp))
-            V2LoginField(
-                value = state.identifier,
-                placeholder = "邮箱或用户名",
-                onValueChange = vm::onIdentifierChange,
-                keyboardType = KeyboardType.Email,
-            )
-            Spacer(Modifier.height(10.dp))
-            V2LoginField(
-                value = state.password,
-                placeholder = "密码",
-                onValueChange = vm::onPasswordChange,
-                password = true,
-                keyboardType = KeyboardType.Password,
-            )
-            if (state.error != null) {
-                Spacer(Modifier.height(10.dp))
-                Label(state.error.orEmpty(), 11f, V2Colors.rose700)
-            }
-            Spacer(Modifier.height(16.dp))
-            PrimaryButton(
-                text = if (state.busy) "登录中…" else "登录",
-                onClick = { vm.login(onSignedIn) },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                enabled = !state.busy,
-            )
-
-            Spacer(Modifier.height(10.dp))
-            GhostButton(
-                text = "使用 GitHub 登录",
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(vm.githubUrl())))
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                enabled = !state.busy,
-            )
-
-            if (state.mailChecked) {
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    LoginTextLink("注册") { vm.openRegister() }
-                    if (state.mailEnabled) {
-                        Label("·", 12f, V2Colors.ink(.24f))
+                FluxTextField(
+                    value = state.password,
+                    onValueChange = vm::onPasswordChange,
+                    label = "密码",
+                    placeholder = "输入密码",
+                    isPassword = true,
+                    enabled = !state.busy,
+                    fieldModifier = Modifier.focusRequester(passwordFocus),
+                    keyboardActions = KeyboardActions(onDone = { if (canLogin) vm.login(onSignedIn) }),
+                )
+                state.error?.let { FluxNote(FluxChipTone.Error, "登录未完成", it) }
+                if (state.mailEnabled) {
+                    Box(Modifier.align(Alignment.End)) {
                         LoginTextLink("忘记密码") { vm.openForgot() }
                     }
                 }
-                if (state.mailProbeFailed) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Label(
-                            LoginViewModel.MAIL_PROBE_FAILED_HINT,
-                            11f,
-                            V2Colors.rose700,
-                        )
+
+                FluxButton(
+                    text = if (state.busy) "登录中…" else "登录",
+                    onClick = { vm.login(onSignedIn) },
+                    icon = FluxIcons.arrow,
+                    enabled = canLogin,
+                )
+                FluxButton(
+                    text = "使用 GitHub 登录",
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(vm.githubUrl()))
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            android.widget.Toast.makeText(context, "请安装浏览器后重试", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    enabled = !state.busy,
+                    variant = FluxButtonVariant.Secondary,
+                )
+                if (state.mailChecked) {
+                    Box(Modifier.align(Alignment.CenterHorizontally)) {
+                        LoginTextLink("注册") { vm.openRegister() }
+                    }
+                    if (state.mailProbeFailed) {
+                        FluxNote(FluxChipTone.Warn, "邮箱服务暂不可用", LoginViewModel.MAIL_PROBE_FAILED_HINT)
                         LoginTextLink("重试") { vm.retryMailStatus() }
                     }
                 }
+                if (BuildConfig.DEBUG) {
+                    Box(Modifier.align(Alignment.CenterHorizontally)) {
+                        LoginTextLink("手动连接服务器") { manualOpen = true }
+                    }
+                }
             }
-
-            Spacer(Modifier.height(18.dp))
-            Label(
-                "手动连接服务器",
-                12f,
-                V2Colors.ink(.42f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { manualOpen = true }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-            Spacer(Modifier.height(18.dp))
-            Label(
-                "Flux Mobile v${BuildConfig.VERSION_NAME}",
-                10f,
-                V2Colors.ink(.26f),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
         }
     }
 

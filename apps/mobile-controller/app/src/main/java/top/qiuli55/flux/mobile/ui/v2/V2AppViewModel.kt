@@ -64,6 +64,8 @@ data class V2AppState(
     val models: List<String> = emptyList(),
     val deviceLabel: String = "本机",
     val refreshing: Boolean = false,
+    val conversationsLoaded: Boolean = false,
+    val conversationsError: String? = null,
     val loadingDevices: Boolean = false,
     val busyAction: String? = null,
     val error: String? = null,
@@ -247,6 +249,8 @@ class V2AppViewModel : FluxViewModel() {
                     busyAction = null,
                     deviceLabel = device.name.ifBlank { "本机" },
                     tasks = emptyList(),
+                    conversationsLoaded = false,
+                    conversationsError = null,
                 )
                 refresh()
             } catch (e: CancellationException) {
@@ -396,15 +400,17 @@ class V2AppViewModel : FluxViewModel() {
                     agents = mapped,
                     models = models,
                     refreshing = false,
+                    conversationsLoaded = true,
+                    conversationsError = null,
                     error = null,
                 )
                 ensurePolling()
                 // 额度只在显式刷新（进首页 / 切设备 / 下拉刷新）时读，静默轮询不额外打这个接口。
                 if (!quiet) loadBilling()
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(refreshing = false, error = e.message)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(refreshing = false, error = readable(e))
+                _state.value = _state.value.copy(refreshing = false, conversationsError = readable(e))
             }
         }
     }

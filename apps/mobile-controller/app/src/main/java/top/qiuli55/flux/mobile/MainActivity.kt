@@ -10,27 +10,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.core.view.WindowCompat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
+import top.qiuli55.flux.mobile.core.datastore.ThemeMode as SavedThemeMode
+import top.qiuli55.flux.mobile.core.designsystem.theme.ThemeMode
 import top.qiuli55.flux.mobile.data.CloudAuthBus
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Root
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Theme
 import top.qiuli55.flux.mobile.ui.v2.V2Colors
 
-/** 唯一 Activity：v2 浅色移动控制台。 */
+/** Flux 纸间移动端入口。 */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
-        }
         handleAuthRedirect(intent)
         setContent {
-            FluxV2Theme {
+            val preferences = remember { FluxDataStores.app(applicationContext) }
+            val mode by preferences.themeMode.collectAsStateWithLifecycle(SavedThemeMode.SYSTEM)
+            FluxV2Theme(mode = ThemeMode.valueOf(mode.name)) {
                 Box(Modifier.fillMaxSize().background(V2Colors.bg)) {
                     FluxV2Root()
                 }

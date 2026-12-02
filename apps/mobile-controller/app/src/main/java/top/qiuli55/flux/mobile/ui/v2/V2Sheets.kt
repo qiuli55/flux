@@ -220,14 +220,16 @@ fun SettingsSheet(
                     )
                     ThinDivider(V2Colors.ink(.05f))
                 }
-                SettingsActionRow(
-                    icon = Icons.Outlined.Terminal,
-                    title = "终端会话",
-                    description = "在工作区执行命令，查看实时输出",
-                    danger = false,
-                    onClick = onOpenTerminals,
-                )
-                ThinDivider(V2Colors.ink(.05f))
+                if (BuildConfig.DEBUG) {
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Terminal,
+                        title = "终端会话",
+                        description = "在工作区执行命令，查看实时输出",
+                        danger = false,
+                        onClick = onOpenTerminals,
+                    )
+                    ThinDivider(V2Colors.ink(.05f))
+                }
                 SettingsActionRow(
                     icon = Icons.Outlined.Key,
                     title = "密钥库",
@@ -236,22 +238,24 @@ fun SettingsSheet(
                     onClick = onOpenKeyVault,
                 )
                 ThinDivider(V2Colors.ink(.05f))
-                SettingsActionRow(
-                    icon = Icons.Outlined.Psychology,
-                    title = "用户记忆",
-                    description = "跨设备的长期偏好与禁忌，可编辑、可关闭自动记录",
-                    danger = false,
-                    onClick = onOpenMemories,
-                )
-                ThinDivider(V2Colors.ink(.05f))
-                SettingsActionRow(
-                    icon = Icons.Outlined.Link,
-                    title = "手动连接服务器",
-                    description = "用服务地址 + 令牌直连",
-                    danger = false,
-                    onClick = onManualConnect,
-                )
-                ThinDivider(V2Colors.ink(.05f))
+                if (BuildConfig.DEBUG) {
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Psychology,
+                        title = "用户记忆",
+                        description = "跨设备的长期偏好与禁忌，可编辑、可关闭自动记录",
+                        danger = false,
+                        onClick = onOpenMemories,
+                    )
+                    ThinDivider(V2Colors.ink(.05f))
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Link,
+                        title = "手动连接服务器",
+                        description = "用服务地址 + 令牌直连",
+                        danger = false,
+                        onClick = onManualConnect,
+                    )
+                    ThinDivider(V2Colors.ink(.05f))
+                }
                 SettingsActionRow(
                     icon = Icons.Outlined.Logout,
                     title = "退出登录",

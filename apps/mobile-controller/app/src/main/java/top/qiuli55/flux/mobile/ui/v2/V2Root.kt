@@ -66,6 +66,8 @@ import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.data.HandoffSummary
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.UploadedAttachment
+import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomNav
+import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomTab
 import top.qiuli55.flux.mobile.update.UpdateCenter
 import top.qiuli55.flux.mobile.update.UpdateKind
 import java.time.LocalTime
@@ -562,10 +564,12 @@ fun FluxV2Root() {
                     when (val current = pageRoute) {
                         V2Route.Home -> V2HomeScreen(
                             device = device,
+                            connectedDevice = app.deviceLabel,
                             onDeviceChange = { device = it },
                             conversations = app.conversations,
+                            loading = app.refreshing || (!app.conversationsLoaded && app.conversationsError == null),
+                            error = app.conversationsError,
                             extraTop = extraTop,
-                            onOpenArtifacts = { route = V2Route.Artifacts },
                             onOpenAssistant = { openAssistant() },
                             onOpenConversation = { openChat(it.id, V2Route.Home) },
                             onDeleteConversation = {
@@ -573,7 +577,7 @@ fun FluxV2Root() {
                                 deleteConversationId = it.id
                             },
                             onNewChat = { newChatOpen = true },
-                            onRefresh = { vm.refresh(quiet = true) },
+                            onRefresh = { vm.refresh() },
                         )
 
                         V2Route.Assistant -> V2AssistantScreen(
@@ -682,12 +686,7 @@ fun FluxV2Root() {
                             deviceName = app.account?.deviceName?.takeIf { it.isNotBlank() }
                                 ?: app.deviceLabel,
                             deviceCount = if (app.account != null) app.devices.size else 1,
-                            memoryCount = app.memories.size,
-                            billingNote = if (app.billingError != null) {
-                                "部分官方额度不可用"
-                            } else {
-                                app.billing?.headline ?: "暂无数据"
-                            },
+                            accountEmail = app.account?.email.orEmpty(),
                             version = BuildConfig.VERSION_NAME,
                             connectorCount = app.connectors.count { it.status == "connected" },
                             subscriptionCount = listOf(
@@ -698,18 +697,9 @@ fun FluxV2Root() {
                             onOpenDevices = { vm.showDevices() },
                             onOpenConnectors = { route = V2Route.Connectors },
                             onOpenSubscriptions = { route = V2Route.Subscriptions },
-                            onOpenTerminals = { route = V2Route.Terminals },
                             onOpenKeys = {
                                 keyVaultOpen = true
                                 vm.loadKeys()
-                            },
-                            onOpenBilling = {
-                                billingOpen = true
-                                vm.loadBilling()
-                            },
-                            onOpenMemories = {
-                                memoryOpen = true
-                                vm.loadMemories()
                             },
                             // 独立入口：从「我的」开一个空白浏览会话，不占底栏 Tab
                             onOpenBrowser = {
@@ -1091,11 +1081,11 @@ fun FluxV2Root() {
                             }
                         }
                     } else {
-                        // 手机：三个一级页面（对话 / Artifacts / 我的）带底部 Tab，二三级页面全屏
+                        // 手机：三个一级页面（对话 / 创作 / 我的）带底部 Tab，二三级页面全屏
                         val topTab = when (route) {
-                            V2Route.Home -> V2TopTab.CHATS
-                            V2Route.Artifacts -> V2TopTab.ARTIFACTS
-                            V2Route.Profile -> V2TopTab.PROFILE
+                            V2Route.Home -> FluxBottomTab.Chat
+                            V2Route.Artifacts -> FluxBottomTab.Create
+                            V2Route.Profile -> FluxBottomTab.Me
                             else -> null
                         }
                         Column(Modifier.fillMaxSize().then(insets)) {
@@ -1115,19 +1105,19 @@ fun FluxV2Root() {
                                 }
                             }
                             if (topTab != null) {
-                                V2BottomTabBar(
+                                FluxBottomNav(
                                     selected = topTab,
-                                    onSelect = { tab ->
+                                    onSelected = { tab ->
                                         when (tab) {
-                                            V2TopTab.CHATS -> if (route != V2Route.Home) {
+                                            FluxBottomTab.Chat -> if (route != V2Route.Home) {
                                                 chat = null
                                                 chatMessages.clear()
                                                 route = V2Route.Home
                                             }
-                                            V2TopTab.ARTIFACTS -> if (route != V2Route.Artifacts) {
+                                            FluxBottomTab.Create -> if (route != V2Route.Artifacts) {
                                                 route = V2Route.Artifacts
                                             }
-                                            V2TopTab.PROFILE -> if (route != V2Route.Profile) {
+                                            FluxBottomTab.Me -> if (route != V2Route.Profile) {
                                                 route = V2Route.Profile
                                             }
                                         }

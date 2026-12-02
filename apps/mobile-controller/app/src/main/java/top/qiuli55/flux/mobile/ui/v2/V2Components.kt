@@ -124,16 +124,7 @@ fun Modifier.outerBackground(): Modifier = drawBehind {
     )
 }
 
-fun Modifier.shellBackground(): Modifier = drawBehind {
-    drawRect(Brush.verticalGradient(listOf(V2Colors.shellTop, V2Colors.shellBottom)))
-    drawRect(
-        brush = Brush.radialGradient(
-            listOf(V2Colors.accent.copy(alpha = .07f), Color.Transparent),
-            center = Offset(size.width * .5f, 0f),
-            radius = size.height * .5f,
-        ),
-    )
-}
+fun Modifier.shellBackground(): Modifier = drawBehind { drawRect(V2Colors.bg) }
 
 // ------------------------------------------------------------------ 面板
 
@@ -1302,51 +1293,6 @@ fun V2SectionLabel(text: String, modifier: Modifier = Modifier) {
 }
 
 // ------------------------------------------------------------------ 底部 Tab
-
-/** 三个一级页面：对话 / Artifacts / 我的。 */
-enum class V2TopTab(val label: String, val icon: ImageVector) {
-    CHATS("对话", Icons.Outlined.ChatBubbleOutline),
-    ARTIFACTS("Artifacts", Icons.Outlined.Dashboard),
-    PROFILE("我的", Icons.Outlined.Person),
-}
-
-/** 手机底部三 Tab：选中黑、未选灰，顶部一条发丝线。 */
-@Composable
-fun V2BottomTabBar(
-    selected: V2TopTab,
-    onSelect: (V2TopTab) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier.fillMaxWidth().background(V2Colors.bg)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(V2Colors.lineSoft))
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 8.dp)) {
-            V2TopTab.values().forEach { tab ->
-                val active = tab == selected
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .clickable { onSelect(tab) }
-                        .padding(vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        tab.icon,
-                        contentDescription = tab.label,
-                        tint = if (active) V2Colors.ink(.92f) else V2Colors.ink(.32f),
-                        modifier = Modifier.size(23.dp),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Label(
-                        tab.label,
-                        11f,
-                        if (active) V2Colors.ink(.92f) else V2Colors.ink(.36f),
-                        if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-    }
-}
 
 /** 一级页面右下角的黑色圆形新建按钮。 */
 @Composable

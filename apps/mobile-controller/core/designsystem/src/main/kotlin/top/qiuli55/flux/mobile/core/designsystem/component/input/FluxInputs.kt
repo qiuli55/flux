@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -76,6 +77,12 @@ fun FluxTextField(
     isPassword: Boolean = false,
     maxLines: Int = if (singleLine) 1 else 6,
     leadingIcon: ImageVector? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(
+        keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Text,
+        imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
+    ),
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    fieldModifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = FluxTheme.colors
@@ -132,7 +139,7 @@ fun FluxTextField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).then(fieldModifier),
                 enabled = enabled,
                 readOnly = readOnly,
                 singleLine = singleLine,
@@ -140,10 +147,8 @@ fun FluxTextField(
                 textStyle = FluxTheme.type.body.copy(color = textColor),
                 cursorBrush = SolidColor(colors.accent),
                 interactionSource = interaction,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Text,
-                    imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
-                ),
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
                 visualTransformation = if (isPassword && !passwordVisible) {
                     PasswordVisualTransformation()
                 } else {

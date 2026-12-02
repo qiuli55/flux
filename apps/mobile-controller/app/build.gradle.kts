@@ -19,9 +19,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
-        // 首个从 GitHub Releases 检查和下载更新的版本。
-        versionCode = 1006
-        versionName = "0.9.21"
+        // 首个将纸间设计系统接入正式启动入口的版本。
+        versionCode = 1007
+        versionName = "0.9.22"
     }
 
     buildFeatures {
@@ -129,6 +129,8 @@ android {
 
 dependencies {
     // 所有版本统一在 gradle/libs.versions.toml 管理。
+    implementation(project(":core:designsystem"))
+    implementation(project(":core:datastore"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
