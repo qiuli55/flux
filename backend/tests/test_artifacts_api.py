@@ -17,6 +17,7 @@ from flux.core.artifacts.content import (
     ASSET_MAX_TOTAL_BYTES,
     MAX_CONTENT_BYTES,
 )
+from flux.core.page_thumbnail import reset_thumbnail_state
 from flux.main import create_app
 
 PREFIX = "/api/v1"
@@ -64,11 +65,13 @@ def artifacts_client(settings: Settings, db_schema: None) -> Iterator[tuple[Test
 
     app.dependency_overrides[designs.design_client] = override
     artifacts_api.clear_design_snapshot_cache()
+    reset_thumbnail_state()
     try:
         with TestClient(app) as test_client:
             yield test_client, holder
     finally:
         artifacts_api.clear_design_snapshot_cache()
+        reset_thumbnail_state()
         app.dependency_overrides.clear()
 
 
@@ -819,34 +822,32 @@ def test_design_snapshot_cache_expires_after_30_seconds(artifacts_client, monkey
     assert len(calls) == 2
 
 
-def test_design_snapshot_timeout_fails_fast_and_is_cached(artifacts_client) -> None:
-    client, holder = artifacts_client
+def test_design_snapshot_timeout_uses_two_seconds_and_is_cached(
+    artifacts_client, monkeypatch
+) -> None:
+    client, _ = artifacts_client
+    captured: dict[str, object] = {"calls": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.TimeoutException("timed out", request=request)
+    async def fake_get(self, url, **kwargs):
+        captured["calls"] = int(captured["calls"]) + 1
+        captured["timeout"] = kwargs.get("timeout")
+        raise httpx.TimeoutException("timed out", request=httpx.Request("GET", url))
 
-    holder["handler"] = handler
+    # 真正拦截 httpx 调用，证明 2 秒短超时确实传到了下游，而不是只测墙钟。
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
     started = time.perf_counter()
     first = client.get(f"{PREFIX}/artifacts")
-    elapsed = time.perf_counter() - started
+    assert time.perf_counter() - started < 5.0
     assert first.status_code == 200
     assert first.json()["metadata"]["design_available"] is False
-    # 列表用 2 秒短超时，而不是设计工作室默认的 60 秒。
-    assert elapsed < 5.0
+    assert captured["timeout"] == 2.0
 
-    # 失败结果也被缓存：第二次不再打上游，仍然很快。
-    calls = {"count": 0}
-
-    def counting(request: httpx.Request) -> httpx.Response:
-        calls["count"] += 1
-        return httpx.Response(200, json={"ok": True, "designs": []})
-
-    holder["handler"] = counting
-    started = time.perf_counter()
+    # 失败结果也被缓存：第二次不再打上游，也不会再传超时。
     second = client.get(f"{PREFIX}/artifacts")
-    assert time.perf_counter() - started < 5.0
+    assert second.status_code == 200
     assert second.json()["metadata"]["design_available"] is False
-    assert calls["count"] == 0
+    assert captured["calls"] == 1
+    assert captured["timeout"] == 2.0
 
 
 @pytest.mark.parametrize("failure", ["http_500", "connect_error"])

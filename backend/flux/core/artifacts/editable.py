@@ -70,6 +70,67 @@ _ATTR_VALUE = "data-flux-editable-value"
 
 _WHITESPACE = " \t\r\n\f"
 
+# --------------------------------------------------------------------------- 隐式闭合
+#
+# 浏览器解析 HTML 时允许省略 </p>、</li>、</td> 等结束标签，并按 HTML5 的
+# 规则在合适的开始标签处隐式闭合。这里实现常用的一组（我们只关心节点边界，
+# 不追求完整的解析器行为），否则未闭合的声明节点会一直留在栈里，把后续
+# 声明误判成嵌套。
+
+#: 新开这些标签时会隐式闭合仍在打开的 <p>（HTML5 “optional end tags”）。
+_P_CLOSING_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "dd",
+        "details",
+        "dialog",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "hr",
+        "li",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "ul",
+    }
+)
+
+#: 查找 <p> 时的作用域边界（简化版 button scope 加表格单元格）。
+_P_SCOPE_BOUNDARY = frozenset(
+    {"applet", "button", "caption", "html", "marquee", "object", "table", "td", "th", "template"}
+)
+
+#: 列表容器：新开 <li> 时不会越过它去关闭外层的 <li>。
+_LIST_TAGS = frozenset({"ul", "ol", "menu"})
+
+#: 表格作用域边界：关闭单元格 / 行时不应越过当前表格。
+_TABLE_SCOPE = frozenset({"html", "table", "template"})
+
+#: 标题标签：连续出现时按解析错误恢复规则关掉前一个。
+_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+
 
 # --------------------------------------------------------------------------- 属性扫描
 
@@ -243,6 +304,59 @@ class _Scanner(HTMLParser):
             return self._line_starts[line - 1] + column
         return 0
 
+    def _close_element(self, index: int, position: int) -> None:
+        """把栈中 ``index`` 及其上方元素在 ``position`` 处隐式闭合并出栈。"""
+        for element in self._stack[index:]:
+            if element.end_tag_start is None:
+                element.end_tag_start = position
+                element.end_tag_end = position
+        del self._stack[index:]
+
+    def _find_open(self, targets: frozenset[str], boundaries: frozenset[str]) -> int | None:
+        """从栈顶往下找最近的 ``targets``，遇到 ``boundaries`` 就停止。"""
+        for index in range(len(self._stack) - 1, -1, -1):
+            tag = self._stack[index].tag
+            if tag in targets:
+                return index
+            if tag in boundaries:
+                return None
+        return None
+
+    def _close_first(
+        self, targets: frozenset[str], boundaries: frozenset[str], position: int
+    ) -> None:
+        index = self._find_open(targets, boundaries)
+        if index is not None:
+            self._close_element(index, position)
+
+    def _implicit_close(self, tag: str, position: int) -> None:
+        """按 HTML5 的可选结束标签规则，在新标签开始处闭合应结束的元素。"""
+        if tag in _P_CLOSING_TAGS:
+            self._close_first(frozenset({"p"}), _P_SCOPE_BOUNDARY, position)
+        if tag == "li":
+            self._close_first(frozenset({"li"}), _LIST_TAGS | _TABLE_SCOPE, position)
+        elif tag in ("dt", "dd"):
+            self._close_first(frozenset({"dt", "dd"}), frozenset({"dl"}) | _TABLE_SCOPE, position)
+        elif tag == "option":
+            self._close_first(frozenset({"option"}), frozenset({"datalist", "select"}), position)
+        elif tag == "optgroup":
+            self._close_first(frozenset({"option"}), frozenset({"datalist", "select"}), position)
+            self._close_first(frozenset({"optgroup"}), frozenset({"datalist", "select"}), position)
+        elif tag in ("td", "th"):
+            self._close_first(frozenset({"td", "th"}), _TABLE_SCOPE, position)
+        elif tag == "tr":
+            self._close_first(frozenset({"td", "th"}), _TABLE_SCOPE, position)
+            self._close_first(frozenset({"tr"}), _TABLE_SCOPE, position)
+        elif tag in ("tbody", "thead", "tfoot"):
+            self._close_first(frozenset({"td", "th"}), _TABLE_SCOPE, position)
+            self._close_first(frozenset({"tr"}), _TABLE_SCOPE, position)
+            self._close_first(frozenset({"tbody", "thead", "tfoot"}), _TABLE_SCOPE, position)
+        elif tag in ("rt", "rp"):
+            self._close_first(frozenset({"rt", "rp"}), frozenset({"ruby"}) | _TABLE_SCOPE, position)
+        if tag in _HEADING_TAGS and self._stack and self._stack[-1].tag in _HEADING_TAGS:
+            # 连续标题按解析错误恢复处理：关掉当前标题，新标题与它同级。
+            self._close_element(len(self._stack) - 1, position)
+
     def _open(self, tag: str, *, self_closing: bool) -> None:
         start = self._offset()
         raw_start = self.get_starttag_text() or ""
@@ -252,8 +366,11 @@ class _Scanner(HTMLParser):
         for attr in raw_attrs:
             if attr.name not in attrs:
                 attrs[attr.name] = attr.value if attr.value is not None else ""
+        lowered = tag.lower()
+        # 先按隐式闭合规则整理栈，后续的嵌套判断才与浏览器 DOM 一致。
+        self._implicit_close(lowered, start)
         element = _Element(
-            tag=tag.lower(),
+            tag=lowered,
             start=start,
             start_end=start_end,
             raw_start=raw_start,
@@ -287,15 +404,31 @@ class _Scanner(HTMLParser):
         for index in range(len(self._stack) - 1, -1, -1):
             if self._stack[index].tag != wanted:
                 continue
-            element = self._stack[index]
             end_start = self._offset()
             close = self._source.find(">", end_start)
             end_end = len(self._source) if close < 0 else close + 1
+            # 父元素的结束标签会把其中仍打开的元素一并出栈（如省略的 </li>）。
+            for child in self._stack[index + 1 :]:
+                if child.end_tag_start is None:
+                    child.end_tag_start = end_start
+                    child.end_tag_end = end_start
+            element = self._stack[index]
             element.end_tag_start = end_start
             element.end_tag_end = end_end
-            # 中间没闭合的标签（HTML 允许省略 </p> 等）保持未闭合状态。
             del self._stack[index:]
             return
+
+    def close(self) -> None:
+        # 文档末尾仍未闭合的元素按浏览器语义在 EOF 处闭合，文本字段才能读写。
+        try:
+            super().close()
+        finally:
+            end = len(self._source)
+            for element in self._stack:
+                if element.end_tag_start is None:
+                    element.end_tag_start = end
+                    element.end_tag_end = end
+            self._stack.clear()
 
 
 def _scan(source: str) -> _ScanResult:
@@ -436,9 +569,12 @@ def _color_value(element: _Element) -> str:
 
 
 def _image_value(element: _Element) -> str:
-    src = element.attrs.get("src", "").strip()
-    if src:
-        return src
+    # 只有 <img> 才从 src 取值；其它节点以 data-flux-editable-value 为准，
+    # 与回写规则保持一致。
+    if element.tag == "img":
+        src = element.attrs.get("src", "").strip()
+        if src:
+            return src
     return element.attrs.get(_ATTR_VALUE, "").strip()
 
 
@@ -563,17 +699,32 @@ def extract_fields(source: str) -> list[dict[str, Any]]:
 
 
 def _set_background_color(style: str, color: str) -> str:
-    """只改 background-color 声明，其它 style 属性原样保留。"""
+    """只改 background-color 声明，其它 style 属性原样保留。
+
+    ``background`` 简写会重置 ``background-color``；如果它出现在 color 声明之后
+    （通常是全部重置），原位置的 background-color 就不再生效。这种情况下删除原
+    background-color，把新声明追加到所有简写之后，保证计算样式真正变化。
+    """
     parts = style.split(";")
+    has_shorthand = any(
+        separator and prop.strip().lower() == "background"
+        for part in parts
+        for prop, separator, _ in (part.partition(":"),)
+    )
     replaced = False
     output: list[str] = []
     for part in parts:
         prop, separator, _ = part.partition(":")
         if separator and prop.strip().lower() == "background-color":
+            if has_shorthand:
+                # 简写可能覆盖它，先删掉，统一在末尾追加。
+                continue
             output.append(f"{prop}: {color}")
             replaced = True
         else:
             output.append(part)
+    if has_shorthand:
+        return ";".join([*output, f" background-color: {color}"])
     if replaced:
         return ";".join(output)
     base = style.rstrip()
@@ -601,28 +752,36 @@ def _rewrite_color_start(raw_start: str, color: str) -> str:
 
 
 def _safe_image_url(value: str) -> bool:
-    """只放行 http(s) 绝对地址；拒绝 javascript:/data:/HTML 片段与空白。"""
+    """只放行 http(s) 绝对地址；拒绝 userinfo、javascript:/data:/HTML 片段与空白。"""
     if not value or any(char in _IMAGE_URL_FORBIDDEN for char in value):
         return False
     try:
         parts = urlsplit(value)
+        # 带 userinfo 的地址容易伪装来源（https://evil.com@good.com/x），拒绝。
+        if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+            return False
     except ValueError:
         return False
     return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
 
 
-def _rewrite_image_start(raw_start: str, url: str) -> str:
-    """把图片地址写回 ``src``；原节点若有 data-flux-editable-value 一并同步。"""
-    attrs = _scan_attrs(raw_start)
-    src_attr = _first_attr(attrs, "src")
-    if src_attr is None:
-        rewritten = _insert_attr(raw_start, "src", url)
-    else:
-        rewritten = _replace_attr_value(raw_start, src_attr, url)
-    value_attr = _first_attr(_scan_attrs(rewritten), _ATTR_VALUE)
+def _rewrite_image_start(raw_start: str, url: str, *, is_img: bool) -> str:
+    """回写图片地址：``<img>`` 写 ``src``，其它节点只同步 data-flux-editable-value。"""
+    if is_img:
+        attrs = _scan_attrs(raw_start)
+        src_attr = _first_attr(attrs, "src")
+        if src_attr is None:
+            rewritten = _insert_attr(raw_start, "src", url)
+        else:
+            rewritten = _replace_attr_value(raw_start, src_attr, url)
+        value_attr = _first_attr(_scan_attrs(rewritten), _ATTR_VALUE)
+        if value_attr is not None:
+            rewritten = _replace_attr_value(rewritten, value_attr, url)
+        return rewritten
+    value_attr = _first_attr(_scan_attrs(raw_start), _ATTR_VALUE)
     if value_attr is not None:
-        rewritten = _replace_attr_value(rewritten, value_attr, url)
-    return rewritten
+        return _replace_attr_value(raw_start, value_attr, url)
+    return _insert_attr(raw_start, _ATTR_VALUE, url)
 
 
 def _validate_value(spec: _FieldSpec, key: str, raw: Any) -> str:
@@ -633,23 +792,23 @@ def _validate_value(spec: _FieldSpec, key: str, raw: Any) -> str:
         if not _safe_image_url(value):
             raise ValidationError(
                 f"「{spec.label}」必须是安全的 http(s) 图片地址",
-                details={"key": key, "reason": "invalid_image_url", "value": value},
+                details={"key": key, "reason": "invalid_image_url"},
             )
         return value
     if spec.type == "color":
         if not COLOR_RE.fullmatch(value):
             raise ValidationError(
                 f"「{spec.label}」必须是 #RRGGBB 格式的颜色",
-                details={"key": key, "reason": "invalid_color", "value": value},
+                details={"key": key, "reason": "invalid_color"},
             )
         normalized = value.upper()
         if spec.options and normalized not in spec.options:
             raise ValidationError(
                 f"「{spec.label}」只能从可选色板里选择",
+                # options 是页面作者声明的色板，不是用户输入，可以回显。
                 details={
                     "key": key,
                     "reason": "color_not_in_options",
-                    "value": normalized,
                     "options": list(spec.options),
                 },
             )
@@ -737,7 +896,9 @@ def apply_values(source: str, values: Mapping[str, Any]) -> str:
                     _Edit(
                         start=element.start,
                         end=element.start_end,
-                        replacement=_rewrite_image_start(element.raw_start, value),
+                        replacement=_rewrite_image_start(
+                            element.raw_start, value, is_img=element.tag == "img"
+                        ),
                     )
                 )
             else:

@@ -130,17 +130,43 @@ def test_image_field_prefers_src_then_data_value() -> None:
     assert from_value["value"] == "https://cdn.example/only.png"
 
 
-def test_image_put_rewrites_src_and_syncs_data_value() -> None:
-    markup = (
+def test_image_put_rewrites_src_only_for_img_tag() -> None:
+    img = (
+        '<img data-flux-editable="hero" data-flux-editable-type="image" '
+        'src="https://a/x.png" data-flux-editable-value="https://a/x.png">'
+    )
+    updated_img = apply_values(img, {"hero": "https://b/y.png"})
+    assert 'src="https://b/y.png"' in updated_img
+    assert 'data-flux-editable-value="https://b/y.png"' in updated_img
+
+    # 非 <img> 节点不写 src：已有 data-flux-editable-value 时只同步它。
+    div = (
         '<div data-flux-editable="hero" data-flux-editable-type="image" '
         'data-flux-editable-value="https://cdn.example/old.png"></div>'
     )
-    updated = apply_values(markup, {"hero": "https://cdn.example/new.png"})
-    assert 'src="https://cdn.example/new.png"' in updated
-    assert 'data-flux-editable-value="https://cdn.example/new.png"' in updated
+    updated_div = apply_values(div, {"hero": "https://cdn.example/new.png"})
+    assert "src=" not in updated_div
+    assert 'data-flux-editable-value="https://cdn.example/new.png"' in updated_div
 
-    void = '<img data-flux-editable="hero" data-flux-editable-type="image" src="https://a/x.png">'
-    assert 'src="https://b/y.png"' in apply_values(void, {"hero": "https://b/y.png"})
+    # 没有 data-flux-editable-value 时补上，而不是插入 src。
+    bare = '<div data-flux-editable="hero" data-flux-editable-type="image"></div>'
+    updated_bare = apply_values(bare, {"hero": "https://cdn.example/new.png"})
+    assert "src=" not in updated_bare
+    assert 'data-flux-editable-value="https://cdn.example/new.png"' in updated_bare
+
+
+def test_image_non_img_ignores_src_on_get_and_put() -> None:
+    markup = (
+        '<div data-flux-editable="hero" data-flux-editable-type="image" '
+        'src="https://cdn.example/stale.png" '
+        'data-flux-editable-value="https://cdn.example/current.png"></div>'
+    )
+    # 非 <img> 节点的 GET 与 PUT 都以 data-flux-editable-value 为准。
+    [field] = extract_fields(markup)
+    assert field["value"] == "https://cdn.example/current.png"
+    updated = apply_values(markup, {"hero": "https://cdn.example/new.png"})
+    assert 'src="https://cdn.example/stale.png"' in updated
+    assert 'data-flux-editable-value="https://cdn.example/new.png"' in updated
 
 
 @pytest.mark.parametrize(
@@ -155,6 +181,10 @@ def test_image_put_rewrites_src_and_syncs_data_value() -> None:
         "",
         "<img src=x onerror=alert(1)>",
         "https://example.com/a b.png",
+        # 带 userinfo 的地址容易伪装来源，一律拒绝。
+        "https://user:pass@example.com/a.png",
+        "https://user@example.com/a.png",
+        "https://@example.com/a.png",
     ],
 )
 def test_image_rejects_unsafe_urls(url: str) -> None:
@@ -163,6 +193,14 @@ def test_image_rejects_unsafe_urls(url: str) -> None:
         apply_values(markup, {"hero": url})
     assert excinfo.value.code == "validation_error"
     assert excinfo.value.details["reason"] == "invalid_image_url"
+    # 不回显用户提交的原始值。
+    assert "value" not in excinfo.value.details
+
+
+def test_image_accepts_plain_http_url_without_userinfo() -> None:
+    markup = '<img data-flux-editable="hero" data-flux-editable-type="image" src="https://a/x.png">'
+    updated = apply_values(markup, {"hero": "http://cdn.example/p.png"})
+    assert 'src="http://cdn.example/p.png"' in updated
 
 
 def test_color_falls_back_to_data_value_and_ignores_invalid_options() -> None:
@@ -218,24 +256,61 @@ def test_apply_color_replaces_background_shorthand_fallback_value() -> None:
     )
 
 
+def test_color_after_background_shorthand_moves_to_end() -> None:
+    # background 简写会重置 background-color；原位置的新颜色会被后面的简写覆盖，
+    # 因此要把 background-color 移到最后一个简写之后，视觉才会真正变化。
+    markup = (
+        '<div data-flux-editable="c" data-flux-editable-type="color" '
+        'style="background-color:#111111; background:#222222">x</div>'
+    )
+    updated = apply_values(markup, {"c": "#333333"})
+    style_start = updated.index('style="') + len('style="')
+    style = updated[style_start : updated.index('"', style_start)]
+    # 原颜色被删除，简写原样保留，新声明排在简写之后。
+    assert "#111111" not in style
+    assert "background:#222222" in style
+    assert style.rindex("background-color: #333333") > style.index("background:#222222")
+
+
+def test_gradient_background_still_covers_background_color() -> None:
+    # 现状：background 简写里的渐变仍会盖住 background-color；改 background-image
+    # 属于产品口径，这里只把当前行为写清楚，不做修改。
+    markup = (
+        '<div data-flux-editable="c" data-flux-editable-type="color" '
+        'style="background: linear-gradient(#000,#fff)">x</div>'
+    )
+    updated = apply_values(markup, {"c": "#ABCDEF"})
+    assert "background: linear-gradient(#000,#fff)" in updated
+    assert "background-color: #ABCDEF" in updated
+    # 简写仍在 background-color 之前，渐变继续覆盖纯色。
+    assert updated.index("background: linear-gradient") < updated.index("background-color: #ABCDEF")
+
+
 @pytest.mark.parametrize("color", ["red", "#fff", "#GGGGGG", "", "#1234567"])
 def test_invalid_colors_are_rejected(color: str) -> None:
     with pytest.raises(ValidationError) as excinfo:
         apply_values(PAGE, {"background": color})
     assert excinfo.value.code == "validation_error"
     assert excinfo.value.details["reason"] == "invalid_color"
+    assert excinfo.value.details["key"] == "background"
+    # 不回显用户提交的原始值。
+    assert "value" not in excinfo.value.details
 
 
 def test_color_outside_options_is_rejected() -> None:
     with pytest.raises(ValidationError) as excinfo:
         apply_values(PAGE, {"background": "#123456"})
     assert excinfo.value.details["reason"] == "color_not_in_options"
+    # options 是页面作者声明的色板，可以回显；用户提交的值不可以。
+    assert excinfo.value.details["options"] == ["#FFFCF7", "#F5F1EA", "#F7E3D9"]
+    assert "value" not in excinfo.value.details
 
 
 def test_text_over_max_length_is_rejected() -> None:
     with pytest.raises(ValidationError) as excinfo:
         apply_values(PAGE, {"title": "长" * 61})
     assert excinfo.value.details["reason"] == "text_too_long"
+    assert "value" not in excinfo.value.details
 
 
 def test_unknown_key_is_rejected() -> None:
@@ -259,8 +334,13 @@ def test_duplicate_key_updates_every_node() -> None:
 
 
 def test_malformed_html_degrades_without_crashing() -> None:
-    # 未闭合的 text 节点不进入字段列表；color 只看开始标签，仍可读取。
-    assert extract_fields('<div><span data-flux-editable="title">未闭合') == []
+    # 文档末尾仍未闭合的 text 节点按浏览器语义在 EOF 处闭合，仍可读写。
+    [field] = extract_fields('<div><span data-flux-editable="title">未闭合')
+    assert field["value"] == "未闭合"
+    assert (
+        apply_values('<div><span data-flux-editable="title">未闭合', {"title": "新"})
+        == '<div><span data-flux-editable="title">新'
+    )
     [field] = extract_fields(
         '<div data-flux-editable="c" data-flux-editable-type="color" '
         'style="background-color: #ffffff">未闭合'
@@ -272,6 +352,124 @@ def test_malformed_html_degrades_without_crashing() -> None:
         'style="background-color: #ffffff">未闭合',
         {"c": "#000000"},
     )
+
+
+# --------------------------------------------------------------------- 隐式闭合
+
+
+def test_implicitly_closed_p_are_siblings() -> None:
+    # 第二个 <p> 隐式闭合第一个 <p>，两个声明是兄弟而不是嵌套。
+    markup = (
+        '<body><p data-flux-editable="a">A<p data-flux-editable="b">B</p>'
+        '<p class="tail">尾巴</p></body>'
+    )
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a", "b"]
+    assert page.nested_ignored is False
+    assert page.nested_ignored_keys == []
+    assert apply_values(markup, {"a": "甲", "b": "乙"}) == (
+        '<body><p data-flux-editable="a">甲<p data-flux-editable="b">乙</p>'
+        '<p class="tail">尾巴</p></body>'
+    )
+
+
+def test_implicitly_closed_li_are_siblings() -> None:
+    # <li> 省略 </li>，下一个 <li> 隐式闭合前一个；</ul> 闭合最后一个。
+    markup = (
+        '<ul><li data-flux-editable="a">A<li data-flux-editable="b">B</ul>'
+        '<p data-flux-editable="c">C</p>'
+    )
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a", "b", "c"]
+    assert page.nested_ignored is False
+    assert apply_values(markup, {"a": "甲", "b": "乙", "c": "丙"}) == (
+        '<ul><li data-flux-editable="a">甲<li data-flux-editable="b">乙</ul>'
+        '<p data-flux-editable="c">丙</p>'
+    )
+
+
+def test_div_does_not_implicitly_close_heading_so_inner_declaration_is_nested() -> None:
+    # 按 HTML5，开 <div> 只会隐式闭合 <p>，不会关闭 <h1>；
+    # 浏览器 DOM 中 div 仍是 h1 的子节点，所以 b 判为嵌套。
+    markup = '<h1 data-flux-editable="a">未闭合…<div data-flux-editable="b">B</div>'
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a"]
+    assert page.nested_ignored is True
+    assert page.nested_ignored_keys == ["b"]
+    with pytest.raises(ValidationError) as excinfo:
+        apply_values(markup, {"a": "新"})
+    assert excinfo.value.details["reason"] == "nested_editable"
+
+
+def test_consecutive_headings_are_siblings() -> None:
+    markup = '<h1 data-flux-editable="a">A<h2 data-flux-editable="b">B</h2>'
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a", "b"]
+    assert page.nested_ignored is False
+    assert apply_values(markup, {"a": "甲", "b": "乙"}) == (
+        '<h1 data-flux-editable="a">甲<h2 data-flux-editable="b">乙</h2>'
+    )
+
+
+def test_dt_dd_implicitly_close_each_other() -> None:
+    markup = (
+        '<dl><dt data-flux-editable="a">A<dd data-flux-editable="b">B'
+        '<dt data-flux-editable="c">C</dl>'
+    )
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a", "b", "c"]
+    assert page.nested_ignored is False
+    assert apply_values(markup, {"a": "甲", "b": "乙", "c": "丙"}) == (
+        '<dl><dt data-flux-editable="a">甲<dd data-flux-editable="b">乙'
+        '<dt data-flux-editable="c">丙</dl>'
+    )
+
+
+def test_unclosed_p_at_document_end_is_still_editable() -> None:
+    markup = '<div><p data-flux-editable="a">A'
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a"]
+    assert page.fields[0]["value"] == "A"
+    assert page.nested_ignored is False
+    assert apply_values(markup, {"a": "新"}) == '<div><p data-flux-editable="a">新'
+
+
+def test_p_closed_by_parent_end_tag_is_still_editable() -> None:
+    markup = '<div><p data-flux-editable="a">A</div>'
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["a"]
+    assert page.nested_ignored is False
+    assert apply_values(markup, {"a": "新"}) == '<div><p data-flux-editable="a">新</div>'
+
+
+def test_optional_end_tags_in_table_and_select_do_not_nest() -> None:
+    table = '<table><tr><td data-flux-editable="a">A<td data-flux-editable="b">B</table>'
+    table_page = scan_page(table)
+    assert [field["key"] for field in table_page.fields] == ["a", "b"]
+    assert table_page.nested_ignored is False
+    assert apply_values(table, {"a": "甲", "b": "乙"}) == (
+        '<table><tr><td data-flux-editable="a">甲<td data-flux-editable="b">乙</table>'
+    )
+
+    select = '<select><option data-flux-editable="a">A<option data-flux-editable="b">B</select>'
+    select_page = scan_page(select)
+    assert [field["key"] for field in select_page.fields] == ["a", "b"]
+    assert select_page.nested_ignored is False
+    assert apply_values(select, {"a": "甲", "b": "乙"}) == (
+        '<select><option data-flux-editable="a">甲<option data-flux-editable="b">乙</select>'
+    )
+
+
+def test_p_inside_declared_ancestor_is_still_nested() -> None:
+    # 隐式闭合不能把真正的嵌套也放过去（裁定 5 不回退）。
+    markup = '<div data-flux-editable="outer">A<p data-flux-editable="inner">B</p></div>'
+    page = scan_page(markup)
+    assert [field["key"] for field in page.fields] == ["outer"]
+    assert page.nested_ignored is True
+    assert page.nested_ignored_keys == ["inner"]
+    with pytest.raises(ValidationError) as excinfo:
+        apply_values(markup, {"outer": "新"})
+    assert excinfo.value.details["reason"] == "nested_editable"
 
 
 def test_nested_declarations_are_reported_on_get() -> None:
