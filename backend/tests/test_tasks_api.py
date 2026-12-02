@@ -50,6 +50,18 @@ _RESPONSE_KEYS = {
     "bot_name",
     "avatar_shape",
     "avatar_color",
+    # --- BE-01 投影扩展 ---
+    "title",
+    "updated_at",
+    "last_message_preview",
+    "state_version",
+    "run_status",
+    "last_progress_at",
+    "execution",
+    "pending_execution",
+    "device_id",
+    # 本包只输出 active / idle（possibly_stalled / stopping 属 BE-02）
+    "liveness",
 }
 
 

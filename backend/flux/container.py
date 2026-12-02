@@ -30,6 +30,7 @@ from flux.core.agent_runtime.session_repository import TaskRuntimeSessionReposit
 from flux.core.agent_runtime.trace import RunTraceRecorder
 from flux.core.agent_runtime.trace_repository import RunTraceRepository
 from flux.core.artifacts.repository import ArtifactRepository
+from flux.core.attachment_store import resolve_uploads, size_label
 from flux.core.automations import AutomationRepository, AutomationScheduler, AutomationService
 from flux.core.billing.service import BillingService
 from flux.core.capability_import.repository import ImportedCapabilityRepository
@@ -114,7 +115,11 @@ from flux.core.virtual_workspace.batch_repository import ApplyBatchRepository
 from flux.core.virtual_workspace.repository import ProposalRepository
 from flux.core.virtual_workspace.service import VirtualWorkspaceService
 from flux.db.session import create_engine, create_session_factory
-from flux.enums import ModelProvider
+from flux.enums import ModelProvider, TaskStatus
+from flux.errors import AIOSError
+from flux.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -285,6 +290,9 @@ class Container:
         # 对话交接摘要：新对话带旧对话前情时使用，与助手共用平台模型通道
         self.conversation_summarizer = ConversationSummarizer(self.router)
         self.task_stream = TaskStreamHub()
+        # BE-01：运行中「发给执行 Agent」的消息不再放进程内待办——消息本体落
+        # task_messages，交付状态记 delivery_status（queued / pending_send /
+        # delivered）；进程重启后 queued 统一转为 pending_send，不自动续发。
         # 历史群聊编排（已下线）：仅为旧数据保留，不再被 API 挂载
         self.group_repo = GroupRepository(self.session_factory)  # type: ignore[attr-defined]
         # 群聊 bot 正文与任务 assistant 消息同一套落库消毒（路由已下线，不补 HTTP 用例）。
@@ -497,6 +505,8 @@ class Container:
         # 无感切换 Agent：排队目标在本轮真实收尾后应用（自动重试冷却期间不应用）
         self.agent_switch = AgentSwitchService(self)
         self.task_runs.set_switch_handler(self.agent_switch.apply_pending)
+        # BE-01：本轮真实收尾后，把运行中排队的「发给执行 Agent」消息交给下一轮。
+        self.task_runs.set_followup_handler(self._apply_pending_followup)
         # 上下文机制（设计文档 §8）：step 事件日志是唯一真相源（§8.1 不变量 I1），
         # 原文单独进内容寻址库（I2 满保真）；两者都是纯存储，无副作用。
         self.context_steps = ContextStepRepository(self.session_factory)  # type: ignore[attr-defined]
@@ -692,6 +702,69 @@ class Container:
         """自动重试回调：重新读一次任务（取最新状态），只换续跑指令重新起 Run。"""
         fresh = await self.task_repo.get(task.id)
         await self.task_run_service.start(fresh, followup=AUTO_RETRY_FOLLOWUP)
+
+    async def _apply_pending_followup(self, task: Any) -> None:
+        """本轮收尾后把 ``delivery_status='queued'`` 的消息交给新的一轮（BE-01）。
+
+        消息与交付状态都在数据库里：先读出全部 queued 消息，按原正文 / 附件 id
+        还原交付指令；交付成功前就把状态置 delivered，避免新 Run 收尾时重复读到自己。
+        起 Run 失败时退回 pending_send，让用户点「继续发送」重试。
+
+        正等人决策时保留排队（不能替用户拍板）；终态则重开同一任务再起 Run，
+        与 `/continue` 的语义一致。
+        """
+        queued = await self.task_repo.messages_by_delivery_status(task.id, "queued")
+        if not queued:
+            return
+        fresh = await self.task_repo.get(task.id)
+        if fresh.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
+            return
+        followups: list[str] = []
+        for message in queued:
+            content = (message.content or "").strip()
+            if content:
+                followups.append(content)
+                continue
+            ids = [
+                str(item) for item in (message.payload or {}).get("attachment_ids") or [] if item
+            ]
+            try:
+                files = resolve_uploads(self.settings, ids)
+            except AIOSError:
+                files = []
+            if files:
+                followups.append(
+                    "请看我随消息附上的文件："
+                    + "、".join(f"{item.name}（{size_label(item.size)}）" for item in files)
+                )
+        if not followups:
+            # 只有附件且已无法还原：退回待发送，让用户看到并重新处理。
+            for message in queued:
+                await self.task_repo.set_message_delivery_status(
+                    task.id, message.id, "pending_send", only_from="queued"
+                )
+            logger.warning("排队消息无可交付内容 task=%s count=%d", task.id, len(queued))
+            return
+        if fresh.status in {
+            TaskStatus.COMPLETED.value,
+            TaskStatus.FAILED.value,
+            TaskStatus.CANCELLED.value,
+        }:
+            fresh = await self.task_repo.reopen(fresh.id)
+        for message in queued:
+            await self.task_repo.set_message_delivery_status(
+                task.id, message.id, "delivered", only_from="queued"
+            )
+        try:
+            await self.task_run_service.start(fresh, followup="\n\n".join(followups))
+        except Exception:  # noqa: BLE001 - 起不来时退回待发送，不影响本轮收尾
+            for message in queued:
+                await self.task_repo.set_message_delivery_status(
+                    task.id, message.id, "pending_send", only_from="delivered"
+                )
+            logger.warning(
+                "自动交付排队消息失败 task=%s count=%d", task.id, len(queued), exc_info=True
+            )
 
     def _resolve_default_provider(self) -> ModelProvider:
         try:

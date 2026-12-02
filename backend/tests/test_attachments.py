@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from flux.core.agent_runtime.runtimes.service import _execution_instruction
-from flux.core.attachment_store import ATTACHMENT_MAX_BYTES
+from flux.core.attachment_store import ATTACHMENT_MAX_BYTES, resolve_upload
 
 PREFIX = "/api/v1"
 
@@ -29,6 +29,13 @@ def _upload(client: TestClient, name: str, body: bytes, mime: str = "text/plain"
     return response.json()["data"]
 
 
+def _internal_path(client: TestClient, upload_id: str) -> str:
+    """HTTP 响应不再返回服务器路径；测试按 id 从内部存储还原（Agent 仍能读到）。"""
+    uploaded = resolve_upload(client.app.state.container.settings, upload_id)
+    assert uploaded is not None
+    return uploaded.path
+
+
 def _create_task(client: TestClient, description: str, attachment_ids: list[str]) -> str:
     response = client.post(
         f"{PREFIX}/tasks",
@@ -42,11 +49,15 @@ def test_upload_roundtrip_writes_file(client: TestClient) -> None:
     data = _upload(client, "测试 报告.txt", "附件正文".encode())
     assert data["name"].endswith(".txt")
     assert data["size"] == len("附件正文".encode())
-    assert data["id"] in data["path"]
+    # BE-01：HTTP 响应不再暴露服务器绝对路径；内部仍按 id 还原。
+    assert "path" not in data
+    assert data["expires_at"]
 
     from pathlib import Path
 
-    assert Path(data["path"]).read_text(encoding="utf-8") == "附件正文"
+    path = _internal_path(client, data["id"])
+    assert data["id"] in path
+    assert Path(path).read_text(encoding="utf-8") == "附件正文"
 
 
 def test_upload_rejects_empty_body(client: TestClient) -> None:
@@ -85,7 +96,8 @@ def test_task_attachments_are_recorded_and_reach_instruction(client: TestClient)
         attachments=files,
     )
     assert "## 附件" in instruction
-    assert first["path"] in instruction and second["path"] in instruction
+    assert _internal_path(client, first["id"]) in instruction
+    assert _internal_path(client, second["id"]) in instruction
 
 
 def test_projected_attachment_path_is_real_and_reaches_instruction(client: TestClient) -> None:
@@ -98,7 +110,7 @@ def test_projected_attachment_path_is_real_and_reaches_instruction(client: TestC
     assert len(attachment_messages) == 1
     projected = attachment_messages[0]["payload"]["files"][0]
 
-    assert projected["path"] == uploaded["path"]
+    assert projected["path"] == _internal_path(client, uploaded["id"])
     assert Path(projected["path"]).exists()
     assert Path(projected["path"]).read_text(encoding="utf-8") == "内容"
 

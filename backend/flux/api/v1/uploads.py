@@ -25,6 +25,13 @@ async def create_upload(
     mime: str = Query(default="", max_length=200, description="客户端给的 MIME，可留空"),
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """收一个附件：返回 upload_id 与给 Agent 读的绝对路径。"""
+    """收一个附件：返回 upload_id、created_at 与 expires_at。
+
+    绝对路径（`path`）只保留在内部 `UploadedFile` / `meta.json` 中供执行 Agent 读取，
+    HTTP 响应不再交给 App（04 第 7.1 节：去掉服务器路径）。`expires_at` 直接取自
+    落盘时写进 meta.json 的同一个值；`uploads_ttl_days <= 0` 时为 null（永不过期）。
+    """
     uploaded = await save_upload(container.settings, name=name, mime=mime, chunks=request.stream())
-    return ok(uploaded.to_dict())
+    data = uploaded.to_dict()
+    data.pop("path", None)
+    return ok(data)

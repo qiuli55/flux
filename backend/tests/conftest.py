@@ -94,6 +94,8 @@ def settings(tmp_path) -> Settings:
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
         # 附件默认落到临时目录：测试绝不能往真实 /opt/flux/uploads 写文件
         uploads_dir=str(tmp_path / "uploads"),
+        # 设备身份不能读开发机 /etc 的真实凭据：BE-01 投影会输出 device_id
+        device_credentials_file=str(tmp_path / "device-credentials"),
         deliveries_dir=str(tmp_path / "deliveries"),
         cloud_secret_key=None,
         cloud_login_required=False,

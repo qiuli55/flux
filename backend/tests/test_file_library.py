@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from flux.core.attachment_store import resolve_upload
 from flux.core.file_library import is_library_file
 from flux.core.mcp.auth import AgentIdentity
 from flux.core.mcp.tools import ALL_TOOLS
@@ -27,6 +28,13 @@ def _upload(client: TestClient, name: str, body: bytes, mime: str = "") -> dict:
     )
     assert response.status_code == 200, response.text
     return response.json()["data"]
+
+
+def _internal_path(client: TestClient, upload_id: str) -> str:
+    """HTTP 响应不再返回服务器路径；按 id 从内部存储还原。"""
+    uploaded = resolve_upload(client.app.state.container.settings, upload_id)
+    assert uploaded is not None
+    return uploaded.path
 
 
 def _task(client: TestClient, attachment_ids: list[str] | None = None) -> str:
@@ -121,7 +129,7 @@ def test_is_library_file_allow_and_deny() -> None:
 def test_missing_source_file_is_reported(client: TestClient) -> None:
     uploaded = _upload(client, "会被移走.pdf", b"%PDF-1.4", "application/pdf")
     _task(client, [uploaded["id"]])
-    Path(uploaded["path"]).unlink()
+    Path(_internal_path(client, uploaded["id"])).unlink()
     rows = _library(client)
     assert rows[0]["missing"] is True
     assert "不在磁盘" in (rows[0]["missing_reason"] or "")
@@ -153,7 +161,7 @@ def test_file_library_is_read_only(client: TestClient) -> None:
     assert client.post(f"{PREFIX}/file-library/{item_id}/save-as", json={}).status_code == 404
     # 详情与源文件都还在，没有被任何写接口影响。
     assert client.get(f"{PREFIX}/file-library/{item_id}").json()["data"]["file_name"] == "只读.pdf"
-    assert Path(uploaded["path"]).is_file()
+    assert Path(_internal_path(client, uploaded["id"])).is_file()
 
 
 def test_no_library_search_tool_is_exposed_to_agents() -> None:

@@ -17,12 +17,28 @@ API 层（`flux.api.v1.tasks`）与 core 层（审批、计划卡、Agent 切换
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from flux.core.context.redact import redact, redact_bearer_tokens
 from flux.enums import TaskMessageRole
+
+#: 「最近」列表副标题的最大长度（BE-01，04 第 6.1 节）
+LAST_MESSAGE_PREVIEW_CHARS = 80
+#: 未配置设备凭据时的设备标识（不编造）
+EMPTY_DEVICE_ID = ""
+#: runtime → 产品层执行 Agent 名（与 04 第 5.2 节的 agent 键对齐）
+_AGENT_BY_RUNTIME: dict[str, str] = {
+    "dsh": "dsh",
+    "claude-code": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+}
+_UNSET = object()
 
 #: 跨帧暂缓：仍在拼内置密钥规则的尾串字符（base64 / url-safe / JWT / 凭证 / 熵检测）。
 #: 这些字符组成的尾部一旦被拆到下一帧，单帧正则就认不出完整密钥。
@@ -290,6 +306,154 @@ def redacted_message(source: Any, message: Any) -> dict[str, Any]:
     return redact_projection(source, data)
 
 
+def message_preview(source: Any, content: str | None) -> str:
+    """最后一条消息的已打码摘要（单行、≤80 字）。
+
+    先对**完整原文**打码再截断，避免跨截断边界的密钥只留下片段后漏出。
+    """
+    if not content:
+        return ""
+    text = redact_text(source, str(content))
+    text = " ".join(text.split())
+    return text[:LAST_MESSAGE_PREVIEW_CHARS]
+
+
+def device_id_from(source: Any) -> str:
+    """读取本机设备身份（`FLUX_DEVICE_ID` 或设备凭据文件）；未配置时返回空串。
+
+    与 `flux.cloud.memory_sync.load_device_credentials` 同一来源，但这里不引入
+    账号云依赖（投影层要保持轻量），只解析 `KEY=VALUE` 行。
+    """
+    env_value = (os.environ.get("FLUX_DEVICE_ID") or "").strip()
+    if env_value:
+        return env_value
+    settings = getattr(source, "settings", source)
+    path = getattr(settings, "device_credentials_path", None)
+    if path is None:
+        return EMPTY_DEVICE_ID
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except (OSError, TypeError):
+        return EMPTY_DEVICE_ID
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip() == "FLUX_DEVICE_ID":
+            return value.strip().strip("\"'")
+    return EMPTY_DEVICE_ID
+
+
+def _agent_product_name(source: Any, agent_id: Any) -> str:
+    """把 agent_id 解析成产品层执行 Agent 名；解析不到时退回内置 dsh。"""
+    if agent_id is None:
+        return "dsh"
+    agents = getattr(source, "agents", None)
+    if agents is None:
+        return "dsh"
+    try:
+        handle = agents.get(str(agent_id))
+        runtime = str(getattr(getattr(handle, "spec", None), "runtime", None) or "dsh")
+    except Exception:  # noqa: BLE001 - 投影不能因为档案缺失而失败
+        return "dsh"
+    return _AGENT_BY_RUNTIME.get(runtime, runtime)
+
+
+def _execution_projection(source: Any, task: Any) -> dict[str, Any]:
+    """当前生效的执行设置（产品层投影）。"""
+    api_key_id = getattr(task, "api_key_id", None)
+    return {
+        "agent": _agent_product_name(source, getattr(task, "agent_id", None)),
+        "source_id": f"key:{api_key_id}" if api_key_id is not None else "native",
+        "model": getattr(task, "model", None),
+        "thinking": getattr(task, "thinking_level", None) or "none",
+    }
+
+
+def _pending_execution_projection(source: Any, task: Any) -> dict[str, Any] | None:
+    """已提交、下一轮生效的执行设置；没有排队目标时为 null。"""
+    pending_agent = getattr(task, "pending_agent_id", None)
+    if pending_agent is None:
+        return None
+    api_key_id = getattr(task, "api_key_id", None)
+    return {
+        "agent": _agent_product_name(source, pending_agent),
+        "source_id": f"key:{api_key_id}" if api_key_id is not None else "native",
+        "model": getattr(task, "model", None),
+        "thinking": getattr(task, "thinking_level", None) or "none",
+    }
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def run_progress_at(run: Any) -> str | None:
+    """轮次最近进展时间（心跳 / 输出 / MCP 活动 / 状态变化 / 启动时间取最大）。"""
+    if run is None:
+        return None
+    candidates = [
+        getattr(run, "last_heartbeat_at", None),
+        getattr(run, "last_output_at", None),
+        getattr(run, "last_mcp_activity_at", None),
+        getattr(run, "last_state_change_at", None),
+        getattr(run, "started_at", None),
+    ]
+    values = [_as_utc(value) for value in candidates if value is not None]
+    if not values:
+        return None
+    return max(values).isoformat()
+
+
 def task_projection(source: Any, task: Any) -> dict[str, Any]:
-    """任务 HTTP / 事件投影（副本）：正文、确认卡、决策记录等一并打码。"""
-    return redact_projection(source, task.to_dict())
+    """任务 HTTP / 事件投影（副本）：正文、确认卡、决策记录等一并打码。
+
+    这里只做同步可得的字段；`run_status` / `last_progress_at` / `last_message_preview`
+    依赖数据库查询，由 `build_task_projection` 在 API 层补齐。
+    """
+    data = task.to_dict()
+    data["last_message_preview"] = ""
+    data["run_status"] = None
+    data["last_progress_at"] = None
+    data["execution"] = _execution_projection(source, task)
+    data["pending_execution"] = _pending_execution_projection(source, task)
+    data["device_id"] = device_id_from(source)
+    return redact_projection(source, data)
+
+
+async def build_task_projection(
+    source: Any,
+    task: Any,
+    *,
+    last_message_content: Any = _UNSET,
+) -> dict[str, Any]:
+    """异步版任务投影：补齐最后消息摘要与当前轮次状态。
+
+    `last_message_content` 可由列表查询直接传入（避免逐任务再查一次消息）；
+    不传时按 task_id 取最新一条消息。
+    """
+    data = task_projection(source, task)
+    content = last_message_content
+    if content is _UNSET:
+        content = None
+        repo = getattr(source, "task_repo", None)
+        if repo is not None:
+            try:
+                message = await repo.latest_message_any(task.id)
+                content = message.content if message is not None else None
+            except Exception:  # noqa: BLE001 - 摘要缺失不能影响任务投影本身
+                content = None
+    data["last_message_preview"] = message_preview(source, content)
+
+    run = None
+    run_id = getattr(task, "run_id", None)
+    run_repo = getattr(source, "run_repo", None)
+    if run_id and run_repo is not None:
+        try:
+            run = await run_repo.get(run_id)
+        except Exception:  # noqa: BLE001
+            run = None
+    data["run_status"] = getattr(run, "status", None) if run is not None else None
+    data["last_progress_at"] = run_progress_at(run)
+    return data

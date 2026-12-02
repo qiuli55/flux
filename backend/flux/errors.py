@@ -62,6 +62,18 @@ class ValidationError(AIOSError):
     http_status = 422
 
 
+class AttachmentExpiredError(AIOSError):
+    """附件按 ``attachment_ids`` 解析时已超过保留期（BE-01 裁定 2）。
+
+    与「附件不存在」区分：后者是永久缺失（422 ``validation_error``），本错误是
+    「曾经存在但已过期」（410）。details 只放 upload_id，不带服务器路径或文件名。
+    本包不做清扫任务，文件仍在磁盘上，只是不再允许作为新消息的附件使用。
+    """
+
+    code = "attachment_expired"
+    http_status = 410
+
+
 class BadRequestError(AIOSError):
     """请求语义非法（如标识串不是合法 UUID）。主规格 §12.10 错误码 400。"""
 

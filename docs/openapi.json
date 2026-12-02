@@ -680,6 +680,36 @@
         "title": "BrainSection",
         "type": "string"
       },
+      "CancelTaskRequest": {
+        "description": "取消这一轮（BE-01）：可选并发校验。都不传时保持原有取消行为。",
+        "properties": {
+          "expected_run_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Run Id"
+          },
+          "expected_state_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected State Version"
+          }
+        },
+        "title": "CancelTaskRequest",
+        "type": "object"
+      },
       "Capability": {
         "description": "Capability 权限项（主规格 §5.5 / §8.4）。",
         "enum": [
@@ -1486,6 +1516,66 @@
           "instruction"
         ],
         "title": "DshRunCreateRequest",
+        "type": "object"
+      },
+      "ExecutionSelection": {
+        "description": "一次请求携带的执行设置快照（BE-01，与 04 第 5.2 节对齐）。\n\n`agent` 可传 Agent 档案 UUID 或产品名（如 `claude`）；`source_id` 取值\n`native` 或 `key:{id}`。`thinking` 沿用现有思考档位，不另造一套 API。",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "thinking": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thinking"
+          }
+        },
+        "title": "ExecutionSelection",
         "type": "object"
       },
       "ExpireRequest": {
@@ -2489,6 +2579,18 @@
             ],
             "title": "Bot Name"
           },
+          "client_operation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Operation Id"
+          },
           "decision_mode": {
             "$ref": "#/components/schemas/DecisionMode",
             "default": "auto"
@@ -2497,6 +2599,16 @@
             "minLength": 1,
             "title": "Description",
             "type": "string"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key_id": {
             "anyOf": [
@@ -2585,6 +2697,18 @@
             ],
             "title": "Thinking Level",
             "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           }
         },
         "required": [
@@ -2604,11 +2728,75 @@
             "title": "Attachment Ids",
             "type": "array"
           },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
+          "connectors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connectors"
+          },
           "content": {
             "default": "",
-            "maxLength": 8000,
+            "maxLength": 10000,
             "title": "Content",
             "type": "string"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent",
+                  "assistant"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
           }
         },
         "title": "TaskMessageCreateRequest",
@@ -2651,6 +2839,22 @@
         ],
         "title": "TaskOrigin",
         "type": "string"
+      },
+      "TaskRenameRequest": {
+        "description": "重命名对话（BE-01）：title 1–64 字。",
+        "properties": {
+          "title": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "TaskRenameRequest",
+        "type": "object"
       },
       "TaskStartRequest": {
         "description": "开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。",
@@ -12831,7 +13035,7 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "列出任务（任务执行中心的任务列表）。默认按创建时间倒序。",
+        "description": "列出任务（任务执行中心的任务列表）。\n\n默认按创建时间倒序，只返回 `metadata.count`（旧客户端行为完全不变）。\nBE-01 新增：`sort=updated_desc` 按最近活动、`q` 关键词（标题 / 描述 / 最后摘要）、\n`page_token` 不透明分页；任一新参数出现时使用扩展查询。",
         "operationId": "list_tasks_api_v1_tasks_get",
         "parameters": [
           {
@@ -12890,6 +13094,54 @@
               "default": 50,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Token"
             }
           }
         ],
@@ -12951,6 +13203,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
           },
           "422": {
             "content": {
@@ -13098,6 +13353,64 @@
         "tags": [
           "tasks"
         ]
+      },
+      "patch": {
+        "description": "重命名对话（BE-01 / 04 第 6.4 节）：title 1–64 字，响应为任务投影。",
+        "operationId": "rename_task_api_v1_tasks__task_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskRenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Rename Task Api V1 Tasks  Task Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename Task",
+        "tags": [
+          "tasks"
+        ]
       }
     },
     "/api/v1/tasks/{task_id}/agent": {
@@ -13162,6 +13475,7 @@
     },
     "/api/v1/tasks/{task_id}/cancel": {
       "post": {
+        "description": "停止这一轮（BE-01 增加可选并发校验）。\n\n`expected_run_id` / `expected_state_version` 提供时校验，不一致分别返回\n409 `run_changed` / `state_changed`，避免后到的客户端停掉新轮次。\n两者都不传时保持原有取消行为。",
         "operationId": "cancel_task_api_v1_tasks__task_id__cancel_post",
         "parameters": [
           {
@@ -13174,6 +13488,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CancelTaskRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -13356,6 +13687,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
           },
           "422": {
             "content": {
@@ -13745,7 +14079,7 @@
         ]
       },
       "post": {
-        "description": "发一条消息并取回助手的真实回复。\n\n用户消息先落库（模型调用失败时它也不会丢，刷新页面仍在），\n随后调用模型生成回复并落库——两个步骤都是真实数据，服务端不接受伪造的 assistant 消息。",
+        "description": "发一条消息：旧客户端同步取回助手回复；新协议落库后 202 快速返回。\n\n用户消息先落库（模型调用失败或请求返回后它也不会丢，刷新页面仍在）。\n- 不传 `target`：保持现有同步行为——保存用户消息、平台助手回复、HTTP 200；\n- `target=assistant`：用户消息落库后 202，回复走事件流；\n- `target=agent`：交给执行 Agent；空闲 / 终态开新轮，运行中排队到本轮结束。",
         "operationId": "create_task_message_api_v1_tasks__task_id__messages_post",
         "parameters": [
           {
@@ -13781,6 +14115,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -13798,6 +14135,68 @@
           }
         ],
         "summary": "Create Task Message",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/messages/{message_id}/deliver": {
+      "post": {
+        "description": "「继续发送」：把重启后待发送的消息交给执行 Agent（BE-01 裁定 4）。\n\n仅 ``delivery_status=pending_send`` 的消息可用。抢单用带条件的 UPDATE：\n连点或两台手机同时点只有一次会成功，另一次按 409 ``message_not_pending`` 拒绝。\n\n- 任务空闲 / 终态：复用 target=agent 的开新轮逻辑（终态先 reopen），返回 202；\n- 任务运行中：重新置为 ``queued``，本轮结束后自动交付，返回 202。",
+        "operationId": "deliver_queued_message_api_v1_tasks__task_id__messages__message_id__deliver_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Deliver Queued Message Api V1 Tasks  Task Id  Messages  Message Id  Deliver Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Deliver Queued Message",
         "tags": [
           "tasks"
         ]
@@ -14864,7 +15263,7 @@
     },
     "/api/v1/uploads": {
       "post": {
-        "description": "收一个附件：返回 upload_id 与给 Agent 读的绝对路径。",
+        "description": "收一个附件：返回 upload_id、created_at 与 expires_at。\n\n绝对路径（`path`）只保留在内部 `UploadedFile` / `meta.json` 中供执行 Agent 读取，\nHTTP 响应不再交给 App（04 第 7.1 节：去掉服务器路径）。`expires_at` 直接取自\n落盘时写进 meta.json 的同一个值；`uploads_ttl_days <= 0` 时为 null（永不过期）。",
         "operationId": "create_upload_api_v1_uploads_post",
         "parameters": [
           {

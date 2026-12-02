@@ -14,11 +14,12 @@ import re
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from flux.config import Settings
-from flux.errors import ValidationError
+from flux.errors import AttachmentExpiredError, ValidationError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -34,13 +35,20 @@ _UNSAFE_CHARS = re.compile(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+")
 
 @dataclass(frozen=True)
 class UploadedFile:
-    """一个已落盘的附件；`path` 是给 Agent 读的绝对路径。"""
+    """一个已落盘的附件；`path` 是给 Agent 读的绝对路径（HTTP 响应不返回）。
+
+    ``created_at`` / ``expires_at`` 是 ISO 字符串：TTL <= 0 时
+    ``expires_at`` 为 ``None``（永不过期）。它们同时写进 `meta.json`，
+    上传响应里的 expires_at 必须与 meta 一致。
+    """
 
     id: str
     name: str
     size: int
     mime: str
     path: str
+    created_at: str | None = None
+    expires_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,7 +57,35 @@ class UploadedFile:
             "size": self.size,
             "mime": self.mime,
             "path": self.path,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
         }
+
+
+def _ttl_days(settings: Settings) -> int:
+    """附件保留天数；<= 0 表示不过期（不把负数当天数用）。"""
+    try:
+        return int(getattr(settings, "uploads_ttl_days", 7) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _expires_at(created: datetime, ttl_days: int) -> datetime | None:
+    return created + timedelta(days=ttl_days) if ttl_days > 0 else None
+
+
+def _parse_time(value: Any) -> datetime | None:
+    """解析 ISO 时间；非法值返回 None。Python 3.10 的 fromisoformat 不认 ``Z``。"""
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def uploads_root(settings: Settings) -> Path:
@@ -91,9 +127,18 @@ async def save_upload(
                 handle.write(chunk)
         if size == 0:
             raise ValidationError("附件内容为空", details={"name": name})
+        created = datetime.now(timezone.utc)
+        expires = _expires_at(created, _ttl_days(settings))
         uploaded = UploadedFile(
-            id=upload_id, name=target.name, size=size, mime=mime or "", path=str(target)
+            id=upload_id,
+            name=target.name,
+            size=size,
+            mime=mime or "",
+            path=str(target),
+            created_at=created.isoformat(),
+            expires_at=expires.isoformat() if expires is not None else None,
         )
+        # created_at / expires_at 与上传响应同源：响应里的 expires_at 直接取这里。
         (folder / "meta.json").write_text(
             json.dumps(uploaded.to_dict(), ensure_ascii=False), encoding="utf-8"
         )
@@ -121,12 +166,32 @@ def resolve_upload(settings: Settings, upload_id: str) -> UploadedFile | None:
     path = Path(str(raw.get("path") or ""))
     if not path.is_file():
         return None
+
+    # 过期判断（裁定 2）：TTL <= 0 表示永不过期；新 meta 用 expires_at，
+    # 旧 meta 没有该字段时用附件文件 mtime + TTL 推算。
+    ttl_days = _ttl_days(settings)
+    created_at = _parse_time(raw.get("created_at"))
+    expires_at = _parse_time(raw.get("expires_at"))
+    if ttl_days > 0:
+        if expires_at is None:
+            # 旧 meta 没有 expires_at：按落盘文件的 mtime + TTL 推算（裁定 2）。
+            try:
+                modified = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+            except OSError:
+                return None
+            expires_at = _expires_at(modified, ttl_days)
+        if expires_at is not None and datetime.now(timezone.utc) > expires_at:
+            # 只带 upload_id：不回显服务器路径 / 文件名 / 附件正文。
+            raise AttachmentExpiredError("附件已过期", details={"upload_id": upload_id})
+
     return UploadedFile(
         id=str(raw.get("id") or upload_id),
         name=str(raw.get("name") or path.name),
         size=int(raw.get("size") or 0),
         mime=str(raw.get("mime") or ""),
         path=str(path),
+        created_at=created_at.isoformat() if created_at is not None else None,
+        expires_at=expires_at.isoformat() if expires_at is not None else None,
     )
 
 

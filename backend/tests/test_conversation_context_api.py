@@ -103,14 +103,19 @@ def test_handoff_returns_summary_for_existing_conversation(client, container):
     assert data["provider"]
 
 
-def test_handoff_rejects_running_conversation(client, container):
+def test_handoff_allows_running_conversation_with_snapshot_seq(client, container):
+    """BE-01：运行中也允许生成摘要，只读快照、返回 snapshot_seq，不停止原轮次。"""
     task = _create_task(client)
     _seed(container, task["id"], 2)
     asyncio.run(container.task_repo.set_status(uuid.UUID(task["id"]), TaskStatus.RUNNING))
 
     response = client.post(f"{PREFIX}/tasks/{task['id']}/handoff")
-    assert response.status_code == 409, response.text
-    assert "正在执行" in response.json()["message"]
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["snapshot_seq"] == 2
+    assert data["summary"].strip()
+    # 原任务仍在运行
+    assert asyncio.run(container.task_repo.get(uuid.UUID(task["id"]))).status == "running"
 
 
 def test_handoff_without_messages_is_rejected(client):

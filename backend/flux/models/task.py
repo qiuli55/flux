@@ -6,9 +6,21 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Uuid,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from flux.core.text import title_from_description
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 
@@ -90,6 +102,28 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     avatar_color: Mapped[str] = mapped_column(
         String(32), nullable=False, default="violet", server_default="violet"
     )
+    # 用户可改的对话名称（BE-01，2026-12-02）：为空时投影用 description 截断，
+    # 但不会反写 description（首条需求原文必须保留）。
+    title: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 状态 / 轮次版本号（BE-01）：创建时为 1，每次状态或轮次变化加一，供并发保护。
+    state_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    # 创建接口的幂等键（BE-01）：同一标识 + 同一内容只建一次；可空，旧客户端不传。
+    client_operation_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+
+    def display_title(self) -> str:
+        """对话标题：优先用户设置的 title，否则按裁定 3 从 description 回填。
+
+        回填只作用于投影，不改库里的 description；截断按 grapheme（用户感知字符），
+        不会切出半个 emoji / ZWJ 序列 / 国旗 / 组合字符。详见 flux.core.text。
+        """
+        title = (self.title or "").strip()
+        if title:
+            return title
+        return title_from_description(self.description)
 
     def pending_decision(self) -> dict | None:
         """当前正等用户选择的那条决策点记录；没有则返回 None。"""
@@ -132,6 +166,20 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "bot_name": self.bot_name,
             "avatar_shape": self.avatar_shape or "circle",
             "avatar_color": self.avatar_color or "violet",
+            # --- BE-01 投影扩展（静态部分） ---
+            "title": self.display_title(),
+            "updated_at": (self.updated_at.isoformat() if self.updated_at is not None else None),
+            "state_version": int(self.state_version or 1),
+            # 本包只区分 active / idle；possibly_stalled / stopping 由 BE-02 计算。
+            "liveness": (
+                "active"
+                if self.status
+                in (
+                    "running",
+                    "waiting_for_user_decision",
+                )
+                else "idle"
+            ),
         }
 
 
@@ -144,6 +192,21 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "task_messages"
+    __table_args__ = (
+        # 发送接口的幂等键（BE-01）：同一任务内唯一；NULL 可重复（SQLite / PG 都允许）。
+        Index(
+            "uq_task_messages_task_client_message",
+            "task_id",
+            "client_message_id",
+            unique=True,
+        ),
+        # 交付状态取值约束（裁定 4）：NULL = 普通消息；queued = 运行中排队；
+        # pending_send = 重启后待用户点击继续发送；delivered = 已交给执行 Agent。
+        CheckConstraint(
+            "delivery_status IS NULL OR delivery_status IN ('queued', 'pending_send', 'delivered')",
+            name="ck_task_messages_delivery_status",
+        ),
+    )
 
     task_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -166,6 +229,13 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     cloud_uploaded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    # 发送接口的幂等键（BE-01）：同一任务内唯一；旧客户端不传时为 NULL。
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 交付状态（BE-01 裁定 4）：NULL = 普通消息；queued = 运行中排队、本轮结束后
+    # 自动交给执行 Agent；pending_send = 重启后待用户点击「继续发送」；delivered
+    # = 已交给执行 Agent。重新交付所需的正文 / 附件 id / execution / skill /
+    # connectors 都在 content 与 payload 里，不写服务器路径。
+    delivery_status: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,4 +247,6 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "content": self.content,
             "payload": self.payload,
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
+            "client_message_id": self.client_message_id,
+            "delivery_status": self.delivery_status,
         }

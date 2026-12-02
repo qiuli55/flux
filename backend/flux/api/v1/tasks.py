@@ -8,15 +8,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import StreamingResponse
 
 from flux.api.deps import get_container
@@ -35,6 +38,7 @@ from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
 from flux.core.automations.service import permission_cannot_exceed
 from flux.core.context.budget import history_message_limit
 from flux.core.context.projection import (
+    build_task_projection,
     incomplete_secret_start,
     redact_projection,
     redact_text,
@@ -42,7 +46,6 @@ from flux.core.context.projection import (
     safe_cut,
     sanitize_assistant_message_fields,
     sanitize_assistant_value,
-    task_projection,
 )
 from flux.core.event.bus import Events
 from flux.core.file_library import index_file
@@ -75,16 +78,19 @@ from flux.errors import (
 from flux.logging import get_logger
 from flux.models.task import Task
 from flux.schemas.api import (
+    CancelTaskRequest,
     ConfirmationUpdateRequest,
     DecisionChooseRequest,
     DecisionCreateRequest,
     DecisionModeRequest,
+    ExecutionSelection,
     PermissionModeRequest,
     SecureInputRequest,
     TaskAgentRequest,
     TaskCreateRequest,
     TaskMessageCreateRequest,
     TaskModelRequest,
+    TaskRenameRequest,
     TaskStartRequest,
     ThinkingLevelRequest,
 )
@@ -100,6 +106,200 @@ _HISTORY_LIMIT = history_message_limit()
 
 #: 生成交接摘要时最多回看的历史消息条数（更早的由摘要器按字符预算丢弃并标注）
 _HANDOFF_MESSAGE_LIMIT = 120
+
+#: 正在进行中的任务状态：发送到执行 Agent 时消息排队而不是立刻开新轮
+_ACTIVE_STATUSES = {TaskStatus.RUNNING.value, TaskStatus.WAITING_FOR_USER_DECISION.value}
+
+#: 技能 / 连接器 id 的格式（BE-01 只校验格式；真正生效归 BE-06）
+_ID_PATTERN = re.compile(r"^(auto|[A-Za-z0-9][A-Za-z0-9._:-]{0,63})$")
+
+#: runtime → 产品层执行 Agent 名（与投影 / 04 第 5.2 节对齐）
+_PRODUCT_AGENTS = {
+    "dsh": "dsh",
+    "claude-code": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+}
+
+
+# --- BE-01：分页令牌（与创作列表同一编码方式，避免跨模块 import 私有函数） ---
+
+
+def _encode_offset(offset: int) -> str:
+    raw = base64.urlsafe_b64encode(str(max(offset, 0)).encode("ascii")).decode("ascii")
+    return raw.rstrip("=")
+
+
+def _decode_offset(token: str | None, *, param: str = "page_token") -> int:
+    if not token:
+        return 0
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        value = int(base64.urlsafe_b64decode(padded.encode("ascii")).decode("ascii"))
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise BadRequestError(f"{param} 无效") from exc
+    if value < 0:
+        raise BadRequestError(f"{param} 无效")
+    return value
+
+
+# --- BE-01：执行设置解析（复用现有 thinking / key vault 校验） ---
+
+
+def _resolve_agent_id(container: Container, value: str) -> uuid.UUID:
+    """把 Agent UUID / 产品名 / runtime 解析成档案 id；解析不到按 400 拒绝。"""
+    text = (value or "").strip()
+    if not text:
+        raise BadRequestError("execution.agent 不能为空", details={"field": "execution.agent"})
+    try:
+        agent_uuid = uuid.UUID(text)
+    except ValueError:
+        agent_uuid = None
+    if agent_uuid is not None:
+        agent = container.agents.get(str(agent_uuid))
+        if agent.spec.kind == AGENT_KIND_EXTERNAL:
+            raise BadRequestError(
+                "外部接入的 Agent 不可通过 Flux 执行",
+                details={"agent": text, "kind": agent.spec.kind},
+            )
+        return agent_uuid
+    handle = container.agents.find_by_name(text)
+    if handle is None:
+        for candidate in container.agents.list():
+            spec = getattr(candidate, "spec", None)
+            runtime = str(getattr(spec, "runtime", "") or "")
+            if text == runtime or text == _PRODUCT_AGENTS.get(runtime, runtime):
+                handle = candidate
+                break
+    if handle is None:
+        # 不回显请求值：Agent 字段由客户端任意填写，可能被误粘成密钥 / token。
+        raise BadRequestError("未知的执行 Agent", details={"field": "execution.agent"})
+    if handle.spec.kind == AGENT_KIND_EXTERNAL:
+        raise BadRequestError(
+            "外部接入的 Agent 不可通过 Flux 执行",
+            details={"agent": text, "kind": handle.spec.kind},
+        )
+    return handle.id
+
+
+def _parse_source_id(container: Container, source_id: str | None) -> uuid.UUID | None:
+    """解析 `native` / `key:{id}`；返回密钥库 UUID（native → None）。"""
+    text = (source_id or "").strip()
+    if not text or text == "native":
+        return None
+    if text.startswith("key:"):
+        raw = text[4:].strip()
+        if not raw:
+            raise BadRequestError("execution.source_id 缺少密钥 id", details={"source_id": text})
+        try:
+            return uuid.UUID(raw)
+        except ValueError as exc:
+            raise BadRequestError(
+                "execution.source_id 不是合法密钥 id", details={"source_id": text}
+            ) from exc
+    raise BadRequestError(
+        "execution.source_id 只支持 native 或 key:{id}",
+        details={"source_id": text},
+    )
+
+
+async def _apply_execution(
+    container: Container, task: Task, selection: ExecutionSelection | None
+) -> Task:
+    """把请求里的执行设置写进任务；运行中只影响下一轮，不打断当前 Run。
+
+    - Agent：运行中写 `pending_agent_id`，空闲时立即切换（复用 set_agent 的清理语义）；
+    - 模型 / 密钥：只影响下一轮（现有通道本来就是下一轮才读取）；
+    - 思考档位：走现有 thinking 模块校验，不支持时按既有 422 返回。
+    """
+    if selection is None:
+        return task
+    agent_id = _resolve_agent_id(container, selection.agent) if selection.agent else None
+    if agent_id is not None and str(agent_id) != str(task.agent_id or ""):
+        if task.status in _ACTIVE_STATUSES:
+            task = await container.task_repo.set_pending_agent(task.id, agent_id)
+        else:
+            task = await container.task_repo.set_agent(task.id, agent_id)
+
+    if selection.source_id is not None or selection.model is not None:
+        runtime = _task_runtime(container, task)
+        key_id = _parse_source_id(container, selection.source_id)
+        model = selection.model if selection.model is not None else (task.model or "")
+        resolved_model, resolved_key = await container.key_vault.resolve_selection(
+            runtime=runtime, model=model, key_id=str(key_id) if key_id else None
+        )
+        task = await container.task_repo.set_model(task.id, resolved_model, resolved_key)
+
+    if selection.thinking is not None:
+        runtime = _task_runtime(container, task)
+        level = ensure_thinking_level_supported(
+            runtime, task.model or "", selection.thinking, action="设置"
+        )
+        task = await container.task_repo.set_thinking_level(task.id, level)
+    return task
+
+
+async def _publish_task_state(container: Container, task: Task) -> None:
+    """状态 / state_version 变化后推送 task_state（取消、开新轮、终态等）。"""
+    data = await build_task_projection(container, task)
+    await container.task_stream.publish(task.id, "task_state", {"task": data})
+
+
+def _validate_skill(skill: str | None) -> str | None:
+    if skill is None:
+        return None
+    value = skill.strip()
+    if not value or not _ID_PATTERN.match(value):
+        # 不回显请求值：skill 是自由文本，可能被误粘成密钥 / token。
+        raise ValidationError("skill 格式非法（应为 auto 或技能 ID）", details={"field": "skill"})
+    return value
+
+
+def _validate_connectors(connectors: list[str] | None) -> list[str] | None:
+    if connectors is None:
+        return None
+    values = [str(item).strip() for item in connectors]
+    for value in values:
+        if not value or not _ID_PATTERN.match(value):
+            # 不回显请求值：连接器 ID 由客户端填写，可能被误粘成密钥 / token。
+            raise ValidationError(
+                "connectors 格式非法（应为 auto 或连接器 ID）",
+                details={"field": "connectors"},
+            )
+    return values
+
+
+def _title_or_validation(title: str | None) -> str | None:
+    """创建 / 重命名共用的标题校验：1–64 字，去首尾空白后不得为空。"""
+    if title is None:
+        return None
+    value = title.strip()
+    if not value or len(value) > 64:
+        raise ValidationError(
+            "title 长度必须在 1~64 字之间", details={"field": "title", "length": len(value)}
+        )
+    return value
+
+
+def _same_create_request(
+    task: Task,
+    *,
+    description: str,
+    title: str | None,
+    agent_id: uuid.UUID | None,
+    model: str | None,
+    key_id: uuid.UUID | None,
+    origin: str,
+) -> bool:
+    """同一 client_operation_id 的两次创建是否内容一致（不一致按 operation_conflict）。"""
+    return (
+        (task.description or "").strip() == (description or "").strip()
+        and (task.title or None) == (title or None)
+        and (str(task.agent_id) if task.agent_id else None) == (str(agent_id) if agent_id else None)
+        and (task.model or None) == ((model or "").strip() or None)
+        and (str(task.api_key_id) if task.api_key_id else None) == (str(key_id) if key_id else None)
+        and (task.origin or "chat") == origin
+    )
 
 
 def _now_iso() -> str:
@@ -280,31 +480,48 @@ def _task_runtime(container: Container, task: Task) -> str:
     return str(getattr(getattr(agent, "spec", None), "runtime", None) or DEFAULT_RUNTIME)
 
 
-@router.post("")
+@router.post("", responses={410: {"description": "附件已过期（attachment_expired）"}})
 async def create_task(
     payload: TaskCreateRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
     agent_id = _parse_uuid(payload.agent_id, field="agent_id") if payload.agent_id else None
+    # 执行设置快照（BE-01）：新的 execution 字段与旧 agent_id / model / key_id /
+    # thinking_level 等价；显式给了 execution 的字段时以它为准。
+    execution = payload.execution
+    if execution is not None and execution.agent:
+        agent_id = _resolve_agent_id(container, execution.agent)
     runtime = DEFAULT_RUNTIME
     if agent_id is not None:
         # Agent 注册表是 Agent 存在性的唯一权威：API 边界 fail-closed。
-        agent = container.agents.get(payload.agent_id)
+        agent = container.agents.get(str(agent_id))
         if agent.spec.kind == AGENT_KIND_EXTERNAL:
             raise BadRequestError(
                 "外部接入的 Agent 不可通过 Flux 执行",
-                details={"agent_id": payload.agent_id, "kind": agent.spec.kind},
+                details={"agent_id": str(agent_id), "kind": agent.spec.kind},
             )
         runtime = str(getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME))
     # 方案 B：初始权限模式也必须由该 runtime 可验证执行，不能先建出来再静默降级。
     ensure_permission_mode_supported(runtime, payload.permission_mode.value, action="setting")
+    wanted_model = payload.model
+    wanted_key = payload.key_id
+    wanted_thinking = payload.thinking_level
+    if execution is not None:
+        if execution.model is not None:
+            wanted_model = execution.model
+        if execution.source_id is not None:
+            parsed_key = _parse_source_id(container, execution.source_id)
+            wanted_key = str(parsed_key) if parsed_key is not None else None
+        if execution.thinking is not None:
+            wanted_thinking = execution.thinking
     model, key_id = await container.key_vault.resolve_selection(
-        runtime=runtime, model=payload.model or "", key_id=payload.key_id
+        runtime=runtime, model=wanted_model or "", key_id=wanted_key
     )
     # 思考档位同样由当前 runtime + 模型判定；不支持时中文拒绝，不静默改成「关闭」。
     thinking_level = ensure_thinking_level_supported(
-        runtime, model or (payload.model or ""), payload.thinking_level, action="设置"
+        runtime, model or (wanted_model or ""), wanted_thinking, action="设置"
     )
+    title = _title_or_validation(payload.title)
     avatar_shape, avatar_color = normalize_avatar(payload.avatar_shape, payload.avatar_color)
     # R5：会话启动时快照当前 Agent 的附加能力；关闭「弹选择题」时新会话强制 auto，
     # 不把用户挂在一条永远不会出现的决策卡上。
@@ -312,6 +529,26 @@ async def create_task(
     decision_mode = (
         DecisionMode.AUTO if not agent_capabilities["pop_choices"] else payload.decision_mode
     )
+
+    operation_id = str(payload.client_operation_id) if payload.client_operation_id else None
+    if operation_id is not None:
+        existing = await container.task_repo.get_by_client_operation_id(operation_id)
+        if existing is not None:
+            if not _same_create_request(
+                existing,
+                description=payload.description,
+                title=title,
+                agent_id=agent_id,
+                model=model,
+                key_id=key_id,
+                origin=str(payload.origin),
+            ):
+                raise ConflictError(
+                    "同一个 client_operation_id 不能用于不同的创建内容",
+                    code="operation_conflict",
+                    details={"client_operation_id": operation_id},
+                )
+            return ok(await build_task_projection(container, existing))
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
@@ -331,6 +568,8 @@ async def create_task(
         avatar_shape=avatar_shape,
         avatar_color=avatar_color,
         agent_capabilities=agent_capabilities,
+        title=title,
+        client_operation_id=operation_id,
     )
     # 从旧对话接手：摘要落成一条 kind=summary 的助手消息。它同时进入助手历史
     # 与 Agent 执行指令（TaskRunService._latest_summary），新对话因此不是"从零开始"，
@@ -368,7 +607,7 @@ async def create_task(
             priority=task.priority,
             agent_id=str(agent_id) if agent_id is not None else None,
         )
-    result = task_projection(container, task)
+    result = await build_task_projection(container, task)
     await container.bus.publish(Events.TASK_CREATED, result)
     return ok(result)
 
@@ -379,9 +618,17 @@ async def list_tasks(
     status: str | None = None,
     origin: str | None = None,
     limit: int = 50,
+    sort: str | None = None,
+    q: str | None = None,
+    page_token: str | None = None,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """列出任务（任务执行中心的任务列表）。默认按创建时间倒序。"""
+    """列出任务（任务执行中心的任务列表）。
+
+    默认按创建时间倒序，只返回 `metadata.count`（旧客户端行为完全不变）。
+    BE-01 新增：`sort=updated_desc` 按最近活动、`q` 关键词（标题 / 描述 / 最后摘要）、
+    `page_token` 不透明分页；任一新参数出现时使用扩展查询。
+    """
     project_uuid = _parse_uuid(project_id, field="project_id") if project_id else None
     wanted: TaskStatus | None = None
     if status:
@@ -403,10 +650,50 @@ async def list_tasks(
             ) from exc
     if limit < 1 or limit > 200:
         raise BadRequestError("limit 必须在 1~200 之间", details={"limit": limit})
-    tasks = await container.task_repo.list(
-        project_id=project_uuid, status=wanted, origin=origin_filter, limit=limit
+    sort_value = (sort or "").strip() or None
+    if sort_value is not None and sort_value not in {"updated_desc", "created_desc"}:
+        # 不回显请求值：sort 是任意查询串，可能被误粘成密钥 / token。
+        raise BadRequestError(
+            "sort 只支持 updated_desc / created_desc",
+            details={"field": "sort", "allowed": ["updated_desc", "created_desc"]},
+        )
+    keyword = (q or "").strip() or None
+    extended = bool(sort_value or keyword or page_token)
+
+    if not extended:
+        tasks = await container.task_repo.list(
+            project_id=project_uuid, status=wanted, origin=origin_filter, limit=limit
+        )
+        data = [await build_task_projection(container, t) for t in tasks]
+        return ok(data, metadata={"count": len(data)})
+
+    offset = _decode_offset(page_token)
+    summaries = await container.task_repo.list_conversations(
+        project_id=project_uuid,
+        status=wanted,
+        origin=origin_filter,
+        keyword=keyword,
+        limit=limit + 1,
+        offset=offset,
+        # sort 未指定时保持「按创建时间倒序」的旧口径（q / page_token 单独出现时也一样）。
+        sort=sort_value or "created_desc",
     )
-    return ok([task_projection(container, t) for t in tasks], metadata={"count": len(tasks)})
+    has_more = len(summaries) > limit
+    page = summaries[:limit]
+    data = [
+        await build_task_projection(
+            container, summary.task, last_message_content=summary.last_message
+        )
+        for summary in page
+    ]
+    next_token = _encode_offset(offset + limit) if has_more else None
+    return ok(
+        data,
+        metadata={
+            "count": len(data),
+            "next_page_token": next_token,
+        },
+    )
 
 
 @router.post("/context-sync")
@@ -421,7 +708,21 @@ async def get_task(
     task_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     task = await container.task_repo.get(_task_id(task_id))
-    return ok(task_projection(container, task))
+    return ok(await build_task_projection(container, task))
+
+
+@router.patch("/{task_id}")
+async def rename_task(
+    task_id: str,
+    payload: TaskRenameRequest,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """重命名对话（BE-01 / 04 第 6.4 节）：title 1–64 字，响应为任务投影。"""
+    task_uuid = _task_id(task_id)
+    title = _title_or_validation(payload.title)
+    assert title is not None  # Pydantic min_length=1 已保证；防御性断言
+    task = await container.task_repo.set_title(task_uuid, title)
+    return ok(await build_task_projection(container, task))
 
 
 @router.get("/{task_id}/messages")
@@ -538,11 +839,7 @@ async def create_task_handoff(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
-    if task.status == TaskStatus.RUNNING.value:
-        raise ConflictError(
-            "这段对话正在执行，结束后再新建带摘要的对话",
-            details={"task_id": task_id, "status": task.status},
-        )
+    # BE-01：运行中也允许生成摘要，只读快照、不停止也不影响原轮次。
     messages, _ = await container.task_repo.list_messages(task_uuid, limit=_HANDOFF_MESSAGE_LIMIT)
     # 交接摘要会把消息原文交给模型并回传；进入摘要前先按配置清单打码，
     # 避免 task_messages 里的密钥以明文形式穿过 handoff（也不让截断边界漏片段）。
@@ -564,44 +861,60 @@ async def create_task_handoff(
     # 模型可能原样复述输入：返回前再对摘要做一次统一打码（模型输出也走同一口径）。
     data["summary"] = redact_text(container, str(data.get("summary") or ""))
     data["from_task_id"] = str(task_uuid)
+    # 摘要用到的最后一条消息 seq：运行中开副本时客户端据此对齐快照，不影响原轮次。
+    data["snapshot_seq"] = messages[-1].seq if messages else 0
     return ok(data)
 
 
-@router.post("/{task_id}/messages")
-async def create_task_message(
-    task_id: str,
+#: 后台助手回复任务的强引用：避免 create_task 后被 GC 提前回收
+_ASSISTANT_JOBS: set[asyncio.Task[Any]] = set()
+
+
+def _message_payload(
     payload: TaskMessageCreateRequest,
-    container: Container = Depends(get_container),
-) -> dict[str, object]:
-    """发一条消息并取回助手的真实回复。
+    *,
+    skill: str | None,
+    connectors: list[str] | None,
+) -> dict[str, Any] | None:
+    """把新协议字段存进用户消息 payload（技能 / 连接器留给 BE-06 真正生效）。"""
+    data: dict[str, Any] = {}
+    attachment_ids = [str(item) for item in dict.fromkeys(payload.attachment_ids) if item]
+    if attachment_ids:
+        data["attachment_ids"] = attachment_ids
+    if skill is not None:
+        data["skill"] = skill
+    if connectors is not None:
+        data["connectors"] = connectors
+    if payload.target is not None:
+        data["target"] = payload.target
+    if payload.execution is not None:
+        data["execution"] = payload.execution.model_dump(exclude_none=True)
+    return data or None
 
-    用户消息先落库（模型调用失败时它也不会丢，刷新页面仍在），
-    随后调用模型生成回复并落库——两个步骤都是真实数据，服务端不接受伪造的 assistant 消息。
-    """
-    task_uuid = _task_id(task_id)
-    task = await container.task_repo.get(task_uuid)
-    content = payload.content.strip()
-    files = resolve_uploads(container.settings, payload.attachment_ids)
-    if not content and not files:
-        raise ValidationError(
-            "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
-        )
-    if task.status in _FINAL_STATUSES:
-        raise ConflictError(
-            f"任务 {task_id} 已处于终态 {task.status}，不能再追加消息",
-            details={"task_id": task_id, "status": task.status},
-        )
 
-    user_message = (
-        await container.task_repo.add_messages(
-            task_uuid, [MessageDraft(role=TaskMessageRole.USER.value, content=content)]
-        )
-    )[0]
-    await container.task_stream.publish(
-        task_uuid, "user_message", {"message": redacted_message(container, user_message)}
+def _same_message_request(existing: Any, content: str, attachment_ids: list[str]) -> bool:
+    """同一 client_message_id 的两次发送是否内容一致。"""
+    if (existing.content or "") != content:
+        return False
+    stored = (existing.payload or {}).get("attachment_ids") or []
+    return sorted(str(item) for item in stored) == sorted(
+        {str(item) for item in attachment_ids if item}
     )
-    await _record_attachments(container, task_uuid, files)
 
+
+async def _assistant_turn(
+    container: Container,
+    task: Task,
+    user_message: Any,
+    files: list[UploadedFile],
+    content: str,
+) -> tuple[Task, Any, Any]:
+    """平台助手回复一轮：落库并推流；返回（任务、回复消息、模型 turn）。
+
+    从原 `/messages` 同步路径原样抽出，供旧客户端（同步 200）与新协议
+    （`target=assistant` 的 202 后台回复）共用，不复制一套模型调用逻辑。
+    """
+    task_uuid = task.id
     history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
     context = (
         await container.brain.context(task.project_id) if task.project_id is not None else None
@@ -693,15 +1006,331 @@ async def create_task_message(
     if task.status == TaskStatus.PENDING.value:
         # 平台已真实开始处理这条任务：状态从 pending 进入 running（有实际动作才改状态）
         task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+    return task, reply, turn
+
+
+def _delivery_is_active(task: Task) -> bool:
+    """该任务当前是否「运行中」——运行中发来的 target=agent 消息需要排队。"""
+    return task.status in _ACTIVE_STATUSES or (
+        task.status == TaskStatus.PENDING.value and bool(task.run_id)
+    )
+
+
+def _message_attachment_ids(message: Any) -> list[str]:
+    """消息 payload 里记录的附件 id（发送 / 重新交付都以 id 引用，不落服务器路径）。"""
+    payload = getattr(message, "payload", None) or {}
+    return [str(item) for item in payload.get("attachment_ids") or [] if item]
+
+
+def _followup_from_message(container: Container, message: Any) -> str:
+    """按落库正文 + 附件 id 还原一条用户消息的交付指令。
+
+    附件过期时由 ``resolve_uploads`` 抛 410；调用方负责先做这项校验再改状态。
+    """
+    files = resolve_uploads(container.settings, _message_attachment_ids(message))
+    content = (message.content or "").strip()
+    if content:
+        return content
+    return _attachments_brief(files)
+
+
+async def _deliver_to_agent(container: Container, task: Task, followup: str) -> tuple[Task, bool]:
+    """把一条用户消息交给执行 Agent；返回（任务、是否排队）。
+
+    - 运行中：消息在落库时已带 ``delivery_status="queued"``，本轮真实收尾后由
+      TaskRunBridge 的收尾钩子从数据库读出并拉起下一轮（不打断当前 Run）；
+    - 空闲 / 终态：复用 TaskRunService.start（与 `/start`、`/continue` 同一套编排）。
+    """
+    if _delivery_is_active(task):
+        # 消息刚落库，重取一次让 updated_at / state_version 进入响应与 task_state。
+        return await container.task_repo.get(task.id), True
+    fresh = task
+    if fresh.status in _FINAL_STATUSES:
+        fresh = await container.task_repo.reopen(fresh.id)
+    # 建任务时 start=true 可能还把它排在进程内队列里：直接起 Run 前先摘掉，
+    # 避免将来出现消费者时同一任务被起两次。
+    with contextlib.suppress(NotFoundError):
+        container.scheduler.cancel(str(fresh.id))
+    result = await container.task_run_service.start(fresh, followup=followup)
+    return result.task, False
+
+
+async def _replay_message(
+    container: Container,
+    task: Task,
+    existing: Any,
+    target: str | None,
+    response: Response,
+) -> dict[str, object]:
+    """幂等重放：返回第一次发送的结果，不再写第二条消息。"""
+    fresh = await container.task_repo.get(task.id)
+    if target is not None:
+        response.status_code = 202
+        return ok(
+            {
+                "task": await build_task_projection(container, fresh),
+                "message": redacted_message(container, existing),
+                "queued": False,
+            }
+        )
+    reply = None
+    for message in await container.task_repo.next_message_after(fresh.id, existing.seq):
+        if message.role == TaskMessageRole.ASSISTANT.value and message.kind in {
+            "text",
+            "secure_input",
+        }:
+            reply = message
+            break
+    messages = [existing] + ([reply] if reply is not None else [])
+    metadata: dict[str, Any] = {}
+    if reply is not None:
+        model_info = (reply.payload or {}).get("model") or {}
+        if isinstance(model_info, dict):
+            metadata = {
+                "provider": model_info.get("provider"),
+                "model": model_info.get("model"),
+            }
     return ok(
         {
-            "task": task_projection(container, task),
+            "task": await build_task_projection(container, fresh),
+            "messages": [redacted_message(container, item) for item in messages],
+        },
+        metadata=metadata,
+    )
+
+
+async def _run_assistant_in_background(
+    container: Container, task: Task, user_message: Any, files: list[UploadedFile], content: str
+) -> None:
+    """新协议的 202 后台回复：失败只落 assistant_error，不把异常抛回已返回的请求。"""
+    try:
+        fresh, _, _ = await _assistant_turn(container, task, user_message, files, content)
+        if fresh.state_version != task.state_version:
+            await _publish_task_state(container, fresh)
+    except Exception:  # noqa: BLE001 - 已通过事件通知客户端，后台任务不再上抛
+        logger.warning("后台助手回复失败 task=%s", task.id, exc_info=True)
+
+
+@router.post(
+    "/{task_id}/messages",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
+async def create_task_message(
+    task_id: str,
+    payload: TaskMessageCreateRequest,
+    response: Response,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """发一条消息：旧客户端同步取回助手回复；新协议落库后 202 快速返回。
+
+    用户消息先落库（模型调用失败或请求返回后它也不会丢，刷新页面仍在）。
+    - 不传 `target`：保持现有同步行为——保存用户消息、平台助手回复、HTTP 200；
+    - `target=assistant`：用户消息落库后 202，回复走事件流；
+    - `target=agent`：交给执行 Agent；空闲 / 终态开新轮，运行中排队到本轮结束。
+    """
+    task_uuid = _task_id(task_id)
+    task = await container.task_repo.get(task_uuid)
+    content = payload.content.strip()
+    target = payload.target
+    client_message_id = str(payload.client_message_id) if payload.client_message_id else None
+    skill = _validate_skill(payload.skill)
+    connectors = _validate_connectors(payload.connectors)
+
+    # 幂等重放先行：相同 ID + 相同内容直接返回第一次的结果，不再解析附件 / 生成回复。
+    if client_message_id is not None:
+        existing = await container.task_repo.message_by_client_id(task_uuid, client_message_id)
+        if existing is not None:
+            if not _same_message_request(existing, content, payload.attachment_ids):
+                raise ConflictError(
+                    "同一个 client_message_id 不能用于不同的消息内容",
+                    code="operation_conflict",
+                    details={"client_message_id": client_message_id},
+                )
+            return await _replay_message(container, task, existing, target, response)
+
+    files = resolve_uploads(container.settings, payload.attachment_ids)
+    if not content and not files:
+        raise ValidationError(
+            "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
+        )
+    # 旧行为：终态任务不接受新消息；新协议只有 target=agent 允许在终态开新轮。
+    if task.status in _FINAL_STATUSES and target != "agent":
+        raise ConflictError(
+            f"任务 {task_id} 已处于终态 {task.status}，不能再追加消息",
+            details={"task_id": task_id, "status": task.status},
+        )
+
+    # 执行设置快照：运行中只写 pending，空闲时立即生效（都只影响下一轮）。
+    if payload.execution is not None:
+        task = await _apply_execution(container, task, payload.execution)
+    version_before = task.state_version
+    # 交付状态在落库时就定下来（裁定 4）：运行中发给执行 Agent 的消息先 queued，
+    # 本轮收尾后由收尾钩子自动交付；空闲 / 终态不排队。
+    delivery_status = "queued" if target == "agent" and _delivery_is_active(task) else None
+
+    user_message = (
+        await container.task_repo.add_messages(
+            task_uuid,
+            [
+                MessageDraft(
+                    role=TaskMessageRole.USER.value,
+                    content=content,
+                    payload=_message_payload(payload, skill=skill, connectors=connectors),
+                    client_message_id=client_message_id,
+                    delivery_status=delivery_status,
+                )
+            ],
+        )
+    )[0]
+    await container.task_stream.publish(
+        task_uuid, "user_message", {"message": redacted_message(container, user_message)}
+    )
+    await _record_attachments(container, task_uuid, files)
+    followup = content or _attachments_brief(files)
+
+    if target == "agent":
+        task, queued = await _deliver_to_agent(container, task, followup)
+        if not queued:
+            # 本轮已真正交给执行 Agent：落 delivered（交付失败时异常上抛，
+            # 消息保持普通消息，不会在重启后被误当成待发送）。
+            await container.task_repo.set_message_delivery_status(
+                task_uuid, user_message.id, "delivered"
+            )
+            user_message = (
+                await container.task_repo.get_message(task_uuid, user_message.id) or user_message
+            )
+        await _publish_task_state(container, task)
+        response.status_code = 202
+        return ok(
+            {
+                "task": await build_task_projection(container, task),
+                "message": redacted_message(container, user_message),
+                "queued": queued,
+            }
+        )
+
+    if target == "assistant":
+        job = asyncio.create_task(
+            _run_assistant_in_background(container, task, user_message, files, content)
+        )
+        _ASSISTANT_JOBS.add(job)
+        job.add_done_callback(_ASSISTANT_JOBS.discard)
+        response.status_code = 202
+        fresh = await container.task_repo.get(task_uuid)
+        return ok(
+            {
+                "task": await build_task_projection(container, fresh),
+                "message": redacted_message(container, user_message),
+                "queued": True,
+            }
+        )
+
+    # 旧客户端：保持同步回复（HTTP 200，data.task + data.messages）。
+    task, reply, turn = await _assistant_turn(container, task, user_message, files, content)
+    if task.state_version != version_before:
+        await _publish_task_state(container, task)
+    fresh = await container.task_repo.get(task_uuid)
+    return ok(
+        {
+            "task": await build_task_projection(container, fresh),
             "messages": [
                 redacted_message(container, user_message),
                 redacted_message(container, reply),
             ],
         },
         metadata={"provider": turn.provider, "model": turn.model},
+    )
+
+
+@router.post(
+    "/{task_id}/messages/{message_id}/deliver",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
+async def deliver_queued_message(
+    task_id: str,
+    message_id: str,
+    response: Response,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """「继续发送」：把重启后待发送的消息交给执行 Agent（BE-01 裁定 4）。
+
+    仅 ``delivery_status=pending_send`` 的消息可用。抢单用带条件的 UPDATE：
+    连点或两台手机同时点只有一次会成功，另一次按 409 ``message_not_pending`` 拒绝。
+
+    - 任务空闲 / 终态：复用 target=agent 的开新轮逻辑（终态先 reopen），返回 202；
+    - 任务运行中：重新置为 ``queued``，本轮结束后自动交付，返回 202。
+    """
+    task_uuid = _task_id(task_id)
+    task = await container.task_repo.get(task_uuid)
+    try:
+        message_uuid = uuid.UUID(message_id)
+    except ValueError as exc:
+        raise NotFoundError(
+            f"消息 {message_id} 不存在", details={"message_id": message_id}
+        ) from exc
+    message = await container.task_repo.get_message(task_uuid, message_uuid)
+    if message is None:
+        # 不属于该任务与不存在同一个响应，避免泄露别的任务的消息 id 是否存在。
+        raise NotFoundError(f"消息 {message_id} 不存在", details={"message_id": message_id})
+    if message.delivery_status != "pending_send":
+        raise ConflictError(
+            "消息不是待发送状态",
+            code="message_not_pending",
+            details={"message_id": message_id, "delivery_status": message.delivery_status},
+        )
+
+    # 附件解析放在改状态之前：已过期直接 410，消息保持 pending_send 可重试提示。
+    followup = _followup_from_message(container, message)
+    active = _delivery_is_active(task)
+    target_status = "queued" if active else "delivered"
+    claimed = await container.task_repo.set_message_delivery_status(
+        task_uuid, message_uuid, target_status, only_from="pending_send"
+    )
+    if not claimed:
+        raise ConflictError(
+            "消息已被其他请求交付",
+            code="message_not_pending",
+            details={"message_id": message_id},
+        )
+
+    if active:
+        fresh = await container.task_repo.get(task_uuid)
+        await _publish_task_state(container, fresh)
+        response.status_code = 202
+        delivered = await container.task_repo.get_message(task_uuid, message_uuid)
+        logger.info("task.message_requeued task=%s message=%s", task_uuid, message_uuid)
+        return ok(
+            {
+                "task": await build_task_projection(container, fresh),
+                "message": redacted_message(container, delivered or message),
+                "queued": True,
+            }
+        )
+
+    fresh = task
+    if fresh.status in _FINAL_STATUSES:
+        fresh = await container.task_repo.reopen(fresh.id)
+    with contextlib.suppress(NotFoundError):
+        container.scheduler.cancel(str(fresh.id))
+    try:
+        result = await container.task_run_service.start(fresh, followup=followup)
+    except Exception:
+        # 起不来时退回待发送：用户修好 runtime 后还能再点一次。
+        await container.task_repo.set_message_delivery_status(
+            task_uuid, message_uuid, "pending_send", only_from="delivered"
+        )
+        raise
+    await _publish_task_state(container, result.task)
+    response.status_code = 202
+    delivered = await container.task_repo.get_message(task_uuid, message_uuid)
+    # 只记 id 与状态：消息正文可能是用户原文，不进日志。
+    logger.info("task.message_delivered task=%s message=%s", task_uuid, message_uuid)
+    return ok(
+        {
+            "task": await build_task_projection(container, result.task),
+            "message": redacted_message(container, delivered or message),
+            "queued": False,
+        }
     )
 
 
@@ -796,7 +1425,7 @@ async def submit_secure_input(
     )
     return ok(
         {
-            "task": task_projection(container, task),
+            "task": await build_task_projection(container, task),
             "key": key.to_dict(),
             "message": redacted_message(container, stored),
         }
@@ -858,7 +1487,10 @@ async def poll_task_events(
     )
 
 
-@router.post("/{task_id}/continue")
+@router.post(
+    "/{task_id}/continue",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
 async def continue_task(
     task_id: str,
     payload: TaskMessageCreateRequest,
@@ -907,9 +1539,10 @@ async def continue_task(
         }:
             await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
         raise
+    await _publish_task_state(container, result.task)
     return ok(
         {
-            "task": task_projection(container, result.task),
+            "task": await build_task_projection(container, result.task),
             "messages": [redacted_message(container, user_message)],
         }
     )
@@ -945,7 +1578,10 @@ async def update_confirmation(
         )
     )[0]
     return ok(
-        {"task": task_projection(container, task), "message": redacted_message(container, message)}
+        {
+            "task": await build_task_projection(container, task),
+            "message": redacted_message(container, message),
+        }
     )
 
 
@@ -959,7 +1595,7 @@ async def set_decision_mode(
     task_uuid = _task_id(task_id)
     await _require_open_task(container, task_uuid, task_id)
     task = await container.task_repo.set_decision_mode(task_uuid, payload.mode)
-    return ok(task_projection(container, task))
+    return ok(await build_task_projection(container, task))
 
 
 @router.post("/{task_id}/permission-mode")
@@ -999,7 +1635,7 @@ async def set_permission_mode(
     task = await container.task_repo.set_permission_mode(task_uuid, payload.mode)
     effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"
     result = {
-        **task_projection(container, task),
+        **(await build_task_projection(container, task)),
         "previous_mode": previous,
         "effective_from": effective_from,
     }
@@ -1038,7 +1674,7 @@ async def set_thinking_level(
     task = await container.task_repo.set_thinking_level(task_uuid, level)
     effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"
     result = {
-        **task_projection(container, task),
+        **(await build_task_projection(container, task)),
         "previous_level": previous,
         "effective_from": effective_from,
     }
@@ -1083,7 +1719,7 @@ async def switch_task_agent(
         )
     result = await container.agent_switch.switch(task, payload.agent_id)
     body = {
-        **task_projection(container, result.task),
+        **(await build_task_projection(container, result.task)),
         "queued": result.queued,
         "target_agent_id": str(result.target.agent_id),
         "target_agent": result.target.name,
@@ -1130,7 +1766,7 @@ async def switch_task_model(
         runtime=runtime, model=payload.model, key_id=payload.key_id
     )
     task = await container.task_repo.set_model(task_uuid, model, key_id)
-    return ok(task_projection(container, task))
+    return ok(await build_task_projection(container, task))
 
 
 @router.post("/{task_id}/start")
@@ -1164,9 +1800,10 @@ async def start_task(
         task = await container.task_repo.set_decision_mode(task_uuid, DecisionMode.AUTO)
 
     result = await container.task_run_service.start(task, payload.confirmation)
+    await _publish_task_state(container, result.task)
     return ok(
         {
-            "task": task_projection(container, result.task),
+            "task": await build_task_projection(container, result.task),
             "run": result.run,
             "message": (
                 redacted_message(container, result.message) if result.message is not None else None
@@ -1240,7 +1877,7 @@ async def raise_decision(
     )[0]
     return ok(
         {
-            "task": task_projection(container, task),
+            "task": await build_task_projection(container, task),
             "decision": redact_projection(container, record),
             "message": redacted_message(container, message),
         }
@@ -1311,7 +1948,7 @@ async def choose_decision(
     )[0]
     return ok(
         {
-            "task": task_projection(container, task),
+            "task": await build_task_projection(container, task),
             "decision": redact_projection(container, record),
             "message": redacted_message(container, message),
         }
@@ -1320,8 +1957,16 @@ async def choose_decision(
 
 @router.post("/{task_id}/cancel")
 async def cancel_task(
-    task_id: str, container: Container = Depends(get_container)
+    task_id: str,
+    payload: CancelTaskRequest | None = None,
+    container: Container = Depends(get_container),
 ) -> dict[str, object]:
+    """停止这一轮（BE-01 增加可选并发校验）。
+
+    `expected_run_id` / `expected_state_version` 提供时校验，不一致分别返回
+    409 `run_changed` / `state_changed`，避免后到的客户端停掉新轮次。
+    两者都不传时保持原有取消行为。
+    """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
     if task.status in _FINAL_STATUSES:
@@ -1329,10 +1974,41 @@ async def cancel_task(
             f"任务 {task_id} 已处于终态 {task.status}，无法取消",
             details={"task_id": task_id, "status": task.status},
         )
+    if payload is not None:
+        if payload.expected_run_id is not None and payload.expected_run_id != task.run_id:
+            raise ConflictError(
+                "任务的当前轮次已变化，停止请求未生效",
+                code="run_changed",
+                details={
+                    "task_id": task_id,
+                    "expected_run_id": payload.expected_run_id,
+                    "run_id": task.run_id,
+                },
+            )
+        if payload.expected_state_version is not None and int(
+            payload.expected_state_version
+        ) != int(task.state_version or 1):
+            raise ConflictError(
+                "任务状态已变化，停止请求未生效",
+                code="state_changed",
+                details={
+                    "task_id": task_id,
+                    "expected_state_version": payload.expected_state_version,
+                    "state_version": int(task.state_version or 1),
+                },
+            )
     # 队列是进程内的易失结构，数据库才是任务状态的权威：
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
+    # 用户明确停止后，运行中排队待发的 Agent 消息不再自动起下一轮：
+    # 从 queued 改为 pending_send，等用户自己点击「继续发送」。
+    for queued_message in await container.task_repo.messages_by_delivery_status(
+        task_uuid, "queued"
+    ):
+        await container.task_repo.set_message_delivery_status(
+            task_uuid, queued_message.id, "pending_send", only_from="queued"
+        )
     if task.run_id:
         # 取消任务要连它正在跑的 DSH Run 一起停——留一个还在改文件的 Agent 与"已取消"是矛盾的。
         # P2-15：以 Run 的终态为准映射任务状态——进程树确认清理干净才是 cancelled，
@@ -1342,12 +2018,15 @@ async def cancel_task(
             # 取消来晚了：Run 已成功结束（竞态窗口：Run 落终态、任务尚未被桥接收尾）。
             # 任务按 Run 的真实结局收尾，绝不把一次成功的执行改判成失败。
             task = await container.task_repo.set_status(task_uuid, TaskStatus.COMPLETED)
-            return ok(task_projection(container, task))
+            await _publish_task_state(container, task)
+            return ok(await build_task_projection(container, task))
         if run_status is not None and run_status is not DshRunStatus.CANCELLED:
             task = await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
-            return ok(task_projection(container, task))
+            await _publish_task_state(container, task)
+            return ok(await build_task_projection(container, task))
     task = await container.task_repo.set_status(task_uuid, TaskStatus.CANCELLED)
-    return ok(task_projection(container, task))
+    await _publish_task_state(container, task)
+    return ok(await build_task_projection(container, task))
 
 
 @router.delete("/{task_id}")

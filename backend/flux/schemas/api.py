@@ -52,6 +52,19 @@ class AgentTokenIssueRequest(BaseModel):
     label: str = Field(default="", max_length=128)
 
 
+class ExecutionSelection(BaseModel):
+    """一次请求携带的执行设置快照（BE-01，与 04 第 5.2 节对齐）。
+
+    `agent` 可传 Agent 档案 UUID 或产品名（如 `claude`）；`source_id` 取值
+    `native` 或 `key:{id}`。`thinking` 沿用现有思考档位，不另造一套 API。
+    """
+
+    agent: str | None = Field(default=None, max_length=128)
+    source_id: str | None = Field(default=None, max_length=128)
+    model: str | None = Field(default=None, max_length=128)
+    thinking: Literal["none", "low", "medium", "high"] | None = None
+
+
 class TaskCreateRequest(BaseModel):
     description: str = Field(min_length=1)
     project_id: str | None = None
@@ -67,6 +80,12 @@ class TaskCreateRequest(BaseModel):
     # 任务级模型选择：model + key_id。key_id 留空 = 原生模型；两者都留空 = Agent 默认。
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
+    # 执行设置快照（BE-01）：与上面的旧字段等价；新客户端可只传 execution。
+    execution: ExecutionSelection | None = None
+    # 用户可改的对话名称（BE-01）：1–64 字；不传时投影回填 description 截断。
+    title: str | None = Field(default=None, max_length=64)
+    # 创建幂等键（BE-01）：同一标识 + 同一内容返回同一任务；不同内容 409。
+    client_operation_id: uuid.UUID | None = None
     # 「上下文快满 → 新建对话带摘要」：旧对话的前情摘要随新任务一起落库，
     # 既进入助手历史，也拼进 Agent 执行指令；summary_from 仅用于溯源旧对话。
     summary: str | None = Field(default=None, max_length=8000)
@@ -92,8 +111,31 @@ class TaskMessageCreateRequest(BaseModel):
     正文可以留空——只发附件也是合法的一条消息（"看看这个"）。
     """
 
-    content: str = Field(default="", max_length=8000)
+    content: str = Field(default="", max_length=10000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    # 发送目标（BE-01）：assistant = 平台助手；agent = 执行 Agent。不传时保持旧的
+    # 同步平台助手回复行为（200）。
+    target: Literal["agent", "assistant"] | None = None
+    # 发送幂等键（BE-01）：同一任务内唯一；相同 ID + 相同内容只产生一条消息。
+    client_message_id: uuid.UUID | None = None
+    # 本次请求的执行设置快照；运行中提交时只写 pending，下一轮生效。
+    execution: ExecutionSelection | None = None
+    # 技能 / 连接器（BE-06 真正生效）：本包只接受并校验格式，先存进消息 payload。
+    skill: str | None = Field(default=None, max_length=64)
+    connectors: list[str] | None = Field(default=None, max_length=10)
+
+
+class TaskRenameRequest(BaseModel):
+    """重命名对话（BE-01）：title 1–64 字。"""
+
+    title: str = Field(min_length=1, max_length=64)
+
+
+class CancelTaskRequest(BaseModel):
+    """取消这一轮（BE-01）：可选并发校验。都不传时保持原有取消行为。"""
+
+    expected_run_id: str | None = Field(default=None, max_length=64)
+    expected_state_version: int | None = None
 
 
 class SecureInputRequest(BaseModel):
