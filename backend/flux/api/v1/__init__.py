@@ -28,6 +28,7 @@ from flux.api.v1 import (
     mcp_connectors,
     memory,
     models,
+    phone_queue,
     projects,
     supervisor,
     tasks,
@@ -61,6 +62,7 @@ api_v1_router.include_router(dsh.router)
 api_v1_router.include_router(capabilities.router)
 api_v1_router.include_router(designs.router)
 api_v1_router.include_router(artifacts.router)
+api_v1_router.include_router(phone_queue.router)
 api_v1_router.include_router(automations.router)
 api_v1_router.include_router(file_library.router)
 api_v1_router.include_router(deliveries.router)

@@ -263,6 +263,12 @@ class Settings(BaseSettings):
     # 备份到账号云，换设备也能回看。手滑贴进聊天的密钥会被本地红线跳过；
     # 关闭后对话只留在本机（无设备凭据时同样自动跳过）。
     context_cloud_sync: bool = True
+    # 接受手机排队任务：电脑开机且本机有设备凭据时，自动领取手机在电脑离线时
+    # 发来的创作任务（create_doc / create_page）。开关状态落在
+    # phone_queue_state_file；这里的值只在状态文件缺失时作为默认值（默认开）。
+    phone_queue_enabled: bool = True
+    # 排队任务状态文件（开关 + task_id → 结果）；留空 = ~/.flux/phone-queue.json
+    phone_queue_state_file: str | None = None
 
     # --- Supervisor（助理）运行期参数 ---
     # 准入模式与计划上限落库（supervisor_settings），这里只放不属于业务策略的运维参数。
@@ -427,6 +433,15 @@ class Settings(BaseSettings):
             path = Path(raw).expanduser()
             return path if path.is_absolute() else (REPO_ROOT / path)
         return Path.home() / ".flux" / "billing-sync.json"
+
+    @property
+    def phone_queue_state_path(self) -> Path:
+        """手机排队任务状态文件路径（开关 + 幂等结果）。"""
+        raw = (self.phone_queue_state_file or "").strip()
+        if raw:
+            path = Path(raw).expanduser()
+            return path if path.is_absolute() else (REPO_ROOT / path)
+        return Path.home() / ".flux" / "phone-queue.json"
 
     @property
     def memory_prefs_path(self) -> Path:

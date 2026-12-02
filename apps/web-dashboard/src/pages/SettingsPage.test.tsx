@@ -32,6 +32,9 @@ vi.mock("../api/client", async (importOriginal) => {
       submitClaudeCode: vi.fn(),
       logoutClaude: vi.fn(),
       listApiKeys: vi.fn(),
+      phoneQueueStatus: vi.fn(),
+      updatePhoneQueueSettings: vi.fn(),
+      pollPhoneQueue: vi.fn(),
     },
   };
 });
@@ -46,6 +49,34 @@ beforeEach(() => {
   vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.getClaudeAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.listApiKeys).mockResolvedValue([]);
+  vi.mocked(api.phoneQueueStatus).mockResolvedValue({
+    enabled: true,
+    running: true,
+    has_credentials: true,
+    device_id: "device-0001",
+    phase: "idle",
+    current: null,
+    last_error: "",
+    last_poll_at: "2026-12-02T00:00:00Z",
+    next_poll_at: "2026-12-02T00:01:00Z",
+    supported_kinds: ["create_doc", "create_page"],
+    unsupported_kinds: ["organize", "create_design"],
+  });
+  vi.mocked(api.updatePhoneQueueSettings).mockImplementation((enabled: boolean) =>
+    Promise.resolve({
+      enabled,
+      running: enabled,
+      has_credentials: true,
+      device_id: "device-0001",
+      phase: enabled ? "idle" : "disabled",
+      current: null,
+      last_error: "",
+      last_poll_at: null,
+      next_poll_at: null,
+      supported_kinds: ["create_doc", "create_page"],
+      unsupported_kinds: ["organize", "create_design"],
+    }),
+  );
 });
 
 afterEach(() => {
@@ -84,4 +115,37 @@ it("deep-links between execution-agent cards and the key vault", async () => {
   await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
   fireEvent.click((await screen.findAllByRole("button", { name: "密钥与供应商" }))[0]!);
   expect(await screen.findByRole("button", { name: "返回执行 Agent" })).toBeTruthy();
+});
+
+it("keeps the phone queue switch on by default and PUTs changes", async () => {
+  renderAgentTab();
+  const toggle = await screen.findByRole("switch", {
+    name: "接受手机排队任务",
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(await screen.findByText("文档、页面")).toBeTruthy();
+
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(api.updatePhoneQueueSettings).toHaveBeenCalledWith(false),
+  );
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+});
+
+it("explains when device credentials are missing", async () => {
+  vi.mocked(api.phoneQueueStatus).mockResolvedValue({
+    enabled: true,
+    running: false,
+    has_credentials: false,
+    device_id: "",
+    phase: "no_credentials",
+    current: null,
+    last_error: "",
+    last_poll_at: null,
+    next_poll_at: null,
+    supported_kinds: ["create_doc", "create_page"],
+    unsupported_kinds: ["organize", "create_design"],
+  });
+  renderAgentTab();
+  expect(await screen.findByText("未配置设备凭据")).toBeTruthy();
 });

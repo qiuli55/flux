@@ -1427,3 +1427,27 @@ export interface ArtifactItem {
   updated_at: string;
   summary?: string;
 }
+
+/** 手机排队任务的本机拉取状态（GET /phone-queue/status）。 */
+export interface PhoneQueueCurrent {
+  task_id: string;
+  kind: string;
+  title: string;
+  stage: string;
+  progress: number;
+  started_at: string;
+}
+
+export interface PhoneQueueStatus {
+  enabled: boolean;
+  running: boolean;
+  has_credentials: boolean;
+  device_id: string;
+  phase: string;
+  current: PhoneQueueCurrent | null;
+  last_error: string;
+  last_poll_at: string | null;
+  next_poll_at: string | null;
+  supported_kinds: string[];
+  unsupported_kinds: string[];
+}

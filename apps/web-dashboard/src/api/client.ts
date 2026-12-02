@@ -28,7 +28,7 @@ import type {
   AutomationRun,
   FileLibraryItem,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, PermissionMode, PhoneQueueStatus, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   ThinkingCapability, ThinkingLevel,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
@@ -413,6 +413,11 @@ export const api = {
   createTerminalSession: (body?: { workspace_root?: string }) => getData<TerminalSession>("POST", "/terminal/sessions", body),
   stopTerminalSession: (id: string, force = false) => getData<TerminalSession>("POST", `/terminal/sessions/${id}/stop`, { force }),
   terminalEvents: (id: string, after?: number) => getData<TerminalEvent[]>("GET", `/terminal/sessions/${id}/events${query({ after_seq: after?.toString() })}`),
+  /** 手机排队任务：状态 / 开关 / 立即处理（设备令牌只留在后端，不下发前端） */
+  phoneQueueStatus: () => getData<PhoneQueueStatus>("GET", "/phone-queue/status"),
+  updatePhoneQueueSettings: (enabled: boolean) =>
+    getData<PhoneQueueStatus>("PUT", "/phone-queue/settings", { enabled }),
+  pollPhoneQueue: () => getData<PhoneQueueStatus>("POST", "/phone-queue/poll"),
   /** 成本中心：plans 返回所有套餐与各窗口的额度视图，refresh=true 时顺带拉官方快照 */
   billingPlans: (refresh = false) => getData<BillingOverview>("GET", `/billing/plans${query({ refresh: refresh ? "true" : undefined })}`),
   billingUsage: (plan: string, refresh = false) => getData<BillingPlan>("GET", `/billing/usage${query({ plan, refresh: refresh ? "true" : undefined })}`),
