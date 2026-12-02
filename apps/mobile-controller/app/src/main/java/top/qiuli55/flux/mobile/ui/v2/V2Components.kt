@@ -110,6 +110,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 
 // ------------------------------------------------------------------ 背景
 
@@ -1190,16 +1191,14 @@ fun V2PageTitle(
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = V2Colors.ink(.96f),
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 36.sp,
+                color = FluxTheme.colors.ink,
+                style = FluxTheme.type.serifDisplay,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
                 Spacer(Modifier.height(3.dp))
-                Label(subtitle, 13f, V2Colors.ink(.40f))
+                Text(subtitle, style = FluxTheme.type.caption, color = FluxTheme.colors.secondary)
             }
         }
         trailing()

@@ -232,7 +232,6 @@ fun FluxV2Root() {
                 V2Route.Artifacts -> artifactsVm.load(quiet = true)
                 V2Route.Designs -> designVm.loadDesigns(quiet = true)
                 V2Route.Profile -> {
-                    vm.loadMemories()
                     // 「我的」上的入口会显示已连接数量：进页时顺手刷新一次。
                     vm.loadCodexAccount()
                     vm.loadClaudeAccount()
@@ -546,6 +545,7 @@ fun FluxV2Root() {
                 onSignedIn = { vm.onSignedIn(it) },
                 onManualConnected = { vm.onManualConnected() },
                 hint = app.bootError,
+                onCheckUpdate = { UpdateCenter.checkManually() },
             )
 
             V2Boot.DEVICES -> V2DeviceScreen(
@@ -1378,21 +1378,6 @@ fun FluxV2Root() {
                             onDismiss = { designExitOpen = false },
                         )
                     }
-
-                    // 更新弹层放最后，保证盖在其他面板之上。
-                    if (update.kind != UpdateKind.HIDDEN) {
-                        UpdateSheet(
-                            state = update,
-                            onCheck = { UpdateCenter.checkManually() },
-                            onDownload = { UpdateCenter.download() },
-                            onInstall = { UpdateCenter.installApk() },
-                            onOpenPermission = { UpdateCenter.openInstallPermission() },
-                            onCancelDownload = { UpdateCenter.cancelDownload() },
-                            onLater = { UpdateCenter.later() },
-                            onSkip = { UpdateCenter.skipVersion() },
-                            onDismiss = { UpdateCenter.dismiss() },
-                        )
-                    }
                 }
             }
         }
@@ -1404,6 +1389,21 @@ fun FluxV2Root() {
                     manualConnectOpen = false
                     vm.onManualConnected()
                 },
+            )
+        }
+
+        // 更新弹层放最后，保证盖在其他面板之上。
+        if (update.kind != UpdateKind.HIDDEN) {
+            UpdateSheet(
+                state = update,
+                onCheck = { UpdateCenter.checkManually() },
+                onDownload = { UpdateCenter.download() },
+                onInstall = { UpdateCenter.installApk() },
+                onOpenPermission = { UpdateCenter.openInstallPermission() },
+                onCancelDownload = { UpdateCenter.cancelDownload() },
+                onLater = { UpdateCenter.later() },
+                onSkip = { UpdateCenter.skipVersion() },
+                onDismiss = { UpdateCenter.dismiss() },
             )
         }
     }

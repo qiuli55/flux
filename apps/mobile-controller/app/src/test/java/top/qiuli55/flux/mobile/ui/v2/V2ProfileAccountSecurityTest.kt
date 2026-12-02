@@ -78,7 +78,7 @@ class V2ProfileAccountSecurityTest {
     @Test
     fun `notification row still opens settings`() {
         render()
-        rule.onNodeWithText("通知与偏好").performScrollTo().performClick()
+        rule.onNodeWithText("提醒与通知").performScrollTo().performClick()
 
         assertEquals(0, securityCount)
         assertEquals(1, settingsCount)

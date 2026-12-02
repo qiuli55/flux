@@ -23,27 +23,28 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import top.qiuli55.flux.mobile.BuildConfig
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.update.UpdateKind
 import top.qiuli55.flux.mobile.update.UpdateManifest
 import top.qiuli55.flux.mobile.update.UpdateState
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.Locale
 
 /**
  * 应用内更新弹层。
  *
  * 五个阶段共用一个壳：可更新 / 下载中 / 等安装授权 / 已下载待安装 / 下载失败。
- * 视觉对齐设计稿（浅灰渐变、30dp 大圆角、青色主按钮、底部「跳过此版本」）。
  */
 @Composable
 fun UpdateSheet(
@@ -151,13 +152,13 @@ fun UpdateSheet(
                     Label(
                         "需要允许 Flux 安装应用：打开系统设置 →「安装未知应用」→ 允许 Flux。返回后会自动继续安装。",
                         11f,
-                        Color(0xFF92400E),
+                        V2Colors.amber700,
                     )
                     Spacer(Modifier.height(6.dp))
                     Label(
                         "去设置授权",
                         11f,
-                        Color(0xFF92400E),
+                        V2Colors.amber700,
                         FontWeight.SemiBold,
                         modifier = Modifier.clickable(onClick = onOpenPermission).padding(vertical = 2.dp),
                     )
@@ -197,7 +198,7 @@ private fun UpdateHeader(title: String, subtitle: String, onClose: () -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Label(title, 17f, V2Colors.ink(.95f), FontWeight.SemiBold)
+            Text(title, color = FluxTheme.colors.ink, style = FluxTheme.type.serifTitle)
             Spacer(Modifier.height(3.dp))
             Label(subtitle, 11f, V2Colors.ink(.40f))
         }
@@ -305,7 +306,8 @@ private fun formatBytes(bytes: Long): String = when {
 
 private fun publishedLabel(raw: String): String {
     if (raw.isBlank()) return "刚刚发布"
-    val at = runCatching { OffsetDateTime.parse(raw) }.getOrNull() ?: return raw
+    val at = runCatching { OffsetDateTime.parse(raw).atZoneSameInstant(ZoneId.systemDefault()) }
+        .getOrNull() ?: return raw
     val date = at.toLocalDate()
     val time = String.format(Locale.US, "%02d:%02d", at.hour, at.minute)
     return if (date == LocalDate.now()) "今天 $time 发布" else "$date 发布"

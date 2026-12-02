@@ -34,6 +34,7 @@ object V2Colors {
     val line get() = palette.line
     val lineSoft get() = palette.line
     val accent get() = palette.accent
+    val accentBg get() = palette.accentBg
     val cyan500 get() = palette.accent
     val cyan700 get() = palette.secondary
     val cyan800 get() = palette.ink

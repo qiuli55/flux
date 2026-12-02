@@ -25,6 +25,7 @@ import top.qiuli55.flux.mobile.data.billingSyncFailure
 import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.ClaudeLoginSession
 import top.qiuli55.flux.mobile.data.CloudApi
+import top.qiuli55.flux.mobile.data.CloudApiException
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.CodexLoginSession
 import top.qiuli55.flux.mobile.data.ConnectionConfig
@@ -204,13 +205,15 @@ class V2AppViewModel : FluxViewModel() {
 
     fun loadDevices() {
         val session = _state.value.account ?: return
-        if (devicesJob?.isActive == true) return
+        if (devicesJob?.isActive == true || _state.value.busyAction?.startsWith("device:") == true) return
         devicesJob = viewModelScope.launch {
             _state.value = _state.value.copy(loadingDevices = true, error = null)
             try {
                 val cloud = CloudApi(session.cloudUrl)
                 var active = session
-                val list = runCatching { cloud.devices(active.accessToken) }.getOrElse { failure ->
+                val list = try {
+                    cloud.devices(active.accessToken)
+                } catch (failure: CloudApiException) {
                     if (active.refreshToken.isBlank()) throw failure
                     val fresh = cloud.refresh(active.refreshToken)
                     val merged = fresh.copy(deviceId = active.deviceId, deviceName = active.deviceName)
@@ -224,6 +227,8 @@ class V2AppViewModel : FluxViewModel() {
                     devices = list,
                     error = null,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(loadingDevices = false, error = readable(e))
             }
@@ -231,7 +236,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun selectDevice(device: DeviceInfo) {
-        if (_state.value.account == null) return
+        if (_state.value.account == null || devicesJob?.isActive == true) return
         if (!device.isOnline) {
             _state.value = _state.value.copy(
                 error = "设备离线：先在 ${device.name} 上打开 Flux 并登录同一账号",
@@ -342,6 +347,8 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun logout() {
+        devicesJob?.cancel()
+        refreshJob?.cancel()
         // 退出登录后不再让迟到的 webSession 回调打开内置浏览器。
         accountSecurityJob?.cancel()
         accountSecurityJob = null

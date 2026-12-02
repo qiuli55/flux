@@ -1840,8 +1840,7 @@ private fun MessageRow(
                     Modifier
                         .widthIn(max = 320.dp)
                         .clip(shape)
-                        .background(V2Colors.accent)
-                        .innerGlow(shape, color = V2Colors.actionInk, alpha = .24f)
+                        .background(V2Colors.accentBg)
                         .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
                         .v2CombinedPressable(
                             pressScale = .98f,
@@ -1849,7 +1848,7 @@ private fun MessageRow(
                         ) {}
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 ) {
-                    Label(message.text, 15f, V2Colors.actionInk)
+                    Label(message.text, 15f, V2Colors.ink)
                 }
             }
         }
