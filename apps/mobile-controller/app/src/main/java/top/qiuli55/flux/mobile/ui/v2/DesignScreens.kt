@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -721,16 +722,19 @@ private fun DrawScope.drawDesignPreview(
         (size.width - preview.w * scale) / 2f,
         (size.height - preview.h * scale) / 2f,
     )
-    translate(origin.x, origin.y) {
-        scale(scale, scale, pivot = Offset.Zero) {
-            with(DesignPainter) {
-                drawScreen(
-                    nodes = resolved,
-                    width = preview.w,
-                    height = preview.h,
-                    bg = bg,
-                    device = false,
-                )
+    // Cover mode can paint a tall or wide design beyond the measured preview.
+    clipRect {
+        translate(origin.x, origin.y) {
+            scale(scale, scale, pivot = Offset.Zero) {
+                with(DesignPainter) {
+                    drawScreen(
+                        nodes = resolved,
+                        width = preview.w,
+                        height = preview.h,
+                        bg = bg,
+                        device = false,
+                    )
+                }
             }
         }
     }

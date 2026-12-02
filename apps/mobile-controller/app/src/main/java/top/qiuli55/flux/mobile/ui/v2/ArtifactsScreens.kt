@@ -344,8 +344,7 @@ private fun ArtifactCover(artifact: Artifact) {
     val type = artifact.type
     Box(
         Modifier
-            .fillMaxWidth()
-            .height(112.dp)
+            .fillMaxSize()
             .background(
                 Brush.linearGradient(
                     listOf(

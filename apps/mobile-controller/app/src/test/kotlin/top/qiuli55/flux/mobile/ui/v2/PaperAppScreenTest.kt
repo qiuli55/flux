@@ -1,10 +1,19 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -14,11 +23,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomNav
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomTab
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.core.designsystem.theme.ThemeMode
 import top.qiuli55.flux.mobile.data.Artifact
+import top.qiuli55.flux.mobile.data.DesignNode
+import top.qiuli55.flux.mobile.data.DesignPreview
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [33], qualifiers = "w400dp-h800dp-mdpi")
@@ -78,5 +90,35 @@ class PaperAppScreenTest {
 
         rule.onNodeWithText("发布计划").assertIsDisplayed().performClick()
         assertEquals("doc-42", opened)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `tall design artwork stays inside the thumbnail viewport`() {
+        val outside = Color(0xFF27211D)
+        val artwork = Color(0xFFFF58BD)
+        val preview = DesignPreview(
+            w = 390f,
+            h = 844f,
+            bg = "#FF58BD",
+            nodes = listOf(DesignNode(id = "background", type = "rect", w = 390f, h = 844f, fill = "#FF58BD")),
+        )
+
+        rule.setContent {
+            Box(Modifier.size(220.dp, 300.dp).background(outside).testTag("cover-test")) {
+                DesignCoverPreview(
+                    modifier = Modifier.align(Alignment.Center).size(120.dp, 96.dp),
+                    preview = preview,
+                    bg = null,
+                )
+            }
+        }
+
+        val pixels = rule.onNodeWithTag("cover-test").captureToImage().toPixelMap()
+        val middle = pixels.width / 2
+        // A 390 × 844 design cropped to this wide slot used to paint over both neighbors.
+        assertEquals(outside, pixels[middle, pixels.height / 6])
+        assertEquals(artwork, pixels[middle, pixels.height / 2])
+        assertEquals(outside, pixels[middle, pixels.height * 5 / 6])
     }
 }

@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,7 +62,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.data.HandoffSummary
@@ -72,6 +70,7 @@ import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
 import top.qiuli55.flux.mobile.core.datastore.InteractionPreferences
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.core.designsystem.icon.FluxRecognitionMark
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomNav
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomTab
 import top.qiuli55.flux.mobile.update.UpdateCenter
@@ -554,12 +553,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             .background(V2Colors.accent.copy(alpha = .10f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_flux_mark),
-                            contentDescription = null,
-                            tint = V2Colors.cyan700,
-                            modifier = Modifier.size(32.dp),
-                        )
+                        FluxRecognitionMark(size = 32.dp)
                     }
                     Spacer(Modifier.height(14.dp))
                     LiveDot(V2Colors.cyan500)
@@ -1450,12 +1444,7 @@ private fun V2NavRail(
                 .background(V2Colors.accent.copy(alpha = .12f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_flux_mark),
-                contentDescription = null,
-                tint = V2Colors.cyan700,
-                modifier = Modifier.size(21.dp),
-            )
+            FluxRecognitionMark(size = 21.dp)
         }
         Spacer(Modifier.height(18.dp))
 

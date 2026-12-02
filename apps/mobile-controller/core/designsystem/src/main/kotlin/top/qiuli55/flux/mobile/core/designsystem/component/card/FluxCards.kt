@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -421,8 +422,9 @@ fun FluxWorkCardThumbnail(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 171.dp)
-                .background(colors.subtle, shapes.r12),
+                .height(171.dp)
+                .clip(shapes.r12)
+                .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
             thumbnail?.invoke()
