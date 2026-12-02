@@ -49,6 +49,14 @@ object FluxEnv {
         selected
     }
 
+    suspend fun signOut() = refreshMutex.withLock {
+        settings.clearAccount()
+        synchronized(apiLock) {
+            cachedApi = null
+            cachedConfig = null
+        }
+    }
+
     /** 账号模式：baseUrl 指向云端设备中转（AccountSession.proxyBaseUrl）。 */
     private fun ConnectionConfig.isAccountMode(): Boolean = isRelay
 

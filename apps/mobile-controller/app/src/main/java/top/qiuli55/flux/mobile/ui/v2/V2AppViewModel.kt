@@ -3,6 +3,8 @@ package top.qiuli55.flux.mobile.ui.v2
 import android.content.ContentResolver
 import android.net.Uri
 import android.util.Log
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +143,13 @@ class V2AppViewModel : FluxViewModel() {
     private var accountSecurityJob: Job? = null
     private var foreground = true
 
+    var workspaceViewModels: ViewModelStoreOwner = newWorkspaceViewModels()
+        private set
+
+    private fun newWorkspaceViewModels() = object : ViewModelStoreOwner {
+        override val viewModelStore = ViewModelStore()
+    }
+
     private val _state = MutableStateFlow(V2AppState())
     val state = _state.asStateFlow()
 
@@ -248,14 +257,11 @@ class V2AppViewModel : FluxViewModel() {
             _state.value = _state.value.copy(busyAction = "device:${device.deviceId}", error = null)
             try {
                 val next = FluxEnv.connectAccountDevice(device)
-                _state.value = _state.value.copy(
+                _state.value = V2AppState(
                     account = next,
                     boot = V2Boot.READY,
-                    busyAction = null,
+                    devices = _state.value.devices,
                     deviceLabel = device.name.ifBlank { "本机" },
-                    tasks = emptyList(),
-                    conversationsLoaded = false,
-                    conversationsError = null,
                 )
                 refresh()
             } catch (e: CancellationException) {
@@ -338,36 +344,44 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun showDevices() {
-        if (_state.value.account == null) {
-            _state.value = _state.value.copy(boot = V2Boot.LOGIN)
-            return
-        }
-        _state.value = _state.value.copy(boot = V2Boot.DEVICES, devices = emptyList())
-        loadDevices()
+        val account = _state.value.account
+        leaveWorkspace()
+        val boot = if (account == null) V2Boot.LOGIN else V2Boot.DEVICES
+        _state.value = V2AppState(boot = boot, account = account)
+        if (account != null) loadDevices()
+    }
+
+    private fun leaveWorkspace() {
+        // Artifacts, designs and assistant data belong to the selected backend.
+        workspaceViewModels.viewModelStore.clear()
+        workspaceViewModels = newWorkspaceViewModels()
+        viewModelScope.coroutineContext[Job]?.children?.forEach { it.cancel() }
+        V2Registry.agents = emptyList()
+        V2Registry.devices = emptyList()
+        V2Registry.models = emptyList()
+        V2Registry.agentModels = emptyMap()
     }
 
     fun logout() {
-        devicesJob?.cancel()
-        refreshJob?.cancel()
-        // 退出登录后不再让迟到的 webSession 回调打开内置浏览器。
-        accountSecurityJob?.cancel()
-        accountSecurityJob = null
+        val account = _state.value.account
+        leaveWorkspace()
+        _state.value = V2AppState(boot = V2Boot.LOADING)
         viewModelScope.launch {
-            runCatching {
-                FluxEnv.settings.clearAccount()
-                FluxEnv.settings.save(ConnectionConfig.DEFAULT_BASE_URL, "")
+            _state.value = try {
+                FluxEnv.signOut()
+                V2AppState(boot = V2Boot.LOGIN)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                V2AppState(boot = V2Boot.DEVICES, account = account, error = "退出登录失败，请重试")
             }
-            V2Registry.agents = emptyList()
-            V2Registry.devices = emptyList()
-            V2Registry.models = emptyList()
-            V2Registry.agentModels = emptyMap()
-            _state.value = V2AppState(boot = V2Boot.LOGIN)
         }
     }
 
     // ------------------------------------------------------------ 数据
 
     fun refresh(quiet: Boolean = false) {
+        if (_state.value.boot != V2Boot.READY) return
         if (quiet && refreshJob?.isActive == true) return
         if (!quiet) refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -1273,6 +1287,7 @@ class V2AppViewModel : FluxViewModel() {
         devicesJob?.cancel()
         refreshJob?.cancel()
         pollingJob?.cancel()
+        workspaceViewModels.viewModelStore.clear()
         super.onCleared()
     }
 

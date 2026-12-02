@@ -109,6 +109,8 @@ class SettingsStore(context: Context) {
     suspend fun clearAccount() {
         appContext.fluxSettingsStore.edit { prefs ->
             listOf(
+                Keys.BASE_URL,
+                Keys.TOKEN,
                 AccountKeys.CLOUD_URL,
                 AccountKeys.ACCESS,
                 AccountKeys.REFRESH,

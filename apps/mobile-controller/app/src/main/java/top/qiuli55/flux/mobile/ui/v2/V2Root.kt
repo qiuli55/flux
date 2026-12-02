@@ -133,11 +133,12 @@ private fun nowMinute(): String = nowTime().take(5)
 fun FluxV2Root() {
     val vm: V2AppViewModel = viewModel()
     val app by vm.state.collectAsState()
-    val designVm: DesignStudioViewModel = viewModel()
+    val workspaceOwner = vm.workspaceViewModels
+    val designVm: DesignStudioViewModel = viewModel(viewModelStoreOwner = workspaceOwner)
     val designState by designVm.state.collectAsState()
-    val artifactsVm: ArtifactsViewModel = viewModel()
+    val artifactsVm: ArtifactsViewModel = viewModel(viewModelStoreOwner = workspaceOwner)
     val artifactsState by artifactsVm.state.collectAsState()
-    val assistantVm: V2AssistantViewModel = viewModel()
+    val assistantVm: V2AssistantViewModel = viewModel(viewModelStoreOwner = workspaceOwner)
     val assistantState by assistantVm.state.collectAsState()
     val update by UpdateCenter.state.collectAsState()
 
@@ -215,7 +216,21 @@ fun FluxV2Root() {
             chat = null
             chatMessages.clear()
             draftAttachments.clear()
+            draftUploading = false
             draftAttachmentError = null
+            device = ALL_DEVICES
+            settingsOpen = false
+            keyVaultOpen = false
+            memoryOpen = false
+            billingOpen = false
+            customConnectorOpen = false
+            githubSheetOpen = false
+            connectorDetail = null
+            newChatOpen = false
+            agentPickerOpen = false
+            designExitOpen = false
+            deleteConversationId = null
+            deleteConversationError = null
         } else {
             UpdateCenter.onForeground()
         }
