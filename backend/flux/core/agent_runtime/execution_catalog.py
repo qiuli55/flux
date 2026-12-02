@@ -4,9 +4,12 @@
 
 - 执行 Agent：产品五个（Claude / Codex / OpenCode / Cursor / Antigravity）顺序固定；
   `settings.dsh_enabled` 为真时追加内置 DSH（审阅 C7：不写死五项、不隐藏已启用的 DSH）。
-- 来源：每个已登录（含授权失效仍应可见）的订阅账号一栏；密钥库里每把已启用且
-  与 runtime 协议兼容的密钥一栏。停用密钥不出现。
-- 模型：来源不可选时仍返回，由 `status` 标记不可选，不删模型。
+- 来源：每个已登录（含授权失效仍应可见）的订阅账号一栏；runtime 自带模型的
+  `native` 一栏（当前只有 OpenCode）；密钥库里每把已启用且与 runtime 协议兼容的
+  密钥一栏。停用密钥不出现。
+- 模型：来源不可选时仍返回，由 `status` / `selectable` 标记，不删模型。
+- 原因只用机器码：来源层 `unavailable_reason` 为 null / auth_expired；Agent 层为
+  null / not_integrated / not_installed。界面文案由前端按机器码显示。
 - 思考：直接复用 `thinking_capability(runtime, model).to_dict()`（none/low/medium/high），
   不在这里发明第二套枚举；未知能力返回 `supported=false` + 中文 `reason`。
 
@@ -56,9 +59,16 @@ DSH_AGENT: tuple[str, str, str] = ("dsh", "DSH", RUNTIME_DSH)
 #: 本包尚未实现运行时的 Agent：始终返回，但标记为不可用
 _UNSUPPORTED_RUNTIMES: frozenset[str] = frozenset({"cursor", "antigravity"})
 
+#: 运行时自带模型、可作为独立 `native` 来源展示的 runtime（当前只有 OpenCode）。
+NATIVE_SOURCE_RUNTIMES: frozenset[str] = frozenset({RUNTIME_OPENCODE})
+
 _AVAILABLE = "available"
 _NOT_INSTALLED = "not_installed"
 _UNSUPPORTED = "unsupported"
+
+#: Agent 层不可用原因机器码（前端据此显示「暂不支持」「本机未安装」）
+_REASON_NOT_INTEGRATED = "not_integrated"
+_REASON_NOT_INSTALLED = "not_installed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,14 +124,15 @@ def runtime_binary_found(settings: Settings, runtime: str) -> bool:
 
 
 def _availability(settings: Settings, agent: ExecutionAgent) -> tuple[str, str | None]:
+    """返回 (availability, unavailable_reason)；原因一律是机器码，不返回中文文案。"""
     if not agent.implemented:
-        return _UNSUPPORTED, f"{agent.display_name} 当前不可用"
+        return _UNSUPPORTED, _REASON_NOT_INTEGRATED
     if agent.runtime == RUNTIME_DSH:
         if not (settings.dsh_model or "").strip():
-            return _NOT_INSTALLED, "内置 DSH 尚未配置默认模型"
+            return _NOT_INSTALLED, _REASON_NOT_INSTALLED
         return _AVAILABLE, None
     if not runtime_binary_found(settings, agent.runtime):
-        return _NOT_INSTALLED, f"当前设备未安装 {agent.display_name} 命令行"
+        return _NOT_INSTALLED, _REASON_NOT_INSTALLED
     return _AVAILABLE, None
 
 
@@ -136,19 +147,6 @@ def _agent_id_for_runtime(handles: list[Any], runtime: str) -> str | None:
         if str(getattr(spec, "runtime", "")) == runtime:
             return str(handle.id)
     return None
-
-
-def _expires_at_past(value: object) -> bool:
-    text = str(value or "").strip()
-    if not text:
-        return False
-    try:
-        expires = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if expires.tzinfo is None:
-        expires = expires.replace(tzinfo=timezone.utc)
-    return expires <= datetime.now(timezone.utc)
 
 
 def _model_entries(
@@ -181,6 +179,35 @@ def _account_models(settings: Settings, runtime: str) -> list[dict[str, Any]]:
     )
 
 
+#: `probe_failed` 只是「上次检查没通过」，不硬拒——用户仍可尝试使用。
+_PROBE_FAILED_WARNING: dict[str, str] = {
+    "code": "probe_failed",
+    "message": "上次检查没有通过，仍可尝试使用",
+}
+
+
+def _account_source(
+    *,
+    source_id: str,
+    display_name: str,
+    auth_expired: bool,
+    fix_route: str,
+    models: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """订阅账号来源：授权失效是唯一不可选状态（由 Run 鉴权错误被动标记）。"""
+    return {
+        "source_id": source_id,
+        "kind": "subscription_account",
+        "display_name": display_name,
+        "status": "auth_expired" if auth_expired else "logged_in",
+        "unavailable_reason": "auth_expired" if auth_expired else None,
+        "selectable": not auth_expired,
+        "warning": None,
+        "fix_route": fix_route,
+        "models": models,
+    }
+
+
 def _codex_account_sources(container: Container) -> list[dict[str, Any]]:
     settings = container.settings
     models = _account_models(settings, RUNTIME_CODEX)
@@ -188,17 +215,14 @@ def _codex_account_sources(container: Container) -> list[dict[str, Any]]:
     for account in container.codex_account.list_accounts():
         if not account.get("logged_in"):
             continue
-        expired = bool(account.get("expired")) or _expires_at_past(account.get("expires_at"))
         sources.append(
-            {
-                "source_id": f"account:{account['account_id']}",
-                "kind": "subscription_account",
-                "display_name": account.get("email") or "ChatGPT 账号",
-                "status": "auth_expired" if expired else "logged_in",
-                "status_reason": "订阅授权已过期，请重新登录" if expired else None,
-                "fix_route": "me/subscriptions/codex",
-                "models": models,
-            }
+            _account_source(
+                source_id=f"account:{account['account_id']}",
+                display_name=account.get("email") or "ChatGPT 账号",
+                auth_expired=bool(account.get("auth_expired")),
+                fix_route="me/subscriptions/codex",
+                models=models,
+            )
         )
     return sources
 
@@ -211,17 +235,39 @@ def _claude_account_sources(container: Container) -> list[dict[str, Any]]:
         if not account.get("logged_in"):
             continue
         sources.append(
-            {
-                "source_id": f"account:{account['account_id']}",
-                "kind": "subscription_account",
-                "display_name": "Claude 订阅",
-                "status": "logged_in",
-                "status_reason": None,
-                "fix_route": "me/subscriptions/claude",
-                "models": models,
-            }
+            _account_source(
+                source_id=f"account:{account['account_id']}",
+                display_name="Claude 订阅",
+                auth_expired=bool(account.get("auth_expired")),
+                fix_route="me/subscriptions/claude",
+                models=models,
+            )
         )
     return sources
+
+
+def _native_source(settings: Settings, agent: ExecutionAgent) -> dict[str, Any] | None:
+    """runtime 自带模型作为独立来源；没有原生模型时不出现（OpenCode 空态）。"""
+    if agent.runtime not in NATIVE_SOURCE_RUNTIMES:
+        return None
+    models = _model_entries(
+        agent.runtime,
+        models_for_runtime(settings, agent.runtime),
+        default_model_for_runtime(settings, agent.runtime),
+    )
+    if not models:
+        return None
+    return {
+        "source_id": f"native:{agent.runtime}",
+        "kind": "native",
+        "display_name": f"{agent.display_name} 自带",
+        "status": "ready",
+        "unavailable_reason": None,
+        "selectable": True,
+        "warning": None,
+        "fix_route": None,
+        "models": models,
+    }
 
 
 def _probe_status(entry: KeyEntry) -> str:
@@ -234,21 +280,18 @@ def _probe_status(entry: KeyEntry) -> str:
 def _key_source(settings: Settings, runtime: str, entry: KeyEntry) -> dict[str, Any]:
     status = _probe_status(entry)
     probe = entry.last_probe or {}
-    if status == "probe_failed":
-        reason: str | None = "最近一次连通性检查未通过"
-    elif status == "unprobed":
-        reason = "尚未检查连通性"
-    else:
-        reason = None
     return {
         "source_id": f"key:{entry.id}",
         "kind": "api_key",
         "display_name": entry.name,
         "status": status,
-        "status_reason": reason,
+        # unprobed / probe_failed 都可选；probe_failed 只给提示，不硬拒。
+        "unavailable_reason": None,
+        "selectable": True,
+        "warning": _PROBE_FAILED_WARNING if status == "probe_failed" else None,
         "last_probe_at": probe.get("checked_at"),
         "fix_route": f"me/keys/{entry.id}",
-        # 来源不可选时模型仍返回，由 status 标记不可选。
+        # 来源不可选时模型仍返回，由 status / selectable 标记，不删模型。
         "models": _model_entries(
             runtime,
             entry.models,
@@ -273,6 +316,9 @@ async def build_execution_catalog(container: Container, agent: str | None = None
                 sources.extend(_codex_account_sources(container))
             elif item.runtime == RUNTIME_CLAUDE_CODE:
                 sources.extend(_claude_account_sources(container))
+            native = _native_source(settings, item)
+            if native is not None:
+                sources.append(native)
             # 密钥来源按 runtime 协议兼容性过滤；停用密钥已在查询层排除。
             sources.extend(
                 _key_source(settings, item.runtime, entry)
@@ -299,6 +345,7 @@ async def build_execution_catalog(container: Container, agent: str | None = None
 
 __all__ = [
     "DSH_AGENT",
+    "NATIVE_SOURCE_RUNTIMES",
     "PRODUCT_AGENTS",
     "build_execution_catalog",
     "catalog_agent_keys",

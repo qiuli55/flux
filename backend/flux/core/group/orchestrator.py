@@ -33,6 +33,7 @@ from flux.core.model_gateway.providers.registry import build_channel_provider
 from flux.core.model_gateway.router import ModelRouter
 from flux.core.task_engine.conversation_summary import ConversationSummarizer
 from flux.core.task_engine.repository import TaskRepository
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.logging import get_logger
 from flux.models.group import ChatGroup, ChatGroupMember, ChatGroupMessage
 from flux.models.task import Task
@@ -381,7 +382,12 @@ class GroupOrchestrator:
         return reply
 
     async def _chat(self, bot: Task, messages: list[ChatMessage]) -> ChatResult:
-        """按 bot 自己的模型发言：有独立密钥时直连该通道，否则走平台路由器。"""
+        """按 bot 自己的模型发言：有独立密钥时直连该通道，否则走平台路由器。
+
+        来源已移除时必须先拒绝——不论 `api_key_id` 是否已被清空；否则会静默回落
+        `router.chat`，用户以为用的是原来的密钥来源。
+        """
+        ensure_task_source_usable(bot)
         if self._key_vault is not None and bot.api_key_id is not None:
             channel = await self._key_vault.channel_for_task(bot)
             if channel is not None and (bot.model or "").strip():

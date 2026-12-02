@@ -66,9 +66,17 @@ async def probe_key(
     保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。
     非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示
     「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。
+    探测开始前记下配置版本：探测过程中若配置被改（版本递增），结果直接丢弃并在响应里
+    标记 `discarded=true`，不会覆盖新配置的「未检查」状态。
     """
+    row = await container.key_vault.get(key_id)
+    generation = int(row.probe_generation or 0)
     result = await probe_vault_key(container.key_vault, key_id)
-    await container.key_vault.record_probe(key_id, result)
+    recorded = await container.key_vault.record_probe(
+        key_id, result, expected_generation=generation
+    )
+    if recorded is False:
+        result = {**result, "discarded": True}
     return ok(result)
 
 

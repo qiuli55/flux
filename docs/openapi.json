@@ -5840,7 +5840,7 @@
     },
     "/api/v1/claude-accounts/{account_id}/logout": {
       "post": {
-        "description": "退出指定 Claude 订阅账号：只删除该账号目录里的订阅令牌。",
+        "description": "退出指定 Claude 订阅账号：删除该账号目录及其订阅令牌。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
         "operationId": "logout_account_api_v1_claude_accounts__account_id__logout_post",
         "parameters": [
           {
@@ -5883,6 +5883,56 @@
           }
         ],
         "summary": "Logout Account",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_claude_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Claude Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
         "tags": [
           "claude-account"
         ]
@@ -6387,7 +6437,7 @@
     },
     "/api/v1/codex-accounts/{account_id}/logout": {
       "post": {
-        "description": "退出指定 ChatGPT 账号：只删除该账号目录里的 auth.json。",
+        "description": "退出指定 ChatGPT 账号：删除该账号目录及其登录态。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
         "operationId": "logout_account_api_v1_codex_accounts__account_id__logout_post",
         "parameters": [
           {
@@ -6430,6 +6480,56 @@
           }
         ],
         "summary": "Logout Account",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_codex_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Codex Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
         "tags": [
           "codex-account"
         ]
@@ -10291,7 +10391,7 @@
     },
     "/api/v1/keys/{key_id}/probe": {
       "post": {
-        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。\n非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示\n「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。",
+        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。\n非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示\n「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。\n探测开始前记下配置版本：探测过程中若配置被改（版本递增），结果直接丢弃并在响应里\n标记 `discarded=true`，不会覆盖新配置的「未检查」状态。",
         "operationId": "probe_key_api_v1_keys__key_id__probe_post",
         "parameters": [
           {

@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,8 +134,12 @@ def test_status_reports_account_but_never_leaks_tokens(tmp_path: Path) -> None:
     assert status["auth_mode"] == "chatgpt"
     assert status["email"] == "user@example.com"
     assert status["plan"] == "plus"
-    assert status["account_id"] == "acc-123"
+    # 槽 id 是 UUID；服务方账号 id 只作为元数据字段返回。
+    assert str(uuid.UUID(status["account_id"])) == status["account_id"]
+    assert status["provider_account_id"] == "acc-123"
     assert status["expires_at"] == "2030-01-01T00:00:00+00:00"
+    assert status["auth_expired"] is False
+    assert "expired" not in status
 
     dumped = json.dumps(status)
     assert "secret-access-token" not in dumped

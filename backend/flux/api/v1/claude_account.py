@@ -120,11 +120,24 @@ async def get_account_status(
     return ok(container.claude_account.status(account_id))
 
 
+@accounts_router.post("/{account_id}/primary")
+async def set_primary_account(
+    account_id: str, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """把指定账号设为显式主账号；账号不存在 404，未完成登录 422。"""
+    primary = container.claude_account.set_primary(account_id)
+    return ok({"primary_account_id": primary})
+
+
 @accounts_router.post("/{account_id}/logout")
 async def logout_account(
     account_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """退出指定 Claude 订阅账号：只删除该账号目录里的订阅令牌。"""
+    """退出指定 Claude 订阅账号：删除该账号目录及其订阅令牌。
+
+    若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号
+    提为主账号；没有剩余账号则清除标记）。
+    """
     return ok(await container.claude_account.logout(account_id))
 
 

@@ -100,11 +100,24 @@ async def get_account_status(
     return ok(container.codex_account.status(account_id))
 
 
+@accounts_router.post("/{account_id}/primary")
+async def set_primary_account(
+    account_id: str, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """把指定账号设为显式主账号；账号不存在 404，未完成登录 422。"""
+    primary = container.codex_account.set_primary(account_id)
+    return ok({"primary_account_id": primary})
+
+
 @accounts_router.post("/{account_id}/logout")
 async def logout_account(
     account_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """退出指定 ChatGPT 账号：只删除该账号目录里的 auth.json。"""
+    """退出指定 ChatGPT 账号：删除该账号目录及其登录态。
+
+    若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号
+    提为主账号；没有剩余账号则清除标记）。
+    """
     return ok(await container.codex_account.logout(account_id))
 
 

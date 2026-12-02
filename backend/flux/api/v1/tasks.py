@@ -57,6 +57,7 @@ from flux.core.task_engine.context_usage import (
 )
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
 from flux.core.task_engine.repository import MessageDraft
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
@@ -580,6 +581,8 @@ async def create_task_message(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    # 来源已移除：助手回复同样走模型通道，必须先拒绝（不落用户消息、不调任何 provider）。
+    ensure_task_source_usable(task)
     content = payload.content.strip()
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
@@ -871,6 +874,8 @@ async def continue_task(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    # 续聊会起新一轮 Run：来源已移除时先拒绝，避免先 reopen 再回滚。
+    ensure_task_source_usable(task)
     content = payload.content.strip()
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
@@ -1148,6 +1153,8 @@ async def start_task(
     """
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
+    # 来源已移除：在改决策策略 / 预登记 run 之前统一 422 拒绝。
+    ensure_task_source_usable(task)
     if task.run_id:
         raise ConflictError(
             f"任务 {task_id} 已开始执行，不能重复触发",

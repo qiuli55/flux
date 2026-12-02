@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import threading
 from collections.abc import Callable
 
 import httpx
@@ -126,9 +128,11 @@ def test_task_model_can_reference_a_key_and_delete_marks_source_removed(
     assert reloaded["source_removed"] is True
     assert reloaded["removed_source_id"] == f"key:{key['id']}"
 
-    # 没有重新选择来源就启动 Run：中文拒绝，绝不改用默认模型或其它密钥。
+    # 没有重新选择来源就启动 Run：统一 422 source_removed，绝不改用默认模型或其它密钥。
     started = client.post(f"{PREFIX}/tasks/{task['id']}/start", json={})
-    assert started.status_code == 409, started.text
+    assert started.status_code == 422, started.text
+    assert started.json()["code"] == "source_removed"
+    assert started.json()["data"]["source_id"] == f"key:{key['id']}"
     assert "来源已被移除" in started.json()["message"]
 
     # 重新选择模型后清除「来源已移除」，可以再次启动。
@@ -277,13 +281,14 @@ def test_probe_persists_last_probe_and_edit_invalidates_it(
     assert probe["model"] == "deepseek-v4-pro"
     assert probe["checked_at"]
 
-    # 修改会影响连通性的字段 → 旧结论作废，目录显示「未检查」。
+    # 修改会影响连通性的字段 → 旧结论作废、配置版本递增，目录显示「未检查」。
     updated = client.patch(
         f"{PREFIX}/keys/{created['id']}",
         json={"models": ["deepseek-v4-pro", "deepseek-chat"]},
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["data"]["last_probe"] is None
+    assert updated.json()["data"]["probe_generation"] == 1
     assert client.get(f"{PREFIX}/keys").json()["data"][0]["last_probe"] is None
 
 
@@ -366,3 +371,84 @@ def test_switch_agent_and_model_on_a_finished_task(client: TestClient) -> None:
     moved = client.post(f"{PREFIX}/tasks/{task['id']}/agent", json={"agent_id": agent_id})
     assert moved.status_code == 200, moved.text
     assert moved.json()["data"]["agent_id"] == agent_id
+
+
+# --- 探测配置版本（B）：竞态丢弃 / name、enabled 不递增 ---
+
+
+def test_name_and_enabled_do_not_bump_probe_generation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    assert created["probe_generation"] == 0
+
+    renamed = client.patch(f"{PREFIX}/keys/{created['id']}", json={"name": "改名"})
+    assert renamed.status_code == 200
+    assert renamed.json()["data"]["probe_generation"] == 0
+
+    disabled = client.patch(f"{PREFIX}/keys/{created['id']}", json={"enabled": False})
+    assert disabled.status_code == 200
+    assert disabled.json()["data"]["probe_generation"] == 0
+
+    # 影响连通性的字段才递增版本。
+    changed = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"api_key": "sk-another-9999"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["data"]["probe_generation"] == 1
+
+
+def test_probe_result_is_discarded_when_config_changes_while_probing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    probe_started = threading.Event()
+    release_probe = threading.Event()
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        probe_started.set()
+        # 让出事件循环，等待测试线程并发 PATCH 修改 models。
+        await asyncio.to_thread(release_probe.wait, 10)
+        return {"ok": True, "skipped": False, "model": "deepseek-v4-pro", "latency_ms": 5}
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+
+    box: dict[str, object] = {}
+
+    def run_probe() -> None:
+        box["response"] = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+
+    worker = threading.Thread(target=run_probe)
+    worker.start()
+    assert probe_started.wait(10), "探测没有开始"
+    patched = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"models": ["deepseek-v4-pro", "deepseek-chat"]},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"]["probe_generation"] == 1
+    release_probe.set()
+    worker.join(20)
+    assert not worker.is_alive()
+
+    response = box["response"]
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["discarded"] is True
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    assert listed["last_probe"] is None
+
+
+def test_probe_after_key_deleted_does_not_write_or_raise(client: TestClient) -> None:
+    created = _create_key(client)
+    vault = client.app.state.container.key_vault  # type: ignore[attr-defined]
+    assert client.delete(f"{PREFIX}/keys/{created['id']}").status_code == 200
+
+    async def run() -> object:
+        return await vault.record_probe(
+            created["id"],
+            {"ok": True, "skipped": False, "model": "m", "latency_ms": 1},
+            expected_generation=0,
+        )
+
+    assert asyncio.run(run()) is False

@@ -35,6 +35,7 @@ from flux.core.agent_runtime.model_catalog import (
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.agent_runtime.runtimes.base import ModelChannel
 from flux.core.context.secretbox import SecretBox
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.errors import BadRequestError, ConfigurationError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.api_key import ApiKey
@@ -218,12 +219,13 @@ class KeyVaultService:
                 row.key_hint = _hint(secret)
             if enabled is not _UNSET:
                 row.enabled = bool(enabled)
-            # 影响连通性的字段变了 → 旧的探测结论不再可信，作废以便目录显示「未检查」。
-            # 只改 name / enabled 不作废（停用后目录本就不显示该栏）。
+            # 影响连通性的字段变了 → 旧的探测结论不再可信：作废并递增配置版本，
+            # 让探测进行中的旧请求写回时被丢弃。只改 name / enabled 不作废也不递增。
             if any(
                 value is not _UNSET for value in (provider, base_url, wire_api, models, api_key)
             ):
                 row.last_probe = None
+                row.probe_generation = int(row.probe_generation or 0) + 1
             # 兼容端点必须给出 base_url；改完 provider 后统一校验
             row.base_url = _normalize_base_url(row.provider, row.base_url)
             try:
@@ -243,15 +245,28 @@ class KeyVaultService:
             )
             return row
 
-    async def record_probe(self, key_id: str | uuid.UUID, result: dict[str, object]) -> None:
-        """持久化一次探测结论（skipped 的探测不写入，避免把「未检查」写成通过/失败）。"""
+    async def record_probe(
+        self,
+        key_id: str | uuid.UUID,
+        result: dict[str, object],
+        *,
+        expected_generation: int | None = None,
+    ) -> bool | None:
+        """持久化一次探测结论。
+
+        - `skipped` 的探测不写入（返回 None），避免把「未检查」写成通过/失败；
+        - 密钥已被删除：不写、不报错（返回 False）；
+        - `expected_generation` 与当前 `probe_generation` 不一致（探测期间配置被改）：
+          丢弃结果（返回 False），由调用方在响应里标记 `discarded`。
+        """
         if result.get("skipped"):
-            return
+            return None
         ok = bool(result.get("ok"))
+        latency = result.get("latency_ms")
         payload = {
             "ok": ok,
             "error_code": None if ok else (str(result.get("error_code") or "") or None),
-            "latency_ms": int(result.get("latency_ms") or 0),
+            "latency_ms": int(latency) if latency is not None else None,
             "model": (str(result.get("model") or "").strip() or None),
             "checked_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -259,7 +274,19 @@ class KeyVaultService:
         async with self._session_factory() as session:
             row = await session.get(ApiKey, key_uuid)
             if row is None:
-                raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
+                logger.info("key_vault.probe_discarded reason=deleted id=%s", key_uuid)
+                return False
+            if expected_generation is not None and int(row.probe_generation or 0) != int(
+                expected_generation
+            ):
+                logger.info(
+                    "key_vault.probe_discarded reason=generation_changed "
+                    "id=%s expected=%s current=%s",
+                    key_uuid,
+                    expected_generation,
+                    row.probe_generation,
+                )
+                return False
             row.last_probe = payload
             await session.commit()
             logger.info(
@@ -269,6 +296,7 @@ class KeyVaultService:
                 payload["model"],
                 payload["latency_ms"],
             )
+            return True
 
     async def delete(self, key_id: str | uuid.UUID) -> None:
         key_uuid = _parse_uuid(key_id)
@@ -295,16 +323,8 @@ class KeyVaultService:
 
     async def channel_for_task(self, task: Task) -> ModelChannel | None:
         """解析任务的模型通道；任务没有 key 覆盖时返回 None（runtime 用原生配置）。"""
-        if getattr(task, "source_removed", False):
-            removed = getattr(task, "removed_source_id", None) or "原来源"
-            raise ConfigurationError(
-                "这条对话使用的模型来源已被移除，无法启动 Run；请重新选择模型或密钥",
-                details={
-                    "task_id": str(task.id),
-                    "removed_source_id": removed,
-                    "model": task.model,
-                },
-            )
+        # 来源已移除时与 Run 启动 / 续聊 / 助手回复统一同一个 422 错误。
+        ensure_task_source_usable(task)
         if task.api_key_id is None:
             return None
         row = await self.get(task.api_key_id)

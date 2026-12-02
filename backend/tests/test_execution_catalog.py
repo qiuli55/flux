@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -35,12 +36,15 @@ def _jwt(payload: dict) -> str:
 
 def _write_codex_auth(
     root: Path,
-    account_id: str,
+    slot_id: str,
     *,
+    provider_account_id: str | None = None,
     email: str = "user@example.com",
     exp: int = 1893456000,
-) -> None:
-    home = root / account_id
+) -> Path:
+    if not _is_uuid(slot_id):
+        raise AssertionError(f"账号槽必须是 UUID：{slot_id}")
+    home = root / slot_id
     home.mkdir(parents=True, exist_ok=True)
     auth = {
         "tokens": {
@@ -50,7 +54,7 @@ def _write_codex_auth(
                     "exp": exp,
                     "https://api.openai.com/auth": {
                         "chatgpt_plan_type": "plus",
-                        "chatgpt_account_id": account_id,
+                        "chatgpt_account_id": provider_account_id or slot_id,
                     },
                 }
             ),
@@ -59,6 +63,36 @@ def _write_codex_auth(
         }
     }
     (home / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+    return home
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _new_slot() -> str:
+    return str(uuid.uuid4())
+
+
+def test_response_never_contains_status_reason_field(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    """原因字段统一叫 unavailable_reason 且只放机器码；不得再出现 status_reason。"""
+    client, _ = catalog_client
+    _create_key(
+        client,
+        name="OpenAI",
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        models=["gpt-5-codex"],
+    )
+    payload = _catalog(client)
+    dumped = json.dumps(payload, ensure_ascii=False)
+    assert "status_reason" not in dumped
+    assert '"reason"' not in json.dumps(payload["agents"][3], ensure_ascii=False)
 
 
 @pytest.fixture()
@@ -155,7 +189,7 @@ def test_same_model_in_two_key_sources_is_two_distinct_entries(
         assert [model["model"] for model in source["models"]] == ["gpt-5-codex"]
 
 
-def test_invalid_sources_still_return_models_but_are_marked_unselectable(
+def test_unprobed_and_probe_failed_sources_stay_selectable(
     catalog_client: tuple[TestClient, Settings],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -174,7 +208,9 @@ def test_invalid_sources_still_return_models_but_are_marked_unselectable(
         base_url="https://api.openai.com/v1",
         models=["gpt-5-codex"],
     )
-    _write_codex_auth(tuned.codex_accounts_root_path, "acc-expired", exp=1)
+    expired_slot = _new_slot()
+    expired_home = _write_codex_auth(tuned.codex_accounts_root_path, expired_slot)
+    (expired_home / ".auth_expired").write_text("2026-12-02T00:00:00+00:00\n", encoding="utf-8")
 
     async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
         return {"ok": False, "skipped": False, "error_code": "provider_auth_error"}
@@ -185,15 +221,41 @@ def test_invalid_sources_still_return_models_but_are_marked_unselectable(
     agent = _agent(_catalog(client, "codex"), "codex")
     unprobed_source = _source(agent, f"key:{unprobed['id']}")
     failed_source = _source(agent, f"key:{failed['id']}")
-    expired_source = _source(agent, "account:acc-expired")
+    expired_source = _source(agent, f"account:{expired_slot}")
 
-    # 模型不因来源失效而消失，只由 status 标记不可选。
+    # unprobed / probe_failed 都可选，模型不因来源状态而消失。
     assert unprobed_source["models"]
     assert failed_source["models"]
     assert expired_source["models"]
     assert unprobed_source["status"] == "unprobed"
+    assert unprobed_source["selectable"] is True
+    assert unprobed_source["warning"] is None
+    assert unprobed_source["unavailable_reason"] is None
     assert failed_source["status"] == "probe_failed"
+    assert failed_source["selectable"] is True
+    assert failed_source["warning"] == {
+        "code": "probe_failed",
+        "message": "上次检查没有通过，仍可尝试使用",
+    }
+    # 只有 Run 鉴权错误被动标记的账号才不可选。
     assert expired_source["status"] == "auth_expired"
+    assert expired_source["selectable"] is False
+    assert expired_source["unavailable_reason"] == "auth_expired"
+    assert expired_source["warning"] is None
+
+
+def test_id_token_expiry_does_not_mark_auth_expired(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    """id_token.exp 已过（exp=1）不再推导 auth_expired：目录里仍是 logged_in。"""
+    client, tuned = catalog_client
+    slot = _new_slot()
+    _write_codex_auth(tuned.codex_accounts_root_path, slot, exp=1)
+
+    source = _source(_agent(_catalog(client, "codex"), "codex"), f"account:{slot}")
+    assert source["status"] == "logged_in"
+    assert source["selectable"] is True
+    assert source["unavailable_reason"] is None
 
 
 def test_thinking_matches_main_capability_endpoint(
@@ -242,7 +304,8 @@ def test_agent_query_only_returns_that_agents_sources_and_models(
         base_url="https://api.anthropic.com",
         models=["claude-sonnet-4-5"],
     )
-    _write_codex_auth(tuned.codex_accounts_root_path, "acc-codex")
+    slot = _new_slot()
+    _write_codex_auth(tuned.codex_accounts_root_path, slot)
 
     catalog = _catalog(client, "codex")
     assert [item["agent"] for item in catalog["agents"]] == ["codex"]
@@ -250,7 +313,7 @@ def test_agent_query_only_returns_that_agents_sources_and_models(
     source_ids = {item["source_id"] for item in agent["sources"]}
     assert f"key:{codex_key['id']}" in source_ids
     assert f"key:{claude_key['id']}" not in source_ids
-    assert "account:acc-codex" in source_ids
+    assert f"account:{slot}" in source_ids
 
     claude = _agent(_catalog(client, "claude"), "claude")
     claude_sources = {item["source_id"] for item in claude["sources"]}
@@ -269,8 +332,21 @@ def test_cursor_and_antigravity_are_always_present_but_unsupported(
     for name in ("cursor", "antigravity"):
         agent = _agent(catalog, name)
         assert agent["availability"] == "unsupported"
-        assert agent["unavailable_reason"]
+        assert agent["unavailable_reason"] == "not_integrated"
         assert agent["sources"] == []
+
+
+def test_not_installed_uses_machine_code(
+    catalog_client: tuple[TestClient, Settings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = catalog_client
+    monkeypatch.setattr(
+        "flux.core.agent_runtime.execution_catalog.runtime_binary_found",
+        lambda settings, runtime: False,
+    )
+    agent = _agent(_catalog(client, "codex"), "codex")
+    assert agent["availability"] == "not_installed"
+    assert agent["unavailable_reason"] == "not_installed"
 
 
 def test_dsh_only_appears_when_enabled(
@@ -339,3 +415,48 @@ def test_edit_after_probe_makes_catalog_source_unprobed(
     assert source["status"] == "unprobed"
     assert source["last_probe_at"] is None
     assert source["models"]
+
+
+def test_opencode_native_source_uses_runtime_own_models(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    client, _ = catalog_client
+    agent = _agent(_catalog(client, "opencode"), "opencode")
+    native = _source(agent, "native:opencode")
+    assert native["kind"] == "native"
+    assert native["display_name"] == "OpenCode 自带"
+    assert native["status"] == "ready"
+    assert native["selectable"] is True
+    assert native["unavailable_reason"] is None
+    assert native["warning"] is None
+    assert native["fix_route"] is None
+    assert native["models"]
+    assert all(model["thinking"] for model in native["models"])
+
+
+def test_opencode_without_native_models_or_keys_has_empty_sources(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    from flux.main import create_app
+
+    _, tuned = catalog_client
+    bare = tuned.model_copy(update={"opencode_config_file": ""})
+    with TestClient(create_app(bare)) as bare_client:
+        agent = _agent(_catalog(bare_client, "opencode"), "opencode")
+        assert agent["sources"] == []
+
+
+def test_two_account_bars_return_the_same_models(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    client, tuned = catalog_client
+    first = _new_slot()
+    second = _new_slot()
+    _write_codex_auth(tuned.codex_accounts_root_path, first, email="a@example.com")
+    _write_codex_auth(tuned.codex_accounts_root_path, second, email="b@example.com")
+
+    agent = _agent(_catalog(client, "codex"), "codex")
+    first_source = _source(agent, f"account:{first}")
+    second_source = _source(agent, f"account:{second}")
+    assert first_source["models"] == second_source["models"]
+    assert [model["model"] for model in first_source["models"]] == ["gpt-5-codex"]

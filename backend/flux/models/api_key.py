@@ -8,14 +8,15 @@
   `~/.flux/key-vault.key`）；**明文不落库、不出接口**；
 - `key_hint`：末 4 位，仅供界面辨识；
 - `models`：这条 key 可用的模型 id 列表，至少一项；
-- `last_probe`：最近一次连通性探测结果（服务端持久化，多设备一致）；从未探测为 NULL。
+- `last_probe`：最近一次连通性探测结果（服务端持久化，多设备一致）；从未探测为 NULL；
+- `probe_generation`：探测配置版本，影响连通性的字段变更时递增，用于丢弃过期探测结果。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, LargeBinary, String
+from sqlalchemy import JSON, Boolean, Integer, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -37,6 +38,11 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: 修改会影响连通性的字段（provider / base_url / wire_api / models / api_key）
     #: 后必须作废（置 NULL），由目录显示「未检查」。
     last_probe: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: 探测配置版本：影响连通性的字段每变一次 +1。探测开始时记下版本，写回时版本
+    #: 不一致说明配置已改，旧结论必须丢弃（避免慢探测覆盖新配置的「未检查」状态）。
+    probe_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     def to_dict(self) -> dict[str, Any]:
         """对外表示**不含**密文：密钥库列表只回元数据与掩码。"""
@@ -50,6 +56,7 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "key_hint": self.key_hint,
             "enabled": self.enabled,
             "last_probe": dict(self.last_probe) if self.last_probe else None,
+            "probe_generation": int(self.probe_generation or 0),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
