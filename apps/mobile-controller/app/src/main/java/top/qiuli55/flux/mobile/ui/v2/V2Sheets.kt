@@ -40,14 +40,11 @@ import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Logout
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material3.Icon
@@ -83,14 +80,8 @@ fun SettingsSheet(
     deviceCount: Int,
     haptics: Boolean,
     reduceMotion: Boolean,
-    decisionAlerts: Boolean,
-    taskAlerts: Boolean,
-    strict: Boolean,
     onHaptics: (Boolean) -> Unit,
     onReduceMotion: (Boolean) -> Unit,
-    onDecisionAlerts: (Boolean) -> Unit,
-    onTaskAlerts: (Boolean) -> Unit,
-    onStrict: (Boolean) -> Unit,
     onOpenDevices: () -> Unit,
     onOpenTerminals: () -> Unit,
     onOpenKeyVault: () -> Unit,
@@ -116,9 +107,9 @@ fun SettingsSheet(
         ) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
-                    Label("通知与偏好", 21f, V2Colors.ink(.95f), FontWeight.Bold)
+                    Label("交互偏好", 21f, V2Colors.ink(.95f), FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    Label("本机提醒、动效与账号连接方式", 12.5f, V2Colors.ink(.40f))
+                    Label("触感反馈、动效与账号连接", 12.5f, V2Colors.ink(.40f))
                 }
                 Spacer(Modifier.width(12.dp))
                 RoundIconButton(
@@ -135,25 +126,6 @@ fun SettingsSheet(
 
             WhiteCard(Modifier.fillMaxWidth()) {
                 ToggleRow(
-                    icon = Icons.Outlined.Notifications,
-                    title = "决策提醒",
-                    description = "新决策到达时弹出顶部提示",
-                    checked = decisionAlerts,
-                    onChange = onDecisionAlerts,
-                )
-                ThinDivider(V2Colors.ink(.05f))
-                ToggleRow(
-                    icon = Icons.Outlined.Verified,
-                    title = "任务完成提醒",
-                    description = "队列中的任务执行完成时提示",
-                    checked = taskAlerts,
-                    onChange = onTaskAlerts,
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-            WhiteCard(Modifier.fillMaxWidth()) {
-                ToggleRow(
                     icon = Icons.Outlined.Vibration,
                     title = "触感反馈",
                     description = "按操作结果给出不同强度的振动",
@@ -168,27 +140,6 @@ fun SettingsSheet(
                     checked = reduceMotion,
                     onChange = onReduceMotion,
                 )
-                ThinDivider(V2Colors.ink(.05f))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        V2IconTile(Icons.Outlined.Security)
-                        Spacer(Modifier.width(12.dp))
-                        Label("确认强度", 15f, V2Colors.ink(.92f), weight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Label(if (strict) "1.6 秒" else "0.8 秒", 13f, V2Colors.ink(.38f))
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(V2Colors.ink(.05f))
-                            .border(1.dp, V2Colors.ink(.07f), RoundedCornerShape(12.dp))
-                            .padding(4.dp),
-                    ) {
-                        StrengthOption("标准 · 0.8 秒", !strict, Modifier.weight(1f)) { onStrict(false) }
-                        StrengthOption("严格 · 1.6 秒", strict, Modifier.weight(1f)) { onStrict(true) }
-                    }
-                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -380,21 +331,6 @@ internal fun SettingsActionRow(
             tint = V2Colors.ink(.22f),
             modifier = Modifier.size(16.dp),
         )
-    }
-}
-
-@Composable
-private fun StrengthOption(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) V2Colors.surface else Color.Transparent)
-            .border(1.dp, if (selected) V2Colors.ink(.05f) else Color.Transparent, RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Label(text, 11.5f, if (selected) V2Colors.ink else V2Colors.ink(.40f))
     }
 }
 

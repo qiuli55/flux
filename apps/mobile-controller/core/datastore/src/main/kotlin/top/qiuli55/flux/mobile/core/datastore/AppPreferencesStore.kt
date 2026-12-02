@@ -9,6 +9,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
+data class InteractionPreferences(
+    val haptics: Boolean = true,
+    val reduceMotion: Boolean = false,
+)
+
 /**
  * `flux_app`（设备级）偏好封装（05 第 10.1 节）。
  *
@@ -28,6 +33,21 @@ class AppPreferencesStore(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { prefs -> prefs[PrefKeys.App.THEME_MODE] = mode.wireValue }
+    }
+
+    val interaction: Flow<InteractionPreferences> = preferences.map { prefs ->
+        InteractionPreferences(
+            haptics = prefs[PrefKeys.App.HAPTICS] ?: true,
+            reduceMotion = prefs[PrefKeys.App.REDUCE_MOTION] ?: false,
+        )
+    }
+
+    suspend fun setHaptics(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[PrefKeys.App.HAPTICS] = enabled }
+    }
+
+    suspend fun setReduceMotion(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[PrefKeys.App.REDUCE_MOTION] = enabled }
     }
 
     val pasteAlwaysInline: Flow<Boolean> = preferences.map { prefs ->

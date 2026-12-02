@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxSystemBarsEffect
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.core.designsystem.theme.LocalReduceMotion as PaperReduceMotion
 import top.qiuli55.flux.mobile.core.designsystem.theme.ThemeMode
 import top.qiuli55.flux.mobile.core.designsystem.token.DarkFluxColors
 import top.qiuli55.flux.mobile.core.designsystem.token.LightFluxColors
@@ -61,11 +63,17 @@ object V2Colors {
 val V2SheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
 
 @Composable
-fun FluxV2Theme(mode: ThemeMode = ThemeMode.SYSTEM, content: @Composable () -> Unit) {
+fun FluxV2Theme(
+    mode: ThemeMode = ThemeMode.SYSTEM,
+    reduceMotion: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     FluxTheme(mode = mode) {
         val dark = FluxTheme.colors.isDark
         if (V2Colors.isDark != dark) V2Colors.applyDark(dark)
         FluxSystemBarsEffect()
-        content()
+        CompositionLocalProvider(PaperReduceMotion provides (FluxTheme.reduceMotion || reduceMotion)) {
+            content()
+        }
     }
 }

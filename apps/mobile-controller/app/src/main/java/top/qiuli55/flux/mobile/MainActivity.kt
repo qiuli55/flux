@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
+import top.qiuli55.flux.mobile.core.datastore.InteractionPreferences
 import top.qiuli55.flux.mobile.core.datastore.ThemeMode as SavedThemeMode
 import top.qiuli55.flux.mobile.core.designsystem.theme.ThemeMode
 import top.qiuli55.flux.mobile.data.CloudAuthBus
@@ -33,9 +34,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val preferences = remember { FluxDataStores.app(applicationContext) }
             val mode by preferences.themeMode.collectAsStateWithLifecycle(SavedThemeMode.SYSTEM)
-            FluxV2Theme(mode = ThemeMode.valueOf(mode.name)) {
+            val interaction by preferences.interaction.collectAsStateWithLifecycle(InteractionPreferences())
+            FluxV2Theme(mode = ThemeMode.valueOf(mode.name), reduceMotion = interaction.reduceMotion) {
                 Box(Modifier.fillMaxSize().background(V2Colors.bg)) {
-                    FluxV2Root()
+                    FluxV2Root(interaction)
                 }
             }
         }

@@ -94,7 +94,7 @@ fun V2ProfileScreen(
             subtitle = if (connectorCount > 0) "$connectorCount 个已连接" else "GitHub 与 MCP",
         )
         FluxSettingRow(FluxIcons.key, "模型与密钥", onOpenKeys, subtitle = "管理密钥与连通性检查")
-        FluxSettingRow(FluxIcons.bell, "提醒与通知", onOpenSettings, subtitle = "提醒、系统通知与声音")
+        FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
         FluxSettingRow(
             FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
             subtitle = paperThemeLabel(currentMode),
@@ -180,6 +180,6 @@ private fun paperThemeLabel(mode: ThemeMode): String = when (mode) {
 }
 
 internal val PROFILE_SETTINGS_TITLES = listOf(
-    "订阅与账号", "连接器", "模型与密钥", "提醒与通知", "外观与偏好",
+    "订阅与账号", "连接器", "模型与密钥", "交互偏好", "外观与偏好",
     "账号与安全", "设备与连接", "内置浏览器", "检查更新",
 )

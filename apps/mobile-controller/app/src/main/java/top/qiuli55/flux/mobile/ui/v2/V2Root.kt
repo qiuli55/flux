@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -59,13 +60,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.io.IOException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.data.HandoffSummary
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.UploadedAttachment
+import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
+import top.qiuli55.flux.mobile.core.datastore.InteractionPreferences
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomNav
 import top.qiuli55.flux.mobile.core.designsystem.component.nav.FluxBottomTab
 import top.qiuli55.flux.mobile.update.UpdateCenter
@@ -130,7 +136,7 @@ private fun nowMinute(): String = nowTime().take(5)
  * 数据全部来自 [V2AppViewModel]（真实接口），演示数据只在未登录时兜底。
  */
 @Composable
-fun FluxV2Root() {
+fun FluxV2Root(interaction: InteractionPreferences) {
     val vm: V2AppViewModel = viewModel()
     val app by vm.state.collectAsState()
     val workspaceOwner = vm.workspaceViewModels
@@ -202,12 +208,18 @@ fun FluxV2Root() {
     var deleteConversationId by remember { mutableStateOf<String?>(null) }
     var deleteConversationError by remember { mutableStateOf<String?>(null) }
 
-    var haptics by remember { mutableStateOf(true) }
-    var reduceMotion by remember { mutableStateOf(false) }
-    var decisionAlerts by remember { mutableStateOf(true) }
-    var taskAlerts by remember { mutableStateOf(false) }
-    var strict by remember { mutableStateOf(false) }
-    SideEffect { hapticsController.enabled = haptics }
+    val preferences = remember(context) { FluxDataStores.app(context) }
+    val preferenceScope = rememberCoroutineScope()
+    fun saveInteraction(update: suspend () -> Unit) {
+        preferenceScope.launch {
+            try {
+                update()
+            } catch (_: IOException) {
+                Toast.makeText(context, "未能保存交互偏好，请重试", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    SideEffect { hapticsController.enabled = interaction.haptics }
 
     // 退回登录 / 设备页时清掉上一轮的页面状态
     LaunchedEffect(app.boot) {
@@ -1057,7 +1069,7 @@ fun FluxV2Root() {
                 CompositionLocalProvider(
                     LocalSheetMaxWidth provides if (tablet) 560.dp else null,
                     LocalV2Haptics provides hapticsController,
-                    LocalReduceMotion provides reduceMotion,
+                    LocalReduceMotion provides FluxTheme.reduceMotion,
                 ) {
                     if (tablet) {
                         Row(Modifier.fillMaxSize().then(insets)) {
@@ -1171,16 +1183,10 @@ fun FluxV2Root() {
                             account = app.account,
                             deviceName = app.deviceLabel,
                             deviceCount = if (app.account != null) app.devices.size else 1,
-                            haptics = haptics,
-                            reduceMotion = reduceMotion,
-                            decisionAlerts = decisionAlerts,
-                            taskAlerts = taskAlerts,
-                            strict = strict,
-                            onHaptics = { haptics = it },
-                            onReduceMotion = { reduceMotion = it },
-                            onDecisionAlerts = { decisionAlerts = it },
-                            onTaskAlerts = { taskAlerts = it },
-                            onStrict = { strict = it },
+                            haptics = interaction.haptics,
+                            reduceMotion = interaction.reduceMotion,
+                            onHaptics = { saveInteraction { preferences.setHaptics(it) } },
+                            onReduceMotion = { saveInteraction { preferences.setReduceMotion(it) } },
                             onOpenDevices = {
                                 settingsOpen = false
                                 vm.showDevices()

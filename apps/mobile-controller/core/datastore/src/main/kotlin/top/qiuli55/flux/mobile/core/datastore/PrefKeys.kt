@@ -17,6 +17,9 @@ object PrefKeys {
         /** 主题：`system` / `light` / `dark`。 */
         val THEME_MODE = stringPreferencesKey("theme.mode")
 
+        val HAPTICS = booleanPreferencesKey("interaction.haptics")
+        val REDUCE_MOTION = booleanPreferencesKey("interaction.reduce_motion")
+
         /** 粘贴长文本时是否始终转成文件（02 第 4.5 节的用户覆盖项）。 */
         val PASTE_ALWAYS_INLINE = booleanPreferencesKey("paste.always_inline")
 

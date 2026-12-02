@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 
 /**
  * 「我的」账号入口接线：账号卡和「账号与安全」都走账号云入口，
- * 「通知与偏好」仍走原来的设置面板。
+ * 「交互偏好」仍走原来的设置面板。
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [33], qualifiers = "w400dp-h800dp-mdpi")
@@ -76,9 +76,9 @@ class V2ProfileAccountSecurityTest {
     }
 
     @Test
-    fun `notification row still opens settings`() {
+    fun `interaction preferences row opens settings`() {
         render()
-        rule.onNodeWithText("提醒与通知").performScrollTo().performClick()
+        rule.onNodeWithText("交互偏好").performScrollTo().performClick()
 
         assertEquals(0, securityCount)
         assertEquals(1, settingsCount)

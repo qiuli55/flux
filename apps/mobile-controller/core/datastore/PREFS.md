@@ -12,6 +12,8 @@
 | 键 | 文件 | 类型 | 默认值 | 拥有包 |
 |---|---|---|---|---|
 | `theme.mode` | `flux_app` | string（`system` / `light` / `dark`） | `system` | FE-04（登记）/ FE-16 使用 |
+| `interaction.haptics` | `flux_app` | boolean | `true` | App 交互偏好 |
+| `interaction.reduce_motion` | `flux_app` | boolean | `false` | App 交互偏好 |
 | `paste.always_inline` | `flux_app` | boolean | `false` | FE-04（登记）/ FE-08 使用 |
 | `migration_version` | `flux_app` | int | `0`（未迁移） | FE-04 |
 | `auth.tokens` | `flux_session` | string（`v1:` 加密串，不存明文） | —（未登录） | FE-04（加密）/ FE-05 使用 |
