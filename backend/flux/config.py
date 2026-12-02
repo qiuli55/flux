@@ -119,7 +119,10 @@ class Settings(BaseSettings):
     # 手机端聊天附件（用户上传的文件）：按上传 id 一目录存放，Agent 按绝对路径直接读
     uploads_dir: str = "/opt/flux/uploads"
     # 附件保留天数（BE-01）：上传接口据此返回 expires_at，供 App 提前提示「附件已失效」。
-    # 本包不实现清扫任务；仓库当前只在读取时发现缺失（attachment_store.resolve_upload）。
+    # 本包不实现清扫任务，也不删除文件；只在「按 attachment_ids 解析附件」时判断过期，
+    # 过期返回 HTTP 410 attachment_expired（attachment_store.resolve_upload）。
+    # 旧附件 meta.json 没有 expires_at 时，用附件文件 mtime + TTL 推算；
+    # uploads_ttl_days <= 0 表示**不过期**（上传响应的 expires_at 为 null）。
     uploads_ttl_days: int = 7
     # AI 下发给用户的文件：按 delivery id 一目录存放，手机端按卡片里的 id/序号取文件
     deliveries_dir: str = "/opt/flux/deliveries"

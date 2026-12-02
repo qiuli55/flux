@@ -43,6 +43,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 并把历史"自由字符串"令牌迁移到 canonical id 上。
         await container.agents.load_from_db()
         await container.agent_tokens.migrate_legacy_tokens()
+        # BE-01 裁定 4：重启后不自动续发运行中排队的 Agent 消息。先把数据库里
+        # 所有 queued 批量改成 pending_send（等用户点「继续发送」），再对账孤儿 Run；
+        # 顺序不能反——否则对账收尾触发的交付钩子会把它们当成本轮排队消息续发。
+        await container.task_repo.reset_queued_messages()
         # 外部 Agent 超过 30 天未通过 MCP 调用 Flux 即自动注销：启动先跑一次，之后周期对账。
         agent_reaper = ExternalAgentReaper(
             agents=container.agents,

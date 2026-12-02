@@ -13204,6 +13204,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -13685,6 +13688,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -14109,6 +14115,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -14126,6 +14135,68 @@
           }
         ],
         "summary": "Create Task Message",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/messages/{message_id}/deliver": {
+      "post": {
+        "description": "「继续发送」：把重启后待发送的消息交给执行 Agent（BE-01 裁定 4）。\n\n仅 ``delivery_status=pending_send`` 的消息可用。抢单用带条件的 UPDATE：\n连点或两台手机同时点只有一次会成功，另一次按 409 ``message_not_pending`` 拒绝。\n\n- 任务空闲 / 终态：复用 target=agent 的开新轮逻辑（终态先 reopen），返回 202；\n- 任务运行中：重新置为 ``queued``，本轮结束后自动交付，返回 202。",
+        "operationId": "deliver_queued_message_api_v1_tasks__task_id__messages__message_id__deliver_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "title": "Message Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Deliver Queued Message Api V1 Tasks  Task Id  Messages  Message Id  Deliver Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "410": {
+            "description": "附件已过期（attachment_expired）"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Deliver Queued Message",
         "tags": [
           "tasks"
         ]
@@ -15192,7 +15263,7 @@
     },
     "/api/v1/uploads": {
       "post": {
-        "description": "收一个附件：返回 upload_id 与失效时间。\n\n绝对路径（`path`）只保留在内部 `UploadedFile` / `meta.json` 中供执行 Agent 读取，\nHTTP 响应不再交给 App（04 第 7.1 节：去掉服务器路径）。这是对旧客户端的\n潜在破坏性变更，已在交付说明中标注。",
+        "description": "收一个附件：返回 upload_id、created_at 与 expires_at。\n\n绝对路径（`path`）只保留在内部 `UploadedFile` / `meta.json` 中供执行 Agent 读取，\nHTTP 响应不再交给 App（04 第 7.1 节：去掉服务器路径）。`expires_at` 直接取自\n落盘时写进 meta.json 的同一个值；`uploads_ttl_days <= 0` 时为 null（永不过期）。",
         "operationId": "create_upload_api_v1_uploads_post",
         "parameters": [
           {

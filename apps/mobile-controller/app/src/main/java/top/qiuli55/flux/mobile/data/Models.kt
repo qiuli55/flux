@@ -304,14 +304,13 @@ data class Change(
         }
 }
 
-/** 已上传的聊天附件：id 用于发送消息时回传，path 是服务端给 Agent 读的绝对路径。 */
+/** 已上传的聊天附件：id 用于发送消息时回传；服务端不再返回服务器路径。 */
 @Serializable
 data class UploadedAttachment(
     val id: String = "",
     val name: String = "",
     val size: Long = 0,
     val mime: String = "",
-    val path: String = "",
 ) {
     companion object {
         /** 单个附件上限，与服务端一致。 */

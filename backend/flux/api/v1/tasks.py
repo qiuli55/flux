@@ -480,7 +480,7 @@ def _task_runtime(container: Container, task: Task) -> str:
     return str(getattr(getattr(agent, "spec", None), "runtime", None) or DEFAULT_RUNTIME)
 
 
-@router.post("")
+@router.post("", responses={410: {"description": "附件已过期（attachment_expired）"}})
 async def create_task(
     payload: TaskCreateRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -1009,15 +1009,39 @@ async def _assistant_turn(
     return task, reply, turn
 
 
+def _delivery_is_active(task: Task) -> bool:
+    """该任务当前是否「运行中」——运行中发来的 target=agent 消息需要排队。"""
+    return task.status in _ACTIVE_STATUSES or (
+        task.status == TaskStatus.PENDING.value and bool(task.run_id)
+    )
+
+
+def _message_attachment_ids(message: Any) -> list[str]:
+    """消息 payload 里记录的附件 id（发送 / 重新交付都以 id 引用，不落服务器路径）。"""
+    payload = getattr(message, "payload", None) or {}
+    return [str(item) for item in payload.get("attachment_ids") or [] if item]
+
+
+def _followup_from_message(container: Container, message: Any) -> str:
+    """按落库正文 + 附件 id 还原一条用户消息的交付指令。
+
+    附件过期时由 ``resolve_uploads`` 抛 410；调用方负责先做这项校验再改状态。
+    """
+    files = resolve_uploads(container.settings, _message_attachment_ids(message))
+    content = (message.content or "").strip()
+    if content:
+        return content
+    return _attachments_brief(files)
+
+
 async def _deliver_to_agent(container: Container, task: Task, followup: str) -> tuple[Task, bool]:
     """把一条用户消息交给执行 Agent；返回（任务、是否排队）。
 
-    - 运行中：追加到进程内待办，本轮真实收尾后由 TaskRunBridge 的现有收尾钩子
-      拉起下一轮（不打断当前 Run）；
+    - 运行中：消息在落库时已带 ``delivery_status="queued"``，本轮真实收尾后由
+      TaskRunBridge 的收尾钩子从数据库读出并拉起下一轮（不打断当前 Run）；
     - 空闲 / 终态：复用 TaskRunService.start（与 `/start`、`/continue` 同一套编排）。
     """
-    if task.status in _ACTIVE_STATUSES or (task.status == TaskStatus.PENDING.value and task.run_id):
-        container.pending_agent_followups.setdefault(str(task.id), []).append(followup)
+    if _delivery_is_active(task):
         # 消息刚落库，重取一次让 updated_at / state_version 进入响应与 task_state。
         return await container.task_repo.get(task.id), True
     fresh = task
@@ -1087,7 +1111,10 @@ async def _run_assistant_in_background(
         logger.warning("后台助手回复失败 task=%s", task.id, exc_info=True)
 
 
-@router.post("/{task_id}/messages")
+@router.post(
+    "/{task_id}/messages",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
 async def create_task_message(
     task_id: str,
     payload: TaskMessageCreateRequest,
@@ -1137,6 +1164,9 @@ async def create_task_message(
     if payload.execution is not None:
         task = await _apply_execution(container, task, payload.execution)
     version_before = task.state_version
+    # 交付状态在落库时就定下来（裁定 4）：运行中发给执行 Agent 的消息先 queued，
+    # 本轮收尾后由收尾钩子自动交付；空闲 / 终态不排队。
+    delivery_status = "queued" if target == "agent" and _delivery_is_active(task) else None
 
     user_message = (
         await container.task_repo.add_messages(
@@ -1147,6 +1177,7 @@ async def create_task_message(
                     content=content,
                     payload=_message_payload(payload, skill=skill, connectors=connectors),
                     client_message_id=client_message_id,
+                    delivery_status=delivery_status,
                 )
             ],
         )
@@ -1159,6 +1190,15 @@ async def create_task_message(
 
     if target == "agent":
         task, queued = await _deliver_to_agent(container, task, followup)
+        if not queued:
+            # 本轮已真正交给执行 Agent：落 delivered（交付失败时异常上抛，
+            # 消息保持普通消息，不会在重启后被误当成待发送）。
+            await container.task_repo.set_message_delivery_status(
+                task_uuid, user_message.id, "delivered"
+            )
+            user_message = (
+                await container.task_repo.get_message(task_uuid, user_message.id) or user_message
+            )
         await _publish_task_state(container, task)
         response.status_code = 202
         return ok(
@@ -1199,6 +1239,98 @@ async def create_task_message(
             ],
         },
         metadata={"provider": turn.provider, "model": turn.model},
+    )
+
+
+@router.post(
+    "/{task_id}/messages/{message_id}/deliver",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
+async def deliver_queued_message(
+    task_id: str,
+    message_id: str,
+    response: Response,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """「继续发送」：把重启后待发送的消息交给执行 Agent（BE-01 裁定 4）。
+
+    仅 ``delivery_status=pending_send`` 的消息可用。抢单用带条件的 UPDATE：
+    连点或两台手机同时点只有一次会成功，另一次按 409 ``message_not_pending`` 拒绝。
+
+    - 任务空闲 / 终态：复用 target=agent 的开新轮逻辑（终态先 reopen），返回 202；
+    - 任务运行中：重新置为 ``queued``，本轮结束后自动交付，返回 202。
+    """
+    task_uuid = _task_id(task_id)
+    task = await container.task_repo.get(task_uuid)
+    try:
+        message_uuid = uuid.UUID(message_id)
+    except ValueError as exc:
+        raise NotFoundError(
+            f"消息 {message_id} 不存在", details={"message_id": message_id}
+        ) from exc
+    message = await container.task_repo.get_message(task_uuid, message_uuid)
+    if message is None:
+        # 不属于该任务与不存在同一个响应，避免泄露别的任务的消息 id 是否存在。
+        raise NotFoundError(f"消息 {message_id} 不存在", details={"message_id": message_id})
+    if message.delivery_status != "pending_send":
+        raise ConflictError(
+            "消息不是待发送状态",
+            code="message_not_pending",
+            details={"message_id": message_id, "delivery_status": message.delivery_status},
+        )
+
+    # 附件解析放在改状态之前：已过期直接 410，消息保持 pending_send 可重试提示。
+    followup = _followup_from_message(container, message)
+    active = _delivery_is_active(task)
+    target_status = "queued" if active else "delivered"
+    claimed = await container.task_repo.set_message_delivery_status(
+        task_uuid, message_uuid, target_status, only_from="pending_send"
+    )
+    if not claimed:
+        raise ConflictError(
+            "消息已被其他请求交付",
+            code="message_not_pending",
+            details={"message_id": message_id},
+        )
+
+    if active:
+        fresh = await container.task_repo.get(task_uuid)
+        await _publish_task_state(container, fresh)
+        response.status_code = 202
+        delivered = await container.task_repo.get_message(task_uuid, message_uuid)
+        logger.info("task.message_requeued task=%s message=%s", task_uuid, message_uuid)
+        return ok(
+            {
+                "task": await build_task_projection(container, fresh),
+                "message": redacted_message(container, delivered or message),
+                "queued": True,
+            }
+        )
+
+    fresh = task
+    if fresh.status in _FINAL_STATUSES:
+        fresh = await container.task_repo.reopen(fresh.id)
+    with contextlib.suppress(NotFoundError):
+        container.scheduler.cancel(str(fresh.id))
+    try:
+        result = await container.task_run_service.start(fresh, followup=followup)
+    except Exception:
+        # 起不来时退回待发送：用户修好 runtime 后还能再点一次。
+        await container.task_repo.set_message_delivery_status(
+            task_uuid, message_uuid, "pending_send", only_from="delivered"
+        )
+        raise
+    await _publish_task_state(container, result.task)
+    response.status_code = 202
+    delivered = await container.task_repo.get_message(task_uuid, message_uuid)
+    # 只记 id 与状态：消息正文可能是用户原文，不进日志。
+    logger.info("task.message_delivered task=%s message=%s", task_uuid, message_uuid)
+    return ok(
+        {
+            "task": await build_task_projection(container, result.task),
+            "message": redacted_message(container, delivered or message),
+            "queued": False,
+        }
     )
 
 
@@ -1355,7 +1487,10 @@ async def poll_task_events(
     )
 
 
-@router.post("/{task_id}/continue")
+@router.post(
+    "/{task_id}/continue",
+    responses={410: {"description": "附件已过期（attachment_expired）"}},
+)
 async def continue_task(
     task_id: str,
     payload: TaskMessageCreateRequest,
@@ -1866,8 +2001,14 @@ async def cancel_task(
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
-    # 用户明确停止后，运行中排队待发的 Agent 消息不再自动起下一轮。
-    container.pending_agent_followups.pop(str(task.id), None)
+    # 用户明确停止后，运行中排队待发的 Agent 消息不再自动起下一轮：
+    # 从 queued 改为 pending_send，等用户自己点击「继续发送」。
+    for queued_message in await container.task_repo.messages_by_delivery_status(
+        task_uuid, "queued"
+    ):
+        await container.task_repo.set_message_delivery_status(
+            task_uuid, queued_message.id, "pending_send", only_from="queued"
+        )
     if task.run_id:
         # 取消任务要连它正在跑的 DSH Run 一起停——留一个还在改文件的 Agent 与"已取消"是矛盾的。
         # P2-15：以 Run 的终态为准映射任务状态——进程树确认清理干净才是 cancelled，
@@ -1908,7 +2049,6 @@ async def delete_task(
     # 否则调度器之后取到一条已经不存在的任务。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
-    container.pending_agent_followups.pop(str(task.id), None)
     messages, runs = await container.task_repo.delete(task_uuid)
     # 工作记忆卡与会话绑定同样随任务清除：任务没了，旧会话也不能被继承。
     cards = await container.task_memory.delete_for_task(task_uuid)

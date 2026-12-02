@@ -321,8 +321,12 @@ def test_target_agent_queues_while_running(settings: Settings, tmp_path: Path) -
             "第一句",
             "运行中再说一句",
         ]
-        # 放行替身 Run 并等收尾，避免 app 关闭后后台线程仍写库
+        # 放行替身 Run 并等收尾，避免 app 关闭后后台线程仍写库。
+        # BE-01 裁定 4：本轮结束后排队消息会自动交付并起下一轮；替身同样一直不结束，
+        # 因此要把第二个 Run 也放行，任务才会真正落终态。
         factory.created[0].cancel_event.set()
+        _wait_harnesses(factory, 2)
+        factory.created[1].cancel_event.set()
         _wait_terminal(client, task["id"])
 
 

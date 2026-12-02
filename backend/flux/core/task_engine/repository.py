@@ -49,6 +49,9 @@ class MessageDraft:
     payload: dict[str, Any] | None = None
     #: 发送接口幂等键（BE-01）：同一任务内唯一；旧客户端不传时为 None。
     client_message_id: str | None = None
+    #: 交付状态（BE-01 裁定 4）：None / queued / pending_send / delivered。
+    #: 普通消息为 None；target=agent 的消息按是否排队或已交付取值。
+    delivery_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -525,6 +528,7 @@ class TaskRepository:
                     content=content,
                     payload=payload,
                     client_message_id=draft.client_message_id,
+                    delivery_status=draft.delivery_status,
                 )
                 session.add(message)
                 created.append(message)
@@ -586,6 +590,63 @@ class TaskRepository:
                     TaskMessage.task_id == task_id, TaskMessage.id == message_id
                 )
             )
+
+    async def set_message_delivery_status(
+        self,
+        task_id: uuid.UUID,
+        message_id: uuid.UUID,
+        status: str | None,
+        *,
+        only_from: str | None = None,
+    ) -> bool:
+        """带条件的交付状态更新；返回是否真的改到了一行（并发抢单靠它）。
+
+        `only_from` 给出时必须匹配当前状态才会更新——`/deliver` 用
+        ``only_from="pending_send"`` 保证连点 / 多设备同时点只有一次成功。
+        """
+        conditions = [TaskMessage.task_id == task_id, TaskMessage.id == message_id]
+        if only_from is not None:
+            conditions.append(TaskMessage.delivery_status == only_from)
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(TaskMessage).where(*conditions).values(delivery_status=status)
+            )
+            changed = int(result.rowcount or 0) == 1
+            if changed:
+                await self._commit(session)
+            return changed
+
+    async def messages_by_delivery_status(
+        self, task_id: uuid.UUID, status: str
+    ) -> list[TaskMessage]:
+        """取任务里某个交付状态的全部消息（seq 升序），供本轮结束后自动交付。"""
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(TaskMessage)
+                .where(
+                    TaskMessage.task_id == task_id,
+                    TaskMessage.delivery_status == status,
+                )
+                .order_by(TaskMessage.seq.asc())
+            )
+            return list(rows)
+
+    async def reset_queued_messages(self) -> int:
+        """应用启动时把 ``queued`` 批量改成 ``pending_send``（BE-01 裁定 4）。
+
+        进程重启后不自动续发：内存队列本来就是空的，数据库里的排队消息
+        改为「待发送」，等用户点击「继续发送」再交付。返回改动条数。
+        """
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(TaskMessage)
+                .where(TaskMessage.delivery_status == "queued")
+                .values(delivery_status="pending_send")
+            )
+            changed = int(result.rowcount or 0)
+            if changed:
+                await self._commit(session)
+            return changed
 
     async def messages_of_kind(self, task_id: uuid.UUID, kind: str) -> list[TaskMessage]:
         """取任务里某一类型的全部消息（seq 升序）。

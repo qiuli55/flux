@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -19,6 +20,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from flux.core.text import title_from_description
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 
@@ -113,11 +115,15 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     def display_title(self) -> str:
-        """对话标题：优先用户设置的 title，否则用 description 的单行截断（≤64 字）。"""
-        title = " ".join((self.title or "").split())
+        """对话标题：优先用户设置的 title，否则按裁定 3 从 description 回填。
+
+        回填只作用于投影，不改库里的 description；截断按 grapheme（用户感知字符），
+        不会切出半个 emoji / ZWJ 序列 / 国旗 / 组合字符。详见 flux.core.text。
+        """
+        title = (self.title or "").strip()
         if title:
-            return title[:64]
-        return " ".join((self.description or "").split())[:64]
+            return title
+        return title_from_description(self.description)
 
     def pending_decision(self) -> dict | None:
         """当前正等用户选择的那条决策点记录；没有则返回 None。"""
@@ -194,6 +200,12 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "client_message_id",
             unique=True,
         ),
+        # 交付状态取值约束（裁定 4）：NULL = 普通消息；queued = 运行中排队；
+        # pending_send = 重启后待用户点击继续发送；delivered = 已交给执行 Agent。
+        CheckConstraint(
+            "delivery_status IS NULL OR delivery_status IN ('queued', 'pending_send', 'delivered')",
+            name="ck_task_messages_delivery_status",
+        ),
     )
 
     task_id: Mapped[uuid.UUID] = mapped_column(
@@ -219,6 +231,11 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     # 发送接口的幂等键（BE-01）：同一任务内唯一；旧客户端不传时为 NULL。
     client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 交付状态（BE-01 裁定 4）：NULL = 普通消息；queued = 运行中排队、本轮结束后
+    # 自动交给执行 Agent；pending_send = 重启后待用户点击「继续发送」；delivered
+    # = 已交给执行 Agent。重新交付所需的正文 / 附件 id / execution / skill /
+    # connectors 都在 content 与 payload 里，不写服务器路径。
+    delivery_status: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -231,4 +248,5 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "payload": self.payload,
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
             "client_message_id": self.client_message_id,
+            "delivery_status": self.delivery_status,
         }

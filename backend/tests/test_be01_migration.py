@@ -41,7 +41,7 @@ def test_be01_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
             row[1] for row in connection.execute('PRAGMA table_info("task_messages")')
         }
         assert {"title", "state_version", "client_operation_id"} <= task_columns
-        assert "client_message_id" in message_columns
+        assert {"client_message_id", "delivery_status"} <= message_columns
         assert "updated_at" in task_columns
 
     # 回滚本包的迁移：四个新列都应移除，其余表结构保持可用。
@@ -56,8 +56,41 @@ def test_be01_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
         assert "state_version" not in task_columns
         assert "client_operation_id" not in task_columns
         assert "client_message_id" not in message_columns
+        assert "delivery_status" not in message_columns
         assert "updated_at" in task_columns
 
     # 再次升级应可重入
     again = _run(url, "upgrade", "head")
     assert again.returncode == 0, again.stderr
+
+
+def test_delivery_status_migration_roundtrip_and_single_head(tmp_path: Path) -> None:
+    """新迁移保持线性：down_revision 是 BE-01 的 c3f1a7b9d2e4，且只有一个 head。"""
+    db_path = tmp_path / "delivery.db"
+    url = f"sqlite+aiosqlite:///{db_path}"
+
+    heads = _run(url, "heads")
+    assert heads.returncode == 0, heads.stderr
+    lines = [line for line in heads.stdout.splitlines() if line.strip()]
+    assert len(lines) == 1, f"alembic heads 必须只有一个 head：{lines}"
+    assert "d1a4c7e9b2f3" in lines[0]
+
+    upgraded = _run(url, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stderr
+    with sqlite3.connect(db_path) as connection:
+        columns = {row[1] for row in connection.execute('PRAGMA table_info("task_messages")')}
+    assert "delivery_status" in columns
+
+    # 只回滚本迁移（down_revision 必须是 BE-01 迁移，回到它仍保留上一批字段）。
+    downgraded = _run(url, "downgrade", "c3f1a7b9d2e4")
+    assert downgraded.returncode == 0, downgraded.stderr
+    with sqlite3.connect(db_path) as connection:
+        columns = {row[1] for row in connection.execute('PRAGMA table_info("task_messages")')}
+    assert "delivery_status" not in columns
+    assert "client_message_id" in columns
+
+    again = _run(url, "upgrade", "head")
+    assert again.returncode == 0, again.stderr
+    with sqlite3.connect(db_path) as connection:
+        columns = {row[1] for row in connection.execute('PRAGMA table_info("task_messages")')}
+    assert "delivery_status" in columns
