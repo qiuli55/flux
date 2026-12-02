@@ -191,7 +191,12 @@ class Settings(BaseSettings):
     codex_model_catalog: str = ""
     # ChatGPT 账号（Codex 订阅通道）的登录态目录。codex login 把 auth.json 写在这里，
     # 每次 Run 只把这一个文件复制进隔离的 CODEX_HOME（0600），不动用户的全局 ~/.codex。
+    # 兼容旧单账号布局：新代码优先使用 codex_accounts_root 下的按账号隔离目录；
+    # 该目录仍作为旧登录态的迁移来源，并在只有一个账号时保持旧接口可用。
     codex_account_home: str = "~/.flux/codex-account"
+    # 多订阅账号的根目录：每个账号一个子目录（auth.json 留在各自目录，互不覆盖）。
+    # 留空 = 与旧目录同级推导（~/.flux/codex-account → ~/.flux/codex-accounts）。
+    codex_accounts_root: str = ""
     # 设备码登录与订阅出网的代理地址（如 http://10.99.0.1:7890）；
     # 空 = 不注入，继承 Flux 进程环境（当前由 /usr/local/bin/codex wrapper 自带代理）。
     codex_proxy: str = ""
@@ -204,7 +209,11 @@ class Settings(BaseSettings):
     # Claude Code 订阅（claude.ai）的登录态目录。服务端用官方 `claude setup-token`
     # 拿到一年期 OAuth 令牌，存在这里（0600）；Run 时只以 CLAUDE_CODE_OAUTH_TOKEN
     # 注入子进程环境，不读写用户全局 ~/.claude。
+    # 兼容旧单账号布局：新代码优先使用 claude_accounts_root 下的按账号隔离目录。
     claude_account_home: str = "~/.flux/claude-account"
+    # 多 Claude 订阅账号的根目录：每个账号一个子目录（token 留在各自目录，互不覆盖）。
+    # 留空 = 与旧目录同级推导（~/.flux/claude-account → ~/.flux/claude-accounts）。
+    claude_accounts_root: str = ""
 
     # --- 连接器设置页（自定义 MCP 服务器）---
     # 用户添加的自定义 MCP 连接器（名称 + URL）。只有探测通过（initialize + tools/list）
@@ -466,6 +475,28 @@ class Settings(BaseSettings):
         """微信白名单集合：把逗号 / 分号 / 空白分隔的配置拆成 senderId 集合。"""
         raw = self.supervisor_wechat_allow_from or ""
         return {part for part in re.split(r"[,;\s]+", raw.strip()) if part}
+
+    @property
+    def codex_accounts_root_path(self) -> Path:
+        """多 ChatGPT 账号的根目录；显式配置优先，否则与旧单账号目录同级。"""
+        raw = (self.codex_accounts_root or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        legacy = (self.codex_account_home or "").strip()
+        if legacy:
+            return Path(legacy).expanduser().parent / "codex-accounts"
+        return Path.home() / ".flux" / "codex-accounts"
+
+    @property
+    def claude_accounts_root_path(self) -> Path:
+        """多 Claude 订阅账号的根目录；显式配置优先，否则与旧单账号目录同级。"""
+        raw = (self.claude_accounts_root or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        legacy = (self.claude_account_home or "").strip()
+        if legacy:
+            return Path(legacy).expanduser().parent / "claude-accounts"
+        return Path.home() / ".flux" / "claude-accounts"
 
     @property
     def key_vault_key_path(self) -> Path:

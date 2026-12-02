@@ -31,6 +31,7 @@ from flux.core.task_engine.conversation_trace import (
     TRACE_RESUMED_MAX_MESSAGES,
     build_dialogue_trace,
 )
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.enums import AgentInstallStatus, MemoryLayer, TaskMessageRole, TaskStatus
 from flux.errors import AIOSError, ConflictError, NotFoundError
 from flux.logging import get_logger
@@ -74,6 +75,8 @@ class TaskRunService:
     ) -> RunStartResult:
         container = self._container
         task_uuid = task.id
+        # 来源已移除：绝不静默改用默认模型或其它密钥，必须在起 Run 前统一 422 拒绝。
+        ensure_task_source_usable(task)
 
         confirmation: dict[str, Any] | None = task.confirmation
         if confirmation_request is not None:

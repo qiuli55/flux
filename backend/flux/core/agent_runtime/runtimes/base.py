@@ -160,6 +160,10 @@ class RuntimeLaunch:
     token_id: str | None = None
     #: 任务级模型通道（来自密钥库）；None = 用 runtime 原生模型配置
     channel: ModelChannel | None = None
+    #: 订阅通道（channel 为空）本轮注入的账号槽 UUID；鉴权失败时据此被动标记
+    subscription_account_id: str = ""
+    #: 密钥通道的探测配置版本（启动时快照）：Run 终态写首次探测结果时校验
+    key_generation: int | None = None
     #: 本轮权限模式快照（plan / normal / full）：Run 启动时从任务取值，切换模式下一轮才生效
     permission_mode: str = "normal"
     #: 本轮思考档位快照（none / low / medium / high）；空串 = 不启用档位参数

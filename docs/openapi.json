@@ -2225,6 +2225,25 @@
         "title": "ShareRequest",
         "type": "object"
       },
+      "SubscriptionAccountLoginRequest": {
+        "description": "多订阅账号登录：`account_id` 留空 = 新建一个账号槽，非空 = 重新登录该账号。",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          }
+        },
+        "title": "SubscriptionAccountLoginRequest",
+        "type": "object"
+      },
       "SupervisorActionRequest": {
         "description": "工单动作（停止等）的附加说明；只做审计，不参与派发决策。",
         "properties": {
@@ -5547,7 +5566,7 @@
     },
     "/api/v1/claude-account/logout": {
       "post": {
-        "description": "退出 Claude Code 订阅：删除 Flux 隔离目录里的订阅令牌。",
+        "description": "退出 Claude Code 订阅：删除 Flux 隔离目录里的订阅令牌。\n\n多账号时该旧接口作用于「主账号」：只有一个账号时即该账号；有多个账号时取\n最近登录（token 文件最新）的那个，避免旧客户端 404。",
         "operationId": "logout_api_v1_claude_account_logout_post",
         "responses": {
           "200": {
@@ -5569,6 +5588,351 @@
           }
         ],
         "summary": "Logout",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts": {
+      "get": {
+        "description": "列出全部 Claude 订阅账号槽；`primary` 标记旧接口当前作用的账号。",
+        "operationId": "list_accounts_api_v1_claude_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Accounts Api V1 Claude Accounts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Accounts",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/login": {
+      "post": {
+        "description": "新开一个账号槽并开始 setup-token 登录；传 `account_id` 则重新登录已有账号。",
+        "operationId": "start_account_login_api_v1_claude_accounts_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SubscriptionAccountLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Account Login Api V1 Claude Accounts Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Account Login",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/logins/{login_id}": {
+      "get": {
+        "description": "轮询多账号登录会话：starting / pending / success / failed。",
+        "operationId": "account_login_state_api_v1_claude_accounts_logins__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Login State Api V1 Claude Accounts Logins  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Login State",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/logins/{login_id}/code": {
+      "post": {
+        "description": "把浏览器授权页给出的 `code#state` 粘回对应账号的登录进程。",
+        "operationId": "account_submit_code_api_v1_claude_accounts_logins__login_id__code_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeLoginCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Submit Code Api V1 Claude Accounts Logins  Login Id  Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Submit Code",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}": {
+      "get": {
+        "description": "某个 Claude 订阅账号槽的登录态（不含任何令牌）。",
+        "operationId": "get_account_status_api_v1_claude_accounts__account_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Account Status Api V1 Claude Accounts  Account Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Account Status",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}/logout": {
+      "post": {
+        "description": "退出指定 Claude 订阅账号：删除该账号目录及其订阅令牌。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
+        "operationId": "logout_account_api_v1_claude_accounts__account_id__logout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Account Api V1 Claude Accounts  Account Id  Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Account",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_claude_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Claude Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
         "tags": [
           "claude-account"
         ]
@@ -5859,7 +6223,7 @@
     },
     "/api/v1/codex-account/logout": {
       "post": {
-        "description": "退出 ChatGPT 账号：删除 Flux 账号目录里的 auth.json。",
+        "description": "退出 ChatGPT 账号：删除 Flux 账号目录里的 auth.json。\n\n多账号时该旧接口作用于「主账号」：只有一个账号时即该账号；有多个账号时取\n最近登录（auth.json 最新）的那个，避免旧客户端 404。",
         "operationId": "logout_api_v1_codex_account_logout_post",
         "responses": {
           "200": {
@@ -5881,6 +6245,291 @@
           }
         ],
         "summary": "Logout",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts": {
+      "get": {
+        "description": "列出全部 ChatGPT 账号槽；`primary` 标记旧接口当前作用的账号。",
+        "operationId": "list_accounts_api_v1_codex_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Accounts Api V1 Codex Accounts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Accounts",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/login": {
+      "post": {
+        "description": "新开一个账号槽并开始设备码登录；传 `account_id` 则重新登录已有账号。",
+        "operationId": "start_account_login_api_v1_codex_accounts_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SubscriptionAccountLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Account Login Api V1 Codex Accounts Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Account Login",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/logins/{login_id}": {
+      "get": {
+        "description": "轮询多账号登录会话：starting / pending / success / failed。",
+        "operationId": "account_login_state_api_v1_codex_accounts_logins__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Login State Api V1 Codex Accounts Logins  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Login State",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}": {
+      "get": {
+        "description": "某个 ChatGPT 账号槽的登录态（不含任何令牌）。",
+        "operationId": "get_account_status_api_v1_codex_accounts__account_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Account Status Api V1 Codex Accounts  Account Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Account Status",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}/logout": {
+      "post": {
+        "description": "退出指定 ChatGPT 账号：删除该账号目录及其登录态。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
+        "operationId": "logout_account_api_v1_codex_accounts__account_id__logout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Account Api V1 Codex Accounts  Account Id  Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Account",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_codex_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Codex Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
         "tags": [
           "codex-account"
         ]
@@ -7576,6 +8225,63 @@
         "summary": "Status",
         "tags": [
           "dsh"
+        ]
+      }
+    },
+    "/api/v1/execution/catalog": {
+      "get": {
+        "description": "返回执行设置浮层的聚合目录；`agent` 可限定单个执行 Agent。\n\n`agent` 取产品的 `claude` / `codex` / `opencode` / `cursor` / `antigravity`，\n服务端启用 DSH 时还可取 `dsh`；非法值返回 400（中文）。每个 Agent 下只包含\n自己的来源与模型，不混入其他 Agent。",
+        "operationId": "get_execution_catalog_api_v1_execution_catalog_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Execution Catalog Api V1 Execution Catalog Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Execution Catalog",
+        "tags": [
+          "execution"
         ]
       }
     },
@@ -9577,7 +10283,7 @@
     },
     "/api/v1/keys/{key_id}": {
       "delete": {
-        "description": "删除密钥库条目；引用它的任务会回到 Agent 默认模型（fail-safe）。",
+        "description": "删除密钥库条目；引用它的任务标记为「来源已移除」，保留模型 id 供界面提示。",
         "operationId": "delete_key_api_v1_keys__key_id__delete",
         "parameters": [
           {
@@ -9685,7 +10391,7 @@
     },
     "/api/v1/keys/{key_id}/probe": {
       "post": {
-        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。",
+        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。\n非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示\n「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。\n探测开始前记下配置版本：探测过程中若配置被改（版本递增），结果直接丢弃并在响应里\n标记 `discarded=true`，不会覆盖新配置的「未检查」状态。",
         "operationId": "probe_key_api_v1_keys__key_id__probe_post",
         "parameters": [
           {

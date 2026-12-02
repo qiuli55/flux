@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -63,6 +63,14 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     api_key_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), nullable=True, index=True
     )
+    # 来源已移除（2026-12-02）：任务原来引用/订阅的模型来源被删除后置 True。
+    # 此时 model 仍保留（界面据此显示「来源已移除」，而不是误以为回到默认模型），
+    # 但 api_key_id 会清空；必须重新选择来源后才能再次启动 Run。
+    source_removed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    #: 被移除的来源标识，如 `key:<uuid>`；与 source_removed 一起用于提示与重新选择。
+    removed_source_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # 排队切换的目标 Agent（2026-10-27）：任务执行中切换 Agent 时只记在这里，
     # 等本轮 Run 真正收尾后再应用，避免中途换人把当前进度交给另一个 Agent。
     pending_agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
@@ -122,6 +130,8 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "run_id": self.run_id,
             "model": self.model,
             "api_key_id": str(self.api_key_id) if self.api_key_id is not None else None,
+            "source_removed": bool(self.source_removed),
+            "removed_source_id": self.removed_source_id,
             "pending_agent_id": (
                 str(self.pending_agent_id) if self.pending_agent_id is not None else None
             ),

@@ -50,6 +50,9 @@ _RESPONSE_KEYS = {
     "bot_name",
     "avatar_shape",
     "avatar_color",
+    # 来源已移除（BE-03）：删除密钥后保留 model、标记来源，不静默回落默认模型
+    "source_removed",
+    "removed_source_id",
 }
 
 
