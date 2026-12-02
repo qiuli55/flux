@@ -1393,6 +1393,7 @@ fun FluxV2Root() {
                     if (update.kind != UpdateKind.HIDDEN) {
                         UpdateSheet(
                             state = update,
+                            onCheck = { UpdateCenter.checkManually() },
                             onDownload = { UpdateCenter.download() },
                             onInstall = { UpdateCenter.installApk() },
                             onOpenPermission = { UpdateCenter.openInstallPermission() },

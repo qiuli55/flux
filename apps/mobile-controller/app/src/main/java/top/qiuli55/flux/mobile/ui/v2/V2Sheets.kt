@@ -271,7 +271,7 @@ fun SettingsSheet(
                 SettingsActionRow(
                     icon = Icons.Outlined.SystemUpdate,
                     title = "检查更新",
-                    description = updateHint.ifBlank { "从 B 机分发节点获取最新版本" },
+                    description = updateHint.ifBlank { "从 GitHub Releases 检查更新" },
                     danger = false,
                     badge = updateBadge,
                     onClick = onCheckUpdate,

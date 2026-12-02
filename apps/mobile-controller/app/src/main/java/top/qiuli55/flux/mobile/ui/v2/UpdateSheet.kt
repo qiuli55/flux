@@ -48,6 +48,7 @@ import java.util.Locale
 @Composable
 fun UpdateSheet(
     state: UpdateState,
+    onCheck: () -> Unit,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
     onOpenPermission: () -> Unit,
@@ -56,9 +57,35 @@ fun UpdateSheet(
     onSkip: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    if (state.kind == UpdateKind.STATUS) {
+        SheetFrame(onDismiss = onDismiss, maxHeightFraction = .56f) {
+            UpdateHeader(title = "软件更新", subtitle = "GitHub Releases", onClose = onDismiss)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Label("当前版本 v${BuildConfig.VERSION_NAME}", 14f, V2Colors.ink(.92f), FontWeight.SemiBold)
+                state.manifest?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Label("GitHub 最新版本 v${it.versionName}", 12f, V2Colors.ink(.65f))
+                }
+                Spacer(Modifier.height(6.dp))
+                Label(state.hint, 12f, V2Colors.ink(.65f))
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton(
+                    text = if (state.checking) "正在检查…" else "检查更新",
+                    onClick = onCheck,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.checking,
+                )
+            }
+        }
+        return
+    }
     val manifest = state.manifest ?: return
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .86f) {
-        UpdateHeader(manifest = manifest, onClose = onDismiss)
+        UpdateHeader(
+            title = "发现新版本",
+            subtitle = "GitHub Releases · ${publishedLabel(manifest.publishedAt)}",
+            onClose = onDismiss,
+        )
         Column(
             Modifier
                 .weight(1f)
@@ -153,7 +180,7 @@ fun UpdateSheet(
 }
 
 @Composable
-private fun UpdateHeader(manifest: UpdateManifest, onClose: () -> Unit) {
+private fun UpdateHeader(title: String, subtitle: String, onClose: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
         verticalAlignment = Alignment.Top,
@@ -170,9 +197,9 @@ private fun UpdateHeader(manifest: UpdateManifest, onClose: () -> Unit) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Label("发现新版本", 17f, V2Colors.ink(.95f), FontWeight.SemiBold)
+            Label(title, 17f, V2Colors.ink(.95f), FontWeight.SemiBold)
             Spacer(Modifier.height(3.dp))
-            Label("Flux Mobile · ${publishedLabel(manifest.publishedAt)}", 11f, V2Colors.ink(.40f))
+            Label(subtitle, 11f, V2Colors.ink(.40f))
         }
         RoundIconButton(
             icon = Icons.Outlined.Close,
@@ -219,7 +246,7 @@ private fun UpdateFooter(
         downloading -> "正在下载 ${state.progress}%"
         ready -> "安装更新"
         failed -> "重新下载"
-        else -> "立即更新"
+        else -> "从 GitHub 下载"
     }
     val icon = when {
         downloading -> null
@@ -260,7 +287,7 @@ private fun UpdateFooter(
             }
         }
         Label(
-            "下载在后台进行；安装包来自 B 机分发节点",
+            "安装包从 GitHub 下载",
             9f,
             V2Colors.ink(.28f),
             modifier = Modifier.fillMaxWidth(),

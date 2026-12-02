@@ -19,9 +19,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
-        // 已发布 0.9.19（vc1004），本次提到 0.9.20 / vc1005，保证同签名可直接覆盖升级。
-        versionCode = 1005
-        versionName = "0.9.20"
+        // 首个从 GitHub Releases 检查和下载更新的版本。
+        versionCode = 1006
+        versionName = "0.9.21"
     }
 
     buildFeatures {
@@ -152,6 +152,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
 
     // Compose UI 测试（JVM / Robolectric）：本机没有可用模拟器，且基线工程没有任何
     // androidTest 基础设施，因此把布局断言放在 :app:testDebugUnitTest 里跑。

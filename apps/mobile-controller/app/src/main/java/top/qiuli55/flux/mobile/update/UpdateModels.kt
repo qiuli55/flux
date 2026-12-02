@@ -3,15 +3,63 @@ package top.qiuli55.flux.mobile.update
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** 清单解析统一入口：新增字段不影响旧客户端。 */
+const val GITHUB_RELEASE_REPOSITORY = "qiuli55/flux"
+
 val UpdateJson = Json { ignoreUnknownKeys = true }
 
-/**
- * B 机分发节点上的更新清单（/flux-mobile/latest.json）。
- *
- * 字段与发版脚本写入的 JSON 一一对应；缺字段时用默认值兜底，避免清单升级导致旧客户端崩溃。
- */
+private val ANDROID_ASSET = Regex("""flux-mobile-([0-9]+(?:\.[0-9]+){2})-vc([1-9][0-9]*)\.apk""")
+private val SHA256 = Regex("""sha256:([a-fA-F0-9]{64})""")
+
+@Serializable
+internal data class GitHubRelease(
+    @SerialName("tag_name") val tag: String,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    @SerialName("published_at") val publishedAt: String? = null,
+    val body: String? = null,
+    val assets: List<GitHubAsset> = emptyList(),
+) {
+    fun manifestFor(asset: GitHubAsset): UpdateManifest? {
+        val match = ANDROID_ASSET.matchEntire(asset.name) ?: return null
+        val (versionName, code) = match.destructured
+        val versionCode = code.toIntOrNull() ?: return null
+        val url = asset.url.toHttpUrlOrNull() ?: return null
+        val expectedPath = GITHUB_RELEASE_REPOSITORY.split('/') + listOf("releases", "download", tag, asset.name)
+        if (!url.isHttps || url.host != "github.com" || url.port != 443 ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.query != null || url.fragment != null || url.pathSegments != expectedPath
+        ) return null
+
+        val digest = SHA256.matchEntire(asset.digest.orEmpty())?.groupValues?.get(1) ?: return null
+        if (asset.size <= 0 || asset.state != "uploaded") return null
+        return UpdateManifest(
+            versionCode = versionCode,
+            versionName = versionName,
+            apkUrl = url.toString(),
+            sha256 = digest,
+            sizeBytes = asset.size,
+            publishedAt = publishedAt.orEmpty(),
+            notes = body.orEmpty().lineSequence()
+                .map { it.trim().trimStart('#', '-', '*').trim().take(240) }
+                .filter { it.isNotEmpty() }
+                .take(12)
+                .toList(),
+        )
+    }
+}
+
+@Serializable
+internal data class GitHubAsset(
+    val name: String,
+    @SerialName("browser_download_url") val url: String,
+    val size: Long = 0,
+    val state: String = "",
+    val digest: String? = null,
+)
+
+/** Stable serialized format for a download already in progress. */
 @Serializable
 data class UpdateManifest(
     @SerialName("version_code") val versionCode: Int = 0,

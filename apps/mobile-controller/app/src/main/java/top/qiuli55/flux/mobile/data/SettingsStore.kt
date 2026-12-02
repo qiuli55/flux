@@ -87,10 +87,15 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun saveDevice(deviceId: String, deviceName: String) {
+    suspend fun saveAccountDevice(session: AccountSession) {
         appContext.fluxSettingsStore.edit { prefs ->
-            prefs[AccountKeys.DEVICE_ID] = deviceId
-            prefs[AccountKeys.DEVICE_NAME] = deviceName
+            check(session.isSignedIn && decodeStoredToken(prefs[AccountKeys.ACCESS]) == session.accessToken) {
+                error("登录状态已变更，请重新选择设备")
+            }
+            prefs[AccountKeys.DEVICE_ID] = session.deviceId
+            prefs[AccountKeys.DEVICE_NAME] = session.deviceName
+            prefs[Keys.BASE_URL] = session.proxyBaseUrl
+            prefs[Keys.TOKEN] = encryptToken(session.accessToken)
         }
     }
 

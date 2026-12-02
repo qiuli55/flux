@@ -229,7 +229,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun selectDevice(device: DeviceInfo) {
-        val session = _state.value.account ?: return
+        if (_state.value.account == null) return
         if (!device.isOnline) {
             _state.value = _state.value.copy(
                 error = "设备离线：先在 ${device.name} 上打开 Flux 并登录同一账号",
@@ -240,10 +240,7 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(busyAction = "device:${device.deviceId}", error = null)
             try {
-                val next = session.copy(deviceId = device.deviceId, deviceName = device.name)
-                FluxEnv.settings.saveDevice(device.deviceId, device.name)
-                FluxEnv.settings.saveAccount(next)
-                FluxEnv.settings.save(next.proxyBaseUrl, next.accessToken)
+                val next = FluxEnv.connectAccountDevice(device)
                 _state.value = _state.value.copy(
                     account = next,
                     boot = V2Boot.READY,
@@ -252,6 +249,8 @@ class V2AppViewModel : FluxViewModel() {
                     tasks = emptyList(),
                 )
                 refresh()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.value = _state.value.copy(busyAction = null, error = readable(e))
             }

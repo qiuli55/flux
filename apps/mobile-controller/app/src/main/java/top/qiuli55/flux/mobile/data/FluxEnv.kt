@@ -37,6 +37,18 @@ object FluxEnv {
         }
     }
 
+    /** 先通过账号云确认这台设备的 Flux 后端可达，再一次写入选中设备与连接配置。 */
+    suspend fun connectAccountDevice(device: DeviceInfo): AccountSession = refreshMutex.withLock {
+        val session = settings.account.first()
+            ?: error("请先登录 Flux 账号")
+        val selected = session.copy(deviceId = device.deviceId, deviceName = device.name)
+        require(selected.hasDevice) { "设备标识为空，请刷新设备列表" }
+        val health = api(ConnectionConfig(selected.proxyBaseUrl, selected.accessToken)).health()
+        check(health.status == "ok") { "设备上的 Flux 后端尚未就绪" }
+        settings.saveAccountDevice(selected)
+        selected
+    }
+
     /** 账号模式：baseUrl 指向云端设备中转（AccountSession.proxyBaseUrl）。 */
     private fun ConnectionConfig.isAccountMode(): Boolean = isRelay
 

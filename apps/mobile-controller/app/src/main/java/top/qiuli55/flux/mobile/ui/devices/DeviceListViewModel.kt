@@ -72,14 +72,15 @@ class DeviceListViewModel : ViewModel() {
             return
         }
         viewModelScope.launch {
-            val session = FluxEnv.settings.account.first() ?: return@launch
-            FluxEnv.settings.saveDevice(device.deviceId, device.name)
-            val selected = session.copy(deviceId = device.deviceId, deviceName = device.name)
-            // 账号模式把 Flux 基址切到云端中转，令牌用账号 access token；
-            // 现有页面与 ViewModel 都只读 ConnectionConfig，不需要感知账号存在。
-            FluxEnv.settings.save(selected.proxyBaseUrl, selected.accessToken)
-            _state.value = _state.value.copy(account = selected, error = null)
-            onSelected()
+            try {
+                val selected = FluxEnv.connectAccountDevice(device)
+                _state.value = _state.value.copy(account = selected, error = null)
+                onSelected()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = readable(e))
+            }
         }
     }
 

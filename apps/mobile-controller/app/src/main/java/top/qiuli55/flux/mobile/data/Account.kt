@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -44,7 +45,12 @@ data class AccountSession(
 
     /** 账号模式下 Flux 的基址：云端中转入口。 */
     val proxyBaseUrl: String
-        get() = "${cloudUrl.trimEnd('/')}/api/devices/$deviceId/p"
+        get() = cloudUrl.trimEnd('/').toHttpUrl().newBuilder()
+            .addPathSegments("api/devices")
+            .addPathSegment(deviceId)
+            .addPathSegment("p")
+            .build()
+            .toString()
 
     companion object {
         const val DEFAULT_CLOUD_URL = "https://flux.qiuli55.top"
