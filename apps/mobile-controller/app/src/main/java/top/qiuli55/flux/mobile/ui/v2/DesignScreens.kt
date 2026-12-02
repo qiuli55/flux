@@ -707,7 +707,7 @@ internal fun DesignCoverPreview(
  * [cover] = false 时完整居中（工作室 / 对话卡片缩略图）；true 时按较大边缩放并居中裁切，
  * 让 Artifacts 卡片封面能填满区域、看出内容大概长什么样。
  */
-private fun DrawScope.drawDesignPreview(
+internal fun DrawScope.drawDesignPreview(
     preview: DesignPreview,
     resolved: List<ResolvedNode>,
     bg: Color,
