@@ -4,7 +4,8 @@ import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -401,9 +402,11 @@ internal fun parseCloudError(text: String, status: Int): CloudApiException {
 
 /** OAuth 回跳（flux://auth?code=...）把授权码交给登录页。 */
 object CloudAuthBus {
-    val codes = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    // The redirect may start a new Android process before the login screen is composed.
+    private val pending = Channel<String>(capacity = 4)
+    val codes = pending.receiveAsFlow()
 
     fun publish(code: String) {
-        if (code.isNotBlank()) codes.tryEmit(code)
+        if (code.isNotBlank()) pending.trySend(code)
     }
 }

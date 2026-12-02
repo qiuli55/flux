@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
                 code = data.getQueryParameter("code").orEmpty(),
                 state = data.getQueryParameter("state").orEmpty(),
             )
+            else -> return
         }
+        intent.data = null
     }
 }
