@@ -26,7 +26,7 @@ import top.qiuli55.flux.mobile.data.TaskStreamEvent
  */
 enum class StreamConnection { IDLE, CONNECTING, LIVE, RECONNECTING, FAILED }
 
-enum class StreamToolStatus { RUNNING, DONE, FAILED }
+enum class StreamToolStatus { RUNNING, DONE, FAILED, STOPPED }
 enum class StreamTextPhase { UNSPECIFIED, COMMENTARY, PARTIAL_ANSWER, FINAL_ANSWER }
 
 /** 阶段类型：思考 / 正文 / 命令组 / 工具组。 */
@@ -305,7 +305,7 @@ internal class TaskStreamReducer(
                         liveLabel = null,
                         // 保留已经生成的正文：用户至少能看到停在哪
                         terminalError = message,
-                        stages = closeAll(it.stages, now(), failure = true),
+                        stages = closeAll(it.stages, now(), StreamToolStatus.FAILED),
                         runEndedAtMs = it.runEndedAtMs ?: now(),
                     )
                 }
@@ -325,11 +325,14 @@ internal class TaskStreamReducer(
             "run_status", "run_finished" -> {
                 // 先 flush（终态前缓冲的最后一段可能还要给「部分输出」用），再落定。
                 // 时间线保持事件顺序：中途正文与最终正文都留在原位，最终正文仍是最后一块。
+                val status = toolStatus(string(event, "status"))
+                val settledToolStatus = if (status == StreamToolStatus.RUNNING) StreamToolStatus.DONE else status
                 val outcome = structural {
                     it.copy(
                         liveActive = false,
                         liveLabel = null,
-                        stages = closeAll(it.stages, now()),
+                        stages = closeAll(it.stages, now(), settledToolStatus),
+                        cancelled = it.cancelled || status == StreamToolStatus.STOPPED,
                         runEndedAtMs = it.runEndedAtMs ?: now(),
                         resultMessageId = persistedMessageId(event).ifBlank { it.resultMessageId },
                     )
@@ -364,7 +367,7 @@ internal class TaskStreamReducer(
                 liveLabel = null,
                 cancelled = true,
                 terminalError = null,
-                stages = closeAll(state.stages, now()),
+                stages = closeAll(state.stages, now(), StreamToolStatus.STOPPED),
                 runEndedAtMs = state.runEndedAtMs ?: now(),
             ),
         )
@@ -460,7 +463,7 @@ internal class TaskStreamReducer(
                 terminalError = message.ifBlank { "实时连接失败" },
                 liveActive = false,
                 liveLabel = null,
-                stages = closeAll(state.stages, now(), failure = true),
+                stages = closeAll(state.stages, now(), StreamToolStatus.FAILED),
                 runEndedAtMs = state.runEndedAtMs ?: now(),
             ),
         )
@@ -735,11 +738,11 @@ internal class TaskStreamReducer(
         return opened.dropLast(1) + thought.copy(text = text.takeLast(STREAM_REASONING_LIMIT))
     }
 
-    /** 收尾：所有阶段都不再处于「正在发生」状态；失败收尾把未完成的步骤标红。 */
+    /** 收尾时保留已经返回的工具结果，尚在执行的步骤按本轮结果结束。 */
     private fun closeAll(
         stages: List<StreamStage>,
         timestamp: Long,
-        failure: Boolean = false,
+        runningStatus: StreamToolStatus = StreamToolStatus.DONE,
     ): List<StreamStage> = stages.map { stage ->
         when (stage) {
             is StreamThoughtStage -> stage.copy(
@@ -752,13 +755,7 @@ internal class TaskStreamReducer(
                     open = false,
                     steps = stage.steps.map { step ->
                         if (step.status == StreamToolStatus.RUNNING) {
-                            step.copy(
-                                status = if (failure) {
-                                    StreamToolStatus.FAILED
-                                } else {
-                                    StreamToolStatus.DONE
-                                },
-                            )
+                            step.copy(status = runningStatus)
                         } else {
                             step
                         }
@@ -938,6 +935,7 @@ internal class TaskStreamReducer(
     private fun toolStatus(raw: String): StreamToolStatus = when (raw.trim().lowercase()) {
         "completed", "complete", "success", "succeeded", "done" -> StreamToolStatus.DONE
         "error", "failed", "failure" -> StreamToolStatus.FAILED
+        "cancelled", "canceled", "stopped", "interrupted" -> StreamToolStatus.STOPPED
         else -> StreamToolStatus.RUNNING
     }
 

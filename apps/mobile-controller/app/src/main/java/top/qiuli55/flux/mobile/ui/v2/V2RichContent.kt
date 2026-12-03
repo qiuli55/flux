@@ -307,38 +307,43 @@ internal fun RichMessageBody(
     streaming: Boolean = false,
     onOpenUrl: (String) -> Unit = {},
     onAction: (String) -> Unit = {},
+    progress: Boolean = false,
 ) {
     val blocks = remember(text) { RichContentParser.parse(text) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEachIndexed { index, block ->
+            val cursor = streaming && index == blocks.lastIndex
             when (block) {
                 is RichBlock.Paragraph -> {
-                    val cursor = streaming && index == blocks.lastIndex
-                    val body = inlineStyled(block.text)
                     Text(
-                        text = if (cursor) buildAnnotatedString {
-                            append(body)
-                            appendInlineContent("stream-caret")
-                        } else body,
-                        color = V2Colors.ink(.82f),
-                        fontSize = 15.sp,
-                        lineHeight = 25.sp,
+                        text = inlineStyled(block.text).withCaret(cursor),
+                        color = V2Colors.ink(if (progress) .65f else .86f),
+                        fontSize = if (progress) 13.sp else 15.sp,
+                        lineHeight = if (progress) 22.sp else 25.sp,
                         inlineContent = if (cursor) streamingCaretContent else emptyMap(),
                     )
                 }
-                is RichBlock.Heading -> HeadingBlock(block.level, block.text)
-                is RichBlock.Bullets -> BulletsBlock(block.items)
-                is RichBlock.Code -> CodeCard(block.lang, block.code)
+                is RichBlock.Heading -> HeadingBlock(block.level, block.text, progress)
+                is RichBlock.Bullets -> BulletsBlock(block.items, progress)
+                is RichBlock.Code -> CodeCard(block.lang, block.code, cursor)
                 is RichBlock.Table -> TableCard(block.header, block.rows)
                 is RichBlock.Link -> LinkCard(block.url, onOpenUrl)
                 is RichBlock.Generative -> GenerativeCard(block.card, onAction)
             }
         }
-        if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph) {
+        if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph &&
+            blocks.last() !is RichBlock.Code
+        ) {
             StreamingCaret()
         }
     }
 }
+
+private fun AnnotatedString.withCaret(show: Boolean): AnnotatedString =
+    if (show) buildAnnotatedString {
+        append(this@withCaret)
+        appendInlineContent("stream-caret")
+    } else this
 
 private val streamingCaretContent = mapOf(
     "stream-caret" to InlineTextContent(Placeholder(6.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
@@ -353,10 +358,11 @@ private fun StreamingCaret() {
 
 /** 标题对齐截图里「总结」「证据」的层级：一级最粗最大，往下逐级收。 */
 @Composable
-private fun HeadingBlock(level: Int, text: String) {
-    val size = when (level) {
-        1 -> 21f
-        2 -> 18f
+private fun HeadingBlock(level: Int, text: String, progress: Boolean) {
+    val size = when {
+        progress -> 14f
+        level == 1 -> 21f
+        level == 2 -> 18f
         else -> 16.5f
     }
     Text(
@@ -370,7 +376,7 @@ private fun HeadingBlock(level: Int, text: String) {
 }
 
 @Composable
-private fun BulletsBlock(items: List<BulletItem>) {
+private fun BulletsBlock(items: List<BulletItem>, progress: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         items.forEach { item ->
             Row {
@@ -378,16 +384,16 @@ private fun BulletsBlock(items: List<BulletItem>) {
                     text = item.marker,
                     modifier = Modifier.width(20.dp),
                     color = V2Colors.cyan700,
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    fontSize = if (progress) 13.sp else 15.sp,
+                    lineHeight = if (progress) 21.sp else 24.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = inlineStyled(item.text),
                     modifier = Modifier.weight(1f),
-                    color = V2Colors.ink(.82f),
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    color = V2Colors.ink(if (progress) .65f else .86f),
+                    fontSize = if (progress) 13.sp else 15.sp,
+                    lineHeight = if (progress) 21.sp else 24.sp,
                 )
             }
         }
@@ -602,7 +608,7 @@ private fun inlineStyled(text: String): AnnotatedString = buildAnnotatedString {
 }
 
 @Composable
-private fun CodeCard(lang: String, code: String) {
+private fun CodeCard(lang: String, code: String, streaming: Boolean) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -655,7 +661,8 @@ private fun CodeCard(lang: String, code: String) {
         Spacer(Modifier.height(6.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .08f)))
         Text(
-            text = code,
+            text = AnnotatedString(code).withCaret(streaming),
+            inlineContent = if (streaming) streamingCaretContent else emptyMap(),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())

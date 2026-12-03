@@ -383,10 +383,23 @@ fun V2ChatScreen(
         }
     }
     val turn = stream.turnOutput()
-    val savedReply = turn.persistedReply(history.map { it.first })
-    val displayedMessages = history.filterNot { it.first === savedReply }
+    val persistedReply = turn.persistedReply(history.map { it.first })
+    val savedReply = persistedReply?.let { it.copy(text = turn.legacyAnswer(it.text)) }
+    val displayedMessages = history.filterNot { it.first === persistedReply }
     val firstMessage = history.firstOrNull()?.first
+    val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId }]
+    val liveAnswer = turn.answer
+    val failedOrStopped = stream.cancelled || stream.terminalError != null ||
+        traceRun?.status == "failed" || traceRun?.status == "cancelled"
+    val process = if (failedOrStopped && savedReply != null && liveAnswer != null &&
+        !streamAnswerMatchesPersisted(liveAnswer.text, savedReply.text)
+    ) stream else turn.process
+    val replyText = savedReply?.text ?: liveAnswer?.text
+    val writing = savedReply == null && liveAnswer != null && stream.liveActive &&
+        stream.stages.lastOrNull()?.id == liveAnswer.id
     val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
+    val showStreamFooter = showStreamTurn && (stream.liveActive || stream.runEndedAtMs != null ||
+        traceRun != null || !replyText.isNullOrBlank())
     val showStreamStatus = stream.terminalError != null ||
         stream.cancelled ||
         stream.connection == StreamConnection.RECONNECTING ||
@@ -397,6 +410,10 @@ fun V2ChatScreen(
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
         (if (showStreamTurn || sending) 1 else 0) +
+        process.stages.size +
+        (if (process.errorLines.isNotEmpty()) 1 else 0) +
+        (if (replyText != null) 1 else 0) +
+        (if (showStreamFooter) 1 else 0) +
         (if (showPendingChanges) 1 else 0) +
         (if (showStreamStatus) 1 else 0) - 1
 
@@ -677,50 +694,48 @@ fun V2ChatScreen(
                     )
                 }
                 if (showStreamTurn) {
-                    item(key = "stream-turn") {
-                        val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId }]
-                        val liveAnswer = turn.answer
-                        val failedOrStopped = stream.cancelled || stream.terminalError != null ||
-                            traceRun?.status == "failed" || traceRun?.status == "cancelled"
-                        val process = if (failedOrStopped && savedReply != null && liveAnswer != null &&
-                            !streamAnswerMatchesPersisted(liveAnswer.text, savedReply.text)
-                        ) stream else turn.process
-                        val writing = savedReply == null && liveAnswer != null && stream.liveActive &&
-                            stream.stages.lastOrNull()?.id == liveAnswer.id
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ChatAgentHeader(agent.name)
-                            Column(
-                                Modifier.fillMaxWidth().padding(start = 30.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (process.hasActivity || stream.liveActive || traceRun != null) {
-                                    StreamProcessDisclosure(
-                                        stream = process,
-                                        writing = writing,
-                                        onOpenTrace = traceRun?.let { run -> { onOpenRunTrace(run.runId) } },
-                                        onOpenUrl = onOpenUrl,
-                                        onSend = onSend,
-                                    )
-                                }
+                    item(key = "stream-author") { ChatAgentHeader(agent.name) }
+                    val contentInset = Modifier.padding(start = 30.dp)
+                    streamStages(
+                        stream = process,
+                        modifier = contentInset,
+                        streamingTextId = stream.stages.lastOrNull()?.id,
+                        onOpenUrl = onOpenUrl,
+                        onSend = onSend,
+                        onInspect = {
+                            // 手动查看中间步骤时，后续输出留在下方。
+                            if (listState.canScrollBackward) followingStream = false
+                        },
+                    )
+                    if (replyText != null) {
+                        // 未分相的旧流转为正文时沿用那段文字的 key，阅读位置不会跳动。
+                        val replyKey = if (liveAnswer != null && process !== stream) {
+                            "stream-stage-${liveAnswer.id}"
+                        } else {
+                            "stream-answer"
+                        }
+                        item(key = replyKey) {
+                            Box(Modifier.fillMaxWidth().then(contentInset)) {
                                 if (savedReply != null) {
-                                    AgentAnswerBody(
-                                        message = savedReply.copy(text = turn.legacyAnswer(savedReply.text)),
-                                        onOpenUrl = onOpenUrl,
-                                        onSend = onSend,
-                                        onLongPress = openBubbleMenu,
-                                    )
-                                } else if (liveAnswer != null) {
-                                    RichMessageBody(
-                                        liveAnswer.text,
-                                        streaming = writing,
-                                        onOpenUrl = onOpenUrl,
-                                        onAction = onSend,
-                                    )
+                                    AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
+                                } else {
+                                    RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = onSend)
                                 }
                             }
+                        }
+                    }
+                    if (showStreamFooter) {
+                        item(key = "stream-footer") {
+                            StreamRunFooter(
+                                stream = stream,
+                                modifier = contentInset,
+                                writing = writing,
+                                durationMs = traceRun?.durationMs,
+                                onOpenTrace = traceRun?.let { run -> { onOpenRunTrace(run.runId) } },
+                                onCopy = replyText?.takeIf { it.isNotBlank() }?.let { text ->
+                                    { copyChatText(context, text) }
+                                },
+                            )
                         }
                     }
                 } else if (sending) {
@@ -1101,9 +1116,7 @@ fun V2ChatScreen(
                 BubbleMenuCard(
                     canResend = inputEnabled,
                     onCopy = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("消息", menu.text))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        copyChatText(context, menu.text)
                         bubbleMenu = null
                     },
                     onQuote = {
@@ -1771,6 +1784,12 @@ private fun ChatAgentHeader(agentName: String) {
         Spacer(Modifier.width(8.dp))
         Label(agentName.ifBlank { "Agent" }, 12f, V2Colors.ink(.58f), maxLines = 1)
     }
+}
+
+private fun copyChatText(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("消息", text))
+    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
 }
 
 @Composable

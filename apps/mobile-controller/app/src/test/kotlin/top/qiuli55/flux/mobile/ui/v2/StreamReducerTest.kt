@@ -524,7 +524,7 @@ class StreamReducerTest {
         assertFalse(snapshot.liveActive)
         assertNull(snapshot.terminalError)
         assertEquals("正在生成的正文", snapshot.liveText)
-        assertEquals(StreamToolStatus.DONE, snapshot.tools[0].status)
+        assertEquals(StreamToolStatus.STOPPED, snapshot.tools[0].status)
     }
 
     @Test
