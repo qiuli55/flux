@@ -648,40 +648,56 @@ class FluxApi(
     suspend fun pollTaskEvents(taskId: String, afterSeq: Int = 0): List<TaskStreamEvent> =
         get("api/v1/tasks/$taskId/events?after_seq=$afterSeq")
 
+    private fun profileQuery(profileId: String?): String =
+        profileId?.let { "?profile_id=${Uri.encode(it)}" }.orEmpty()
+
+    suspend fun subscriptionProfiles(runtime: SubscriptionRuntime): List<SubscriptionProfile> =
+        get("api/v1/${runtime.path}/profiles")
+
+    suspend fun createSubscriptionProfile(
+        runtime: SubscriptionRuntime, name: String, models: List<String>,
+    ): SubscriptionProfile = post(
+        "api/v1/${runtime.path}/profiles",
+        buildJsonObject {
+            put("name", name)
+            put("models", JsonArray(models.map(::JsonPrimitive)))
+        },
+    )
+
     // ---------------------------------------------------------- ChatGPT 账号（Codex 订阅）
 
-    suspend fun codexAccount(): CodexAccountStatus = get("api/v1/codex-account")
+    suspend fun codexAccount(profileId: String? = null): CodexAccountStatus = get("api/v1/codex-account${profileQuery(profileId)}")
 
     /** 发起设备码登录：返回授权链接与设备码。 */
-    suspend fun startCodexLogin(): CodexLoginSession =
-        post("api/v1/codex-account/login", buildJsonObject {})
+    suspend fun startCodexLogin(profileId: String? = null): CodexLoginSession =
+        post("api/v1/codex-account/login${profileQuery(profileId)}", buildJsonObject {})
 
-    suspend fun codexLoginState(loginId: String): CodexLoginSession =
-        get("api/v1/codex-account/login/$loginId")
+    suspend fun codexLoginState(loginId: String, profileId: String? = null): CodexLoginSession =
+        get("api/v1/codex-account/login/$loginId${profileQuery(profileId)}")
 
-    suspend fun logoutCodexAccount(): CodexLogoutResult =
-        post("api/v1/codex-account/logout", buildJsonObject {})
+    suspend fun logoutCodexAccount(profileId: String? = null): CodexLogoutResult =
+        post("api/v1/codex-account/logout${profileQuery(profileId)}", buildJsonObject {})
 
     // ---------------------------------------------------------- Claude Code 订阅（claude.ai）
 
-    suspend fun claudeAccount(): ClaudeAccountStatus = get("api/v1/claude-account")
+    suspend fun claudeAccount(profileId: String? = null): ClaudeAccountStatus = get("api/v1/claude-account${profileQuery(profileId)}")
 
     /** 官方 setup-token 登录：返回手机可打开的授权链接。 */
-    suspend fun startClaudeLogin(): ClaudeLoginSession =
-        post("api/v1/claude-account/login", buildJsonObject {})
+    suspend fun startClaudeLogin(profileId: String? = null): ClaudeLoginSession =
+        post("api/v1/claude-account/login${profileQuery(profileId)}", buildJsonObject {})
 
-    suspend fun claudeLoginState(loginId: String): ClaudeLoginSession =
-        get("api/v1/claude-account/login/${Uri.encode(loginId)}")
+    suspend fun claudeLoginState(loginId: String, profileId: String? = null): ClaudeLoginSession =
+        get("api/v1/claude-account/login/${Uri.encode(loginId)}${profileQuery(profileId)}")
 
     /** 浏览器授权页显示的 `code#state` 粘回后端，由 CLI 完成换票。 */
-    suspend fun submitClaudeLoginCode(loginId: String, code: String): ClaudeLoginSession =
+    suspend fun submitClaudeLoginCode(loginId: String, code: String, profileId: String? = null): ClaudeLoginSession =
         post(
-            "api/v1/claude-account/login/${Uri.encode(loginId)}/code",
+            "api/v1/claude-account/login/${Uri.encode(loginId)}/code${profileQuery(profileId)}",
             buildJsonObject { put("code", code) },
         )
 
-    suspend fun logoutClaudeAccount(): ClaudeLogoutResult =
-        post("api/v1/claude-account/logout", buildJsonObject {})
+    suspend fun logoutClaudeAccount(profileId: String? = null): ClaudeLogoutResult =
+        post("api/v1/claude-account/logout${profileQuery(profileId)}", buildJsonObject {})
 
     // ---------------------------------------------------------- 连接器设置（内置 + 自定义 MCP）
 

@@ -778,6 +778,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             showBack = showBack,
                             onBack = { route = V2Route.Profile },
                             onRefresh = {
+                                vm.loadSubscriptionProfiles()
                                 vm.loadCodexAccount()
                                 vm.loadClaudeAccount()
                             },
@@ -790,6 +791,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                 vm.submitClaudeLoginCode(loginId, code, onResult)
                             },
                             onOpenClaudeUrl = { openInternalBrowser(it) },
+                            profiles = app.subscriptionProfiles,
+                            codexProfileId = app.codexProfileId,
+                            claudeProfileId = app.claudeProfileId,
+                            onSelectProfile = vm::selectSubscriptionProfile,
+                            onCreateProfile = vm::createSubscriptionProfile,
                         )
 
                         V2Route.DesignCanvas -> DesignCanvasScreen(

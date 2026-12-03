@@ -40,6 +40,12 @@ PROVIDER_DEEPSEEK = "deepseek"
 PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
 PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_CODEX_SUBSCRIPTION = "codex_subscription"
+PROVIDER_CLAUDE_SUBSCRIPTION = "claude_subscription"
+SUBSCRIPTION_RUNTIMES = {
+    PROVIDER_CODEX_SUBSCRIPTION: RUNTIME_CODEX,
+    PROVIDER_CLAUDE_SUBSCRIPTION: RUNTIME_CLAUDE_CODE,
+}
 KEY_PROVIDERS: tuple[str, ...] = (
     PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
@@ -52,6 +58,8 @@ PROVIDER_TITLES: dict[str, str] = {
     PROVIDER_OPENAI: "OpenAI",
     PROVIDER_OPENAI_COMPATIBLE: "OpenAI 兼容",
     PROVIDER_ANTHROPIC: "Anthropic",
+    PROVIDER_CODEX_SUBSCRIPTION: "Codex 订阅",
+    PROVIDER_CLAUDE_SUBSCRIPTION: "Claude 订阅",
 }
 
 #: 各 runtime 能吃哪些供应商协议的 key。协议层不兼容的一律不展示、不接收。
@@ -237,6 +245,8 @@ def default_model_for_runtime(settings: Settings, runtime: str | None) -> str:
 def supports_provider(runtime: str | None, provider: str) -> bool:
     """该 runtime 的协议层能否使用这个供应商的 key。"""
     name = (runtime or DEFAULT_RUNTIME).strip().lower()
+    if provider in SUBSCRIPTION_RUNTIMES:
+        return SUBSCRIPTION_RUNTIMES[provider] == name
     return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
 
 

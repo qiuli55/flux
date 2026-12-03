@@ -21,11 +21,13 @@ data class V2Agent(
     val runtime: String = "",
 )
 
-/** 一个可选模型：keyId 非空表示来自密钥库。 */
+/** 模型与来源一起标识可选项，防止不同账号的同名模型互相覆盖。 */
 data class V2ModelOption(
     val model: String,
     val label: String = model,
     val keyId: String? = null,
+    val sourceLabel: String = "默认通道",
+    val sourceKind: String = "",
 )
 
 data class V2DeviceAgent(val agentId: String, val models: List<V2ModelOption>)

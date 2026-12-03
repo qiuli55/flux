@@ -45,9 +45,15 @@ from flux.core.agent_runtime.claude_account import claude_account_env
 from flux.core.agent_runtime.codex_account import (
     codex_account_home,
     codex_proxy_env,
+    save_refreshed_account_auth,
     sync_account_auth,
 )
-from flux.core.agent_runtime.model_catalog import PROVIDER_TITLES
+from flux.core.agent_runtime.model_catalog import (
+    PROVIDER_CLAUDE_SUBSCRIPTION,
+    PROVIDER_CODEX_SUBSCRIPTION,
+    PROVIDER_TITLES,
+    SUBSCRIPTION_RUNTIMES,
+)
 from flux.core.agent_runtime.platforms import kill_group, secure_file, signal_group_graceful
 from flux.core.agent_runtime.protocol import build_runtime_env, compose_instruction
 from flux.core.agent_runtime.runtimes.base import (
@@ -403,7 +409,9 @@ def _pool_key(
     channel_sig = ""
     if channel is not None:
         channel_sig = "|".join(
-            str(getattr(channel, name, "") or "") for name in ("key_id", "provider", "base_url")
+            str(getattr(channel, name, "") or "") for name in (
+                "key_id", "provider", "base_url", "account_identity", "account_revision",
+            )
         )
     return "|".join(
         (
@@ -421,6 +429,14 @@ def _pool_key(
 def _pool_dir_digest(key: str) -> str:
     """把复用键压成短摘要，用作配置目录后缀（同任务多模型各占一份配置）。"""
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+
+
+def _session_scope(runtime_id: str, channel: Any) -> str:
+    if runtime_id not in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE) or channel is None:
+        return runtime_id
+    source = getattr(channel, "key_id", "")
+    identity = getattr(channel, "account_identity", "")
+    return f"{runtime_id}:{_pool_dir_digest(f'{source}:{identity}')}"
 
 
 def _pool_acquire(
@@ -643,6 +659,11 @@ class CliRuntime:
                 self.runtime_id, effective_model, thinking_level, action="执行本轮"
             )
         # 自动化（R6）可给任务指定工作目录；为空时沿用工作区根 / DSH 工作区。
+        provider = getattr(channel, "provider", "")
+        account_runtime = SUBSCRIPTION_RUNTIMES.get(provider)
+        if account_runtime is not None and account_runtime != self.runtime_id:
+            raise ConfigurationError("该订阅账号不支持当前 Agent")
+        session_scope = _session_scope(self.runtime_id, channel)
         workspace = (
             str(getattr(task, "workspace_root", "") or "").strip()
             or self._settings.workspace_root
@@ -685,6 +706,8 @@ class CliRuntime:
         config_dir = run_dir
         if self.runtime_id == RUNTIME_CODEX and task_key:
             config_dir = Path(self._settings.dsh_home).expanduser() / "runs" / f"task-{task_key}"
+            if channel is not None:
+                config_dir = config_dir / session_scope.replace(":", "-")
         elif pool_key:
             # 池化进程按「复用键」固定一个配置目录：进程活着期间配置不变，复用时无需重写。
             # 键里含模式/模型/密钥通道，所以目录名必须带键哈希——同任务换模型要各自
@@ -744,6 +767,10 @@ class CliRuntime:
             )
         )
         env.update(runtime_env)
+        if provider == PROVIDER_CODEX_SUBSCRIPTION:
+            env.pop("OPENAI_API_KEY", None)
+            env.pop("CODEX_API_KEY", None)
+            env.pop("OPENAI_BASE_URL", None)
         if self.runtime_id == RUNTIME_CLAUDE_CODE:
             # Claude Code 的原生扩展思考预算：0=关闭，低/中/高对应不同 token 预算。
             # 非 Anthropic 的密钥通道已在 _write_runtime_config 里拒绝，这里只写预算。
@@ -752,7 +779,8 @@ class CliRuntime:
             ).get("MAX_THINKING_TOKENS")
             if claude_budget is not None and thinking_level:
                 env["MAX_THINKING_TOKENS"] = claude_budget
-            if channel is not None:
+            if channel is not None and account_runtime is None:
+                env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
                 # 密钥库通道要压过用户环境里的订阅令牌：ANTHROPIC_API_KEY 与 AUTH_TOKEN 同时
                 # 存在时 Claude Code 的行为由 CLI 决定，这里直接移除，避免"用了 key 却还没生效"。
                 env.pop("ANTHROPIC_AUTH_TOKEN", None)
@@ -760,6 +788,14 @@ class CliRuntime:
                 # 订阅通道：Flux 账号令牌优先于父进程里可能残留的 API Key / 旧令牌。
                 env.pop("ANTHROPIC_API_KEY", None)
                 env.pop("ANTHROPIC_AUTH_TOKEN", None)
+                if account_runtime is not None:
+                    for name in (
+                        "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_CUSTOM_HEADERS",
+                        "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_USE_BEDROCK",
+                        "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+                    ):
+                        env.pop(name, None)
         # 子进程 cwd 变了但 PWD 仍是 Flux 服务进程的旧值；OpenCode 用它判定项目目录
         # （会话会落到错误 workspace，原生文件工具也会看错仓库），必须同步覆盖。
         env["PWD"] = str(workspace)
@@ -796,10 +832,11 @@ class CliRuntime:
             # stream-json 双向：每轮一个进程；会话靠 --resume 续聊。
             # 模型留空 = 用 Claude Code 自己的默认（~/.claude/settings.json / ANTHROPIC_MODEL）。
             claude_model = model_override or (self._settings.claude_code_model or "").strip()
-            previous = await self._stored_session(task_key, agent_id)
+            previous = await self._stored_session(task_key, agent_id, scope=session_scope)
             # 会话文件不存在时带 --resume 会让 CLI 直接失败（No conversation found），
             # 所以先确认 jsonl 真在盘上，否则当新会话处理。
-            resume = previous if previous and claude_session_file(previous) else ""
+            config_home = env.get("CLAUDE_CONFIG_DIR")
+            resume = previous if previous and claude_session_file(previous, config_home) else ""
             if previous and not resume:
                 logger.info(
                     "claude 会话文件不存在，改为新建 task=%s session=%s",
@@ -1142,8 +1179,16 @@ class CliRuntime:
             # 只有 MCP 配置落盘（0600）；模型通道的密钥只进子进程环境，绝不写文件。
             # 先校验通道再写文件：校验失败时不在 run 目录留下含令牌的半成品。
             env: dict[str, str] = {}
-            if channel is not None:
-                provider = str(getattr(channel, "provider", "") or "").strip().lower()
+            provider = str(getattr(channel, "provider", "") or "").strip().lower()
+            if provider == PROVIDER_CLAUDE_SUBSCRIPTION:
+                home = channel.account_home
+                if home is None or not channel.api_key:
+                    raise ConfigurationError("所选 Claude 订阅需要重新登录")
+                config_home = home / "runs" / channel.account_identity[:16]
+                config_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+                env["CLAUDE_CONFIG_DIR"] = str(config_home)
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = channel.api_key
+            elif channel is not None:
                 if provider != "anthropic":
                     # Claude Code 走 Anthropic 协议；把它接 OpenAI 兼容端点只会得到
                     # 一个难懂的 404/401，不如在建 Run 前直接说清楚。
@@ -1202,7 +1247,11 @@ class CliRuntime:
             self._secure(config)
             _link_user_assets(user_home, home)
             env = {"CODEX_HOME": str(home)}
-            if channel is None:
+            if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+                account_home = channel.account_home
+                if account_home is None or not sync_account_auth(account_home, home):
+                    raise ConfigurationError("所选 Codex 订阅需要重新登录")
+            elif channel is None:
                 # 隔离 CODEX_HOME 默认没有 auth.json；把 Flux 账号目录的登录态复制一份进去，
                 # ChatGPT 订阅额度才能生效。密钥库通道（channel）优先，不注入账号。
                 self._inject_account_auth(home)
@@ -1508,10 +1557,12 @@ class CliRuntime:
         )
         # 已生成正文的读取器：看护器超时/取消时据此保留产出，而不是整轮作废
         self._supervisor.register_partial_output(run_id, lambda: "".join(texts))
-        previous = await self._stored_session(launch.task_id, launch.agent_id)
+        scope = _session_scope(self.runtime_id, launch.channel)
+        previous = await self._stored_session(launch.task_id, launch.agent_id, scope=scope)
         # 续聊的 thread 已经积累了多大：恢复接口不返回用量，只能靠上一轮记下来的规模
         previous_tokens = (
-            await self._stored_context_tokens(launch.task_id, launch.agent_id) if previous else 0
+            await self._stored_context_tokens(launch.task_id, launch.agent_id, scope=scope)
+            if previous else 0
         )
         result = await session.run(
             compose_instruction(launch.instruction, launch.permission_mode),
@@ -1522,12 +1573,18 @@ class CliRuntime:
             model_provider=_codex_provider_override(self._settings, launch.channel),
             context_tokens=previous_tokens,
         )
+        if launch.channel is not None and launch.channel.provider == PROVIDER_CODEX_SUBSCRIPTION:
+            account_home = launch.channel.account_home
+            run_home = launch.env.get("CODEX_HOME")
+            if account_home is not None and run_home:
+                save_refreshed_account_auth(run_home, account_home, launch.channel.account_revision)
         if result.thread_id:
             await self._remember_session(
                 launch.task_id,
                 result.thread_id,
                 launch.agent_id,
                 context_tokens=result.context_tokens,
+                scope=scope,
             )
             logger.info(
                 "codex thread 绑定 run=%s task=%s %s thread=%s 上下文=%s tokens",
@@ -1659,7 +1716,10 @@ class CliRuntime:
             uploads_dir=str(self._settings.uploads_dir),
         )
         if result.session_id:
-            await self._remember_session(launch.task_id, result.session_id, launch.agent_id)
+            await self._remember_session(
+                launch.task_id, result.session_id, launch.agent_id,
+                scope=_session_scope(self.runtime_id, launch.channel),
+            )
             logger.info(
                 "claude 会话绑定 run=%s task=%s session=%s",
                 run_id,
@@ -1706,7 +1766,9 @@ class CliRuntime:
         except Exception:  # noqa: BLE001 - 句柄异常不应阻断后续强停
             logger.debug("等待 claude 进程退出失败 run=%s", run_id, exc_info=True)
 
-    async def _stored_session(self, task_id: str | None, agent_id: str | None) -> str:
+    async def _stored_session(
+        self, task_id: str | None, agent_id: str | None, *, scope: str = "",
+    ) -> str:
         """取该任务在当前 Agent + runtime 上记住的外部会话 id；没有/读失败时返回空串。"""
         if not task_id:
             return ""
@@ -1714,7 +1776,7 @@ class CliRuntime:
         if repo is None:
             return ""
         try:
-            return await repo.get(task_id, self.runtime_id, agent_id)
+            return await repo.get(task_id, scope or self.runtime_id, agent_id)
         except Exception:  # noqa: BLE001 - 会话绑定不可用时退回每轮新建
             logger.warning(
                 "读取外部会话绑定失败 task=%s agent=%s runtime=%s",
@@ -1725,7 +1787,9 @@ class CliRuntime:
             )
             return ""
 
-    async def _stored_context_tokens(self, task_id: str | None, agent_id: str | None) -> int:
+    async def _stored_context_tokens(
+        self, task_id: str | None, agent_id: str | None, *, scope: str = "",
+    ) -> int:
         """取该任务在当前 Agent + runtime 上记住的会话上下文规模；没有/读失败时返回 0。"""
         if not task_id:
             return 0
@@ -1737,7 +1801,7 @@ class CliRuntime:
             # 未来接入的存储实现没提供该读取口：按「未知」处理，不阻断执行
             return 0
         try:
-            return int(await reader(task_id, self.runtime_id, agent_id) or 0)
+            return int(await reader(task_id, scope or self.runtime_id, agent_id) or 0)
         except Exception:  # noqa: BLE001 - 读不到就不压缩，不影响本轮
             logger.warning(
                 "读取会话上下文规模失败 task=%s agent=%s runtime=%s",
@@ -1755,6 +1819,7 @@ class CliRuntime:
         agent_id: str | None,
         *,
         context_tokens: int | None = None,
+        scope: str = "",
     ) -> None:
         """记住本轮实际使用的会话 id（及可选上下文规模），供同一 Agent 的下一轮续聊。"""
         if not task_id or not session_id:
@@ -1765,11 +1830,11 @@ class CliRuntime:
         try:
             if context_tokens is None:
                 # 不报送规模的 runtime（如 opencode）保持原有写入口径
-                await repo.set(task_id, self.runtime_id, session_id, agent_id)
+                await repo.set(task_id, scope or self.runtime_id, session_id, agent_id)
             else:
                 await repo.set(
                     task_id,
-                    self.runtime_id,
+                    scope or self.runtime_id,
                     session_id,
                     agent_id,
                     context_tokens=context_tokens,
@@ -2582,6 +2647,8 @@ def _codex_provider_override(settings: Settings, channel: Any) -> str:
     provider 与模型同时决定「走哪个通道、扣谁的额度」：只覆盖模型不覆盖 provider，
     从原生 ChatGPT 切到密钥库模型（或反向）时仍会按旧 provider 发请求。
     """
+    if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+        return "openai"
     if channel is not None:
         return _key_provider_id(channel)
     provider = (settings.codex_provider or "").strip().lower()
@@ -2597,6 +2664,8 @@ def _codex_provider_lines(settings: Settings, *, model: str = "", channel: Any =
     `model` 是任务级覆盖；留空用 `FLUX_CODEX_MODEL`，再留空用 codex 自带默认。
     `channel` 非空时由密钥库条目决定 base_url / wire_api / env_key。
     """
+    if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+        return ['cli_auth_credentials_store = "file"', f"model = {json.dumps(model)}", ""]
     if channel is not None:
         return _codex_channel_lines(channel, model=model)
     provider = (settings.codex_provider or "").strip().lower()

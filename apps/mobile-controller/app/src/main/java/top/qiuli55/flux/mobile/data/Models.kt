@@ -817,6 +817,19 @@ data class CodexAccountStatus(
     @SerialName("pending_login") val pendingLogin: CodexLoginSession? = null,
 )
 
+@Serializable
+data class SubscriptionProfile(
+    val id: String = "",
+    val name: String = "",
+    val models: List<String> = emptyList(),
+    @SerialName("logged_in") val loggedIn: Boolean = false,
+)
+
+enum class SubscriptionRuntime(val path: String) {
+    CODEX("codex-account"),
+    CLAUDE("claude-account"),
+}
+
 /** 设备码登录会话：url + code 给用户授权，status 供轮询。 */
 @Serializable
 data class CodexLoginSession(

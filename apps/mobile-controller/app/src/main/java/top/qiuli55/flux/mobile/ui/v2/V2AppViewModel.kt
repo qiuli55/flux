@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import top.qiuli55.flux.mobile.data.SubscriptionProfile
+import top.qiuli55.flux.mobile.data.SubscriptionRuntime
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.data.Agent
@@ -85,6 +87,9 @@ data class V2AppState(
     val memoryAutoCapture: Boolean = true,
     val memoryCloudReady: Boolean = false,
     val memoryCloudError: String = "",
+    val subscriptionProfiles: Map<SubscriptionRuntime, List<SubscriptionProfile>> = emptyMap(),
+    val codexProfileId: String? = null,
+    val claudeProfileId: String? = null,
     /** ChatGPT 账号（Codex 订阅通道）；设置页打开时加载。 */
     val codexAccount: CodexAccountStatus? = null,
     val codexLogin: CodexLoginSession? = null,
@@ -374,9 +379,21 @@ class V2AppViewModel : FluxViewModel() {
                 V2Registry.agentModels = agents.associate { agent ->
                     val spec = agent.spec
                     agent.id to buildList {
-                        spec?.models?.forEach { add(V2ModelOption(it, it)) }
+                        spec?.models?.forEach {
+                            add(V2ModelOption(it, sourceLabel = when (spec.runtime) {
+                                "codex" -> "Codex 默认通道"
+                                "claude-code" -> "Claude 默认通道"
+                                else -> "默认通道"
+                            }))
+                        }
                         spec?.keyModels?.forEach {
-                            add(V2ModelOption(it.model, "${it.model} · ${it.keyName}", it.keyId))
+                            add(V2ModelOption(
+                                model = it.model,
+                                label = "${it.model} · ${it.keyName}",
+                                keyId = it.keyId,
+                                sourceLabel = it.keyName,
+                                sourceKind = it.providerTitle,
+                            ))
                         }
                     }
                 }
@@ -802,6 +819,54 @@ class V2AppViewModel : FluxViewModel() {
         }
     }
 
+    fun loadSubscriptionProfiles() {
+        viewModelScope.launch {
+            for (runtime in SubscriptionRuntime.entries) {
+                val profiles = runCatching { api().subscriptionProfiles(runtime) }.getOrNull() ?: continue
+                _state.value = _state.value.copy(subscriptionProfiles =
+                    _state.value.subscriptionProfiles + (runtime to profiles))
+            }
+        }
+    }
+
+    fun selectSubscriptionProfile(runtime: SubscriptionRuntime, id: String?) {
+        when (runtime) {
+            SubscriptionRuntime.CODEX -> {
+                if (_state.value.codexLoading) return
+                codexLoginJob?.cancel()
+                _state.value = _state.value.copy(codexProfileId = id, codexAccount = null, codexLogin = null)
+                loadCodexAccount()
+            }
+            SubscriptionRuntime.CLAUDE -> {
+                if (_state.value.claudeLoading) return
+                claudeLoginJob?.cancel()
+                _state.value = _state.value.copy(claudeProfileId = id, claudeAccount = null, claudeLogin = null)
+                loadClaudeAccount()
+            }
+        }
+    }
+
+    fun createSubscriptionProfile(runtime: SubscriptionRuntime, name: String, models: List<String>) {
+        viewModelScope.launch {
+            try {
+                val profile = api().createSubscriptionProfile(runtime, name, models)
+                val existing = _state.value.subscriptionProfiles[runtime].orEmpty()
+                _state.value = _state.value.copy(subscriptionProfiles =
+                    _state.value.subscriptionProfiles + (runtime to (existing + profile)))
+                selectSubscriptionProfile(runtime, profile.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = readable(e))
+            }
+        }
+    }
+
+    private fun refreshSubscriptionSources() {
+        loadSubscriptionProfiles()
+        refresh(quiet = true)
+    }
+
     // ------------------------------------------------------------ ChatGPT 账号（Codex 订阅）
 
     /** 设置页打开时读取账号态；有进行中的设备码登录就继续轮询。 */
@@ -809,7 +874,7 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true)
             try {
-                val status = api().codexAccount()
+                val status = api().codexAccount(_state.value.codexProfileId)
                 val active = status.pendingLogin ?: _state.value.codexLogin?.takeIf { it.isPending }
                 _state.value = _state.value.copy(
                     codexAccount = status,
@@ -832,7 +897,7 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true, error = null)
             try {
-                val session = api().startCodexLogin()
+                val session = api().startCodexLogin(_state.value.codexProfileId)
                 _state.value = _state.value.copy(codexLogin = session, codexLoading = false)
                 if (session.isPending) pollCodexLogin(session.loginId)
             } catch (e: Exception) {
@@ -846,13 +911,14 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true, error = null)
             try {
-                val result = api().logoutCodexAccount()
+                val result = api().logoutCodexAccount(_state.value.codexProfileId)
                 _state.value = _state.value.copy(
                     codexAccount = result.status,
                     codexLogin = null,
                     codexLoading = false,
                     notice = "已退出 ChatGPT 账号",
                 )
+                refreshSubscriptionSources()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(codexLoading = false, error = readable(e))
             }
@@ -867,10 +933,12 @@ class V2AppViewModel : FluxViewModel() {
                 delay(2000)
                 val current = _state.value.codexLogin ?: return@launch
                 if (current.loginId != loginId || !current.isPending) return@launch
-                val next = runCatching { api().codexLoginState(loginId) }.getOrNull()
-                    ?: return@launch
+                val next = runCatching { api().codexLoginState(loginId, _state.value.codexProfileId) }.getOrNull()
+                    ?: return@repeat
+                val stillSelected = _state.value.codexLogin?.loginId == loginId
+                if (!stillSelected) return@launch
                 val refreshed = if (next.status == "success") {
-                    runCatching { api().codexAccount() }.getOrNull()
+                    runCatching { api().codexAccount(_state.value.codexProfileId) }.getOrNull()
                 } else {
                     null
                 }
@@ -879,7 +947,10 @@ class V2AppViewModel : FluxViewModel() {
                     codexAccount = refreshed ?: _state.value.codexAccount,
                     notice = if (next.status == "success") "ChatGPT 账号已连接" else _state.value.notice,
                 )
-                if (!next.isPending) return@launch
+                if (!next.isPending) {
+                    if (next.status == "success") refreshSubscriptionSources()
+                    return@launch
+                }
             }
         }
     }
@@ -891,7 +962,7 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true)
             try {
-                val status = api().claudeAccount()
+                val status = api().claudeAccount(_state.value.claudeProfileId)
                 val active = status.pendingLogin
                     ?: _state.value.claudeLogin?.takeIf { it.isPending }
                 _state.value = _state.value.copy(
@@ -915,7 +986,7 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true, error = null)
             try {
-                val session = api().startClaudeLogin()
+                val session = api().startClaudeLogin(_state.value.claudeProfileId)
                 _state.value = _state.value.copy(claudeLogin = session, claudeLoading = false)
                 if (session.isPending) pollClaudeLogin(session.loginId)
             } catch (e: Exception) {
@@ -933,9 +1004,13 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true, error = null)
             try {
-                val session = api().submitClaudeLoginCode(loginId, code.trim())
+                val session = api().submitClaudeLoginCode(loginId, code.trim(), _state.value.claudeProfileId)
                 _state.value = _state.value.copy(claudeLogin = session, claudeLoading = false)
                 if (session.isPending) pollClaudeLogin(session.loginId)
+                if (session.status == "success") {
+                    loadClaudeAccount()
+                    refreshSubscriptionSources()
+                }
                 onResult(null)
             } catch (e: Exception) {
                 val message = readable(e)
@@ -950,13 +1025,14 @@ class V2AppViewModel : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true, error = null)
             try {
-                val result = api().logoutClaudeAccount()
+                val result = api().logoutClaudeAccount(_state.value.claudeProfileId)
                 _state.value = _state.value.copy(
                     claudeAccount = result.status,
                     claudeLogin = null,
                     claudeLoading = false,
                     notice = "已退出 Claude Code 订阅",
                 )
+                refreshSubscriptionSources()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(claudeLoading = false, error = readable(e))
             }
@@ -971,10 +1047,12 @@ class V2AppViewModel : FluxViewModel() {
                 delay(2000)
                 val current = _state.value.claudeLogin ?: return@launch
                 if (current.loginId != loginId || !current.isPending) return@launch
-                val next = runCatching { api().claudeLoginState(loginId) }.getOrNull()
-                    ?: return@launch
+                val next = runCatching { api().claudeLoginState(loginId, _state.value.claudeProfileId) }.getOrNull()
+                    ?: return@repeat
+                val stillSelected = _state.value.claudeLogin?.loginId == loginId
+                if (!stillSelected) return@launch
                 val refreshed = if (next.status == "success") {
-                    runCatching { api().claudeAccount() }.getOrNull()
+                    runCatching { api().claudeAccount(_state.value.claudeProfileId) }.getOrNull()
                 } else {
                     null
                 }
@@ -987,7 +1065,10 @@ class V2AppViewModel : FluxViewModel() {
                         _state.value.notice
                     },
                 )
-                if (!next.isPending) return@launch
+                if (!next.isPending) {
+                    if (next.status == "success") refreshSubscriptionSources()
+                    return@launch
+                }
             }
         }
     }

@@ -334,9 +334,13 @@ class V2ComposerControlsTest {
     }
 
     @Test
-    fun `model popup highlights current model and vault source`() {
-        val vault = V2ModelOption("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", keyId = "k1")
-        val options = listOf(V2ModelOption("claude-native", "Claude Sonnet 4.6"), vault)
+    fun `model sheet filters same-model options by source`() {
+        val vault = V2ModelOption(
+            "shared-model", "共享模型", keyId = "k1", sourceLabel = "个人密钥池", sourceKind = "密钥库",
+        )
+        val subscription = vault.copy(keyId = "p1", sourceLabel = "工作账号", sourceKind = "订阅")
+        val options = listOf(subscription, vault)
+        var picked: V2ModelOption? = null
         rule.setContent {
             V2ChatScreen(
                 chat = V2ChatState(
@@ -344,7 +348,8 @@ class V2ComposerControlsTest {
                     title = "构建失败排查",
                     device = "本机",
                     agentId = agentA.id,
-                    model = "claude-native",
+                    model = "shared-model",
+                    modelKeyId = "p1",
                 ),
                 messages = emptyList(),
                 extraTop = 0.dp,
@@ -355,6 +360,7 @@ class V2ComposerControlsTest {
                 onSend = {},
                 agentOptions = listOf(V2AgentOption(agentA, options)),
                 modelOptions = options,
+                onSwitchModel = { picked = it },
                 suggestions = emptyList(),
                 showHandoff = false,
             )
@@ -362,10 +368,11 @@ class V2ComposerControlsTest {
 
         rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).performClick()
         rule.onNodeWithTag(V2ComposerTags.MODEL_MENU).assertIsDisplayed()
-        rule.onNodeWithText("Claude Sonnet 4.6").assertIsDisplayed()
-        rule.onNodeWithText("DeepSeek V4.1 Flash").assertIsDisplayed()
-        rule.onNodeWithText("当前在用").assertIsDisplayed()
-        rule.onNodeWithText("密钥库").assertIsDisplayed()
+        rule.onNodeWithText("工作账号 · 订阅 · 当前在用").assertIsDisplayed()
+        rule.onNodeWithText("个人密钥池").performClick()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_MENU_ROW_PREFIX + "shared-model|p1").assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_MENU_ROW_PREFIX + "shared-model|k1").performClick()
+        rule.runOnIdle { assertEquals("k1", picked?.keyId) }
     }
 
     @Test

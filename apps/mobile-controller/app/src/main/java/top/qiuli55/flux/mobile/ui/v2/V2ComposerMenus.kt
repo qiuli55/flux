@@ -17,19 +17,30 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -330,9 +341,8 @@ internal fun FluxAgentMenu(
     }
 }
 
-// ------------------------------------------------------------------ 模型小窗
+// ------------------------------------------------------------------ 模型选择
 
-/** 模型立方体点开的小窗：只列当前 Agent 的可用模型，主行是可读 label。 */
 @Composable
 internal fun FluxModelMenu(
     expanded: Boolean,
@@ -342,32 +352,89 @@ internal fun FluxModelMenu(
     currentModelKeyId: String?,
     onPick: (V2ModelOption) -> Unit,
 ) {
-    FluxPickerMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        width = 240.dp,
-        testTag = V2ComposerTags.MODEL_MENU,
-        alignToAnchorEnd = true,
-        maxHeight = 320.dp,
-    ) {
-        options.forEach { option ->
-            val selected = option.model == currentModel && option.keyId == currentModelKeyId
-            val subtitle = modelMenuSubtitle(option, currentModel, currentModelKeyId)
-            FluxPickerRow(
-                selected = selected,
-                testTag = V2ComposerTags.MODEL_MENU_ROW_PREFIX +
-                    option.model + "|" + (option.keyId ?: "native"),
-                onClick = {
-                    onDismissRequest()
-                    onPick(option)
+    if (!expanded) return
+    var query by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf<String?>(null) }
+    val sources = options.distinctBy { it.keyId }
+    val visible = remember(options, source, query) {
+        options.filter { option ->
+            (source == null || option.keyId.orEmpty() == source) &&
+                (option.model.contains(query.trim(), ignoreCase = true) ||
+                    option.sourceLabel.contains(query.trim(), ignoreCase = true))
+        }
+    }
+    SheetFrame(onDismiss = onDismissRequest, maxHeightFraction = .78f) {
+        Column(Modifier.fillMaxWidth().testTag(V2ComposerTags.MODEL_MENU).padding(horizontal = 20.dp)) {
+            Label("切换模型", 21f, V2Colors.ink, FontWeight.SemiBold)
+            Spacer(Modifier.height(13.dp))
+            val shape = RoundedCornerShape(12.dp)
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().clip(shape)
+                    .background(V2Colors.bg).border(1.dp, V2Colors.line, shape),
+                textStyle = TextStyle(color = V2Colors.ink, fontSize = 15.sp),
+                cursorBrush = SolidColor(V2Colors.accent),
+                decorationBox = { field ->
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Search, contentDescription = "搜索", tint = V2Colors.ink(.60f),
+                            modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Box {
+                            if (query.isEmpty()) Label("搜索模型或来源", 14f, V2Colors.ink(.53f))
+                            field()
+                        }
+                    }
                 },
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Label(option.label, 13f, V2Colors.ink(.90f), mono = true, maxLines = 1)
-                if (subtitle != null) {
-                    Spacer(Modifier.height(2.dp))
-                    Label(subtitle, 10.5f, V2Colors.ink(.44f), maxLines = 1)
+                ModelSourceChip("全部", source == null) { source = null }
+                sources.forEach {
+                    val id = it.keyId.orEmpty()
+                    ModelSourceChip(it.sourceLabel, source == id) { source = id }
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp)) {
+            if (visible.isEmpty()) {
+                item { Label("没有符合条件的模型", 14f, V2Colors.ink(.55f), modifier = Modifier.padding(14.dp)) }
+            }
+            items(visible, key = { "${it.keyId.orEmpty()}:${it.model}" }) { option ->
+                val selected = option.model == currentModel && option.keyId == currentModelKeyId
+                FluxPickerRow(
+                    selected = selected,
+                    testTag = V2ComposerTags.MODEL_MENU_ROW_PREFIX + option.model + "|" + (option.keyId ?: "native"),
+                    onClick = { onPick(option); onDismissRequest() },
+                ) {
+                    val title = option.label.removeSuffix(" · ${option.sourceLabel}")
+                    Label(title, 15f, V2Colors.ink(.91f), FontWeight.Medium, maxLines = 1)
+                    Spacer(Modifier.height(3.dp))
+                    val subtitle = listOf(
+                        option.sourceLabel, option.sourceKind, if (selected) "当前在用" else "",
+                    ).filter(String::isNotBlank)
+                        .joinToString(" · ")
+                    Label(subtitle, 12f, V2Colors.ink(.60f), maxLines = 1)
                 }
             }
         }
     }
+}
+
+@Composable
+internal fun ModelSourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Label(
+        label, 12f, if (selected) V2Colors.accent else V2Colors.ink(.68f),
+        FontWeight.Medium,
+        modifier = Modifier.clip(RoundedCornerShape(16.dp))
+            .background(if (selected) V2Colors.accentBg else V2Colors.bg)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        maxLines = 1,
+    )
 }

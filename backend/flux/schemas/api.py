@@ -632,6 +632,11 @@ class ClaudeLoginCodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
 
 
+class SubscriptionProfileCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    models: list[str] = Field(default_factory=list, max_length=64)
+
+
 class McpConnectorCreateRequest(BaseModel):
     """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。"""
 

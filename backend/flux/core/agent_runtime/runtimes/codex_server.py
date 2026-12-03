@@ -184,29 +184,11 @@ class CodexAppServerSession:
             if self._broken:
                 raise RuntimeError("codex app-server 会话已作废（上一轮异常中断）")
             raise RuntimeError(self._exit_reason())
-        loop = asyncio.get_running_loop()
-        if self._loop is not None and self._loop is not loop:
-            raise RuntimeError("codex app-server 会话已绑定其他事件循环，不能跨循环复用")
-        self._loop = loop
+        await self._initialize()
         self._pump = _TextPump(self._on_text, self._on_thinking, self._on_phased_text)
         self._delta_items.clear()
         # 上一轮结束后可能还有迟到通知（用量/状态）：开新轮前清空，避免串进本轮正文
         self._discard_notifications()
-        if not self._reader_started:
-            self._reader_started = True
-            threading.Thread(
-                target=self._read_stdout,
-                args=(loop,),
-                name="codex-app-server-stdout",
-                daemon=True,
-            ).start()
-        if not self._initialized:
-            await self._request(
-                "initialize",
-                {"clientInfo": {"name": "flux", "title": "Flux", "version": "1"}},
-                timeout=INITIALIZE_TIMEOUT_SECONDS,
-            )
-            self._initialized = True
         overrides = _model_overrides(model, model_provider)
         previous = thread_id.strip()
         thread_id = ""
@@ -260,6 +242,39 @@ class CodexAppServerSession:
             raise
         result.thread_id = thread_id
         return result
+
+    async def _initialize(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not None and self._loop is not loop:
+            raise RuntimeError("codex app-server 会话已绑定其他事件循环，不能跨循环复用")
+        self._loop = loop
+        if not self._reader_started:
+            self._reader_started = True
+            threading.Thread(
+                target=self._read_stdout,
+                args=(loop,),
+                name="codex-app-server-stdout",
+                daemon=True,
+            ).start()
+        if not self._initialized:
+            await self._request(
+                "initialize",
+                {"clientInfo": {"name": "flux", "title": "Flux", "version": "1"}},
+                timeout=INITIALIZE_TIMEOUT_SECONDS,
+            )
+            self._initialized = True
+
+    async def list_models(self, *, limit: int = 64) -> list[str]:
+        """读取该进程登录来源的可见模型列表。"""
+        await self._initialize()
+        result = await self._request("model/list", {"limit": limit}, timeout=6.0)
+        rows = result.get("data", []) if isinstance(result, dict) else []
+        return [
+            row["model"]
+            for row in rows
+            if isinstance(row, dict) and isinstance(row.get("model"), str)
+            and row["model"].strip() and not row.get("hidden", False)
+        ][:limit]
 
     def _discard_notifications(self) -> None:
         """丢掉上一轮迟到/遗留的通知（含进程关闭哨兵）。"""

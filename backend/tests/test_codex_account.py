@@ -280,6 +280,38 @@ def test_api_status_and_logout_never_return_tokens(client) -> None:
     assert "secret-refresh-token" not in logout.text
 
 
+def test_named_subscriptions_keep_login_and_model_sources_separate(client) -> None:
+    container = client.app.state.container
+    path = "/api/v1/codex-account"
+    profiles = []
+    for name in ("Codex 工作", "Codex 个人"):
+        response = client.post(f"{path}/profiles", json={"name": name, "models": ["same-model"]})
+        assert response.status_code == 200
+        profiles.append(response.json()["data"])
+
+    primary, secondary = (profile["id"] for profile in profiles)
+    for profile in (primary, secondary):
+        home = Path(container.settings.codex_account_home) / "profiles" / profile.replace("-", "")
+        home.mkdir(parents=True)
+        (home / "auth.json").write_text(json.dumps({
+            "tokens": {
+                "id_token": _jwt({"email": f"{profile}@example.com"}),
+                "access_token": "fixture-access",
+                "refresh_token": "fixture-refresh",
+            },
+        }), encoding="utf-8")
+
+    status = client.get(path, params={"profile_id": primary})
+    assert status.json()["data"]["email"] == f"{primary}@example.com"
+    assert "fixture-access" not in status.text
+    assert not client.get(path).json()["data"]["logged_in"]
+    assert client.get("/api/v1/keys").json()["data"] == []
+    assert client.get("/api/v1/claude-account", params={"profile_id": primary}).status_code == 404
+    assert client.post(f"{path}/logout", params={"profile_id": primary}).status_code == 200
+    assert not client.get(path, params={"profile_id": primary}).json()["data"]["logged_in"]
+    assert client.get(path, params={"profile_id": secondary}).json()["data"]["logged_in"]
+
+
 def test_api_login_poll_never_return_tokens(client, monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_start(self: CodexAccountService) -> dict[str, object]:
         return {
