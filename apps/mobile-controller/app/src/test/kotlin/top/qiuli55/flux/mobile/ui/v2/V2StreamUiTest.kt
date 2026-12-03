@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import android.content.ClipboardManager
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +93,9 @@ class V2StreamUiTest {
     @Composable
     private fun StreamStagesColumn(stream: StreamUiSnapshot) {
         LazyColumn {
-            streamStages(stream)
+            items(stream.stages, key = { it.id }) { stage ->
+                StreamStageContent(stage)
+            }
             item { StreamRunFooter(stream) }
         }
     }
@@ -479,7 +482,7 @@ class V2StreamUiTest {
     }
 
     @Test
-    fun `chat streams stages in order and settles a legacy answer above review`() {
+    fun `chat folds adjacent activity while keeping progress and one settled answer`() {
         val finalAnswer = "前端已启动，状态码 200。"
         val progress = "先看一下项目结构。"
         val user = V2Message(
@@ -508,6 +511,7 @@ class V2StreamUiTest {
                     active = false,
                 ),
                 StreamTextStage(id = "text-1", text = progress),
+                StreamThoughtStage(id = "thought-2", text = "用命令确认。", active = false),
                 StreamToolGroupStage(
                     id = "group-1",
                     type = StreamStageType.COMMAND,
@@ -531,6 +535,7 @@ class V2StreamUiTest {
                 stages = listOf(
                     finished.stages[0],
                     finished.stages[1],
+                    finished.stages[2],
                     group.copy(
                         open = true,
                         endedAtMs = null,
@@ -570,17 +575,24 @@ class V2StreamUiTest {
 
         val command = rule.onNodeWithTag(V2StreamTags.tool("c1"), useUnmergedTree = true)
         val progressNode = rule.onNodeWithText(progress, useUnmergedTree = true)
+        val activity = rule.onNodeWithTag(V2StreamTags.activity("thought-2"), useUnmergedTree = true)
         progressNode.assertIsDisplayed()
+        activity.assertIsDisplayed()
+        command.assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER, useUnmergedTree = true).assertDoesNotExist()
+        rule.onAllNodesWithText("正在运行命令…", useUnmergedTree = true).assertCountEquals(1)
+        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top < activity.fetchSemanticsNode().boundsInRoot.top)
+        activity.performClick()
         command.assertIsDisplayed()
-        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top < command.fetchSemanticsNode().boundsInRoot.top)
-        rule.onNodeWithText("正在运行命令…", useUnmergedTree = true).assertIsDisplayed()
+        activity.performClick()
 
         rule.runOnIdle {
             messages = listOf(user, agent)
             stream = finished.copy(revision = 6)
         }
         command.assertDoesNotExist()
-        rule.onNodeWithText("运行了 1 条命令", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("执行过程", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
         rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
         rule.onNodeWithText("最终回复", useUnmergedTree = true).assertDoesNotExist()

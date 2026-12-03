@@ -397,9 +397,16 @@ fun V2ChatScreen(
     val replyText = savedReply?.text ?: liveAnswer?.text
     val writing = savedReply == null && liveAnswer != null && stream.liveActive &&
         stream.stages.lastOrNull()?.id == liveAnswer.id
+    val timeline = process.stages.timelineRows()
+    val currentStageId = stream.stages.lastOrNull()?.id?.takeIf { stream.liveActive }
+    val currentActivity = currentStageId != null &&
+        (timeline.lastOrNull() as? StreamTimelineRow.Activity)?.stages?.last()?.id == currentStageId
     val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
-    val showStreamFooter = showStreamTurn && (stream.liveActive || stream.runEndedAtMs != null ||
-        traceRun != null || !replyText.isNullOrBlank())
+    val showStreamFooter = showStreamTurn && if (stream.liveActive) {
+        !currentActivity && !writing
+    } else {
+        stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank()
+    }
     val showStreamStatus = stream.terminalError != null ||
         stream.cancelled ||
         stream.connection == StreamConnection.RECONNECTING ||
@@ -410,7 +417,7 @@ fun V2ChatScreen(
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
         (if (showStreamTurn || sending) 1 else 0) +
-        process.stages.size +
+        timeline.size +
         (if (process.errorLines.isNotEmpty()) 1 else 0) +
         (if (replyText != null) 1 else 0) +
         (if (showStreamFooter) 1 else 0) +
@@ -696,10 +703,11 @@ fun V2ChatScreen(
                 if (showStreamTurn) {
                     item(key = "stream-author") { ChatAgentHeader(agent.name) }
                     val contentInset = Modifier.padding(start = 30.dp)
-                    streamStages(
-                        stream = process,
+                    streamTimeline(
+                        rows = timeline,
+                        errorLines = process.errorLines,
+                        currentStageId = currentStageId,
                         modifier = contentInset,
-                        streamingTextId = stream.stages.lastOrNull()?.id,
                         onOpenUrl = onOpenUrl,
                         onSend = onSend,
                         onInspect = {
@@ -729,7 +737,6 @@ fun V2ChatScreen(
                             StreamRunFooter(
                                 stream = stream,
                                 modifier = contentInset,
-                                writing = writing,
                                 durationMs = traceRun?.durationMs,
                                 onOpenTrace = traceRun?.let { run -> { onOpenRunTrace(run.runId) } },
                                 onCopy = replyText?.takeIf { it.isNotBlank() }?.let { text ->

@@ -159,8 +159,9 @@ internal enum class StreamApply {
     IGNORED,
 }
 
-/** 单段正文上限：长任务不无限堆积。 */
-internal const val STREAM_TEXT_LIMIT = 3000
+/** 单段回复的实时缓冲。旧协议的未标记正文也使用这个上限。 */
+internal const val STREAM_TEXT_LIMIT = 24_000
+private const val STREAM_COMMENTARY_LIMIT = 3000
 
 /** 单段思考上限：思考过程可能很长，收起后仍保留最近一段可回看。 */
 internal const val STREAM_REASONING_LIMIT = 4000
@@ -713,14 +714,15 @@ internal class TaskStreamReducer(
     }
 
     private fun appendText(stages: List<StreamStage>, text: String, phase: StreamTextPhase): List<StreamStage> {
+        val limit = if (phase == StreamTextPhase.COMMENTARY) STREAM_COMMENTARY_LIMIT else STREAM_TEXT_LIMIT
         val last = stages.lastOrNull()
         if (last is StreamTextStage && last.phase == phase) {
-            val updated = last.copy(text = (last.text + text).takeLast(STREAM_TEXT_LIMIT))
+            val updated = last.copy(text = (last.text + text).takeLast(limit))
             return stages.dropLast(1) + updated
         }
         // 思考/工具后面重新出现正文：先把上一段收起，再开新的正文段。
         val closed = closeTrailing(stages, now())
-        return closed + StreamTextStage(id = newId("text"), text = text.takeLast(STREAM_TEXT_LIMIT), phase = phase)
+        return closed + StreamTextStage(id = newId("text"), text = text.takeLast(limit), phase = phase)
     }
 
     private fun appendReasoning(stages: List<StreamStage>, text: String): List<StreamStage> {

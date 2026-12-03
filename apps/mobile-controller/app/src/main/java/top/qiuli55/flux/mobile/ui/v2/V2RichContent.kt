@@ -1,6 +1,11 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -315,8 +321,11 @@ internal fun RichMessageBody(
             val cursor = streaming && index == blocks.lastIndex
             when (block) {
                 is RichBlock.Paragraph -> {
+                    val body = remember(block.text, cursor, V2Colors.isDark) {
+                        inlineStyled(block.text).withCaret(cursor)
+                    }
                     Text(
-                        text = inlineStyled(block.text).withCaret(cursor),
+                        text = body,
                         color = V2Colors.ink(if (progress) .65f else .86f),
                         fontSize = if (progress) 13.sp else 15.sp,
                         lineHeight = if (progress) 22.sp else 25.sp,
@@ -353,7 +362,20 @@ private val streamingCaretContent = mapOf(
 
 @Composable
 private fun StreamingCaret() {
-    Box(Modifier.size(2.dp, 14.dp).background(V2Colors.accent, RoundedCornerShape(1.dp)))
+    val shape = Modifier.size(2.dp, 14.dp)
+    val motion = if (LocalReduceMotion.current) {
+        Modifier
+    } else {
+        val transition = rememberInfiniteTransition(label = "stream-caret")
+        val opacity by transition.animateFloat(
+            initialValue = .52f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+            label = "stream-caret-opacity",
+        )
+        Modifier.graphicsLayer { alpha = opacity }
+    }
+    Box(shape.then(motion).background(V2Colors.accent, RoundedCornerShape(1.dp)))
 }
 
 /** 标题对齐截图里「总结」「证据」的层级：一级最粗最大，往下逐级收。 */

@@ -566,7 +566,13 @@ class StreamReducerTest {
     fun `text is trimmed to the tail to bound memory`() {
         val chunk = "x".repeat(1_000)
         var seq = 1
+        reducer.apply(delta(seq++, "开头"))
         repeat(5) {
+            reducer.apply(delta(seq++, chunk))
+            reducer.flush()
+        }
+        assertTrue(reducer.snapshot().liveText.startsWith("开头"))
+        repeat(24) {
             reducer.apply(delta(seq++, chunk))
             reducer.flush()
         }

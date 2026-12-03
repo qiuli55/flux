@@ -78,6 +78,7 @@ internal object V2StreamTags {
     const val ERROR = "v2_stream_error"
     const val JUMP_TO_BOTTOM = "v2_stream_jump_bottom"
 
+    fun activity(id: String): String = "v2_stream_activity_$id"
     fun text(id: String): String = "v2_stream_text_$id"
     fun group(id: String): String = "v2_stream_group_$id"
     fun groupToggle(id: String): String = "v2_stream_group_toggle_$id"
@@ -167,35 +168,158 @@ internal fun StreamUiSnapshot.turnOutput(): StreamTurnOutput {
     return StreamTurnOutput(copy(stages = stages.filter { it.id != answer?.id }), answer)
 }
 
-/** 每个阶段是独立列表项，展开某一步或继续收流时保留稳定的滚动锚点。 */
-internal fun LazyListScope.streamStages(
-    stream: StreamUiSnapshot,
+internal sealed interface StreamTimelineRow {
+    val id: String
+
+    data class Note(val stage: StreamTextStage) : StreamTimelineRow {
+        override val id: String get() = stage.id
+    }
+
+    data class Activity(val stages: List<StreamStage>) : StreamTimelineRow {
+        override val id: String get() = stages.first().id
+    }
+}
+
+/** 保留小结的顺序，只有彼此相邻的技术步骤合在同一个折叠行里。 */
+internal fun List<StreamStage>.timelineRows(): List<StreamTimelineRow> {
+    val visible = filterNot { it is StreamTextStage && it.text.isBlank() }
+    return buildList {
+        var start = 0
+        visible.forEachIndexed { index, stage ->
+            if (stage is StreamTextStage) {
+                if (start < index) add(StreamTimelineRow.Activity(visible.subList(start, index)))
+                add(StreamTimelineRow.Note(stage))
+                start = index + 1
+            }
+        }
+        if (start < visible.size) add(StreamTimelineRow.Activity(visible.subList(start, visible.size)))
+    }
+}
+
+internal fun LazyListScope.streamTimeline(
+    rows: List<StreamTimelineRow>,
+    errorLines: List<StreamErrorLine>,
+    currentStageId: String?,
     modifier: Modifier = Modifier,
-    streamingTextId: String? = stream.stages.lastOrNull()?.id,
     onOpenUrl: (String) -> Unit = {},
     onSend: (String) -> Unit = {},
     onInspect: () -> Unit = {},
 ) {
-    items(stream.stages, key = { "stream-stage-${it.id}" }) { stage ->
+    items(rows, key = { "stream-stage-${it.id}" }) { row ->
         Column(Modifier.fillMaxWidth().then(modifier)) {
-            when (stage) {
-                is StreamThoughtStage -> ThoughtBlock(stage, onInspect)
-                is StreamTextStage -> ProcessTextStage(
-                    stage = stage,
-                    streaming = stream.liveActive && stage.id == streamingTextId,
+            when (row) {
+                is StreamTimelineRow.Note -> StreamStageContent(
+                    row.stage,
+                    streaming = row.id == currentStageId,
                     onOpenUrl = onOpenUrl,
                     onSend = onSend,
                 )
-                is StreamToolGroupStage -> ToolGroupBlock(stage, onInspect)
+                is StreamTimelineRow.Activity -> StreamActivityBlock(
+                    row,
+                    isCurrent = currentStageId != null && row.stages.last().id == currentStageId,
+                    onInspect = onInspect,
+                )
             }
         }
     }
-    if (stream.errorLines.isNotEmpty()) {
+    if (errorLines.isNotEmpty()) {
         item(key = "stream-errors") {
             Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                stream.errorLines.forEach { line -> StreamErrorRow(line) }
+                errorLines.forEach { line -> StreamErrorRow(line) }
             }
         }
+    }
+}
+
+@Composable
+internal fun StreamStageContent(
+    stage: StreamStage,
+    streaming: Boolean = false,
+    onOpenUrl: (String) -> Unit = {},
+    onSend: (String) -> Unit = {},
+    onInspect: () -> Unit = {},
+) {
+    when (stage) {
+        is StreamThoughtStage -> ThoughtBlock(stage, onInspect)
+        is StreamToolGroupStage -> ToolGroupBlock(stage, onInspect)
+        is StreamTextStage -> ProcessTextStage(stage, streaming, onOpenUrl, onSend)
+    }
+}
+
+@Composable
+private fun StreamActivityBlock(
+    row: StreamTimelineRow.Activity,
+    isCurrent: Boolean,
+    onInspect: () -> Unit,
+) {
+    var expanded by rememberSaveable(row.id) { mutableStateOf(false) }
+    val tools = row.stages.filterIsInstance<StreamToolGroupStage>().flatMap { it.steps }
+    val current = row.stages.last()
+    val title = when {
+        isCurrent && current is StreamThoughtStage && current.active -> "思考中…"
+        isCurrent && current is StreamToolGroupStage && current.running -> current.runningLabel() + "…"
+        isCurrent -> "工作中…"
+        tools.isEmpty() -> "思考过程"
+        else -> "执行过程"
+    }
+    val finished = tools.count { it.status != StreamToolStatus.RUNNING }
+    val failed = tools.count { it.status == StreamToolStatus.FAILED }
+    val count = when {
+        failed > 0 -> "$failed 项失败"
+        finished > 0 -> "$finished 项"
+        else -> ""
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .testTag(V2StreamTags.activity(row.id))
+                .stageDisclosure(expanded) {
+                    if (!expanded) onInspect()
+                    expanded = !expanded
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(15.dp), contentAlignment = Alignment.Center) {
+                if (isCurrent) {
+                    PulseDot(color = V2Colors.accent, size = 6.dp)
+                } else {
+                    Icon(
+                        if (tools.isEmpty()) Icons.Outlined.Lightbulb else Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        tint = V2Colors.ink(.51f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Label(title, 12f, V2Colors.ink(.70f), FontWeight.Medium)
+            if (count.isNotBlank()) {
+                Spacer(Modifier.width(8.dp))
+                Label(count, 11f, if (failed > 0) V2Colors.rose else V2Colors.ink(.56f))
+            }
+            Spacer(Modifier.width(6.dp))
+            StageChevron(expanded)
+        }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 7.dp).timelineRail().padding(start = 10.dp),
+            ) {
+                row.stages.forEach { stage ->
+                    key(stage.id) { StreamStageContent(stage, onInspect = onInspect) }
+                }
+            }
+        }
+    }
+}
+
+private fun StreamToolGroupStage.runningLabel(): String {
+    val running = steps.lastOrNull { it.status == StreamToolStatus.RUNNING }
+    return when {
+        command -> "正在运行命令"
+        running?.category == "read" -> "正在读取文件"
+        running?.category == "write" -> "正在修改文件"
+        else -> "正在调用工具"
     }
 }
 
@@ -209,7 +333,7 @@ internal fun streamActivityLabel(stream: StreamUiSnapshot): String? {
         is StreamThoughtStage -> if (last.active) "思考中" else "工作中"
         is StreamToolGroupStage ->
             if (last.running) {
-                if (last.command) "正在运行命令" else "正在调用工具"
+                last.runningLabel()
             } else {
                 "工作中"
             }
@@ -221,7 +345,7 @@ internal fun streamActivityLabel(stream: StreamUiSnapshot): String? {
 
 /** 组标题：进行中「正在运行命令 · 3秒」；结束后「运行了 3 条命令」。 */
 internal fun toolGroupTitle(group: StreamToolGroupStage, nowMs: Long): String {
-    val runningLabel = if (group.command) "正在运行命令" else "正在调用工具"
+    val runningLabel = group.runningLabel()
     val doneLabel = if (group.command) {
         "运行了 ${group.steps.size} 条命令"
     } else {
@@ -498,12 +622,11 @@ private fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
 internal fun StreamRunFooter(
     stream: StreamUiSnapshot,
     modifier: Modifier = Modifier,
-    writing: Boolean = false,
     durationMs: Long? = null,
     onOpenTrace: (() -> Unit)? = null,
     onCopy: (() -> Unit)? = null,
 ) {
-    val label = if (writing && stream.liveActive) "正在写回复" else streamActivityLabel(stream)
+    val label = streamActivityLabel(stream)
     val nowMs = rememberTicker(stream.liveActive)
     val elapsed = stream.elapsedMs(nowMs)
     val measured = durationMs ?: elapsed.takeIf {
