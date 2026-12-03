@@ -66,6 +66,7 @@ import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudAuthBus
 import top.qiuli55.flux.mobile.data.DeviceInfo
+import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.ui.auth.AccountAccessSheet
 import top.qiuli55.flux.mobile.ui.auth.ForgotFormState
 import top.qiuli55.flux.mobile.ui.auth.LoginViewModel
@@ -116,7 +117,11 @@ fun V2LoginScreen(
                 Modifier.padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                hint?.let { FluxNote(FluxChipTone.Error, "连接失败", it) }
+                if (hint == SESSION_EXPIRED_MESSAGE) {
+                    FluxNote(FluxChipTone.Warn, "账号会话已过期", "重新登录后即可继续使用。")
+                } else if (hint != null) {
+                    FluxNote(FluxChipTone.Error, "连接失败", hint)
+                }
                 state.notice?.let { FluxNote(FluxChipTone.Success, "账号提示", it) }
 
                 FluxTextField(

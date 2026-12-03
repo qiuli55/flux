@@ -259,8 +259,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 V2Route.Designs -> designVm.loadDesigns(quiet = true)
                 V2Route.Profile -> {
                     // 「我的」上的入口会显示已连接数量：进页时顺手刷新一次。
-                    vm.loadCodexAccount()
-                    vm.loadClaudeAccount()
+                    vm.loadCodexAccount(quiet = true)
+                    vm.loadClaudeAccount(quiet = true)
                     vm.loadConnectors(quiet = true)
                 }
                 V2Route.Connectors -> {

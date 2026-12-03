@@ -20,8 +20,8 @@ android {
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
         // 首个将纸间设计系统接入正式启动入口的版本。
-        versionCode = 1008
-        versionName = "0.9.23"
+        versionCode = 1009
+        versionName = "0.9.24"
     }
 
     buildFeatures {

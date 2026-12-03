@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 
 class FluxApi(
     private val config: ConnectionConfig,
+    private val renewDeviceAccess: (suspend (ConnectionConfig) -> String?)? = null,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -43,7 +44,7 @@ class FluxApi(
         .writeTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder().apply {
-                if (config.token.isNotBlank()) {
+                if (chain.request().header("Authorization") == null && config.token.isNotBlank()) {
                     header("Authorization", "Bearer ${config.token.trim()}")
                 }
                 header("Accept", "application/json")
@@ -823,11 +824,23 @@ class FluxApi(
     ): T = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val requestBody = body?.toString()?.toRequestBody(JSON)
         val request = Request.Builder().url(url(path)).method(method, requestBody).build()
-        val response = try {
-            httpClient.newCall(request).execute()
-        } catch (e: Exception) {
-            val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "网络请求失败"
-            throw FluxApiException("network_error", "网络请求失败（$detail）")
+        val first = executeRequest(httpClient, request)
+        // Retry authenticated reads once. Never replay a write or upload here.
+        val response = if (first.code == 401 && method == "GET" && renewDeviceAccess != null) {
+            val rejected = first.use { apiExceptionFrom(it.body?.string().orEmpty(), it.code) }
+            val fresh = renewDeviceAccess.invoke(config) ?: throw rejected
+            if (fresh == config.token) {
+                throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
+            }
+            val retry = request.newBuilder().header("Authorization", "Bearer $fresh").build()
+            executeRequest(httpClient, retry).also {
+                if (it.code == 401) {
+                    it.close()
+                    throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
+                }
+            }
+        } else {
+            first
         }
         response.use {
             val text = it.body?.string().orEmpty()
@@ -846,6 +859,14 @@ class FluxApi(
             json.decodeFromJsonElement(serializer<T>(), data)
         }
     }
+
+    private fun executeRequest(httpClient: OkHttpClient, request: Request): okhttp3.Response =
+        try {
+            httpClient.newCall(request).execute()
+        } catch (failure: java.io.IOException) {
+            val detail = failure.message?.takeIf { it.isNotBlank() } ?: "连接失败"
+            throw FluxApiException("network_error", "网络请求失败（$detail）")
+        }
 
     private fun idsBody(ids: List<String>): JsonObject = buildJsonObject {
         put("change_ids", json.encodeToJsonElement(ListSerializer(String.serializer()), ids))
@@ -882,6 +903,7 @@ class FluxApi(
     }
 
     companion object {
+        private const val DEVICE_AUTH_MESSAGE = "设备连接授权失败，请在「设备与连接」中重选设备"
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         fun normalizeBaseUrl(raw: String): String {

@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudApi
@@ -23,7 +22,6 @@ data class DeviceListUiState(
 
 class DeviceListViewModel : ViewModel() {
 
-    private var cloud = CloudApi()
     private val _state = MutableStateFlow(DeviceListUiState())
     val state = _state.asStateFlow()
 
@@ -39,14 +37,9 @@ class DeviceListViewModel : ViewModel() {
         )
         viewModelScope.launch {
             try {
-                val session = FluxEnv.settings.account.first()
-                if (session == null) {
-                    _state.value = _state.value.copy(loading = false, refreshing = false)
-                    return@launch
+                val (fresh, devices) = FluxEnv.withAccount { session ->
+                    session to CloudApi(session.cloudUrl).devices(session.accessToken)
                 }
-                cloud = CloudApi(session.cloudUrl)
-                val fresh = refreshIfNeeded(session)
-                val devices = cloud.devices(fresh.accessToken)
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -86,25 +79,8 @@ class DeviceListViewModel : ViewModel() {
 
     fun logout(onLoggedOut: () -> Unit) {
         viewModelScope.launch {
-            FluxEnv.settings.clearAccount()
+            FluxEnv.signOut()
             onLoggedOut()
-        }
-    }
-
-    private suspend fun refreshIfNeeded(session: AccountSession): AccountSession {
-        if (!session.isExpiringSoon || session.refreshToken.isBlank()) return session
-        return try {
-            val refreshed = cloud.refresh(session.refreshToken)
-            val merged = refreshed.copy(deviceId = session.deviceId, deviceName = session.deviceName)
-            FluxEnv.settings.saveAccount(merged)
-            if (merged.hasDevice) {
-                FluxEnv.settings.save(merged.proxyBaseUrl, merged.accessToken)
-            }
-            merged
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            session
         }
     }
 

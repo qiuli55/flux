@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -76,16 +77,39 @@ class SettingsStore(context: Context) {
         }
 
     suspend fun saveAccount(session: AccountSession) {
-        appContext.fluxSettingsStore.edit { prefs ->
-            prefs[AccountKeys.CLOUD_URL] = session.cloudUrl.trim()
-            prefs[AccountKeys.ACCESS] = encryptToken(session.accessToken)
-            prefs[AccountKeys.REFRESH] = encryptToken(session.refreshToken)
-            prefs[AccountKeys.USERNAME] = session.username
-            prefs[AccountKeys.DISPLAY] = session.displayName
-            prefs[AccountKeys.EMAIL] = session.email
-            prefs[AccountKeys.EXPIRES] = session.expiresAtEpochSec
-        }
+        appContext.fluxSettingsStore.edit { prefs -> prefs.writeAccount(session) }
     }
+
+    /** Persist both cloud credentials and the device bearer together. */
+    suspend fun saveRenewedAccount(previous: AccountSession, session: AccountSession): Boolean {
+        var saved = false
+        appContext.fluxSettingsStore.edit { prefs ->
+            if (!prefs.matchesAccount(previous)) return@edit
+            prefs.writeAccount(session)
+            if (session.hasDevice) {
+                prefs[Keys.BASE_URL] = session.proxyBaseUrl
+                prefs[Keys.TOKEN] = prefs[AccountKeys.ACCESS]!!
+            }
+            saved = true
+        }
+        return saved
+    }
+
+    private fun MutablePreferences.writeAccount(session: AccountSession) {
+        this[AccountKeys.CLOUD_URL] = session.cloudUrl.trim()
+        this[AccountKeys.ACCESS] = encryptToken(session.accessToken)
+        this[AccountKeys.REFRESH] = encryptToken(session.refreshToken)
+        this[AccountKeys.USERNAME] = session.username
+        this[AccountKeys.DISPLAY] = session.displayName
+        this[AccountKeys.EMAIL] = session.email
+        this[AccountKeys.EXPIRES] = session.expiresAtEpochSec
+    }
+
+    private fun Preferences.matchesAccount(session: AccountSession): Boolean =
+        (this[AccountKeys.CLOUD_URL] ?: AccountSession.DEFAULT_CLOUD_URL) == session.cloudUrl &&
+            this[AccountKeys.USERNAME].orEmpty() == session.username &&
+            decodeStoredToken(this[AccountKeys.ACCESS]) == session.accessToken &&
+            decodeStoredToken(this[AccountKeys.REFRESH]) == session.refreshToken
 
     suspend fun saveAccountDevice(session: AccountSession) {
         appContext.fluxSettingsStore.edit { prefs ->
@@ -106,8 +130,11 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun clearAccount() {
+    suspend fun clearAccount(expected: AccountSession? = null): Boolean {
+        var cleared = false
         appContext.fluxSettingsStore.edit { prefs ->
+            if (expected != null && !prefs.matchesAccount(expected)) return@edit
+
             listOf(
                 Keys.BASE_URL,
                 Keys.TOKEN,
@@ -121,7 +148,9 @@ class SettingsStore(context: Context) {
                 AccountKeys.DEVICE_ID,
                 AccountKeys.DEVICE_NAME,
             ).forEach { prefs.remove(it) }
+            cleared = true
         }
+        return cleared
     }
 
     val config: Flow<ConnectionConfig> = appContext.fluxSettingsStore.data

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import top.qiuli55.flux.mobile.data.AccountSession
+import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.ApiKeyEntry
 import top.qiuli55.flux.mobile.data.BillingOverview
@@ -27,7 +28,6 @@ import top.qiuli55.flux.mobile.data.billingSyncFailure
 import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.ClaudeLoginSession
 import top.qiuli55.flux.mobile.data.CloudApi
-import top.qiuli55.flux.mobile.data.CloudApiException
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.CodexLoginSession
 import top.qiuli55.flux.mobile.data.ConnectionConfig
@@ -153,6 +153,16 @@ class V2AppViewModel : FluxViewModel() {
     private val _state = MutableStateFlow(V2AppState())
     val state = _state.asStateFlow()
 
+    private val accountExpiryJob = viewModelScope.launch {
+        FluxEnv.accountExpired.collect { (cloudUrl, username) ->
+            val account = _state.value.account
+            if (account?.cloudUrl == cloudUrl && account.username == username) {
+                leaveWorkspace()
+                _state.value = V2AppState(boot = V2Boot.LOGIN, bootError = SESSION_EXPIRED_MESSAGE)
+            }
+        }
+    }
+
     init {
         bootstrap()
     }
@@ -164,20 +174,7 @@ class V2AppViewModel : FluxViewModel() {
         bootJob = viewModelScope.launch {
             _state.value = _state.value.copy(boot = V2Boot.LOADING, bootError = null)
             try {
-                var session = FluxEnv.settings.account.first()
-                if (session != null && session.isSignedIn && session.isExpiringSoon &&
-                    session.refreshToken.isNotBlank()
-                ) {
-                    session = runCatching {
-                        val fresh = CloudApi(session.cloudUrl).refresh(session.refreshToken)
-                        fresh.copy(deviceId = session.deviceId, deviceName = session.deviceName)
-                    }.onSuccess { fresh ->
-                        FluxEnv.settings.saveAccount(fresh)
-                        if (fresh.hasDevice) {
-                            FluxEnv.settings.save(fresh.proxyBaseUrl, fresh.accessToken)
-                        }
-                    }.getOrElse { session }
-                }
+                val session = FluxEnv.currentAccount()
                 val config = FluxEnv.settings.config.first()
                 val boot = when {
                     session?.hasDevice == true -> V2Boot.READY
@@ -196,8 +193,10 @@ class V2AppViewModel : FluxViewModel() {
                     V2Boot.READY -> refresh()
                     else -> Unit
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
+                _state.value = V2AppState(
                     boot = V2Boot.LOGIN,
                     bootError = readable(e),
                 )
@@ -213,22 +212,13 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun loadDevices() {
-        val session = _state.value.account ?: return
+        if (_state.value.account == null) return
         if (devicesJob?.isActive == true || _state.value.busyAction?.startsWith("device:") == true) return
         devicesJob = viewModelScope.launch {
             _state.value = _state.value.copy(loadingDevices = true, error = null)
             try {
-                val cloud = CloudApi(session.cloudUrl)
-                var active = session
-                val list = try {
-                    cloud.devices(active.accessToken)
-                } catch (failure: CloudApiException) {
-                    if (active.refreshToken.isBlank()) throw failure
-                    val fresh = cloud.refresh(active.refreshToken)
-                    val merged = fresh.copy(deviceId = active.deviceId, deviceName = active.deviceName)
-                    FluxEnv.settings.saveAccount(merged)
-                    active = merged
-                    cloud.devices(merged.accessToken)
+                val (active, list) = FluxEnv.withAccount { session ->
+                    session to CloudApi(session.cloudUrl).devices(session.accessToken)
                 }
                 _state.value = _state.value.copy(
                     loadingDevices = false,
@@ -309,31 +299,12 @@ class V2AppViewModel : FluxViewModel() {
             AccountSecurityStart.ALREADY_RUNNING -> return
             AccountSecurityStart.START -> Unit
         }
-        val activeSession = session ?: return
         accountSecurityJob = viewModelScope.launch {
             try {
-                var active = activeSession
-                if (active.isExpiringSoon && active.refreshToken.isNotBlank()) {
-                    // 不用 runCatching：它会吞掉 CancellationException，取消后仍可能
-                    // 继续去 webSession / onOpen。只有续期请求本身失败才回退到当前 token。
-                    val refreshed = try {
-                        val fresh = CloudApi(active.cloudUrl).refresh(active.refreshToken)
-                        fresh.copy(deviceId = active.deviceId, deviceName = active.deviceName)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (refreshed != null) {
-                        active = refreshed
-                        FluxEnv.settings.saveAccount(refreshed)
-                        if (refreshed.hasDevice) {
-                            FluxEnv.settings.save(refreshed.proxyBaseUrl, refreshed.accessToken)
-                        }
-                        _state.value = _state.value.copy(account = refreshed)
-                    }
+                val (active, url) = FluxEnv.withAccount { account ->
+                    account to CloudApi(account.cloudUrl).webSession(account.accessToken)
                 }
-                val url = CloudApi(active.cloudUrl).webSession(active.accessToken)
+                _state.value = _state.value.copy(account = active)
                 onOpen(url)
             } catch (e: CancellationException) {
                 throw e
@@ -355,7 +326,9 @@ class V2AppViewModel : FluxViewModel() {
         // Artifacts, designs and assistant data belong to the selected backend.
         workspaceViewModels.viewModelStore.clear()
         workspaceViewModels = newWorkspaceViewModels()
-        viewModelScope.coroutineContext[Job]?.children?.forEach { it.cancel() }
+        viewModelScope.coroutineContext[Job]?.children?.forEach {
+            if (it != accountExpiryJob) it.cancel()
+        }
         V2Registry.agents = emptyList()
         V2Registry.devices = emptyList()
         V2Registry.models = emptyList()
@@ -832,7 +805,7 @@ class V2AppViewModel : FluxViewModel() {
     // ------------------------------------------------------------ ChatGPT 账号（Codex 订阅）
 
     /** 设置页打开时读取账号态；有进行中的设备码登录就继续轮询。 */
-    fun loadCodexAccount() {
+    fun loadCodexAccount(quiet: Boolean = false) {
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true)
             try {
@@ -844,8 +817,13 @@ class V2AppViewModel : FluxViewModel() {
                     codexLoading = false,
                 )
                 if (active != null) pollCodexLogin(active.loginId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(codexLoading = false, error = readable(e))
+                _state.value = _state.value.copy(
+                    codexLoading = false,
+                    error = if (quiet) _state.value.error else "ChatGPT 订阅状态读取失败，${readable(e)}",
+                )
             }
         }
     }
@@ -909,7 +887,7 @@ class V2AppViewModel : FluxViewModel() {
     // ------------------------------------------------------------ Claude Code 订阅（claude.ai）
 
     /** 统一订阅入口打开时读取 Claude 登录态；有进行中的登录就继续轮询。 */
-    fun loadClaudeAccount() {
+    fun loadClaudeAccount(quiet: Boolean = false) {
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true)
             try {
@@ -922,8 +900,13 @@ class V2AppViewModel : FluxViewModel() {
                     claudeLoading = false,
                 )
                 if (active != null) pollClaudeLogin(active.loginId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(claudeLoading = false, error = readable(e))
+                _state.value = _state.value.copy(
+                    claudeLoading = false,
+                    error = if (quiet) _state.value.error else "Claude Code 订阅状态读取失败，${readable(e)}",
+                )
             }
         }
     }
