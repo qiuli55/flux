@@ -333,8 +333,9 @@ def _redacted(text: str, literals: Sequence[str] = ()) -> str:
         return ""
 
 
-def _clip(text: str, limit: int) -> str:
-    text = text.strip()
+def _clip(text: str, limit: int, *, strip: bool = True) -> str:
+    if strip:
+        text = text.strip()
     if len(text) > limit:
         return text[: limit - 1] + "…"
     return text
@@ -506,14 +507,21 @@ def _event_payload(
         # 没有推理文本时也留一个「思考中」刻度（opencode 的 step_start）
         phase = str(body.get("phase") or "step_start")
         return {"kind": kind, "text": "", "phase": phase}
-    if not text.strip():
+    if not text or (kind != "text" and not text.strip()):
         return {}
     if kind == "status":
         # 未知事件类型但带正文：按正文处理，保持旧行为（不丢增量文字）
         kind = "text"
-    payload: dict[str, Any] = {"kind": kind, "text": _clip(_redacted(text, literals), OUTPUT_LIMIT)}
-    if kind == "thinking" and body.get("phase"):
-        payload["phase"] = str(body["phase"])
+    # 增量首尾的换行和空格可能属于 Markdown 段落或代码缩进。
+    text = _clip(_redacted(text, literals), OUTPUT_LIMIT, strip=kind != "text")
+    payload: dict[str, Any] = {"kind": kind, "text": text}
+    phase = body.get("phase")
+    if kind == "thinking" and phase:
+        payload["phase"] = str(phase)
+    elif kind == "text" and isinstance(phase, str) and phase in (
+        "commentary", "partial_answer", "final_answer",
+    ):
+        payload["phase"] = phase
     return payload
 
 

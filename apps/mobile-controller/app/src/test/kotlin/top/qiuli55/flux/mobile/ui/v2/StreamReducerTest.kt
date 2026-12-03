@@ -37,6 +37,22 @@ class StreamReducerTest {
 
     private fun delta(seq: Int, text: String) = event(seq, "assistant_delta", "text" to text)
 
+    @Test
+    fun phasesRemainSeparateWhenDeltasAndRunStartArriveTogether() {
+        reducer.apply(event(1, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "commentary", "text" to "先检查。"))
+        reducer.apply(event(2, "run_started", "run_id" to "run-1"))
+        reducer.apply(event(3, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "final_answer", "text" to "修好了。"))
+
+        val output = reducer.flush().turnOutput()
+
+        assertEquals(listOf("先检查。"), output.process.textStages.map { it.text })
+        assertEquals("修好了。", output.answer?.text)
+        assertTrue(output.process.liveActive)
+        assertEquals("run-1", output.process.runId)
+    }
+
     private fun thinking(seq: Int, text: String) =
         event(seq, "run_event", "kind" to "thinking", "text" to text)
 

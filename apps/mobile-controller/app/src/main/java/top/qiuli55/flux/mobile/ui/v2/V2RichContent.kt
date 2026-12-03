@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -38,6 +40,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -305,19 +309,21 @@ internal fun RichMessageBody(
     onAction: (String) -> Unit = {},
 ) {
     val blocks = remember(text) { RichContentParser.parse(text) }
-    // 流式末尾的闪烁光标：按 530ms 节奏切换，不占整页重组（只有这一处 Text 变化）。
-    val cursorOn = rememberBlinkCursor(streaming)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEachIndexed { index, block ->
             when (block) {
                 is RichBlock.Paragraph -> {
                     val cursor = streaming && index == blocks.lastIndex
-                    val body = if (cursor && cursorOn) block.text + "▍" else block.text
+                    val body = inlineStyled(block.text)
                     Text(
-                        text = inlineStyled(body),
+                        text = if (cursor) buildAnnotatedString {
+                            append(body)
+                            appendInlineContent("stream-caret")
+                        } else body,
                         color = V2Colors.ink(.82f),
                         fontSize = 15.sp,
                         lineHeight = 25.sp,
+                        inlineContent = if (cursor) streamingCaretContent else emptyMap(),
                     )
                 }
                 is RichBlock.Heading -> HeadingBlock(block.level, block.text)
@@ -328,34 +334,21 @@ internal fun RichMessageBody(
                 is RichBlock.Generative -> GenerativeCard(block.card, onAction)
             }
         }
-        // 光标只在最后一段正文里；如果尾巴是代码/表格/卡片，单独补一行，
-        // 流式时始终能看到「还在写」，又不会把 ▍ 塞进代码内容里。
-        if (streaming && cursorOn && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph) {
-            Text(
-                text = "▍",
-                color = V2Colors.ink(.50f),
-                fontSize = 15.sp,
-                lineHeight = 25.sp,
-            )
+        if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph) {
+            StreamingCaret()
         }
     }
 }
 
-/** 流式光标闪烁：只在 streaming 时循环，停止后回到常亮（不再占用协程）。 */
+private val streamingCaretContent = mapOf(
+    "stream-caret" to InlineTextContent(Placeholder(6.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StreamingCaret() }
+    },
+)
+
 @Composable
-private fun rememberBlinkCursor(enabled: Boolean): Boolean {
-    var on by remember { mutableStateOf(true) }
-    LaunchedEffect(enabled) {
-        if (!enabled) {
-            on = true
-            return@LaunchedEffect
-        }
-        while (true) {
-            delay(530L)
-            on = !on
-        }
-    }
-    return on
+private fun StreamingCaret() {
+    Box(Modifier.size(2.dp, 14.dp).background(V2Colors.accent, RoundedCornerShape(1.dp)))
 }
 
 /** 标题对齐截图里「总结」「证据」的层级：一级最粗最大，往下逐级收。 */

@@ -370,12 +370,8 @@ fun V2ChatScreen(
         label = "chat-composer-border",
     )
 
-    // 有阶段时整段过程（思考 / 正文 / 命令组 / 工具组）由同一个 item 顺序渲染；
-    // 还没收到任何阶段时仍保留原来的「正在生成」等待气泡。
-    // 列表 key 必须唯一：服务端在收尾瞬间（落库消息 + 增量补发）偶尔会给出重复 id，
-    // LazyColumn 遇到重复 key 会直接抛 IllegalArgumentException 闪退。
-    // 先按 id 去重，再给缺 id / 冲突项补一个确定性的后缀。
-    val displayedMessages = remember(messages) {
+    // 服务端可能补发同一条落库消息。保留稳定的列表 key 和唯一的回复。
+    val history = remember(messages) {
         val seenIds = HashSet<String>()
         val seenKeys = HashSet<String>()
         messages.filter { message ->
@@ -386,44 +382,22 @@ fun V2ChatScreen(
             message to unique
         }
     }
-    val showStages = stream.hasActivity
-    val showLiveBubble = !showStages && (stream.liveActive || stream.liveText.isNotBlank())
+    val turn = stream.turnOutput()
+    val savedReply = turn.persistedReply(history.map { it.first })
+    val displayedMessages = history.filterNot { it.first === savedReply }
+    val firstMessage = history.firstOrNull()?.first
+    val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
     val showStreamStatus = stream.terminalError != null ||
         stream.cancelled ||
         stream.connection == StreamConnection.RECONNECTING ||
         stream.connection == StreamConnection.FAILED
-    // 时间线的最后一段正文就是本轮的最终答复：落库消息只保留头像/名称，正文由时间线
-    // 末尾补上，避免「整篇答案顶在最上面、过程 log 全堆在下面」。
-    val lastAgentEntry = displayedMessages.lastOrNull { it.first.role == V2MessageRole.AGENT }
-    val lastAgentMessage = lastAgentEntry?.first
-    val trailingStreamText = (stream.stages.lastOrNull() as? StreamTextStage)?.text.orEmpty()
-    // 只对普通文字答复做合成。任务跑完时最终答复落库的 kind 是 run_finished（正文就是
-    // Agent 的最终回复原文），聊天接口则是 text；安全输入卡正文会跟卡片一起渲染，排除。
-    val answerFollowsTimeline = showStages &&
-        !stream.liveActive &&
-        lastAgentMessage != null &&
-        lastAgentMessage.kind != "secure_input" &&
-        streamAnswerMatchesPersisted(trailingStreamText, lastAgentMessage.text)
-    // 顶部「已执行 N 步 · 用时 …」和底部「共用时」是两套时钟。收尾后只要底部那条
-    // 「共用时」能画出来（有本轮起止时间），就只保留它，执行详情入口也由那行 meta 提供。
-    // 流式进行中 / 没有本轮计时时仍保留顶部胶囊：那是另一轮或唯一可用的耗时。
-    val streamOwnsDuration = showStages &&
-        !stream.liveActive &&
-        stream.runStartedAtMs > 0L &&
-        stream.runEndedAtMs != null &&
-        lastAgentEntry != null
-    // 微信式：消息直接出现，不做错峰入场；进入对话与新增消息都瞬时贴底，不慢慢滚到底。
-    // 目标索引按当前内容自己算（摘要卡 / 消息 / 执行过程 / 流式气泡 / 等待行 / 状态行），
-    // 不能依赖 layoutInfo（首帧还没量出来，会得到 0 并停在最早的消息）。
-    val bottomIndex = (if (!chat.pendingSummary.isNullOrBlank()) 1 else 0) +
-        (if (chat.pendingSummary.isNullOrBlank() && displayedMessages.isEmpty() && chat.conversationId == null) 1 else 0) +
-        (if (!displayedMessages.firstOrNull()?.first?.time.isNullOrBlank()) 1 else 0) +
+    val showNewChatHero = chat.pendingSummary.isNullOrBlank() && history.isEmpty() && chat.conversationId == null
+    val showPendingChanges = pendingChangeCount > 0 && onOpenChanges != null
+    val bottomIndex = (if (!chat.pendingSummary.isNullOrBlank() || showNewChatHero) 1 else 0) +
+        (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
-        (if (showStages) 1 else 0) +
-        (if (answerFollowsTimeline) 1 else 0) +
-        (if (pendingChangeCount > 0 && onOpenChanges != null) 1 else 0) +
-        (if (showStages) 1 else 0) +
-        (if (showLiveBubble) 1 else if (sending) 1 else 0) +
+        (if (showStreamTurn || sending) 1 else 0) +
+        (if (showPendingChanges) 1 else 0) +
         (if (showStreamStatus) 1 else 0) - 1
 
     // 手指拖动 = 用户想自己看：立即停止跟随。程序化 scrollToItem 不会产生 DragInteraction，
@@ -452,8 +426,7 @@ fun V2ChatScreen(
     LaunchedEffect(
         displayedMessages.size,
         stream.revision,
-        showStages,
-        showLiveBubble,
+        showStreamTurn,
         sending,
         bottomIndex,
         followingStream,
@@ -661,7 +634,7 @@ fun V2ChatScreen(
                 if (!chat.pendingSummary.isNullOrBlank()) {
                     // 新对话开篇：只带上一段对话的摘要，不搬旧消息
                     item { SummaryCard(chat.pendingSummary, "刚刚", note = "从上一段对话接手") }
-                } else if (displayedMessages.isEmpty() && chat.conversationId == null) {
+                } else if (showNewChatHero) {
                     // 新对话空态：居中提示可以做什么（设计稿 07）
                     item(key = "new-chat-hero") {
                         Box(
@@ -670,7 +643,6 @@ fun V2ChatScreen(
                         ) { NewChatHero() }
                     }
                 }
-                val firstMessage = displayedMessages.firstOrNull()?.first
                 val firstTime = firstMessage?.time
                 if (!firstTime.isNullOrBlank()) {
                     // 日期分隔：与设计稿一致，只在首条消息上方标一次时间
@@ -683,14 +655,13 @@ fun V2ChatScreen(
                     // 稳定且唯一 key：流式增量刷新时历史气泡不会被当成新 item 重建（滚动位置也不跳），
                     // 收尾时的重复 id 也不会撞 key 崩溃。
                     key = { _, entry -> entry.second },
-                ) { index, entry ->
+                ) { _, entry ->
                     val message = entry.first
                     // 不做入场动画：像微信一样，消息直接出现。
                     // 待审批卡已固定在输入框上方，列表里不再重复渲染（避免两处按钮）。
                     val pinned = message.kind == "decision" &&
                         message.approvalCard?.id == pendingApproval?.id
                     if (pinned) return@itemsIndexed
-                    val isStreamedAnswer = answerFollowsTimeline && entry.second == lastAgentEntry?.second
                     MessageRow(
                         message = message,
                         run = runSummaries[message.runId],
@@ -703,39 +674,64 @@ fun V2ChatScreen(
                         onLongPress = openBubbleMenu,
                         onSubmitSecureInput = onSubmitSecureInput,
                         secureInputBusy = secureInputBusy,
-                        hideAnswerBody = isStreamedAnswer,
-                        showRunSummary = !(streamOwnsDuration && entry.second == lastAgentEntry?.second),
                     )
                 }
-                if (showStages) {
-                    // 多阶段时间线：思考 / 中途正文 / 命令组 / 工具组按发生顺序穿插。
-                    // 终态时最后一段正文交给落库消息补在时间线末尾，UI 不会把整篇答案顶在最上面。
-                    // 固定 key：正文增量刷新时整条消息不重建，展开状态也不会被重置。
-                    item(key = "stream-stages") {
-                        StreamStagesColumn(
-                            stream = stream,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                            omitTrailingAnswer = answerFollowsTimeline,
-                            showFooter = false,
-                        )
+                if (showStreamTurn) {
+                    item(key = "stream-turn") {
+                        val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId }]
+                        val liveAnswer = turn.answer
+                        val failedOrStopped = stream.cancelled || stream.terminalError != null ||
+                            traceRun?.status == "failed" || traceRun?.status == "cancelled"
+                        val process = if (failedOrStopped && savedReply != null && liveAnswer != null &&
+                            !streamAnswerMatchesPersisted(liveAnswer.text, savedReply.text)
+                        ) stream else turn.process
+                        val writing = savedReply == null && liveAnswer != null && stream.liveActive &&
+                            stream.stages.lastOrNull()?.id == liveAnswer.id
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatAgentHeader(agent.name)
+                            Column(
+                                Modifier.fillMaxWidth().padding(start = 30.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (process.hasActivity || stream.liveActive || traceRun != null) {
+                                    StreamProcessDisclosure(
+                                        stream = process,
+                                        writing = writing,
+                                        onOpenTrace = traceRun?.let { run -> { onOpenRunTrace(run.runId) } },
+                                        onOpenUrl = onOpenUrl,
+                                        onSend = onSend,
+                                    )
+                                }
+                                if (savedReply != null) {
+                                    AgentAnswerBody(
+                                        message = savedReply.copy(text = turn.legacyAnswer(savedReply.text)),
+                                        onOpenUrl = onOpenUrl,
+                                        onSend = onSend,
+                                        onLongPress = openBubbleMenu,
+                                    )
+                                } else if (liveAnswer != null) {
+                                    RichMessageBody(
+                                        liveAnswer.text,
+                                        streaming = writing,
+                                        onOpenUrl = onOpenUrl,
+                                        onAction = onSend,
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-                if (answerFollowsTimeline && lastAgentMessage != null) {
-                    // 最终答复 = 内容的最后一块：接在全部过程步骤之后，文字用完整落库正文
-                    // （流式单段有长度上限，避免长回答被截断）。
-                    item(key = "stream-final-answer") {
-                        AgentAnswerBody(
-                            message = lastAgentMessage,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                            onLongPress = openBubbleMenu,
-                        )
+                } else if (sending) {
+                    item(key = "waiting-agent") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Label("Agent 正在处理…", 11f, V2Colors.ink(.48f), mono = true)
+                        }
                     }
                 }
                 val openChanges = onOpenChanges
                 if (pendingChangeCount > 0 && openChanges != null) {
-                    // 文件审核卡放在最终结果之后、短 meta 附近，不插在正文和过程之间。
                     item(key = "pending-changes") {
                         PendingChangesCard(
                             count = pendingChangeCount,
@@ -743,38 +739,6 @@ fun V2ChatScreen(
                             removed = pendingChangeRemoved,
                             onClick = openChanges,
                         )
-                    }
-                }
-                if (showStages) {
-                    // 结束后只留一行短 meta（共用时）；同一行也是本轮的执行详情入口。
-                    val traceRun = lastAgentMessage?.runId?.let { runSummaries[it] }
-                    item(key = "stream-footer") {
-                        StreamRunFooter(
-                            stream = stream,
-                            onOpenTrace = if (traceRun != null) {
-                                ({ onOpenRunTrace(traceRun.runId) })
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                } else if (showLiveBubble) {
-                    // 还没有任何阶段（刚开始生成）：保留原来的等待气泡。
-                    // 终态错误 / 手动停止时 liveActive=false，但保留已生成的部分输出。
-                    item(key = "live-streaming") {
-                        StreamingRow(
-                            text = stream.liveText,
-                            label = stream.liveLabel,
-                            streaming = stream.liveActive,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                        )
-                    }
-                } else if (sending) {
-                    item(key = "waiting-agent") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Label("Agent 正在处理…", 11f, V2Colors.ink(.30f), mono = true)
-                        }
                     }
                 }
                 if (showStreamStatus) {
@@ -796,7 +760,7 @@ fun V2ChatScreen(
                 messageList()
             }
             // 离开底部后浮出「回到最新」；有新内容时换文案，点一下恢复跟随。
-            if (!followingStream && (messages.isNotEmpty() || showLiveBubble || stream.hasActivity)) {
+            if (!followingStream && (messages.isNotEmpty() || showStreamTurn)) {
                 JumpToBottomButton(
                     hasNewContent = unseenWhileAway,
                     onClick = jumpToBottom,
@@ -1655,37 +1619,6 @@ private fun SummaryCard(text: String, time: String, note: String = "来自上一
 }
 
 @Composable
-private fun StreamingRow(
-    text: String,
-    label: String?,
-    streaming: Boolean = true,
-    onOpenUrl: (String) -> Unit = {},
-    onSend: (String) -> Unit = {},
-) {
-    // 流式气泡沿用在场 Agent 气泡的样式，只比最终消息多一个光标，避免跳动
-    val shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-        Column(
-            Modifier
-                .widthIn(max = 344.dp)
-                .clip(shape)
-                .background(V2Colors.surface(.75f))
-                .innerGlow(shape)
-                .border(1.dp, V2Colors.ink(.08f), shape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-        ) {
-            if (text.isBlank()) {
-                Label((label ?: "正在处理…") + "▍", 15f, V2Colors.ink(.42f))
-            } else {
-                // 流式正文与最终答复共用同一套卡片渲染：代码/表格在生成过程中就能成卡。
-                // 连接中断/停止后仍保留这段部分输出，只是不再显示光标。
-                RichMessageBody(text, streaming = streaming, onOpenUrl = onOpenUrl, onAction = onSend)
-            }
-        }
-    }
-}
-
-@Composable
 private fun MessageRow(
     message: V2Message,
     run: TaskRunSummary? = null,
@@ -1703,10 +1636,6 @@ private fun MessageRow(
     /** 安全输入卡片提交：messageId 是卡片消息本身，value 是用户粘贴的密钥。 */
     onSubmitSecureInput: (String, String) -> Unit = { _, _ -> },
     secureInputBusy: Boolean = false,
-    /** 本轮最终正文已经由时间线末尾单独渲染：这里只保留头像/名称，不再重复整篇答案。 */
-    hideAnswerBody: Boolean = false,
-    /** 时间线在场时底部「共用时」是唯一用时，隐藏顶部这枚耗时胶囊避免两个时钟打架。 */
-    showRunSummary: Boolean = true,
 ) {
     var bubbleBounds by remember { mutableStateOf(Rect.Zero) }
     val secureCard = message.secureInputCard
@@ -1789,47 +1718,14 @@ private fun MessageRow(
             }
         }
         V2MessageRole.AGENT -> {
-            // 设计稿：Agent 名行 + 执行耗时胶囊 + 纯文本正文（不再套气泡）
             Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(V2Colors.accent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = V2Colors.actionInk,
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Label(
-                        agentName.ifBlank { "Agent" },
-                        12f,
-                        V2Colors.ink(.45f),
-                        maxLines = 1,
-                    )
-                }
-                if (!hideAnswerBody) {
-                    Spacer(Modifier.height(8.dp))
-                    if (showRunSummary && run != null) {
+                ChatAgentHeader(agentName)
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.fillMaxWidth().padding(start = 30.dp)) {
+                    if (run != null) {
                         RunDurationRow(run) { onOpenRunTrace(run.runId) }
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
-                            .v2CombinedPressable(
-                                pressScale = .99f,
-                                onLongClick = { onLongPress(message, bubbleBounds) },
-                            ) {},
-                    ) {
-                        RichMessageBody(message.text, onOpenUrl = onOpenUrl, onAction = onSend)
-                    }
+                    AgentAnswerBody(message, onOpenUrl, onSend, onLongPress)
                 }
             }
         }
@@ -1855,12 +1751,28 @@ private fun MessageRow(
     }
 }
 
-/**
- * 时间线之后的最终答复：用落库消息的完整正文渲染，接在全部过程步骤后面。
- *
- * 与 [MessageRow] 里的正文保持同样的排版（Agent 名称行已经在时间线上方渲染过）
- * 和长按菜单行为；两者不会同时出现，所以同一段最终答复只会画一遍。
- */
+@Composable
+private fun ChatAgentHeader(agentName: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(V2Colors.accent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = V2Colors.actionInk,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Label(agentName.ifBlank { "Agent" }, 12f, V2Colors.ink(.58f), maxLines = 1)
+    }
+}
+
 @Composable
 private fun AgentAnswerBody(
     message: V2Message,
@@ -1872,7 +1784,6 @@ private fun AgentAnswerBody(
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(end = 20.dp)
             .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
             .v2CombinedPressable(
                 pressScale = .99f,
@@ -2199,7 +2110,7 @@ private fun ArtifactCardMessage(card: V2ArtifactCard, time: String, onClick: () 
 }
 
 /**
- * 一轮 Run 的「任务耗时」入口：答案气泡上方一行，点开看执行详情。
+ * 历史轮次的执行过程入口，点开查看已保存的执行轨迹。
  * 失败/取消的轮次用对应颜色标注，避免把失败误读成正常耗时。
  */
 @Composable
@@ -2236,9 +2147,9 @@ private fun RunDurationRow(run: TaskRunSummary, onClick: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Label(
                 if (steps > 0) {
-                    "已执行 $steps 步 · 用时 ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · $steps 项 · ${formatRunDuration(run.durationMs)}$suffix"
                 } else {
-                    "用时 ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · ${formatRunDuration(run.durationMs)}$suffix"
                 },
                 12f,
                 tone,

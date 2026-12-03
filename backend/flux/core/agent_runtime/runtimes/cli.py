@@ -1457,9 +1457,13 @@ class CliRuntime:
             if delta is not None:
                 await self._record_usage(launch, delta)
 
-        async def on_text(text: str) -> None:
-            texts.append(text)
-            await emit(RuntimeEvent(EVENT_MESSAGE, run_id, {"text": text}), {"type": "text"})
+        async def on_text(text: str, phase: str = "") -> None:
+            if phase != "commentary":
+                texts.append(text)
+            data = {"text": text}
+            if phase:
+                data["phase"] = phase
+            await emit(RuntimeEvent(EVENT_MESSAGE, run_id, data), {"type": "text"})
 
         async def on_thinking(text: str) -> None:
             await emit(RuntimeEvent(EVENT_THINKING, run_id, {"text": text}), {"type": "reasoning"})
@@ -1487,6 +1491,7 @@ class CliRuntime:
         session.bind(
             cwd=launch.cwd,
             on_text=on_text,
+            on_phased_text=on_text,
             on_thinking=on_thinking,
             on_tool=on_tool,
             idle_timeout=(
@@ -1555,9 +1560,7 @@ class CliRuntime:
             ),
             {"type": "turn.completed", "usage": result.usage},
         )
-        await self._finalize(
-            launch, DshRunStatus.COMPLETED, 0, result.text or "".join(texts), queue
-        )
+        await self._finalize(launch, DshRunStatus.COMPLETED, 0, result.text, queue)
 
     async def _supervise_claude_code(
         self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]

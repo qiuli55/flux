@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +50,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +66,7 @@ internal const val FLUX_STREAM_LOG_TAG = "FluxStream"
 /** 流式交互的测试 tag（Compose 测试与后续回归都靠它定位）。 */
 internal object V2StreamTags {
     const val STAGES = "v2_stream_stages"
+    const val PROCESS = "v2_stream_process"
     const val STATUS_FOOTER = "v2_stream_status_footer"
     const val REASONING = "v2_stream_reasoning"
     const val REASONING_BODY = "v2_stream_reasoning_body"
@@ -110,6 +114,144 @@ internal fun streamAnswerMatchesPersisted(streamText: String, persistedText: Str
     return live.length >= STREAM_TEXT_LIMIT && persisted.endsWith(live)
 }
 
+internal data class StreamTurnOutput(
+    val process: StreamUiSnapshot,
+    val answer: StreamTextStage?,
+) {
+    fun persistedReply(messages: List<V2Message>): V2Message? {
+        if (!process.hasActivity && answer == null) return null
+        val replies = messages.asReversed()
+            .takeWhile { it.role != V2MessageRole.USER }
+            .filter { it.role == V2MessageRole.AGENT && (it.kind == "text" || it.kind == "run_finished") }
+        if (process.resultMessageId.isNotBlank()) {
+            return replies.firstOrNull { it.id == process.resultMessageId }
+        }
+        if (process.runId.isNotBlank()) {
+            return replies.firstOrNull { it.runId == process.runId }
+        }
+        if (process.liveActive || answer == null) return null
+        return replies.firstOrNull()?.takeIf {
+            streamAnswerMatchesPersisted(answer.text, it.text) || legacyAnswer(it.text) != it.text
+        }
+    }
+
+    /** 旧服务端把过程和答复一起落库，并会裁掉增量边界的空白。 */
+    fun legacyAnswer(persisted: String): String {
+        if (answer?.phase != StreamTextPhase.UNSPECIFIED) return persisted
+        val progress = process.textStages.joinToString("") { stage -> stage.text.filterNot(Char::isWhitespace) }
+        if (progress.isEmpty()) return persisted
+        var end = 0
+        for (character in progress) {
+            while (end < persisted.length && persisted[end].isWhitespace()) end++
+            if (persisted.getOrNull(end++) != character) return persisted
+        }
+        val rest = persisted.substring(end).trim()
+        val saved = rest.filterNot(Char::isWhitespace)
+        val streamed = answer.text.filterNot(Char::isWhitespace)
+        val matches = saved == streamed || (answer.text.length >= STREAM_TEXT_LIMIT && saved.endsWith(streamed))
+        return if (matches) rest else persisted
+    }
+}
+
+internal fun StreamUiSnapshot.turnOutput(): StreamTurnOutput {
+    val text = textStages.filter { it.text.isNotBlank() }
+    val answer = text.lastOrNull { it.phase == StreamTextPhase.FINAL_ANSWER }
+        ?: text.lastOrNull { it.phase == StreamTextPhase.PARTIAL_ANSWER }
+        ?: text.lastOrNull()?.takeIf {
+            it.phase == StreamTextPhase.UNSPECIFIED &&
+                !liveActive && (it == stages.lastOrNull() || resultMessageId.isNotBlank())
+        }
+    return StreamTurnOutput(copy(stages = stages.filter { it.id != answer?.id }), answer)
+}
+
+@Composable
+internal fun StreamProcessDisclosure(
+    stream: StreamUiSnapshot,
+    writing: Boolean,
+    onOpenTrace: (() -> Unit)?,
+    onOpenUrl: (String) -> Unit,
+    onSend: (String) -> Unit,
+) {
+    val inlineDetails = stream.hasActivity
+    val expandable = inlineDetails || onOpenTrace != null
+    var expanded by rememberSaveable(stream.runId) { mutableStateOf(false) }
+    val now = rememberTicker(stream.liveActive)
+    val stepCount = stream.stages.sumOf { if (it is StreamToolGroupStage) it.steps.size else 1 } +
+        stream.errorLines.size
+    val running = stream.toolGroups.lastOrNull { it.running }
+    val elapsed = stream.elapsedMs(now)
+    val details = listOfNotNull(
+        if (stream.liveActive) {
+            when {
+                writing -> "正在写回复"
+                running?.command == true -> "正在运行命令"
+                running != null -> "正在调用工具"
+                else -> streamActivityLabel(stream)
+            }
+        } else {
+            null
+        },
+        if (!stream.liveActive && stepCount > 0) "$stepCount 项" else null,
+        if (stream.runStartedAtMs > 0L && (elapsed >= 1000L || stream.runEndedAtMs != null)) {
+            formatRunDuration(elapsed)
+        } else {
+            null
+        },
+    ).joinToString(" · ")
+    val interaction = if (expandable) {
+        Modifier
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+            .clickable(role = Role.Button) {
+                if (inlineDetails) expanded = !expanded else onOpenTrace?.invoke()
+            }
+    } else {
+        Modifier
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .testTag(V2StreamTags.PROCESS)
+                .clip(RoundedCornerShape(8.dp))
+                .background(V2Colors.ink(.035f))
+                .then(interaction)
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (stream.liveActive) {
+                PulseDot(color = V2Colors.accent, size = 6.dp)
+                Spacer(Modifier.width(7.dp))
+            }
+            Label("执行过程", 12f, V2Colors.ink(.72f), FontWeight.Medium)
+            Spacer(Modifier.width(8.dp))
+            Label(details, 11f, V2Colors.ink(.59f), maxLines = 1, modifier = Modifier.weight(1f))
+            if (expandable) {
+                Icon(
+                    if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = V2Colors.ink(.65f),
+                )
+            }
+        }
+        if (expanded && inlineDetails) {
+            StreamStagesColumn(stream, onOpenUrl = onOpenUrl, onSend = onSend, showFooter = false)
+            if (onOpenTrace != null) {
+                Label(
+                    "查看执行详情",
+                    11f,
+                    V2Colors.cyan700,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onOpenTrace)
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
+
 /**
  * 一条助手消息里的多阶段时间线：思考 / 正文小结 / 命令组 / 工具组按发生顺序穿插。
  *
@@ -117,8 +259,6 @@ internal fun streamAnswerMatchesPersisted(streamText: String, persistedText: Str
  * 与 `category` 推导，不按 Agent 名或 runtime 名分支。新 Agent 只要产出同一套事件，
  * 就自动得到同样的展示。
  *
- * @param omitTrailingAnswer 终态时把最后一段正文交给落库消息渲染：时间线只画过程
- *   （思考 / 中途正文 / 命令组 / 工具组），最终答复紧接在它们之后，避免重复。
  * @param showFooter 是否在时间线底部画状态 / 用时；调用方需要把「共用时」放到
  *   文件审核卡之后时，可以自己单独渲染 [StreamRunFooter]。
  */
@@ -128,17 +268,11 @@ internal fun StreamStagesColumn(
     modifier: Modifier = Modifier,
     onOpenUrl: (String) -> Unit = {},
     onSend: (String) -> Unit = {},
-    omitTrailingAnswer: Boolean = false,
     showFooter: Boolean = true,
 ) {
     if (!stream.hasActivity) return
-    // 只省略「最后一段正文」；它是本轮最终答复，由落库消息在原位之后补上。
-    val stages = if (omitTrailingAnswer && stream.stages.lastOrNull() is StreamTextStage) {
-        stream.stages.dropLast(1)
-    } else {
-        stream.stages
-    }
-    // 光标只挂在「时间线最后一段且仍是正文」上；切到命令/工具后旧小结不再闪。
+    val stages = stream.stages
+    // 工具开始后，上一条进度更新就不再显示光标。
     val streamingTextId = (stages.lastOrNull() as? StreamTextStage)?.id
     Column(
         modifier
@@ -149,7 +283,7 @@ internal fun StreamStagesColumn(
         stages.forEach { stage ->
             when (stage) {
                 is StreamThoughtStage -> ThoughtBlock(stage)
-                is StreamTextStage -> TextStageBubble(
+                is StreamTextStage -> ProcessTextStage(
                     stage = stage,
                     streaming = stream.liveActive && stage.id == streamingTextId,
                     onOpenUrl = onOpenUrl,
@@ -251,32 +385,20 @@ private fun ThoughtBlock(stage: StreamThoughtStage) {
     }
 }
 
-/** 正文小结：沿用助手气泡样式与流式 Markdown 渲染（标题 / 列表 / 代码块 + 光标）。 */
 @Composable
-private fun TextStageBubble(
+private fun ProcessTextStage(
     stage: StreamTextStage,
     streaming: Boolean,
     onOpenUrl: (String) -> Unit,
     onSend: (String) -> Unit,
 ) {
     if (stage.text.isBlank()) return
-    val shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
+    Column(
+        Modifier.fillMaxWidth()
+            .testTag(V2StreamTags.text(stage.id))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Column(
-            Modifier
-                .widthIn(max = 344.dp)
-                .testTag(V2StreamTags.text(stage.id))
-                .clip(shape)
-                .background(V2Colors.surface(.75f))
-                .innerGlow(shape)
-                .border(1.dp, V2Colors.ink(.08f), shape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-        ) {
-            RichMessageBody(stage.text, streaming = streaming, onOpenUrl = onOpenUrl, onAction = onSend)
-        }
+        RichMessageBody(stage.text, streaming = streaming, onOpenUrl = onOpenUrl, onAction = onSend)
     }
 }
 

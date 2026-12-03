@@ -65,7 +65,7 @@ class V2StreamUiTest {
         active: Boolean = true,
         revision: Int = 1,
     ) = StreamUiSnapshot(
-        stages = listOf(StreamTextStage(id = "text-1", text = text)),
+        stages = listOf(StreamTextStage(id = "text-1", text = text, phase = StreamTextPhase.FINAL_ANSWER)),
         liveActive = active,
         runStartedAtMs = 1_000L,
         revision = revision,
@@ -467,8 +467,9 @@ class V2StreamUiTest {
     }
 
     @Test
-    fun `completed answer follows process timeline once with a single duration`() {
-        val finalAnswer = "最终答复：前端已启动，状态码 200。"
+    fun `legacy mixed result renders one answer below the collapsed process and above review`() {
+        val finalAnswer = "前端已启动，状态码 200。"
+        val progress = "先看一下项目结构。"
         val user = V2Message(
             role = V2MessageRole.USER,
             text = "你现在是 opencode 吗",
@@ -478,7 +479,7 @@ class V2StreamUiTest {
         // 真实任务跑完时最终答复落库的 kind 是 run_finished，正文就是 Agent 的最终回复原文
         val agent = V2Message(
             role = V2MessageRole.AGENT,
-            text = finalAnswer,
+            text = "先看一下项目 结构。\n\n$finalAnswer",
             time = "11:35",
             id = "m-final",
             kind = "run_finished",
@@ -493,7 +494,7 @@ class V2StreamUiTest {
                     endedAtMs = 3_000L,
                     active = false,
                 ),
-                StreamTextStage(id = "text-1", text = "先看一下项目结构。"),
+                StreamTextStage(id = "text-1", text = progress),
                 StreamToolGroupStage(
                     id = "group-1",
                     type = StreamStageType.COMMAND,
@@ -508,6 +509,8 @@ class V2StreamUiTest {
             runStartedAtMs = 1_000L,
             runEndedAtMs = 13_000L,
             revision = 5,
+            runId = "run-1",
+            resultMessageId = "m-final",
         )
         val run = TaskRunSummary(
             runId = "run-1",
@@ -534,26 +537,23 @@ class V2StreamUiTest {
             )
         }
 
-        // 同一段最终答复只出现一次：不再既在历史气泡里、又在时间线里各画一遍
         rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
-
-        // 顺序：中途正文 → 命令组 → 最终答复 → 文件审核卡。
-        // 整页消息列表带 clickable 会合并语义，这里必须查未合并树才能定位内部节点。
-        val midTop = rule.onNodeWithTag(V2StreamTags.text("text-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
-        val groupTop = rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
+        rule.onNodeWithText("最终回复", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("先看一下项目", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true).assertDoesNotExist()
+        val process = rule.onNodeWithTag(V2StreamTags.PROCESS, useUnmergedTree = true)
+        val processTop = process.fetchSemanticsNode().boundsInRoot.top
         val answerTop = rule.onNodeWithText(finalAnswer, useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
         val cardTop = rule.onNodeWithText("7 个文件改动待审核", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
-        assertTrue(midTop < groupTop)
-        assertTrue(groupTop < answerTop)
+        assertTrue(processTop < answerTop)
         assertTrue(answerTop < cardTop)
-
-        // 只有底部一处用时，顶部「已执行 N 步 · 用时 …」不再和它对不上
-        rule.onAllNodesWithText("共用时", substring = true, useUnmergedTree = true).assertCountEquals(1)
-        rule.onAllNodesWithText("已执行", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithText("12秒", substring = true, useUnmergedTree = true).assertCountEquals(1)
+        process.performClick()
+        rule.onNodeWithText(progress, useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
     }
 
     // ------------------------------------------------------------ 连接状态

@@ -239,6 +239,39 @@ async def test_turn_reports_context_tokens() -> None:
     assert result.context_tokens == 4321
 
 
+async def test_commentary_is_streamed_but_only_final_answer_is_saved() -> None:
+    session, captured = _session()
+    streamed: list[tuple[str, str]] = []
+
+    async def on_phased_text(text: str, phase: str) -> None:
+        streamed.append((phase, text))
+
+    session._pump = _TextPump(session._on_text, session._on_thinking, on_phased_text)
+    notices = []
+    for item_id, phase, text in (
+        ("a1", "commentary", "先检查构建日志。"),
+        ("a2", "partial_answer", "找到了问题。"),
+        ("a3", "final_answer", "修好了。\n\n测试通过。"),
+    ):
+        item = {"type": "agentMessage", "id": item_id, "phase": phase}
+        notices.extend((
+            {"method": "item/started", "params": {"item": item}},
+            {"method": "item/agentMessage/delta", "params": {"itemId": item_id, "delta": text}},
+            {"method": "item/completed", "params": {"item": {**item, "text": text}}},
+        ))
+    _push(session, *notices, _completed())
+
+    result = await asyncio.wait_for(session._consume_turn(), timeout=5)
+
+    assert result.text == "修好了。\n\n测试通过。"
+    assert captured["text"] == []
+    assert streamed == [
+        ("commentary", "先检查构建日志。"),
+        ("partial_answer", "找到了问题。"),
+        ("final_answer", result.text),
+    ]
+
+
 async def test_compaction_turn_is_swallowed_and_reports_new_size() -> None:
     """压缩是独立的一轮 turn：它的正文/状态不能漏进时间线，只取压缩后的规模。"""
     session, captured = _session()
