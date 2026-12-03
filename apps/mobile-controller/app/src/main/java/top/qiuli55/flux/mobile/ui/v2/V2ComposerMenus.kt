@@ -6,6 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,12 +28,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,8 +50,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -343,27 +352,36 @@ internal fun FluxAgentMenu(
 
 // ------------------------------------------------------------------ 模型选择
 
+internal fun availableModelChoices(options: List<V2ModelOption>): List<V2ModelOption> =
+    options.filter { it.model.isNotBlank() }.distinctBy { it.keyId.orEmpty() to it.model }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FluxModelMenu(
-    expanded: Boolean,
     onDismissRequest: () -> Unit,
     options: List<V2ModelOption>,
     currentModel: String,
     currentModelKeyId: String?,
     onPick: (V2ModelOption) -> Unit,
 ) {
-    if (!expanded) return
     var query by remember { mutableStateOf("") }
     var source by remember { mutableStateOf<String?>(null) }
-    val sources = options.distinctBy { it.keyId }
+    var selectionSent by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val sources = remember(options) { options.distinctBy { it.keyId.orEmpty() } }
+    LaunchedEffect(sources, source) {
+        if (source != null && sources.none { it.keyId.orEmpty() == source }) source = null
+    }
     val visible = remember(options, source, query) {
+        val term = query.trim()
         options.filter { option ->
             (source == null || option.keyId.orEmpty() == source) &&
-                (option.model.contains(query.trim(), ignoreCase = true) ||
-                    option.sourceLabel.contains(query.trim(), ignoreCase = true))
+                listOf(option.model, option.label, option.sourceLabel, option.sourceKind)
+                    .any { it.contains(term, ignoreCase = true) }
         }
     }
-    SheetFrame(onDismiss = onDismissRequest, maxHeightFraction = .78f) {
+    SheetFrame(onDismiss = onDismissRequest, maxHeightFraction = if (keyboardVisible) .96f else .78f) {
         Column(Modifier.fillMaxWidth().testTag(V2ComposerTags.MODEL_MENU).padding(horizontal = 20.dp)) {
             Label("切换模型", 21f, V2Colors.ink, FontWeight.SemiBold)
             Spacer(Modifier.height(13.dp))
@@ -372,8 +390,11 @@ internal fun FluxModelMenu(
                 value = query,
                 onValueChange = { query = it },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().clip(shape)
-                    .background(V2Colors.bg).border(1.dp, V2Colors.line, shape),
+                    .background(V2Colors.bg).border(1.dp, V2Colors.line, shape)
+                    .testTag(V2ComposerTags.MODEL_SEARCH),
                 textStyle = TextStyle(color = V2Colors.ink, fontSize = 15.sp),
                 cursorBrush = SolidColor(V2Colors.accent),
                 decorationBox = { field ->
@@ -384,8 +405,8 @@ internal fun FluxModelMenu(
                         Icon(Icons.Outlined.Search, contentDescription = "搜索", tint = V2Colors.ink(.60f),
                             modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Box {
-                            if (query.isEmpty()) Label("搜索模型或来源", 14f, V2Colors.ink(.53f))
+                        Box(Modifier.weight(1f)) {
+                            if (query.isEmpty()) Label("搜索模型或来源", 14f, V2Colors.ink(.53f), maxLines = 1)
                             field()
                         }
                     }
@@ -406,21 +427,27 @@ internal fun FluxModelMenu(
             if (visible.isEmpty()) {
                 item { Label("没有符合条件的模型", 14f, V2Colors.ink(.55f), modifier = Modifier.padding(14.dp)) }
             }
-            items(visible, key = { "${it.keyId.orEmpty()}:${it.model}" }) { option ->
-                val selected = option.model == currentModel && option.keyId == currentModelKeyId
+            items(visible, key = { it.keyId.orEmpty() to it.model }) { option ->
+                val selected = option.model == currentModel && option.keyId.orEmpty() == currentModelKeyId.orEmpty()
                 FluxPickerRow(
                     selected = selected,
                     testTag = V2ComposerTags.MODEL_MENU_ROW_PREFIX + option.model + "|" + (option.keyId ?: "native"),
-                    onClick = { onPick(option); onDismissRequest() },
+                    onClick = {
+                        if (!selectionSent) {
+                            selectionSent = true
+                            onDismissRequest()
+                            if (!selected) onPick(option)
+                        }
+                    },
                 ) {
                     val title = option.label.removeSuffix(" · ${option.sourceLabel}")
-                    Label(title, 15f, V2Colors.ink(.91f), FontWeight.Medium, maxLines = 1)
+                    Label(title, 15f, V2Colors.ink(.91f), FontWeight.Medium, maxLines = 2)
                     Spacer(Modifier.height(3.dp))
                     val subtitle = listOf(
                         option.sourceLabel, option.sourceKind, if (selected) "当前在用" else "",
                     ).filter(String::isNotBlank)
                         .joinToString(" · ")
-                    Label(subtitle, 12f, V2Colors.ink(.60f), maxLines = 1)
+                    Label(subtitle, 12f, V2Colors.ink(.60f), maxLines = 2)
                 }
             }
         }
@@ -432,7 +459,7 @@ internal fun ModelSourceChip(label: String, selected: Boolean, onClick: () -> Un
     Label(
         label, 12f, if (selected) V2Colors.accent else V2Colors.ink(.68f),
         FontWeight.Medium,
-        modifier = Modifier.clip(RoundedCornerShape(16.dp))
+        modifier = Modifier.widthIn(max = 210.dp).clip(RoundedCornerShape(16.dp))
             .background(if (selected) V2Colors.accentBg else V2Colors.bg)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         maxLines = 1,

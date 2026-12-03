@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -510,6 +511,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 }
                 val finished = task.isFinished
                 val messages = messagesDeferred.await()
+                val changes = changesDeferred.await()
+                val contextUsage = contextDeferred.await()
+                val run = runDeferred.await()
+                val runs = runsDeferred.await()
                 // 终态事件可能丢失或晚于这次刷新：只按事件收尾会留下常亮的运行条，
                 // 以及「流式气泡 + 落库消息」两份同样的回复。这里以接口状态为准收尾。
                 val snapshot = _state.value.stream
@@ -525,14 +530,16 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 _state.value = _state.value.withRefreshResult(
                     task = task,
                     messages = messages,
-                    changes = changesDeferred.await(),
-                    contextUsage = contextDeferred.await(),
-                    run = runDeferred.await(),
-                    runs = runsDeferred.await(),
+                    changes = changes,
+                    contextUsage = contextUsage,
+                    run = run,
+                    runs = runs,
                     // 时间线按事件顺序保留思考 / 中途正文 / 命令组 / 最终正文；
                     // 最终正文由落库消息接在时间线末尾，不再整篇顶在前面重复一遍。
                     stream = stream,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: FluxApiException) {
                 _state.value = _state.value.copy(loading = false, error = e.message)
             } catch (e: Exception) {
@@ -955,6 +962,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     /** 对话页切换模型：必须是当前 Agent 支持的模型，后续 Run 用它执行；keyId 非空表示来自密钥库。 */
     fun switchModel(model: String, keyId: String? = null) = runAction("switch-model") { api ->
         val task = api.setTaskModel(taskId, model, keyId)
+        // 较早发起的刷新可能读到旧来源，切换成功后只接收新请求的数据。
+        refreshJob?.cancel()
         _state.value = _state.value.copy(task = task, notice = "已切换模型：$model")
     }
 

@@ -899,6 +899,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun startCodexLogin() {
+        if (_state.value.codexLoading) return
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true, error = null)
             try {
@@ -912,6 +913,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun logoutCodexAccount() {
+        if (_state.value.codexLoading) return
         codexLoginJob?.cancel()
         viewModelScope.launch {
             _state.value = _state.value.copy(codexLoading = true, error = null)
@@ -933,19 +935,21 @@ class V2AppViewModel : FluxViewModel() {
     /** 设备码有效期 15 分钟：20 分钟内每 2 秒轮询，成功后刷新账号态。 */
     private fun pollCodexLogin(loginId: String) {
         codexLoginJob?.cancel()
+        val profileId = _state.value.codexProfileId
         codexLoginJob = viewModelScope.launch {
             repeat(600) {
                 delay(2000)
                 val current = _state.value.codexLogin ?: return@launch
                 if (current.loginId != loginId || !current.isPending) return@launch
-                val next = runCatching { api().codexLoginState(loginId, _state.value.codexProfileId) }.getOrNull()
+                val next = runCatching { api().codexLoginState(loginId, profileId) }.getOrNull()
                     ?: return@repeat
-                val stillSelected = _state.value.codexLogin?.loginId == loginId
-                if (!stillSelected) return@launch
                 val refreshed = if (next.status == "success") {
-                    runCatching { api().codexAccount(_state.value.codexProfileId) }.getOrNull()
+                    runCatching { api().codexAccount(profileId) }.getOrNull()
                 } else {
                     null
+                }
+                if (_state.value.codexProfileId != profileId || _state.value.codexLogin?.loginId != loginId) {
+                    return@launch
                 }
                 _state.value = _state.value.copy(
                     codexLogin = next,
@@ -988,6 +992,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun startClaudeLogin() {
+        if (_state.value.claudeLoading) return
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true, error = null)
             try {
@@ -1026,6 +1031,7 @@ class V2AppViewModel : FluxViewModel() {
     }
 
     fun logoutClaudeAccount() {
+        if (_state.value.claudeLoading) return
         claudeLoginJob?.cancel()
         viewModelScope.launch {
             _state.value = _state.value.copy(claudeLoading = true, error = null)
@@ -1047,19 +1053,21 @@ class V2AppViewModel : FluxViewModel() {
     /** setup-token 的授权码通常 10 分钟内有效：20 分钟内每 2 秒轮询。 */
     private fun pollClaudeLogin(loginId: String) {
         claudeLoginJob?.cancel()
+        val profileId = _state.value.claudeProfileId
         claudeLoginJob = viewModelScope.launch {
             repeat(600) {
                 delay(2000)
                 val current = _state.value.claudeLogin ?: return@launch
                 if (current.loginId != loginId || !current.isPending) return@launch
-                val next = runCatching { api().claudeLoginState(loginId, _state.value.claudeProfileId) }.getOrNull()
+                val next = runCatching { api().claudeLoginState(loginId, profileId) }.getOrNull()
                     ?: return@repeat
-                val stillSelected = _state.value.claudeLogin?.loginId == loginId
-                if (!stillSelected) return@launch
                 val refreshed = if (next.status == "success") {
-                    runCatching { api().claudeAccount(_state.value.claudeProfileId) }.getOrNull()
+                    runCatching { api().claudeAccount(profileId) }.getOrNull()
                 } else {
                     null
+                }
+                if (_state.value.claudeProfileId != profileId || _state.value.claudeLogin?.loginId != loginId) {
+                    return@launch
                 }
                 _state.value = _state.value.copy(
                     claudeLogin = next,

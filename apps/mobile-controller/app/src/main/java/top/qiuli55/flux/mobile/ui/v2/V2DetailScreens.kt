@@ -647,7 +647,7 @@ fun V2TaskChatScreen(
     val locked = task == null
     // 执行中也能切换 Agent：排队到本轮结束后生效；模型仍只在非执行中可换。
     val canSwitchAgent = canSwitchTaskAgent(task)
-    val canSwitchModel = canSwitchTaskModel(task)
+    val canSwitchModel = canSwitchTaskModel(task) && state.busyAction == null && !state.sending
     // 已排队的切换目标：标题栏显示「A → B · 本轮结束后切换」，下拉里也标出来源
     val pendingAgentId = task?.pendingAgentId
     val pendingAgentLabel = pendingAgentId?.let { id ->
@@ -692,6 +692,7 @@ fun V2TaskChatScreen(
             onRequestDesigns = onRequestDesigns,
             onPickDesign = { design -> vm.attachDesign(design.id, design.name) },
             sending = state.sending,
+            sendBlocked = state.busyAction != null,
             stream = state.stream,
             onRetryStream = { vm.retryStream() },
             runSummaries = runSummaries,

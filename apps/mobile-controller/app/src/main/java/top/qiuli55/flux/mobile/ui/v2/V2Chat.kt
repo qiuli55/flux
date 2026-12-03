@@ -187,6 +187,7 @@ fun V2ChatScreen(
     onPickDesign: (DesignSummary) -> Unit = {},
     /** 首条消息发出后等待 Agent 回复。 */
     sending: Boolean = false,
+    sendBlocked: Boolean = false,
     /** 本轮实时流：正文、思考、工具步骤、连接状态（纯快照，最多 ~30fps 更新一次）。 */
     stream: StreamUiSnapshot = StreamUiSnapshot(),
     /** 终态错误后的「重试」：重连实时流，不清掉已经生成的正文。 */
@@ -274,7 +275,13 @@ fun V2ChatScreen(
     // 草稿跨配置变更/低内存重建保留：用户打了一半的字不能因为返回或旋转就消失。
     var input by rememberSaveable(chat.conversationId) { mutableStateOf("") }
     var agentMenuOpen by remember { mutableStateOf(false) }
-    var modelMenuOpen by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
+    val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }
+    val modelSelectionEnabled = canSwitchModel && selectableModels.isNotEmpty() && !locked
+    val showModelMenu = modelMenuOpen && modelSelectionEnabled
+    LaunchedEffect(modelSelectionEnabled) {
+        if (!modelSelectionEnabled) modelMenuOpen = false
+    }
     var contextInfoOpen by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
     var modeSheetOpen by remember { mutableStateOf(false) }
@@ -306,7 +313,7 @@ fun V2ChatScreen(
     val sendGuard = remember { StopTapGuard(windowMs = 800L) }
     val hasDraft = input.isNotBlank() || attachments.isNotEmpty()
     val requestSend: (String) -> Unit = { text ->
-        val accepted = inputEnabled && sendGuard.tryAccept(SystemClock.elapsedRealtime())
+        val accepted = inputEnabled && !sendBlocked && sendGuard.tryAccept(SystemClock.elapsedRealtime())
         if (accepted) {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -335,12 +342,16 @@ fun V2ChatScreen(
     }
     // 本地 Sheet / 菜单打开时，返回先交给它们；只有“裸”对话页才弹丢弃确认。
     val localOverlayOpen = modeSheetOpen || designSheetOpen || bubbleMenu != null ||
-        headerMenuOpen || agentMenuOpen || modelMenuOpen || contextInfoOpen
+        headerMenuOpen || agentMenuOpen || showModelMenu || contextInfoOpen
     // 预览/测试环境可能没有 Activity 的 dispatcher：有才注册，避免组合期崩溃。
     if (LocalOnBackPressedDispatcherOwner.current != null) {
         BackHandler(enabled = hasDraft && !localOverlayOpen) {
             Log.i(FLUX_UX_LOG_TAG, "system back with draft: confirm discard")
             discardConfirmOpen = true
+        }
+        BackHandler(enabled = showModelMenu) {
+            focusManager.clearFocus()
+            modelMenuOpen = false
         }
     }
     // 发送完成才知道成功与否：失败时保留输入（用户可直接重试），成功才清空。
@@ -1023,25 +1034,14 @@ fun V2ChatScreen(
                         },
                     )
                 }
-                // 模型线框立方体：入口仍在工具条上，菜单里才显示模型名称。
-                Box {
-                    ModelCubeButton(
-                        enabled = canSwitchModel && modelOptions.isNotEmpty() && !locked,
-                        onClick = { modelMenuOpen = true },
-                        diameter = 40.dp,
-                    )
-                    FluxModelMenu(
-                        expanded = modelMenuOpen && modelOptions.isNotEmpty(),
-                        onDismissRequest = { modelMenuOpen = false },
-                        options = modelOptions,
-                        currentModel = chat.model,
-                        currentModelKeyId = chat.modelKeyId,
-                        onPick = { option ->
-                            val selected = option.model == chat.model && option.keyId == chat.modelKeyId
-                            if (!selected) onSwitchModel(option)
-                        },
-                    )
-                }
+                ModelCubeButton(
+                    enabled = modelSelectionEnabled,
+                    onClick = {
+                        focusManager.clearFocus()
+                        modelMenuOpen = true
+                    },
+                    diameter = 40.dp,
+                )
                 // 上下文占用环：真实对话才有数据；新建对话不显示空仪表。
                 if (chat.conversationId != null && contextUsage != null) {
                     Box {
@@ -1059,7 +1059,7 @@ fun V2ChatScreen(
                         }
                     }
                 }
-                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading
+                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
                 // 发送 / 停止共用同一个圆钮：执行中就地变成停止
                 ChatSendButton(
                     running = taskRunning,
@@ -1080,6 +1080,19 @@ fun V2ChatScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+    // SheetFrame 需要整页约束，与输入栏一起布局会挤压消息列表。
+    if (showModelMenu) {
+        FluxModelMenu(
+            options = selectableModels,
+            currentModel = chat.model,
+            currentModelKeyId = chat.modelKeyId,
+            onPick = onSwitchModel,
+            onDismissRequest = {
+                focusManager.clearFocus()
+                modelMenuOpen = false
+            },
+        )
     }
     // 模式面板与内容平级叠放，避免嵌在 Column 里拿不到高度（设计工作室踩过的坑）
     if (modeSheetOpen) {
