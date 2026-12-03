@@ -652,9 +652,14 @@ class V2AppViewModel : FluxViewModel() {
                 } else {
                     api.updateKey(keyId, name, provider, baseUrl, apiKey, models, wireApi, enabled)
                 }
+                val keys = _state.value.keys
+                val updated = if (keys.any { it.id == saved.id }) {
+                    keys.map { if (it.id == saved.id) saved else it }
+                } else {
+                    keys + saved
+                }
+                _state.value = _state.value.copy(keys = updated, error = null)
                 refresh(quiet = true)
-                val keys = api.listKeys()
-                _state.value = _state.value.copy(keys = keys, error = null)
                 val probe = runCatching { api.probeKey(saved.id) }.getOrNull()
                 onResult("", probeNotice(probe))
             } catch (e: Exception) {

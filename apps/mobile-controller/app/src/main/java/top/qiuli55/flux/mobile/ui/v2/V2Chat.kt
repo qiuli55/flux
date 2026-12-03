@@ -1503,17 +1503,13 @@ private fun ContextPromptCard(
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Label("上下文快满了", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
+            Label("上下文发送预算", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             Label("已用 ${usage.percent}%", 9f, V2Colors.amber700, mono = true)
         }
         Spacer(Modifier.height(4.dp))
         Label(
-            if (usage.level == "full") {
-                "再聊下去，最早的消息就会被挤出模型视野。新建一段对话，这段的摘要会一起带过去。"
-            } else {
-                "再聊几轮，最早的消息就会被挤出模型视野。要新建一段对话吗？"
-            },
+            contextUsageHint(usage.level),
             9.5f,
             V2Colors.ink(.55f),
         )

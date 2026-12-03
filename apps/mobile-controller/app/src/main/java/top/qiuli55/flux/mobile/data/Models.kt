@@ -388,6 +388,7 @@ data class TaskContextUsage(
     @SerialName("message_count") val messageCount: Int = 0,
     @SerialName("used_messages") val usedMessages: Int = 0,
     @SerialName("used_chars") val usedChars: Int = 0,
+    @SerialName("instruction_chars") val instructionChars: Int = 0,
     @SerialName("budget_chars") val budgetChars: Int = 0,
     val ratio: Double = 0.0,
     val percent: Int = 0,

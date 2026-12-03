@@ -248,7 +248,9 @@ class V2ComposerControlsTest {
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_RING).performClick()
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_INFO).assertIsDisplayed()
         rule.onNodeWithText("42%").assertIsDisplayed()
-        rule.onNodeWithText("消息 8 / 20 条").assertIsDisplayed()
+        rule.onNodeWithText("发送预算 ·", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("字符", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("可参考的历史 ·", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -331,6 +333,29 @@ class V2ComposerControlsTest {
         rule.onNodeWithTag(V2ComposerTags.AGENT_MENU_ROW_PREFIX + agentB.id)
             .assertIsDisplayed()
         rule.onNodeWithText("GPT-5.6 Luna").assertIsDisplayed()
+    }
+
+    @Test
+    fun `key form shows the compatible endpoint and guards incomplete saves`() {
+        var saved = false
+        rule.setContent {
+            KeyVaultSheet(
+                keys = emptyList(),
+                loading = false,
+                onRefresh = {},
+                onSave = { _, _ -> saved = true },
+                onToggle = { _, _, _ -> },
+                onDelete = { _, _ -> },
+                onDismiss = {},
+            )
+        }
+        rule.onNodeWithText("添加密钥").performClick()
+        rule.onNodeWithText("API 地址").assertDoesNotExist()
+        rule.onNodeWithText("兼容", useUnmergedTree = true).performClick()
+        rule.onNodeWithText("API 地址").assertIsDisplayed()
+        rule.onNodeWithText("保存并校验").performClick()
+        rule.onNodeWithText("请填写名称。").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(false, saved) }
     }
 
     @Test
