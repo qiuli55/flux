@@ -130,6 +130,9 @@ class ModelChannel:
     #: key 库条目的名称，用于 codex provider 块的展示名
     label: str = ""
     key_id: str = ""
+    account_home: Path | None = None
+    account_identity: str = ""
+    account_revision: int = 0
 
     def __repr__(self) -> str:  # 防止误把密钥打进日志/异常
         return (

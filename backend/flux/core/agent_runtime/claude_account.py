@@ -154,8 +154,9 @@ class _LoginSession:
 class ClaudeAccountService:
     """Claude Code 订阅登录态、官方 setup-token 登录与退出。"""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, home: Path | None = None) -> None:
         self._settings = settings
+        self._home = home
         self._logins: dict[str, _LoginSession] = {}
 
     @property
@@ -167,7 +168,7 @@ class ClaudeAccountService:
 
     @property
     def home(self) -> Path:
-        return claude_account_home(self._settings)
+        return self._home or claude_account_home(self._settings)
 
     @property
     def token_path(self) -> Path:
@@ -567,13 +568,13 @@ class ClaudeAccountService:
         return {"removed": removed, "status": self.status()}
 
 
-def claude_account_env(settings: Settings) -> dict[str, str]:
+def claude_account_env(settings: Settings, *, home: Path | None = None) -> dict[str, str]:
     """Run 注入：有订阅令牌时返回 `CLAUDE_CODE_OAUTH_TOKEN` 环境变量。
 
     这是 Claude Code 官方支持的无头/无人值守订阅通道。令牌只进子进程环境，
     不写 run 配置、不进日志。
     """
-    token = ClaudeAccountService(settings).token()
+    token = ClaudeAccountService(settings, home=home).token()
     if not token:
         return {}
     return {"CLAUDE_CODE_OAUTH_TOKEN": token}
