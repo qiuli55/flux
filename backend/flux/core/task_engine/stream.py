@@ -204,8 +204,16 @@ class TaskStreamRelay:
 
     def attach(self, bus: EventBus) -> None:
         bus.subscribe(Events.DSH_EVENT, self._on_runtime_event)
+        bus.subscribe(Events.WORKSPACE_CHANGED, self._on_workspace_changed)
         for event in TERMINAL_RUN_EVENTS:
             bus.subscribe(event, self._on_run_terminal)
+
+    async def _on_workspace_changed(self, _event: str, body: dict[str, Any]) -> None:
+        task_id = body.get("task_id")
+        if task_id:
+            await self._hub.publish(task_id, "workspace_changed", {
+                "change_id": body["change_id"], "status": body["to"],
+            })
 
     async def _on_runtime_event(self, event: str, body: dict[str, Any]) -> None:
         run_id = body.get("run_id")

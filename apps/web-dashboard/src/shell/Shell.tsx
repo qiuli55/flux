@@ -17,6 +17,7 @@ import {
 } from "./nav";
 import { setPref, usePrefs } from "./prefs";
 import { WorkspaceContent } from "./WorkspaceContent";
+import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { WorkspacePicker } from "../components/workspace/WorkspacePicker";
 import { BrandMark } from "../brand/BrandMark";
 
@@ -28,6 +29,9 @@ export function Shell({
   navigate: (v: View) => void;
 }) {
   const prefs = usePrefs();
+  const desktop = Boolean(useDesktopWorkspace());
+  const embedded = view === "solo" || view === "ide";
+  const desktopMode = desktop && embedded;
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const navigationRef = useRef<HTMLElement>(null);
@@ -108,10 +112,9 @@ export function Shell({
       {view === item.id ? <i /> : null}
     </button>
   );
-  const embedded = view === "solo" || view === "ide";
   return (
     <div
-      className={`fx-root flx-app ${prefs.wide ? "is-wide" : "is-compact"} ${mobileOpen ? "nav-open" : ""}`}
+      className={`fx-root flx-app ${prefs.wide ? "is-wide" : "is-compact"} ${mobileOpen ? "nav-open" : ""}${desktopMode ? " flx-desktop-mode" : ""}`}
     >
       <a className="flx-skip" href="#workspace-content">
         跳到主要内容
@@ -123,7 +126,7 @@ export function Shell({
           onClick={() => setMobileOpen(false)}
         />
       ) : null}
-      <aside
+      {!desktopMode ? <aside
         ref={navigationRef}
         className="flx-sidebar"
         aria-label="主导航"
@@ -151,7 +154,7 @@ export function Shell({
         <nav className="flx-navigation">
           <div className="flx-nav-group">
             <div className="flx-nav-caption">开始工作</div>
-            {NAV_MODES.map(navButton)}
+            {!desktop ? NAV_MODES.map(navButton) : null}
           </div>
           {NAV_GROUPS.map((group) => (
             <div className="flx-nav-group" key={group.label}>
@@ -185,10 +188,10 @@ export function Shell({
             <i className={health.data ? "is-online" : ""} />
           </div>
         </div>
-      </aside>
+      </aside> : null}
       <div className="flx-body" inert={mobileOpen}>
         <header className="flx-topbar">
-          <button
+          {!desktopMode ? <button
             ref={menuRef}
             className="flx-mobile-menu fx-iconbtn"
             aria-label="打开导航"
@@ -196,25 +199,42 @@ export function Shell({
             onClick={() => setMobileOpen(!mobileOpen)}
           >
             <Icon name="grid" />
-          </button>
-          <div className="flx-breadcrumb">
+          </button> : null}
+          {desktop ? (
+            <>
+              {desktopMode && (
+                <button type="button" className="flx-mode-brand" aria-label="Flux 工作概览" onClick={() => go("overview")}>
+                  <BrandMark /><span>Flux</span>
+                </button>
+              )}
+              <nav className="flx-mode-switch" aria-label="工作模式">
+                <button type="button" aria-current={view === "solo" ? "page" : undefined} onClick={() => go("solo")}>
+                  <Icon name="bot" /> Solo
+                </button>
+                <button type="button" aria-current={view === "ide" ? "page" : undefined} onClick={() => go("ide")}>
+                  <Icon name="code" /> IDE
+                </button>
+              </nav>
+              <div className="flx-mode-project"><WorkspacePicker onOverview={() => go("overview")} /></div>
+            </>
+          ) : <div className="flx-breadcrumb">
             <span>{VIEW_GROUP[view]}</span>
             <Icon name="chevron" />
             <strong>{VIEW_LABEL[view]}</strong>
-          </div>
-          <button className="flx-search" onClick={openCommandPalette}>
+          </div>}
+          <button className="flx-search" aria-label="搜索页面或命令" onClick={openCommandPalette}>
             <Icon name="search" />
             <span>搜索页面或命令</span>
             <kbd>{platform.modifier} K</kbd>
           </button>
-          <button
+          {!desktopMode ? <button
             className="fx-iconbtn"
             aria-label="打开 Agent 终端"
             title="Agent 终端"
             onClick={openTerminalWindow}
           >
             <Icon name="terminal" />
-          </button>
+          </button> : null}
           <button
             className="fx-iconbtn"
             aria-label={
@@ -228,7 +248,7 @@ export function Shell({
             <Icon name={prefs.theme === "light" ? "moon" : "sun"} />
           </button>
         </header>
-        {embedded ? (
+        {embedded && !desktopMode ? (
           <div className="flx-contextbar">
             <div className="flx-context-title">
               {view === "ide" ? (

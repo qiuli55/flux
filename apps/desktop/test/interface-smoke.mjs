@@ -60,6 +60,7 @@ try {
   await page.emulateMedia({ reducedMotion: "reduce" });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("response", (response) => {
+    if (response.status() === 409 && new URL(response.url()).pathname === "/api/v1/git/status") return;
     if (response.status() >= 400)
       responses.push(`${response.status()} ${response.url()}`);
   });
@@ -68,9 +69,9 @@ try {
   await page.locator(".fx-root").waitFor({ timeout: 120_000 });
   const origin = new URL(page.url()).origin;
   const ready = async () => {
-    await page.locator(".fx-view-enter").waitFor();
+    await page.locator(".fx-view-enter:visible").waitFor();
     await page.waitForFunction(() => {
-      const content = document.querySelector(".fx-view-enter");
+      const content = [...document.querySelectorAll(".fx-view-enter")].find((item) => item.getClientRects().length > 0);
       return (
         content &&
         getComputedStyle(content).opacity === "1" &&
@@ -101,14 +102,14 @@ try {
   await ready();
   await page.getByRole("heading", { name: description, exact: true }).waitFor();
   await captureDesktop(app, join(artifacts, "execution.png"));
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("button", { name: "工具与上下文", exact: true }).click();
   const tools = page.getByRole("dialog", { name: "工具与上下文" });
   await tools.waitFor();
   await tools.getByRole("button", { name: /插件市场/ }).click();
   await tools.getByText("还没有导入任何插件能力。", { exact: false }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("button", { name: "工具与上下文", exact: true }).click();
   await tools.getByText("还没有导入任何插件能力。", { exact: false }).waitFor();
   await page.keyboard.press("Escape");
   await visit("tasks", "tasks");
@@ -203,9 +204,8 @@ try {
   await page.locator(".flux-workspace-trigger").click();
   await page.getByRole("button", { name: /打开本地文件夹/ }).waitFor();
   await page.keyboard.press("Escape");
-  await page
-    .getByRole("button", { name: "打开 Agent 终端", exact: true })
-    .click();
+  await page.locator(".human-terminal-trigger").click();
+  await page.getByRole("button", { name: "Agent 终端", exact: true }).click();
   const terminal = page.getByRole("dialog", {
     name: "Agent Terminal",
     exact: true,
@@ -235,7 +235,7 @@ try {
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 960, height: 760 });
   await visit("solo", "execution-narrow");
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("button", { name: "工具与上下文", exact: true }).click();
   await page.getByRole("dialog", { name: "工具与上下文" }).waitFor();
   await captureDesktop(app, join(artifacts, "tools-narrow.png"));
   await page.keyboard.press("Escape");

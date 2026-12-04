@@ -40,6 +40,7 @@ const NO_PROPOSAL_NOTICE = "该文件没有 AI 提案，无法显示建议内容
 const PROPOSAL_RANK: Record<ChangeStatus, number> = {
   pending: 4,
   accepted: 3,
+  applying: 3,
   applied: 2,
   failed: 1,
   rejected: 0,

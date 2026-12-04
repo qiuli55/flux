@@ -314,6 +314,7 @@ class Container:
             self.apply_engine,
             proposal_ttl_seconds=self.settings.proposal_ttl_seconds,
             batch_repository=self.batch_repo,
+            redaction_literals=self.settings.redaction_literal_list,
         )
         # 终端会话（Agent Terminal Console §6）：Flux 自己执行命令，命令与输出都可观察、可停止；
         # 工作区根与 Apply 同源（FLUX_WORKSPACE_ROOT），未配置时会话创建即 422

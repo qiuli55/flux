@@ -14,6 +14,7 @@ DSH 一律注入 fake harness：不启动真实 runtime、不调用真实模型�
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -34,6 +35,7 @@ from flux.core.event.bus import Events
 from flux.core.task_engine.assistant import CONFIRMATION_DIMENSIONS
 from flux.enums import DecisionMode, DshRunStatus, TaskStatus
 from flux.main import create_app
+from tests.conftest import python_script
 from tests.fakes import (
     DshBehavior,
     FakeDshHarness,
@@ -480,6 +482,96 @@ def test_continue_reopens_a_finished_conversation(settings: Settings, tmp_path: 
 
         _wait_status(client, task["id"], "completed")
         assert _task(client, task["id"])["run_id"] == data["task"]["run_id"]
+
+
+def test_failed_proposal_continues_the_original_task_with_persisted_evidence(
+    settings: Settings,
+    tmp_path: Path,
+) -> None:
+    check = tmp_path / "acceptance.py"
+    check.write_text(
+        "from pathlib import Path\n"
+        "assert Path('answer.txt').read_text() == 'accepted', 'acceptance: keep draft'\n",
+        encoding="utf-8",
+    )
+    configured = settings.model_copy(update={"test_command": python_script(check)})
+    with _solo(configured, tmp_path, behavior=default_dsh_behavior) as (client, factory):
+        task = _create(client, description="恢复登录草稿")
+        task_id = task["id"]
+        task_url = f"{PREFIX}/tasks/{task_id}"
+        first = _start(client, task_id, confirmation=SIX_DIMENSIONS)
+        _wait_status(client, task_id, "completed")
+
+        target = tmp_path / "project" / "answer.txt"
+        target.write_text("original", encoding="utf-8")
+        container = client.app.state.container
+        change = client.portal.call(
+            lambda: container.workspace.propose(
+                file_path="answer.txt",
+                original_content="original",
+                proposed_content="rejected",
+                task_id=task_id,
+            )
+        )
+        change_id = str(change.id)
+        request = {"failed_change_id": change_id, "content": "保留原草稿"}
+        assert client.post(f"{task_url}/continue", json=request).status_code == 409
+        failed = client.post(f"{PREFIX}/workspace/apply", json={"change_ids": [change_id]})
+        assert failed.json()["code"] == "apply_failed", failed.text
+        stored = client.get(f"{PREFIX}/workspace/changes/{change_id}").json()["data"]
+        assert stored["status"] == "failed"
+        assert stored["verification"]["rollback"] == "restored"
+        assert target.read_text(encoding="utf-8") == "original"
+        other = _create(client)
+        assert (
+            client.post(f"{PREFIX}/tasks/{other['id']}/continue", json=request).status_code == 404
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            change.status = "failed"
+            change.verification = {**stored["verification"], "rollback": "incomplete"}
+
+            async def incomplete(_workspace, _change_id):
+                return change
+
+            patch.setattr(type(container.workspace), "get", incomplete)
+            assert client.post(f"{task_url}/continue", json=request).status_code == 409
+
+        continued = client.post(f"{task_url}/continue", json=request)
+        assert continued.status_code == 200, continued.text
+        data = continued.json()["data"]
+        assert data["task"]["id"] == task_id
+        assert data["task"]["run_id"] != first["task"]["run_id"]
+        _wait_status(client, task_id, "completed")
+        _wait_harnesses(factory, 2)
+        prompt = factory.created[1].prompts[0]
+        for excerpt in (
+            change_id,
+            "恢复登录草稿",
+            "acceptance: keep draft",
+            "退出码：1",
+            "已恢复",
+            "保留原草稿",
+        ):
+            assert excerpt in prompt
+            assert excerpt in data["messages"][0]["content"]
+        for item in SIX_DIMENSIONS:
+            assert item["value"] in prompt
+        messages = _messages(client, task_id)
+        assert any(message["id"] == data["messages"][0]["id"] for message in messages)
+        print(
+            "CONTINUATION_EVIDENCE",
+            json.dumps(
+                {
+                    "first_run": first["task"]["run_id"],
+                    "task_id": task_id,
+                    "batch": stored["verification"]["batch_id"],
+                    "rollback": stored["verification"]["rollback"],
+                    "run": data["task"]["run_id"],
+                    "message": data["messages"][0]["content"],
+                },
+                ensure_ascii=False,
+            ),
+        )
 
 
 def test_continue_rejects_a_conversation_still_running(settings: Settings, tmp_path: Path) -> None:

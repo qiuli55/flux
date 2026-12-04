@@ -23,6 +23,8 @@ export type IdeIntent =
   | "git"
   | "changes"
   | "problems"
+  | "terminal"
+  | { kind: "open-change"; changeId: string }
   | { kind: "open-file"; path: string };
 
 let pendingIntent: IdeIntent | null = null;
@@ -101,6 +103,7 @@ export function CommandPalette({
         name: "打开 Agent Terminal · 实时观察并接管 AI 命令",
         run: () => openTerminalWindow(),
       },
+      { id: "workbench-terminal", cat: "终端", name: "打开 IDE 集成终端", view: "ide", run: () => inIde("terminal") },
       {
         id: "focus",
         cat: "视图",

@@ -16,6 +16,7 @@ from flux.schemas.api import (
     RejectRequest,
     WorkspaceRootRequest,
 )
+from flux.schemas.workspace import WorkspaceChange, WorkspaceChangeResponse
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -41,7 +42,11 @@ async def set_workspace_root(
     return ok({"root": root})
 
 
-@router.get("/changes")
+@router.get(
+    "/changes",
+    response_model=WorkspaceChangeResponse[list[WorkspaceChange]],
+    response_model_exclude_unset=True,
+)
 async def list_changes(
     project_id: str | None = None,
     task_id: str | None = None,
@@ -60,7 +65,11 @@ async def list_changes(
     return ok([c.to_dict() for c in changes], metadata={"count": len(changes)})
 
 
-@router.get("/changes/{change_id}")
+@router.get(
+    "/changes/{change_id}",
+    response_model=WorkspaceChangeResponse[WorkspaceChange],
+    response_model_exclude_unset=True,
+)
 async def get_change(
     change_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -68,7 +77,11 @@ async def get_change(
     return ok(change.to_dict())
 
 
-@router.post("/accept")
+@router.post(
+    "/accept",
+    response_model=WorkspaceChangeResponse[list[WorkspaceChange]],
+    response_model_exclude_unset=True,
+)
 async def accept_changes(
     payload: ChangeIdsRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -76,7 +89,11 @@ async def accept_changes(
     return ok(accepted, metadata={"count": len(accepted)})
 
 
-@router.post("/apply")
+@router.post(
+    "/apply",
+    response_model=WorkspaceChangeResponse[list[WorkspaceChange]],
+    response_model_exclude_unset=True,
+)
 async def apply_changes(
     payload: ChangeIdsRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -84,7 +101,11 @@ async def apply_changes(
     return ok(applied, metadata={"count": len(applied)})
 
 
-@router.post("/reject")
+@router.post(
+    "/reject",
+    response_model=WorkspaceChangeResponse[list[WorkspaceChange]],
+    response_model_exclude_unset=True,
+)
 async def reject_changes(
     payload: RejectRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -155,7 +176,11 @@ async def rollback_batch(
     return ok(batch.to_dict(), metadata={"batch_id": str(batch.id)})
 
 
-@router.post("/changes/{change_id}/rollback")
+@router.post(
+    "/changes/{change_id}/rollback",
+    response_model=WorkspaceChangeResponse[WorkspaceChange],
+    response_model_exclude_unset=True,
+)
 async def rollback_change(
     change_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
@@ -169,7 +194,11 @@ async def list_recovery(container: Container = Depends(get_container)) -> dict[s
     return ok([item.to_dict() for item in items], metadata={"count": len(items)})
 
 
-@router.post("/recovery/resolve")
+@router.post(
+    "/recovery/resolve",
+    response_model=WorkspaceChangeResponse[WorkspaceChange],
+    response_model_exclude_unset=True,
+)
 async def resolve_recovery(
     payload: RecoveryResolveRequest, container: Container = Depends(get_container)
 ) -> dict[str, object]:

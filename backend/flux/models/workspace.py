@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -61,6 +61,8 @@ class VirtualChange(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     backup_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     # Apply 失败的完整错误；成功时为空
     apply_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 审核截止时间（UTC）：为空表示这条提案不会因超时失效（P0-02 的 TTL）
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), index=True, nullable=True
@@ -92,6 +94,8 @@ class VirtualChange(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "status": self.status,
             "backup_path": self.backup_path,
             "apply_error": self.apply_error,
+            "verification": self.verification,
+            "rejection_reason": self.rejection_reason,
             "expires_at": self.expires_at.isoformat() if self.expires_at is not None else None,
             "expired_reason": self.expired_reason,
             "recovery_resolution": self.recovery_resolution,

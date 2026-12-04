@@ -58,6 +58,7 @@ from flux.core.task_engine.context_usage import (
 )
 from flux.core.task_engine.coordination import AssistantPreferences
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
+from flux.core.task_engine.proposal_repair import proposal_repair_instruction
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import (
     DecisionMode,
@@ -86,6 +87,7 @@ from flux.schemas.api import (
     PermissionModeRequest,
     SecureInputRequest,
     TaskAgentRequest,
+    TaskContinueRequest,
     TaskCreateRequest,
     TaskMessageCreateRequest,
     TaskModelRequest,
@@ -1098,7 +1100,7 @@ async def poll_task_events(
 @router.post("/{task_id}/continue")
 async def continue_task(
     task_id: str,
-    payload: TaskMessageCreateRequest,
+    payload: TaskContinueRequest,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。
@@ -1111,6 +1113,11 @@ async def continue_task(
     if task.origin == TaskOrigin.ASSISTANT.value:
         raise BadRequestError("请在助理创建的独立任务中开始执行")
     content = payload.content.strip()
+    if payload.failed_change_id is not None:
+        change = await container.workspace.get(payload.failed_change_id)
+        content = proposal_repair_instruction(
+            task, change, content, literals=tuple(container.settings.redaction_literal_list),
+        )
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(

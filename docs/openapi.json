@@ -811,6 +811,16 @@
         "title": "ChangeIdsRequest",
         "type": "object"
       },
+      "ChangeKind": {
+        "description": "virtual_changes.kind：一条提案对文件的动作类型（P1-1）。\n\nCREATE 新建、MODIFY 修改、DELETE 删除。缺省由 parser 留空、服务层按\"原文件是否存在\"\n自动判定；DELETE 的 proposed_content 为 NULL（没有\"改动后内容\"这回事）。",
+        "enum": [
+          "create",
+          "modify",
+          "delete"
+        ],
+        "title": "ChangeKind",
+        "type": "string"
+      },
       "ChatMessageIn": {
         "properties": {
           "content": {
@@ -1523,6 +1533,18 @@
             ],
             "title": "Session Id"
           },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
           "thinking_level": {
             "default": "none",
             "enum": [
@@ -2167,6 +2189,121 @@
         "title": "ProjectCreateRequest",
         "type": "object"
       },
+      "ProposalVerification": {
+        "properties": {
+          "batch_id": {
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "output_truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Truncated"
+          },
+          "rollback": {
+            "anyOf": [
+              {
+                "enum": [
+                  "restored",
+                  "incomplete"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollback"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "skipped",
+              "blocked",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "timed_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timed Out"
+          }
+        },
+        "required": [
+          "batch_id",
+          "status"
+        ],
+        "title": "ProposalVerification",
+        "type": "object"
+      },
+      "RecoveryResolution": {
+        "description": "virtual_changes.recovery_resolution：崩溃恢复挂起项的人工决策结果（P0-1 §2.2）。\n\n为空表示\"尚未决策\"。COVER = 用备份覆盖当前内容（还原为改动前原文，提案回 accepted）；\nKEEP = 保持磁盘现状、不覆盖用户改动（提案留 failed 作废）。写下即为终态，不可反复。\n备份缺失时只能 KEEP。",
+        "enum": [
+          "cover",
+          "keep"
+        ],
+        "title": "RecoveryResolution",
+        "type": "string"
+      },
       "RecoveryResolveRequest": {
         "description": "对一条崩溃恢复挂起项做人工决策（P0-1 §2.2，2026-10-05 定案）。\n\ncover = 用备份覆盖当前内容（还原为改动前原文，提案回 accepted，可重试）；\nkeep = 保持磁盘现状、绝不覆盖用户改动（提案留 failed 作废）。",
         "properties": {
@@ -2506,6 +2643,52 @@
           "agent_id"
         ],
         "title": "TaskAgentRequest",
+        "type": "object"
+      },
+      "TaskContinueRequest": {
+        "description": "Continue a finished task, optionally using a persisted failed proposal.",
+        "properties": {
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "content": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Content",
+            "type": "string"
+          },
+          "failed_change_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proposal in this task with a failed test and a completed rollback.",
+            "title": "Failed Change Id"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          }
+        },
+        "title": "TaskContinueRequest",
         "type": "object"
       },
       "TaskCreateRequest": {
@@ -2906,6 +3089,313 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VirtualChangeStatus": {
+        "description": "Virtual Workspace 文件状态机（主规格 §7.2）。\n\nFAILED 用于 Apply 阶段：补丁打不上或校验不通过时留下终态记录（实施计划 §5 状态列表），\n不允许从 FAILED 回到任何可执行状态——失败原因必须由人重新生成提案。\n\nEXPIRED 用于提案过期/失效（P0-02）：超过 TTL 仍未审核，或同文件被更新的提案取代时，\n提案进入 EXPIRED 终态，不允许再被批准或落盘——审核队列里不该长期挂着改不动的旧提案。\n\nAPPLYING 是 Apply 进行中的中间态（P0-1）：进入它之前 apply_batches 已落 in_progress 行，\n服务被杀后由崩溃恢复把提案退回 ACCEPTED（附 recovery_note），磁盘按批日志对账还原。",
+        "enum": [
+          "pending",
+          "accepted",
+          "applying",
+          "rejected",
+          "applied",
+          "failed",
+          "expired",
+          "rolled_back"
+        ],
+        "title": "VirtualChangeStatus",
+        "type": "string"
+      },
+      "WorkspaceChange": {
+        "properties": {
+          "added_lines": {
+            "title": "Added Lines",
+            "type": "integer"
+          },
+          "agent_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Source"
+          },
+          "apply_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apply Error"
+          },
+          "backup_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backup Path"
+          },
+          "diff": {
+            "title": "Diff",
+            "type": "string"
+          },
+          "expired_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expired Reason"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "hunks": {
+            "title": "Hunks",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeKind"
+          },
+          "original_content": {
+            "title": "Original Content",
+            "type": "string"
+          },
+          "original_hash": {
+            "title": "Original Hash",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "proposed_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Content"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "recovery_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejection_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejection Reason"
+          },
+          "removed_lines": {
+            "title": "Removed Lines",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/VirtualChangeStatus"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "verification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposalVerification"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "task_id",
+          "group_id",
+          "file_path",
+          "kind",
+          "original_hash",
+          "original_content",
+          "proposed_content",
+          "diff",
+          "added_lines",
+          "removed_lines",
+          "hunks",
+          "reason",
+          "summary",
+          "agent_source",
+          "status",
+          "backup_path",
+          "apply_error",
+          "verification",
+          "rejection_reason",
+          "expires_at",
+          "expired_reason",
+          "recovery_resolution"
+        ],
+        "title": "WorkspaceChange",
+        "type": "object"
+      },
+      "WorkspaceChangeResponse_WorkspaceChange_": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/WorkspaceChange"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "code",
+          "message",
+          "data",
+          "metadata"
+        ],
+        "title": "WorkspaceChangeResponse[WorkspaceChange]",
+        "type": "object"
+      },
+      "WorkspaceChangeResponse_list_WorkspaceChange__": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceChange"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "code",
+          "message",
+          "data",
+          "metadata"
+        ],
+        "title": "WorkspaceChangeResponse[list[WorkspaceChange]]",
         "type": "object"
       },
       "WorkspaceFileCreateRequest": {
@@ -13873,7 +14363,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TaskMessageCreateRequest"
+                "$ref": "#/components/schemas/TaskContinueRequest"
               }
             }
           },
@@ -15482,9 +15972,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Accept Changes Api V1 Workspace Accept Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_list_WorkspaceChange__"
                 }
               }
             },
@@ -15578,9 +16066,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Apply Changes Api V1 Workspace Apply Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_list_WorkspaceChange__"
                 }
               }
             },
@@ -15855,9 +16341,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Changes Api V1 Workspace Changes Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_list_WorkspaceChange__"
                 }
               }
             },
@@ -15904,9 +16388,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Get Change Api V1 Workspace Changes  Change Id  Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_WorkspaceChange_"
                 }
               }
             },
@@ -15953,9 +16435,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Rollback Change Api V1 Workspace Changes  Change Id  Rollback Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_WorkspaceChange_"
                 }
               }
             },
@@ -16105,9 +16585,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Resolve Recovery Api V1 Workspace Recovery Resolve Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_WorkspaceChange_"
                 }
               }
             },
@@ -16153,9 +16631,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Reject Changes Api V1 Workspace Reject Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/WorkspaceChangeResponse_list_WorkspaceChange__"
                 }
               }
             },

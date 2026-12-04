@@ -107,6 +107,15 @@ class TaskMessageCreateRequest(BaseModel):
     request_id: uuid.UUID | None = None
 
 
+class TaskContinueRequest(TaskMessageCreateRequest):
+    """Continue a finished task, optionally using a persisted failed proposal."""
+
+    failed_change_id: uuid.UUID | None = Field(
+        default=None,
+        description="Proposal in this task with a failed test and a completed rollback.",
+    )
+
+
 class SecureInputRequest(BaseModel):
     """在安全输入卡片里提交一个密钥（明文只出现在这一次请求里，落库即加密）。
 
