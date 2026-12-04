@@ -163,7 +163,8 @@ def save_refreshed_account_auth(run_home: str, account_home: Path, revision: int
         new_tokens = json.loads(after)["tokens"]
         old_id = old_tokens.get("account_id")
         if (
-            not old_id or new_tokens.get("account_id") != old_id
+            not old_id
+            or new_tokens.get("account_id") != old_id
             or not new_tokens.get("refresh_token")
         ):
             return
@@ -313,17 +314,31 @@ class CodexAccountService:
         env = self._login_env()
         env.pop("OPENAI_API_KEY", None)
         env.pop("OPENAI_BASE_URL", None)
-        argv = executable_argv((
-            self.binary_path(), "-c", 'cli_auth_credentials_store="file"',
-            "app-server", "--listen", "stdio://",
-        ))
+        argv = executable_argv(
+            (
+                self.binary_path(),
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "app-server",
+                "--listen",
+                "stdio://",
+            )
+        )
         process = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", env=env, cwd=self.home, **popen_kwargs(),
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=self.home,
+            **popen_kwargs(),
         )
         try:
             return await asyncio.wait_for(
-                CodexAppServerSession(SimpleNamespace(popen=process)).list_models(), timeout=10,
+                CodexAppServerSession(SimpleNamespace(popen=process)).list_models(),
+                timeout=10,
             )
         finally:
             with contextlib.suppress(ProcessLookupError, OSError):

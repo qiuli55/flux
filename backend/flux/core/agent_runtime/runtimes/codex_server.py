@@ -272,8 +272,10 @@ class CodexAppServerSession:
         return [
             row["model"]
             for row in rows
-            if isinstance(row, dict) and isinstance(row.get("model"), str)
-            and row["model"].strip() and not row.get("hidden", False)
+            if isinstance(row, dict)
+            and isinstance(row.get("model"), str)
+            and row["model"].strip()
+            and not row.get("hidden", False)
         ][:limit]
 
     def _discard_notifications(self) -> None:

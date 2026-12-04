@@ -293,13 +293,18 @@ def test_named_subscriptions_keep_login_and_model_sources_separate(client) -> No
     for profile in (primary, secondary):
         home = Path(container.settings.codex_account_home) / "profiles" / profile.replace("-", "")
         home.mkdir(parents=True)
-        (home / "auth.json").write_text(json.dumps({
-            "tokens": {
-                "id_token": _jwt({"email": f"{profile}@example.com"}),
-                "access_token": "fixture-access",
-                "refresh_token": "fixture-refresh",
-            },
-        }), encoding="utf-8")
+        (home / "auth.json").write_text(
+            json.dumps(
+                {
+                    "tokens": {
+                        "id_token": _jwt({"email": f"{profile}@example.com"}),
+                        "access_token": "fixture-access",
+                        "refresh_token": "fixture-refresh",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
 
     status = client.get(path, params={"profile_id": primary})
     assert status.json()["data"]["email"] == f"{primary}@example.com"

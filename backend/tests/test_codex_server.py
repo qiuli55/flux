@@ -254,11 +254,13 @@ async def test_commentary_is_streamed_but_only_final_answer_is_saved() -> None:
         ("a3", "final_answer", "修好了。\n\n测试通过。"),
     ):
         item = {"type": "agentMessage", "id": item_id, "phase": phase}
-        notices.extend((
-            {"method": "item/started", "params": {"item": item}},
-            {"method": "item/agentMessage/delta", "params": {"itemId": item_id, "delta": text}},
-            {"method": "item/completed", "params": {"item": {**item, "text": text}}},
-        ))
+        notices.extend(
+            (
+                {"method": "item/started", "params": {"item": item}},
+                {"method": "item/agentMessage/delta", "params": {"itemId": item_id, "delta": text}},
+                {"method": "item/completed", "params": {"item": {**item, "text": text}}},
+            )
+        )
     _push(session, *notices, _completed())
 
     result = await asyncio.wait_for(session._consume_turn(), timeout=5)

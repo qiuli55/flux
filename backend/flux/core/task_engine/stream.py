@@ -518,8 +518,15 @@ def _event_payload(
     phase = body.get("phase")
     if kind == "thinking" and phase:
         payload["phase"] = str(phase)
-    elif kind == "text" and isinstance(phase, str) and phase in (
-        "commentary", "partial_answer", "final_answer",
+    elif (
+        kind == "text"
+        and isinstance(phase, str)
+        and phase
+        in (
+            "commentary",
+            "partial_answer",
+            "final_answer",
+        )
     ):
         payload["phase"] = phase
     return payload

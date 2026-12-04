@@ -94,7 +94,10 @@ def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
         await stream.aclose()
         assert forwarded is not None and finished is not None
         return (
-            forwarded.type, forwarded.data["text"], forwarded.data["phase"], hub.task_for_run("r1")
+            forwarded.type,
+            forwarded.data["text"],
+            forwarded.data["phase"],
+            hub.task_for_run("r1"),
         )
 
     event_type, text, phase, mapping = asyncio.run(scenario())
