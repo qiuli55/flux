@@ -244,6 +244,7 @@ class Container:
             InstallationRepository(self.session_factory),
             bus=self.bus,
             adapters=cli_adapters,
+            agents=self.agents,
         )
         # 能力导入（批次③ §5）：扫描本机 Agent / Skill / Connector → Flux 标准对象 → 注册表。
         # 扫描源是代码常量（不给设置项、REST 不收路径）；Agent 事实从 installations

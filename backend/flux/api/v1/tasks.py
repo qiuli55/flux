@@ -25,7 +25,7 @@ from flux.api.response import ok
 from flux.container import Container
 from flux.core.agent_runtime.manager import AGENT_KIND_EXTERNAL
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
-from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
+from flux.core.agent_runtime.runtimes.base import ACP_RUNTIMES, DEFAULT_RUNTIME
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
 from flux.core.context.budget import history_message_limit
@@ -42,6 +42,7 @@ from flux.core.context.projection import (
 from flux.core.event.bus import Events
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
+from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.task_engine.assistant import validate_confirmation_items
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
@@ -268,6 +269,8 @@ async def create_task(
                 details={"agent_id": payload.agent_id, "kind": agent.spec.kind},
             )
         runtime = str(getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME))
+    if runtime in ACP_RUNTIMES:
+        ensure_permission_mode_supported(runtime, payload.permission_mode.value)
     model, key_id = await container.key_vault.resolve_selection(
         runtime=runtime, model=payload.model or "", key_id=payload.key_id
     )
@@ -421,7 +424,7 @@ async def _assistant_delegate(
         model=model,
         api_key_id=key_id,
         origin=TaskOrigin.CHAT.value,
-        permission_mode=PermissionMode.NORMAL.value,
+        permission_mode=route["permission_mode"],
     )
 
 
@@ -1148,6 +1151,11 @@ async def set_permission_mode(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    if task.agent_id is not None:
+        with suppress(NotFoundError):
+            runtime = container.agents.get(task.agent_id).spec.runtime
+            if runtime in ACP_RUNTIMES:
+                ensure_permission_mode_supported(runtime, payload.mode.value)
     previous = task.permission_mode or "normal"
     task = await container.task_repo.set_permission_mode(task_uuid, payload.mode)
     effective_from = "next_run" if task.status == TaskStatus.RUNNING.value else "next_message"

@@ -75,7 +75,8 @@ COORDINATOR_PROMPT = """你是 Flux 自带的助理。你能交流、梳理 Flux
 引用历史时填写 source_ids（最多 5 个实际参考的 conversations.id），同一对话只填一次。
 delegation 可省略或为 null。
 需要创建任务时，delegation 为对象，包含 description（给执行 Agent 的自包含需求）和
-route_id（候选执行路线的 id，交由 Flux 决定时省略）。候选路线与订阅只用于任务执行。
+route_id（候选执行路线的 id，交由 Flux 决定时省略）。修改文件或运行命令的任务需要 normal 权限；
+plan 路线只用于只读调研。默认路线只有 plan 时，按只读分析委派并向用户说明。
 不要输出任何密钥，也不要要求在对话里粘贴密钥。"""
 
 

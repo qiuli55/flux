@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from flux.core.agent_runtime.adapters.acp import ACP_COMMANDS, AcpAdapter
 from flux.core.agent_runtime.adapters.base import CliAgentAdapter
 from flux.core.agent_runtime.adapters.claude_code import ClaudeCodeAdapter
 from flux.core.agent_runtime.adapters.codex import CodexAdapter
@@ -13,7 +14,12 @@ from flux.core.agent_runtime.adapters.opencode import OpenCodeAdapter
 
 
 def build_default_adapters() -> tuple[CliAgentAdapter, ...]:
-    return (OpenCodeAdapter(), CodexAdapter(), ClaudeCodeAdapter())
+    return (
+        OpenCodeAdapter(),
+        CodexAdapter(),
+        ClaudeCodeAdapter(),
+        *(AcpAdapter(name) for name in ACP_COMMANDS),
+    )
 
 
 __all__ = ["build_default_adapters"]
