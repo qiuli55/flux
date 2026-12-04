@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import uuid
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field
 
@@ -28,16 +28,62 @@ from flux.core.model_gateway.providers.chatgpt_plan import (
 from flux.core.model_gateway.providers.registry import build_channel_provider
 from flux.core.task_engine.context_usage import CONTEXT_MESSAGE_KINDS
 from flux.enums import ModelProvider
-from flux.errors import AIOSError, BadRequestError, ConflictError, ProviderNotConfiguredError
+from flux.errors import (
+    AIOSError,
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    ProviderNotConfiguredError,
+)
 
 if TYPE_CHECKING:
     from flux.container import Container
     from flux.models.task import Task
 
-_ASSISTANT_HISTORY_KINDS = {*CONTEXT_MESSAGE_KINDS, "final", "run_finished"} - {"secure_input"}
+_ASSISTANT_HISTORY_KINDS = (
+    *[kind for kind in CONTEXT_MESSAGE_KINDS if kind != "secure_input"],
+    "final",
+    "run_finished",
+)
 
 _uuid_pattern = re.compile(r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b")
-_search_pattern = re.compile(r'["“「]([^"”」]{2,80})["”」]|[\w./-]{3,80}')
+_quoted_term = re.compile(r'["“「]([^"”」]{2,80})["”」]')
+_search_pattern = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{1,63}|[\u3400-\u9fff]{2,}")
+_cjk_break = re.compile(
+    r"麻烦|帮我|查一下|看一下|找一下|关于|那个|这个|之前|昨天|今天|上次|刚才|任务|"
+    r"现在|进行到|还剩|怎么样|如何|做到|了没|了吗|有没有|进展|进度|结果|情况|是否|的|了|吗"
+)
+
+
+def assistant_search_terms(prompt: str) -> list[str]:
+    # Extract phrases inside Chinese questions instead of matching the whole sentence.
+    text = _uuid_pattern.sub(" ", prompt[:1200])
+    quotes = [part.strip() for part in _quoted_term.findall(text) if part.strip()]
+    words = [
+        token
+        for token in _search_pattern.findall(_cjk_break.sub(" ", text))
+        if token.casefold() not in {"the", "for", "with", "and", "show", "status", "about"}
+    ]
+    parts = [
+        part[index : index + 4]
+        for part in words
+        if part[0] >= "\u3400" and len(part) > 4
+        for index in range(len(part) - 3)
+    ]
+    return list(islice(dict.fromkeys([*quotes, *words, *parts]), 12))
+
+
+def _snippet(text: str, terms: list[str], limit: int = 360) -> str:
+    if len(text) <= limit:
+        return text
+    folded = text.lower()
+    match = next((index for term in terms if (index := folded.find(term.lower())) >= 0), -1)
+    start = max(0, match - limit // 4)
+    return (
+        ("…" if start else "")
+        + text[start : start + limit]
+        + ("…" if start + limit < len(text) else "")
+    )
 
 
 class AssistantPreferences(BaseModel):
@@ -53,6 +99,16 @@ class AssistantCoordinator:
         self._container = container
         self._directory = Path(container.settings.dsh_home) / "assistant"
         self._plan_lock = asyncio.Lock()
+        self._conversation_locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = (
+            WeakValueDictionary()
+        )
+
+    def conversation_lock(self, task_id: uuid.UUID) -> asyncio.Lock:
+        lock = self._conversation_locks.get(task_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._conversation_locks[task_id] = lock
+        return lock
 
     def preferences(self) -> AssistantPreferences:
         try:
@@ -188,57 +244,61 @@ class AssistantCoordinator:
             raise BadRequestError("所选任务 Agent 或模型来源已不可用，请调整助理设置")
         return routes
 
-    async def context(self, task: Task, prompt: str, routes: dict[str, dict[str, Any]]) -> str:
+    async def context(
+        self, task: Task, prompt: str, routes: dict[str, dict[str, Any]], prior_tasks: list[str]
+    ) -> dict[str, Any]:
         container = self._container
         repository = container.task_repo
-        selected = {}
-        for token in islice(dict.fromkeys(_uuid_pattern.findall(prompt)), 4):
+        selected: dict[uuid.UUID, Task] = {}
+        terms = assistant_search_terms(prompt)
+        explicit = list(islice(dict.fromkeys(_uuid_pattern.findall(prompt)), 4))
+        for token in [*explicit, *prior_tasks]:
             try:
                 found = await repository.get(uuid.UUID(token))
-            except AIOSError:
+            except (NotFoundError, ValueError):
                 continue
             if found.id != task.id:
                 selected[found.id] = found
-        for match in islice(_search_pattern.finditer(prompt), 8):
-            term = match.group(1) or match.group()
+        if terms:
             for hit in await repository.list_conversations(
-                keyword=term, search_messages=True, limit=4
+                search_terms=terms, search_messages=True, limit=8
             ):
                 if hit.task.id != task.id:
                     selected.setdefault(hit.task.id, hit.task)
-        recent = await repository.list_conversations(limit=16)
-        for item in recent:
+        for item in await repository.list_conversations(limit=10, include_assistant=False):
             if item.task.id != task.id:
                 selected.setdefault(item.task.id, item.task)
+
+        def scrub(text: str) -> str:
+            return redact_text(container, redact_assistant_text(container, text))
+
         conversations = []
-        for found in islice(selected.values(), 12):
-            messages, _ = await repository.list_messages(found.id, limit=10)
+        for found in islice(selected.values(), 10):
+            messages, has_more = await repository.list_messages(found.id, limit=6)
+            matches = await repository.assistant_search_messages(
+                found.id, terms, _ASSISTANT_HISTORY_KINDS
+            )
+            relevant = {
+                msg.seq: msg
+                for msg in [*matches, *messages]
+                if msg.kind in _ASSISTANT_HISTORY_KINDS
+            }
             conversations.append(
                 {
                     "id": str(found.id),
-                    "title": redact_text(
-                        container, redact_assistant_text(container, found.description)
-                    )[:320],
+                    "title": scrub(found.description)[:320],
                     "status": found.status,
+                    "excerpt": has_more,
                     "messages": [
-                        {
-                            "role": msg.role,
-                            "text": redact_text(
-                                container, redact_assistant_text(container, msg.content)
-                            )[:700],
-                        }
-                        for msg in messages
-                        if msg.kind in _ASSISTANT_HISTORY_KINDS
+                        {"role": msg.role, "text": _snippet(scrub(msg.content), terms)}
+                        for _, msg in sorted(relevant.items())
                     ],
                 }
             )
-        return json.dumps(
-            {
-                "conversations": conversations,
-                "task_routes": {
-                    route_id: {key: route[key] for key in ("name", "runtime", "model", "source")}
-                    for route_id, route in islice(routes.items(), 160)
-                },
+        return {
+            "conversations": conversations,
+            "task_routes": {
+                route_id: {key: route[key] for key in ("name", "runtime", "model", "source")}
+                for route_id, route in islice(routes.items(), 160)
             },
-            ensure_ascii=False,
-        )
+        }
