@@ -1,6 +1,12 @@
 name: Mobile Android
 
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Android release tag (vX.Y.Z)
+        type: string
+        required: true
   push:
     branches: [main]
     tags: ["v*"]
@@ -19,15 +25,24 @@ permissions:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     defaults:
       run:
         working-directory: apps/mobile-controller
 
     steps:
+      - name: Validate release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        working-directory: .
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -57,7 +72,7 @@ jobs:
             mkdir -p keystore
             printf '%s' "$FLUX_KEYSTORE_BASE64" | base64 -d > keystore/flux-release.jks
             echo "分发签名 keystore 已还原"
-          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          elif [[ -n "$RELEASE_TAG" ]]; then
             echo "::error::发布需要历史分发签名的 FLUX_KEYSTORE_BASE64"
             exit 1
           else
@@ -70,7 +85,7 @@ jobs:
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Assemble debug APK
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: env.RELEASE_TAG == ''
         run: ./gradlew assembleDebug --no-daemon
         env:
           FLUX_KEYSTORE_PASSWORD: ${{ secrets.FLUX_KEYSTORE_PASSWORD }}
@@ -79,7 +94,7 @@ jobs:
 
       # tag 走 release 构建：与历史发版包同一 buildType，签名由上面的 keystore 还原步骤保证。
       - name: Assemble release APK
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         run: ./gradlew assembleRelease --no-daemon
         env:
           FLUX_KEYSTORE_PASSWORD: ${{ secrets.FLUX_KEYSTORE_PASSWORD }}
@@ -88,7 +103,7 @@ jobs:
 
       # 只上传分支构建的 debug 包，供手动检查；tag 的产物在下一步挂到 Release。
       - name: Upload debug APK
-        if: startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
+        if: env.RELEASE_TAG == '' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: flux-mobile-debug-${{ github.ref_name }}
@@ -97,14 +112,14 @@ jobs:
           retention-days: 30
 
       - name: Verify APK and publish to GitHub Releases
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           VC=$(sed -nE 's/.*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -1)
           VN=$(sed -nE 's/.*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)
-          [[ "$VC" =~ ^[1-9][0-9]*$ && "$VN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$VN" ]]
+          [[ "$VC" =~ ^[1-9][0-9]*$ && "$VN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$RELEASE_TAG" == "v$VN" ]]
           APK=app/build/outputs/apk/release/app-release.apk
           BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
           BADGING=$("$BUILD_TOOLS/aapt" dump badging "$APK")
@@ -114,21 +129,21 @@ jobs:
           grep -Fxq 'Signer #1 certificate SHA-256 digest: ec560d8d7ae3a15cc06c876a339e8e7e6190d37aca744e105a839710ba470c05' <<< "$CERTS"
           OUT="flux-mobile-${VN}-vc${VC}.apk"
           cp "$APK" "$OUT"
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             EXPECTED="sha256:$(sha256sum "$OUT" | cut -d' ' -f1)"
-            ACTUAL=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" \
+            ACTUAL=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
               --jq ".assets[] | select(.name == \"$OUT\") | .digest")
             if [[ "$ACTUAL" == "$EXPECTED" ]]; then
               echo "Release 已有相同的安装包"
             elif [[ -z "$ACTUAL" ]]; then
-              gh release upload "$GITHUB_REF_NAME" "$OUT" --repo "$GITHUB_REPOSITORY"
+              gh release upload "$RELEASE_TAG" "$OUT" --repo "$GITHUB_REPOSITORY"
             else
               echo "::error::同名安装包已存在且摘要不同，请使用新版本号"
               exit 1
             fi
           else
-            NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME")"
-            gh release create "$GITHUB_REF_NAME" "$OUT" --verify-tag --latest --repo "$GITHUB_REPOSITORY" \
+            NOTES="$(git for-each-ref --format='%(contents)' "refs/tags/$RELEASE_TAG")"
+            gh release create "$RELEASE_TAG" "$OUT" --verify-tag --latest --repo "$GITHUB_REPOSITORY" \
               --title "Flux 移动端 $VN (vc$VC)" \
               --notes "${NOTES:-Flux 移动端 $VN（versionCode $VC）}"
           fi
