@@ -275,9 +275,11 @@ def is_private_file(path: Path) -> bool:
 def _windows_private_file(path: Path, *, protect: bool) -> bool:
     # Use the current token SID. A short username may resolve to a different account.
     script = """
+$ErrorActionPreference = 'Stop'
+$path = $env:FLUX_PRIVATE_FILE
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $sidType = [Security.Principal.SecurityIdentifier]
-$acl = Get-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -ErrorAction Stop
+$acl = [IO.File]::GetAccessControl($path)
 if ($env:FLUX_PROTECT_PRIVATE_FILE -eq '1') {
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($rule in $acl.GetAccessRules($true, $false, $sidType)) {
@@ -285,8 +287,8 @@ if ($env:FLUX_PROTECT_PRIVATE_FILE -eq '1') {
     }
     $rule = [Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow')
     $acl.SetAccessRule($rule)
-    Set-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -AclObject $acl -ErrorAction Stop
-    $acl = Get-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -ErrorAction Stop
+    [IO.File]::SetAccessControl($path, $acl)
+    $acl = [IO.File]::GetAccessControl($path)
 }
 $owner = $acl.GetOwner($sidType).Value
 $rules = @($acl.GetAccessRules($true, $true, $sidType))
