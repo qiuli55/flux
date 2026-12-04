@@ -8,6 +8,8 @@ Flux **本身不做 agent**——没有 loop、不组装 prompt、不替 agent �
 
 架构方向以 [FLUX_TARGET_ARCHITECTURE.md](docs/FLUX_TARGET_ARCHITECTURE.md) 为最高优先级；规格的唯一权威来源是 [Flux_Master_Spec_v0.1.md](docs/Flux_Master_Spec_v0.1.md)。代码与规格不一致时以规格为准，实施期发现的新问题回写到规格附录 A。
 
+纸间版的折纸 F 标志与 Android 图标在 [Flux 品牌资源](docs/brand/) 下载。
+
 ---
 
 ## 快速开始
