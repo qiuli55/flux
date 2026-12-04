@@ -19,6 +19,7 @@ data class V2Agent(
     val nativeStreaming: Boolean = true,
     /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配官方图标。 */
     val runtime: String = "",
+    val permissionModes: List<String> = emptyList(),
 )
 
 /** 模型与来源一起标识可选项，防止不同账号的同名模型互相覆盖。 */
@@ -301,6 +302,9 @@ private fun globalModelOptions(): List<V2ModelOption> = V2Registry.models.map { 
 
 fun agentsForDevice(deviceName: String): List<V2AgentOption> {
     fun modelsOf(agentId: String, fallback: List<V2ModelOption>): List<V2ModelOption> =
+        if (demoAgent(agentId).permissionModes == listOf("plan")) {
+            V2Registry.agentModels[agentId].orEmpty()
+        } else
         V2Registry.agentModels[agentId]?.takeIf { it.isNotEmpty() }
             ?: fallback.takeIf { it.isNotEmpty() }
             ?: globalModelOptions()

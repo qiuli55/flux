@@ -150,6 +150,7 @@ data class V2ChatState(
     val decisionMode: String = "auto",
     /** 对话权限模式：plan = 只读 + 计划文档；normal = 高风险命令才问；full = 跳过逐步审批。 */
     val permissionMode: String = "normal",
+    val permissionModes: List<String> = emptyList(),
     /** 从上一段对话接手时的前情摘要；非空时新对话以摘要卡开篇。 */
     val pendingSummary: String? = null,
     /** 摘要来源任务 id，随新对话首条消息一起带给后端（仅溯源）。 */
@@ -1129,6 +1130,7 @@ fun V2ChatScreen(
     if (modeSheetOpen) {
         PermissionModeSheet(
             mode = chat.permissionMode,
+            modes = chat.permissionModes,
             onSelect = { mode ->
                 modeSheetOpen = false
                 onPermissionModeChange(mode)

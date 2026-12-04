@@ -19,6 +19,7 @@ fail-closed 比「按 normal 跑」安全。
 from __future__ import annotations
 
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     DEFAULT_RUNTIME,
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -39,6 +40,7 @@ RUNTIME_PERMISSION_MODES: dict[str, frozenset[str]] = {
     RUNTIME_CODEX: ALL_PERMISSION_MODES,
     RUNTIME_OPENCODE: ALL_PERMISSION_MODES,
     RUNTIME_CLAUDE_CODE: ALL_PERMISSION_MODES,
+    **dict.fromkeys(ACP_RUNTIMES, frozenset({PermissionMode.PLAN.value})),
 }
 
 _RUNTIME_LABELS: dict[str, str] = {
@@ -46,6 +48,11 @@ _RUNTIME_LABELS: dict[str, str] = {
     RUNTIME_CODEX: "Codex",
     RUNTIME_OPENCODE: "OpenCode",
     RUNTIME_CLAUDE_CODE: "Claude Code",
+    "cursor": "Cursor",
+    "antigravity": "Google Antigravity",
+    "kiro": "Kiro",
+    "copilot": "GitHub Copilot",
+    "gemini": "Gemini CLI",
 }
 
 

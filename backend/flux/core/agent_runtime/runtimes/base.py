@@ -21,15 +21,22 @@ RUNTIME_DSH = "dsh"
 RUNTIME_CODEX = "codex"
 RUNTIME_OPENCODE = "opencode"
 RUNTIME_CLAUDE_CODE = "claude-code"
+ACP_RUNTIMES = ("cursor", "antigravity", "kiro", "copilot", "gemini")
 DEFAULT_RUNTIME = RUNTIME_DSH
 KNOWN_RUNTIMES: tuple[str, ...] = (
     RUNTIME_DSH,
     RUNTIME_CODEX,
     RUNTIME_OPENCODE,
     RUNTIME_CLAUDE_CODE,
+    *ACP_RUNTIMES,
 )
 #: 需要 Flux 主动拉起本机 CLI 的 runtime（安装状态必须是 READY）
-CLI_RUNTIMES: tuple[str, ...] = (RUNTIME_CODEX, RUNTIME_OPENCODE, RUNTIME_CLAUDE_CODE)
+CLI_RUNTIMES: tuple[str, ...] = (
+    RUNTIME_CODEX,
+    RUNTIME_OPENCODE,
+    RUNTIME_CLAUDE_CODE,
+    *ACP_RUNTIMES,
+)
 
 #: 每个 runtime 是否原生逐 token 流式。
 #: True = 增量由 runtime 自己产出（DSH 走 LLM SSE 旁路 / codex 走 app-server delta /
@@ -43,6 +50,7 @@ RUNTIME_NATIVE_STREAMING: dict[str, bool] = {
     RUNTIME_CODEX: True,
     RUNTIME_OPENCODE: True,
     RUNTIME_CLAUDE_CODE: True,
+    **dict.fromkeys(ACP_RUNTIMES, True),
 }
 
 
@@ -90,6 +98,7 @@ RUNTIME_LIMITS: dict[str, RuntimeLimits] = {
     # Claude Code 一轮一个进程（`-p` 非交互 + stream-json 双向）：会话靠 --resume 续，
     # 不复用进程，也不走异步回合。
     RUNTIME_CLAUDE_CODE: RuntimeLimits(submit_timeout_seconds=60.0),
+    **dict.fromkeys(ACP_RUNTIMES, RuntimeLimits(submit_timeout_seconds=60.0)),
 }
 
 

@@ -487,7 +487,7 @@ async def _assistant_delegate(
         model=model,
         api_key_id=key_id,
         origin=TaskOrigin.CHAT.value,
-        permission_mode=PermissionMode.NORMAL.value,
+        permission_mode=route["permission_mode"],
         agent_capabilities=capabilities,
     )
 

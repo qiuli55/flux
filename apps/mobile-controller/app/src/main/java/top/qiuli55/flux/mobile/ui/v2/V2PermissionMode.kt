@@ -135,6 +135,7 @@ internal fun PermissionModeSheet(
     mode: String,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    modes: List<String> = emptyList(),
 ) {
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .88f) {
         Column(
@@ -149,17 +150,19 @@ internal fun PermissionModeSheet(
             Spacer(Modifier.height(4.dp))
             Label("只影响后续消息；正在跑的一轮按原模式跑完", 12.5f, V2Colors.ink(.40f))
             Spacer(Modifier.height(10.dp))
-            listOf("plan", "normal", "full", "unattended").forEachIndexed { index, item ->
+            val choices = modes.ifEmpty { listOf("plan", "normal", "full", "unattended") }
+            choices.forEachIndexed { index, item ->
                 PermissionModeOption(
                     meta = permissionModeMeta(item),
                     selected = item == mode,
                     onClick = { onSelect(item) },
                 )
-                if (index != 3) ThinDivider(V2Colors.ink(.06f))
+                if (index < choices.lastIndex) ThinDivider(V2Colors.ink(.06f))
             }
             Spacer(Modifier.height(14.dp))
             Label(
-                "Plan / 正常 / 完全访问模式下，受保护对象（.env、*.pem、SSH 私钥、系统服务）都要你逐次允许，" +
+                if (choices == listOf("plan")) "此 Agent 当前提供只读调研与方案输出。"
+                else "Plan / 正常 / 完全访问模式下，受保护对象（.env、*.pem、SSH 私钥、系统服务）都要你逐次允许，" +
                     "上一次允许不会自动延续。只有免审核模式会连受保护对象一起自动放行，选它前请确认任务范围可控。",
                 10.5f,
                 V2Colors.ink(.42f),

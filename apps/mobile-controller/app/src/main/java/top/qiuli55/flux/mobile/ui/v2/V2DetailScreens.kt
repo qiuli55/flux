@@ -585,6 +585,7 @@ fun V2TaskChatScreen(
         model = selectedModel?.model ?: "默认模型",
         modelKeyId = selectedModel?.keyId,
         permissionMode = task?.permissionMode ?: "normal",
+        permissionModes = option?.agent?.permissionModes.orEmpty(),
         isAssistant = task?.origin == "assistant",
     )
     val messages = remember(state.messages, task?.id, task?.decisions) {

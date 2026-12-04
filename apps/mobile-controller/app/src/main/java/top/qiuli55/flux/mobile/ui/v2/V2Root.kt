@@ -327,12 +327,18 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             device
         }
         val firstModel = option?.models?.firstOrNull()
+        val modes = option?.agent?.permissionModes.orEmpty()
         chat = V2ChatState(
             conversationId = null,
             title = if (assistant) "助理" else "新的对话",
             device = chatDevice,
             agentId = option?.agent?.id.orEmpty(),
-            model = if (assistant) "" else firstModel?.model ?: V2Registry.models.firstOrNull().orEmpty(),
+            model = when {
+                assistant || modes == listOf("plan") -> firstModel?.model.orEmpty()
+                else -> firstModel?.model ?: V2Registry.models.firstOrNull().orEmpty()
+            },
+            permissionMode = if (modes == listOf("plan")) "plan" else "normal",
+            permissionModes = modes,
             modelKeyId = firstModel?.keyId,
             isAssistant = assistant,
         )
@@ -975,8 +981,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     onSwitchAgent = { agentId ->
                                         val nextOptions = agentsForDevice(active.device)
                                         val firstModel = modelsForAgent(nextOptions, agentId).firstOrNull()
+                                        val modes = nextOptions.firstOrNull { it.agent.id == agentId }
+                                            ?.agent?.permissionModes.orEmpty()
                                         chat = chat?.copy(
                                             agentId = agentId,
+                                            permissionMode = if (modes == listOf("plan")) "plan" else active.permissionMode,
+                                            permissionModes = modes,
                                             model = firstModel?.model.orEmpty(),
                                             modelKeyId = firstModel?.keyId,
                                         )

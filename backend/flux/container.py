@@ -267,6 +267,7 @@ class Container:
             InstallationRepository(self.session_factory),
             bus=self.bus,
             adapters=cli_adapters,
+            agents=self.agents,
         )
         self.agent_lifecycle = AgentLifecycleService(self.installations)
         # 能力导入（批次③ §5）：扫描本机 Agent / Skill / Connector → Flux 标准对象 → 注册表。

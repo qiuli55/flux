@@ -1434,6 +1434,7 @@ internal fun List<Agent>.toV2Agents(tasks: List<Task>): List<V2Agent> =
             tint = agentTints[index % agentTints.size],
             nativeStreaming = agent.spec?.nativeStreaming ?: true,
             runtime = agent.spec?.runtime.orEmpty(),
+            permissionModes = agent.spec?.permissionModes.orEmpty(),
         )
     }
 

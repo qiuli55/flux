@@ -77,6 +77,7 @@ data class AgentSpec(
     val runtime: String = "",
     /** 是否原生逐 token 流式；false 时界面标注「非逐字流式」（Agent 仍可正常使用）。 */
     @SerialName("native_streaming") val nativeStreaming: Boolean = true,
+    @SerialName("permission_modes") val permissionModes: List<String> = emptyList(),
     /** 该 runtime 的默认模型；任务未覆盖时实际用它。 */
     val model: String = "",
     /** 该 runtime 支持的模型（移动端「切换模型」下拉的数据源）。 */

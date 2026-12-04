@@ -56,6 +56,20 @@ PYTHONPATH=. python -m flux.core.model_gateway.chatgpt_sign_in primary --model Y
 
 工作节点配置了访问令牌时，手机可用该节点的访问令牌连接。如果使用 Flux 账号云登录访问该节点的助理，节点管理员设置 `FLUX_ASSISTANT_CLOUD_OWNER_ID` 为实际使用者的 Flux 用户 ID。
 
+## 外部 ACP Agent
+
+Flux 可以连接工作节点上已安装的 Cursor CLI、Google Antigravity、Kiro CLI、GitHub Copilot CLI 和 Gemini CLI。用对应官方 CLI 完成授权后，从同一系统用户下运行 `flux agents connect <名称>`。例如 `flux agents connect cursor`。连接成功会登记对应的 Agent 档案，手机重新加载工作节点后即可选择。
+
+| Flux 标识 | 工作节点可执行文件 |
+| --- | --- |
+| `cursor` | `cursor-agent` |
+| `antigravity` | `agy` |
+| `kiro` | `kiro-cli` |
+| `copilot` | `copilot` |
+| `gemini` | `gemini` |
+
+可以通过 `FLUX_<名称大写>_CLI_BINARY` 指定可执行文件路径。该批接入使用 ACP 原生只读模式，支持流式正文和工具状态。CLI 声明支持加载时按会话 ID 续聊。默认模型与账号由各家原生 CLI 管理。需要写文件或运行命令的任务可选择支持相应权限模式的执行 Agent。
+
 ## 一键 demo
 
 ```bash

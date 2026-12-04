@@ -26,6 +26,7 @@ from flux.core.model_gateway.providers.chatgpt_plan import (
     write_private_json,
 )
 from flux.core.model_gateway.providers.registry import build_channel_provider
+from flux.core.permissions.capabilities import supported_permission_modes
 from flux.core.task_engine.context_usage import CONTEXT_MESSAGE_KINDS
 from flux.enums import ModelProvider
 from flux.errors import (
@@ -204,6 +205,13 @@ class AssistantCoordinator:
             if prefs.task_agent_id and agent.id != prefs.task_agent_id:
                 continue
             runtime = agent.spec.runtime
+            modes = supported_permission_modes(runtime)
+            if "normal" in modes:
+                mode = "normal"
+            elif "plan" in modes:
+                mode = "plan"
+            else:
+                continue
             if runtime == DEFAULT_RUNTIME and not container.settings.dsh_enabled:
                 continue
             try:
@@ -236,6 +244,7 @@ class AssistantCoordinator:
                     "agent_id": str(agent.id),
                     "name": agent.spec.name,
                     "runtime": runtime,
+                    "permission_mode": mode,
                     "model": model,
                     "key_id": key_id,
                     "source": source,
@@ -298,7 +307,10 @@ class AssistantCoordinator:
         return {
             "conversations": conversations,
             "task_routes": {
-                route_id: {key: route[key] for key in ("name", "runtime", "model", "source")}
+                route_id: {
+                    key: route[key]
+                    for key in ("name", "runtime", "model", "source", "permission_mode")
+                }
                 for route_id, route in islice(routes.items(), 160)
             },
         }
