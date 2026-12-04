@@ -187,7 +187,12 @@
               "dsh",
               "codex",
               "opencode",
-              "claude-code"
+              "claude-code",
+              "cursor",
+              "antigravity",
+              "kiro",
+              "copilot",
+              "gemini"
             ],
             "title": "Runtime",
             "type": "string"
@@ -412,6 +417,54 @@
           }
         },
         "title": "ApiKeyUpdateRequest",
+        "type": "object"
+      },
+      "AssistantPreferences": {
+        "properties": {
+          "model": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Model",
+            "type": "string"
+          },
+          "source": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Source",
+            "type": "string"
+          },
+          "task_agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Agent Id"
+          },
+          "task_key_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Key Id"
+          },
+          "task_model": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Task Model",
+            "type": "string"
+          }
+        },
+        "title": "AssistantPreferences",
         "type": "object"
       },
       "AutomationCreateRequest": {
@@ -2225,6 +2278,29 @@
         "title": "ShareRequest",
         "type": "object"
       },
+      "SubscriptionProfileCreateRequest": {
+        "properties": {
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SubscriptionProfileCreateRequest",
+        "type": "object"
+      },
       "SupervisorActionRequest": {
         "description": "工单动作（停止等）的附加说明；只做审计，不参与派发决策。",
         "properties": {
@@ -2609,6 +2685,18 @@
             "maxLength": 8000,
             "title": "Content",
             "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "title": "TaskMessageCreateRequest",
@@ -2643,7 +2731,7 @@
         "type": "object"
       },
       "TaskOrigin": {
-        "description": "对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。\n\n助理对话同样是一条真实任务（能跑 Agent、选模型），只是不进首页对话列表，\n避免助理的工作会话把用户自己的对话挤下去。读取全部对话时默认也会排除它。",
+        "description": "对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。\n\n助理对话使用平台侧模型回复。受托执行由独立的普通任务承载。",
         "enum": [
           "chat",
           "assistant",
@@ -5381,6 +5469,25 @@
       "get": {
         "description": "当前 Claude Code 订阅的登录态（不含任何令牌）。",
         "operationId": "account_status_api_v1_claude_account_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5393,6 +5500,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5410,6 +5527,25 @@
       "post": {
         "description": "发起官方 setup-token 登录；返回可在手机打开的授权链接。",
         "operationId": "start_login_api_v1_claude_account_login_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5422,6 +5558,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5447,6 +5593,23 @@
             "schema": {
               "title": "Login Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
             }
           }
         ],
@@ -5497,6 +5660,23 @@
             "schema": {
               "title": "Login Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
             }
           }
         ],
@@ -5549,6 +5729,25 @@
       "post": {
         "description": "退出 Claude Code 订阅：删除 Flux 隔离目录里的订阅令牌。",
         "operationId": "logout_api_v1_claude_account_logout_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5561,6 +5760,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5569,6 +5778,80 @@
           }
         ],
         "summary": "Logout",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-account/profiles": {
+      "get": {
+        "operationId": "list_profiles_api_v1_claude_account_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Profiles Api V1 Claude Account Profiles Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Profiles",
+        "tags": [
+          "claude-account"
+        ]
+      },
+      "post": {
+        "operationId": "create_profile_api_v1_claude_account_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionProfileCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Profile Api V1 Claude Account Profiles Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Profile",
         "tags": [
           "claude-account"
         ]
@@ -5753,6 +6036,25 @@
       "get": {
         "description": "当前 ChatGPT 账号的登录态（不含任何令牌）。",
         "operationId": "account_status_api_v1_codex_account_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5765,6 +6067,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5782,6 +6094,25 @@
       "post": {
         "description": "发起设备码登录；返回授权链接与设备码，前端据此引导用户授权。",
         "operationId": "start_login_api_v1_codex_account_login_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5794,6 +6125,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5819,6 +6160,23 @@
             "schema": {
               "title": "Login Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
             }
           }
         ],
@@ -5861,6 +6219,25 @@
       "post": {
         "description": "退出 ChatGPT 账号：删除 Flux 账号目录里的 auth.json。",
         "operationId": "logout_api_v1_codex_account_logout_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5873,6 +6250,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5881,6 +6268,80 @@
           }
         ],
         "summary": "Logout",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-account/profiles": {
+      "get": {
+        "operationId": "list_profiles_api_v1_codex_account_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Profiles Api V1 Codex Account Profiles Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Profiles",
+        "tags": [
+          "codex-account"
+        ]
+      },
+      "post": {
+        "operationId": "create_profile_api_v1_codex_account_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionProfileCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Profile Api V1 Codex Account Profiles Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Profile",
         "tags": [
           "codex-account"
         ]
@@ -12969,6 +13430,80 @@
           }
         ],
         "summary": "Create Task",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/assistant-settings": {
+      "get": {
+        "operationId": "get_assistant_settings_api_v1_tasks_assistant_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Assistant Settings Api V1 Tasks Assistant Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Assistant Settings",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "put": {
+        "operationId": "update_assistant_settings_api_v1_tasks_assistant_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Assistant Settings Api V1 Tasks Assistant Settings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Assistant Settings",
         "tags": [
           "tasks"
         ]

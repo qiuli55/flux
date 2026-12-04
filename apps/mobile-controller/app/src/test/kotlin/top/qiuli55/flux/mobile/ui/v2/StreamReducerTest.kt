@@ -37,6 +37,22 @@ class StreamReducerTest {
 
     private fun delta(seq: Int, text: String) = event(seq, "assistant_delta", "text" to text)
 
+    @Test
+    fun phasesRemainSeparateWhenDeltasAndRunStartArriveTogether() {
+        reducer.apply(event(1, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "commentary", "text" to "先检查。"))
+        reducer.apply(event(2, "run_started", "run_id" to "run-1"))
+        reducer.apply(event(3, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "final_answer", "text" to "修好了。"))
+
+        val output = reducer.flush().turnOutput()
+
+        assertEquals(listOf("先检查。"), output.process.textStages.map { it.text })
+        assertEquals("修好了。", output.answer?.text)
+        assertTrue(output.process.liveActive)
+        assertEquals("run-1", output.process.runId)
+    }
+
     private fun thinking(seq: Int, text: String) =
         event(seq, "run_event", "kind" to "thinking", "text" to text)
 
@@ -508,7 +524,7 @@ class StreamReducerTest {
         assertFalse(snapshot.liveActive)
         assertNull(snapshot.terminalError)
         assertEquals("正在生成的正文", snapshot.liveText)
-        assertEquals(StreamToolStatus.DONE, snapshot.tools[0].status)
+        assertEquals(StreamToolStatus.STOPPED, snapshot.tools[0].status)
     }
 
     @Test
@@ -550,7 +566,13 @@ class StreamReducerTest {
     fun `text is trimmed to the tail to bound memory`() {
         val chunk = "x".repeat(1_000)
         var seq = 1
+        reducer.apply(delta(seq++, "开头"))
         repeat(5) {
+            reducer.apply(delta(seq++, chunk))
+            reducer.flush()
+        }
+        assertTrue(reducer.snapshot().liveText.startsWith("开头"))
+        repeat(24) {
             reducer.apply(delta(seq++, chunk))
             reducer.flush()
         }

@@ -70,7 +70,7 @@ def test_hub_keeps_sequences_independent_per_task() -> None:
 def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
     """运行事件按 run → 对话映射转发；Run 终态后解除绑定。"""
 
-    async def scenario() -> tuple[str, str, str | None]:
+    async def scenario() -> tuple[str, str, str, str | None]:
         hub = TaskStreamHub()
         hub.bind_run("r1", "t1")
         relay = TaskStreamRelay(hub)
@@ -79,7 +79,12 @@ def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
 
         await bus.publish(
             Events.DSH_EVENT,
-            {"run_id": "r1", "event_type": "assistant/message", "text": "正在改文件"},
+            {
+                "run_id": "r1",
+                "event_type": "assistant/message",
+                "text": "\n正在改文件 ",
+                "phase": "commentary",
+            },
         )
         stream = hub.stream("t1")
         forwarded = await anext(stream)
@@ -88,11 +93,17 @@ def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
         finished = await anext(stream)
         await stream.aclose()
         assert forwarded is not None and finished is not None
-        return forwarded.type, forwarded.data["text"], hub.task_for_run("r1")
+        return (
+            forwarded.type,
+            forwarded.data["text"],
+            forwarded.data["phase"],
+            hub.task_for_run("r1"),
+        )
 
-    event_type, text, mapping = asyncio.run(scenario())
+    event_type, text, phase, mapping = asyncio.run(scenario())
     assert event_type == "run_event"
-    assert text == "正在改文件"
+    assert text == "\n正在改文件 "
+    assert phase == "commentary"
     assert mapping is None
 
 

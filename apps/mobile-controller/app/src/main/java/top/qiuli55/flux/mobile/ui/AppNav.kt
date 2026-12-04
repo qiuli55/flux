@@ -24,7 +24,6 @@ import androidx.navigation.navArgument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import top.qiuli55.flux.mobile.data.AccountSession
-import top.qiuli55.flux.mobile.data.CloudApi
 import top.qiuli55.flux.mobile.data.ConnectionConfig
 import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.ui.auth.LoginScreen
@@ -77,25 +76,8 @@ fun FluxRoot() {
         key1 = reloadKey,
     ) {
         value = try {
+            val account = FluxEnv.currentAccount()
             val config = FluxEnv.settings.config.first()
-            var account = FluxEnv.settings.account.first()
-            // access token 只有 30 分钟：启动时提前续期，避免一进页面就 401。
-            if (account != null && account.isExpiringSoon && account.refreshToken.isNotBlank()) {
-                account = runCatching { CloudApi(account.cloudUrl).refresh(account.refreshToken) }
-                    .getOrNull()
-                    ?.let { refreshed ->
-                        val merged = refreshed.copy(
-                            deviceId = account.deviceId,
-                            deviceName = account.deviceName,
-                        )
-                        FluxEnv.settings.saveAccount(merged)
-                        if (merged.hasDevice) {
-                            FluxEnv.settings.save(merged.proxyBaseUrl, merged.accessToken)
-                        }
-                        merged
-                    }
-                    ?: account
-            }
             ConfigLoadState.Ready(config, account)
         } catch (e: CancellationException) {
             throw e

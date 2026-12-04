@@ -514,6 +514,8 @@ private fun TaskActions(
 
 // ================================================================== 任务对话
 
+data class V2AssistantPrompt(val text: String, val files: List<UploadedAttachment>)
+
 @Composable
 fun V2TaskChatScreen(
     taskId: String,
@@ -538,6 +540,11 @@ fun V2TaskChatScreen(
     onOpenAssistantBoard: (() -> Unit)? = null,
     /** 对话末尾待审核卡：跳到本次任务的文件改动列表。 */
     onOpenChanges: () -> Unit = {},
+    initialAssistantPrompt: V2AssistantPrompt? = null,
+    onInitialAssistantPromptSent: () -> Unit = {},
+    onOpenAssistantSettings: (() -> Unit)? = null,
+    onOpenDelegatedTask: (String) -> Unit = {},
+    onOpenConversationSource: (String) -> Unit = {},
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
@@ -578,6 +585,7 @@ fun V2TaskChatScreen(
         model = selectedModel?.model ?: "默认模型",
         modelKeyId = selectedModel?.keyId,
         permissionMode = task?.permissionMode ?: "normal",
+        permissionModes = option?.agent?.permissionModes.orEmpty(),
         isAssistant = task?.origin == "assistant",
     )
     val messages = remember(state.messages, task?.id, task?.decisions) {
@@ -646,8 +654,9 @@ fun V2TaskChatScreen(
     // 只在任务还没加载出来时锁输入；已结束的对话可以继续发消息（后端会把任务重开并起新一轮）。
     val locked = task == null
     // 执行中也能切换 Agent：排队到本轮结束后生效；模型仍只在非执行中可换。
-    val canSwitchAgent = canSwitchTaskAgent(task)
-    val canSwitchModel = canSwitchTaskModel(task)
+    val canSwitchAgent = !chat.isAssistant && canSwitchTaskAgent(task)
+    val canSwitchModel = !chat.isAssistant && canSwitchTaskModel(task) &&
+        state.busyAction == null && !state.sending
     // 已排队的切换目标：标题栏显示「A → B · 本轮结束后切换」，下拉里也标出来源
     val pendingAgentId = task?.pendingAgentId
     val pendingAgentLabel = pendingAgentId?.let { id ->
@@ -656,7 +665,7 @@ fun V2TaskChatScreen(
     // run_id → 该轮的耗时与概览：答案气泡上方的「任务耗时」入口按它渲染
     val runSummaries = remember(state.runs) { state.runs.associateBy { it.runId } }
     // 上下文占用：同一等级点过「继续聊」就不再打扰，涨到 full 会再提醒一次。
-    val usage = state.contextUsage
+    val usage = state.contextUsage.takeUnless { chat.isAssistant }
     val contextPromptVisible = shouldPromptContext(usage, state.contextDismissedLevel)
 
     Box(Modifier.fillMaxSize()) {
@@ -692,6 +701,7 @@ fun V2TaskChatScreen(
             onRequestDesigns = onRequestDesigns,
             onPickDesign = { design -> vm.attachDesign(design.id, design.name) },
             sending = state.sending,
+            sendBlocked = state.busyAction != null,
             stream = state.stream,
             onRetryStream = { vm.retryStream() },
             runSummaries = runSummaries,
@@ -742,7 +752,15 @@ fun V2TaskChatScreen(
             secureInputBusy = state.busyAction == "secure-input",
             // 下拉刷新：重新拉任务与历史消息（真实数据，不是假骨架）
             onRefresh = { vm.refresh(quiet = true) },
-            onOpenAssistantBoard = onOpenAssistantBoard?.takeIf { task?.origin == "assistant" },
+            onOpenAssistantBoard = onOpenAssistantBoard?.takeIf { chat.isAssistant },
+            onOpenAssistantSettings = onOpenAssistantSettings?.takeIf { chat.isAssistant },
+            onOpenDelegatedTask = onOpenDelegatedTask,
+            onOpenConversationSource = onOpenConversationSource,
+            initialMessage = initialAssistantPrompt?.text,
+            onInitialMessageSent = {
+                initialAssistantPrompt?.let { vm.setInitialAttachments(it.files) }
+                onInitialAssistantPromptSent()
+            },
             // 标题副标题：任务状态 + 最近一条消息时间（与设计稿一致）
             headerStatus = task?.let { t ->
                 "${t.status.toV2TaskStatus().label} · " +
@@ -848,7 +866,23 @@ private fun TaskMessage.toV2Message(): V2Message? {
     if (text.isEmpty()) return null
     // run_finished 携带 run_id：答案气泡上方据此显示「任务耗时」入口
     val runId = if (kind == "run_finished") payloadRunId(payload) else ""
-    return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, runId = runId)
+    val root = payload as? JsonObject
+    val delegated = root?.get("delegated_task") as? JsonObject
+    return V2Message(
+        mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind,
+        runId = runId,
+        delegatedTaskId = (delegated?.get("task_id") as? JsonPrimitive)?.contentOrNull,
+        delegationError = root?.stringField("delegation_error"),
+        delegatedDescription = delegated?.stringField("description"),
+        delegatedAgent = delegated?.stringField("agent"),
+        delegatedModel = delegated?.stringField("model"),
+        conversationSources = (root?.get("conversation_sources") as? JsonArray).orEmpty()
+            .mapNotNull { item ->
+                val source = item as? JsonObject ?: return@mapNotNull null
+                val id = source.stringField("task_id") ?: return@mapNotNull null
+                V2ConversationSource(id, source.stringField("title").orEmpty())
+            }.distinctBy { it.taskId }.take(5),
+    )
 }
 
 /** 从消息 payload 里取 run_id（run_finished 才有）。 */

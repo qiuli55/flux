@@ -1,21 +1,29 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -248,7 +256,9 @@ class V2ComposerControlsTest {
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_RING).performClick()
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_INFO).assertIsDisplayed()
         rule.onNodeWithText("42%").assertIsDisplayed()
-        rule.onNodeWithText("消息 8 / 20 条").assertIsDisplayed()
+        rule.onNodeWithText("发送预算 ·", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("字符", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("可参考的历史 ·", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -334,9 +344,36 @@ class V2ComposerControlsTest {
     }
 
     @Test
-    fun `model popup highlights current model and vault source`() {
-        val vault = V2ModelOption("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", keyId = "k1")
-        val options = listOf(V2ModelOption("claude-native", "Claude Sonnet 4.6"), vault)
+    fun `key form shows the compatible endpoint and guards incomplete saves`() {
+        var saved = false
+        rule.setContent {
+            KeyVaultSheet(
+                keys = emptyList(),
+                loading = false,
+                onRefresh = {},
+                onSave = { _, _ -> saved = true },
+                onToggle = { _, _, _ -> },
+                onDelete = { _, _ -> },
+                onDismiss = {},
+            )
+        }
+        rule.onNodeWithText("添加密钥").performClick()
+        rule.onNodeWithText("API 地址").assertDoesNotExist()
+        rule.onNodeWithText("兼容", useUnmergedTree = true).performClick()
+        rule.onNodeWithText("API 地址").assertIsDisplayed()
+        rule.onNodeWithText("保存并校验").performClick()
+        rule.onNodeWithText("请填写名称。").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(false, saved) }
+    }
+
+    @Test
+    fun `model sheet spans chat and filters same-model options without stretching the composer`() {
+        val vault = V2ModelOption(
+            "shared-model", "共享模型", keyId = "k1", sourceLabel = "个人密钥池", sourceKind = "密钥库",
+        )
+        val subscription = vault.copy(keyId = "p1", sourceLabel = "工作账号", sourceKind = "订阅")
+        val options = listOf(subscription, vault, vault.copy(label = "重复项"), vault.copy(model = ""))
+        var picked: V2ModelOption? = null
         rule.setContent {
             V2ChatScreen(
                 chat = V2ChatState(
@@ -344,7 +381,8 @@ class V2ComposerControlsTest {
                     title = "构建失败排查",
                     device = "本机",
                     agentId = agentA.id,
-                    model = "claude-native",
+                    model = "shared-model",
+                    modelKeyId = "p1",
                 ),
                 messages = emptyList(),
                 extraTop = 0.dp,
@@ -355,17 +393,70 @@ class V2ComposerControlsTest {
                 onSend = {},
                 agentOptions = listOf(V2AgentOption(agentA, options)),
                 modelOptions = options,
+                onSwitchModel = { picked = it },
                 suggestions = emptyList(),
                 showHandoff = false,
             )
         }
 
+        val input = rule.onNodeWithTag(V2ComposerTags.INPUT)
+        input.performTextInput("要保留的草稿")
+        val root = rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST)
+        val composer = rule.onNodeWithTag(V2ComposerTags.ROOT)
+        val before = composer.getUnclippedBoundsInRoot().let { it.bottom - it.top }
         rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).performClick()
-        rule.onNodeWithTag(V2ComposerTags.MODEL_MENU).assertIsDisplayed()
-        rule.onNodeWithText("Claude Sonnet 4.6").assertIsDisplayed()
-        rule.onNodeWithText("DeepSeek V4.1 Flash").assertIsDisplayed()
-        rule.onNodeWithText("当前在用").assertIsDisplayed()
-        rule.onNodeWithText("密钥库").assertIsDisplayed()
+        val sheet = rule.onNodeWithTag(V2ComposerTags.MODEL_MENU)
+        sheet.assertIsDisplayed()
+        val listBounds = root.getUnclippedBoundsInRoot()
+        val sheetBounds = sheet.getUnclippedBoundsInRoot()
+        assertTrue(sheetBounds.right - sheetBounds.left >= listBounds.right - listBounds.left - 2.dp)
+        assertEquals(listBounds.left.value, sheetBounds.left.value, 1f)
+        assertEquals(before.value, composer.getUnclippedBoundsInRoot().let { (it.bottom - it.top).value }, 1f)
+        input.assertIsNotFocused()
+        rule.onNodeWithText("工作账号 · 订阅 · 当前在用").assertIsDisplayed()
+        rule.onNodeWithText("个人密钥池").performClick()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_MENU_ROW_PREFIX + "shared-model|p1").assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_MENU_ROW_PREFIX + "shared-model|k1").performClick()
+        rule.runOnIdle { assertEquals("k1", picked?.keyId) }
+        input.assertTextContains("要保留的草稿")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-mdpi")
+    fun `small screen model search closes on back or when sources become unavailable`() {
+        val model = V2ModelOption("model-a", "可读的长模型名称", sourceLabel = "个人来源")
+        var options by mutableStateOf(listOf(model))
+        var back: (() -> Unit)? = null
+        rule.setContent {
+            val dispatcher = LocalOnBackPressedDispatcherOwner.current
+            SideEffect { back = { checkNotNull(dispatcher).onBackPressedDispatcher.onBackPressed() } }
+            V2ChatScreen(
+                chat = V2ChatState("task", "模型选择", "本机", agentA.id, "model-a"),
+                messages = emptyList(),
+                extraTop = 0.dp,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = {},
+                onSend = {},
+                modelOptions = options,
+                showHandoff = false,
+            )
+        }
+        val modelButton = rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON)
+        val sheet = rule.onNodeWithTag(V2ComposerTags.MODEL_MENU)
+        modelButton.performClick()
+        sheet.assertIsDisplayed()
+        rule.runOnIdle { checkNotNull(back).invoke() }
+        sheet.assertDoesNotExist()
+
+        modelButton.performClick()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_SEARCH).performTextInput("不存在的名称")
+        rule.onNodeWithText("没有符合条件的模型").assertIsDisplayed()
+        rule.runOnIdle { options = emptyList() }
+        sheet.assertDoesNotExist()
+        modelButton.assertIsNotEnabled()
+        rule.runOnIdle { options = listOf(model) }
+        sheet.assertDoesNotExist()
     }
 
     @Test
@@ -426,4 +517,52 @@ class V2ComposerControlsTest {
         rule.onNodeWithText("gpt-mini").assertIsDisplayed()
         rule.onNodeWithText("claude-native").assertDoesNotExist()
     }
+
+    @Test
+    fun `assistant sends its opening message once without execution controls`() {
+        var opening by mutableStateOf<String?>("帮我看看昨天的任务")
+        var sends = 0
+        var openedTask: String? = null
+        rule.setContent {
+            V2ChatScreen(
+                chat = V2ChatState(
+                    conversationId = "assistant-chat",
+                    title = "助理",
+                    device = "本机",
+                    agentId = agentA.id,
+                    model = "legacy-model",
+                    isAssistant = true,
+                ),
+                messages = listOf(V2Message(
+                    V2MessageRole.AGENT, "已整理任务", "09:10",
+                    delegatedTaskId = "pending-task",
+                )),
+                extraTop = 0.dp,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = { error("助理打开了 Agent 选择器") },
+                onSend = { text ->
+                    assertEquals("帮我看看昨天的任务", text)
+                    sends += 1
+                },
+                initialMessage = opening,
+                onInitialMessageSent = { opening = null },
+                agentOptions = listOf(V2AgentOption(agentA, emptyList())),
+                modelOptions = listOf(V2ModelOption("legacy-model")),
+                taskRunning = true,
+                onOpenDelegatedTask = { openedTask = it },
+                suggestions = emptyList(),
+                showHandoff = false,
+            )
+        }
+        rule.onNodeWithTag(V2ComposerTags.PERMISSION).assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_CHIP).assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).assertDoesNotExist()
+        rule.onNodeWithText("查看已创建的任务").performClick()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals("pending-task", openedTask)
+        }
+    }
+
 }

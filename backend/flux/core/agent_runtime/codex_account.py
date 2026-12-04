@@ -19,11 +19,15 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from flux.config import Settings
@@ -49,6 +53,7 @@ _LOGIN_KEEP_SECONDS = 10 * 60.0
 _MAX_AUTH_BYTES = 1 << 20
 
 _PENDING_STATUSES = ("starting", "pending")
+_AUTH_REFRESH_LOCK = threading.Lock()
 
 
 def codex_account_home(settings: Settings) -> Path:
@@ -125,19 +130,46 @@ def sync_account_auth(source_home: Path | str, target_home: Path | str) -> bool:
         return False
     destination_home = Path(target_home).expanduser()
     destination = destination_home / "auth.json"
-    tmp = destination_home / ".auth.json.tmp"
+    tmp = None
     try:
         destination_home.mkdir(parents=True, exist_ok=True)
-        tmp.write_bytes(data)
+        with tempfile.NamedTemporaryFile(dir=destination_home, prefix=".auth-", delete=False) as fp:
+            tmp = Path(fp.name)
+            fp.write(data)
         secure_file(tmp)
         os.replace(tmp, destination)
         secure_file(destination)
     except OSError:
         logger.warning("codex 账号登录态注入失败 target=%s", destination_home)
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
         return False
     return True
+
+
+def save_refreshed_account_auth(run_home: str, account_home: Path, revision: int) -> None:
+    """把 CLI 刷新的副本写回来源，跳过已重登、已退出或并发更新的账号。"""
+    original = account_home / "auth.json"
+    updated = Path(run_home) / "auth.json"
+    with _AUTH_REFRESH_LOCK, contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        if original.stat().st_mtime_ns != revision:
+            return
+        before = original.read_bytes()
+        after = updated.read_bytes()
+        if before == after or len(after) > _MAX_AUTH_BYTES:
+            return
+        old_tokens = json.loads(before)["tokens"]
+        new_tokens = json.loads(after)["tokens"]
+        old_id = old_tokens.get("account_id")
+        if (
+            not old_id
+            or new_tokens.get("account_id") != old_id
+            or not new_tokens.get("refresh_token")
+        ):
+            return
+        if original.stat().st_mtime_ns == revision:
+            sync_account_auth(updated.parent, account_home)
 
 
 @dataclass
@@ -168,8 +200,9 @@ class _LoginSession:
 class CodexAccountService:
     """账号登录态、设备码登录与退出。登录会话只存内存，进程重启即失效。"""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, home: Path | None = None) -> None:
         self._settings = settings
+        self._home = home
         self._logins: dict[str, _LoginSession] = {}
         #: 计费服务（容器装配后注入）：登录成功立刻补一次 Codex 额度快照
         self._billing: Any = None
@@ -203,7 +236,7 @@ class CodexAccountService:
 
     @property
     def home(self) -> Path:
-        return codex_account_home(self._settings)
+        return self._home or codex_account_home(self._settings)
 
     @property
     def auth_path(self) -> Path:
@@ -275,6 +308,47 @@ class CodexAccountService:
 
     # --- 登录 ---
 
+    async def available_models(self) -> list[str]:
+        from flux.core.agent_runtime.runtimes.codex_server import CodexAppServerSession
+
+        env = self._login_env()
+        env.pop("OPENAI_API_KEY", None)
+        env.pop("OPENAI_BASE_URL", None)
+        argv = executable_argv(
+            (
+                self.binary_path(),
+                "-c",
+                'cli_auth_credentials_store="file"',
+                "app-server",
+                "--listen",
+                "stdio://",
+            )
+        )
+        process = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=self.home,
+            **popen_kwargs(),
+        )
+        try:
+            return await asyncio.wait_for(
+                CodexAppServerSession(SimpleNamespace(popen=process)).list_models(),
+                timeout=10,
+            )
+        finally:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                process.terminate()
+            try:
+                await asyncio.to_thread(process.wait, 2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                await asyncio.to_thread(process.wait)
+
     async def start_login(self) -> dict[str, Any]:
         """启动设备码登录：等到授权链接与设备码出现，或进程提前退出。"""
         self._reap()
@@ -297,8 +371,9 @@ class CodexAccountService:
             home.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(OSError):
                 os.chmod(home, 0o700)
+            storage = ("-c", 'cli_auth_credentials_store="file"') if self._home else ()
             process = await asyncio.create_subprocess_exec(
-                *executable_argv((binary, "login", "--device-auth")),
+                *executable_argv((binary, *storage, "login", "--device-auth")),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -345,6 +420,9 @@ class CodexAccountService:
 
     def _login_env(self) -> dict[str, str]:
         env = {**os.environ, "CODEX_HOME": str(self.home), "TERM": "dumb", "NO_COLOR": "1"}
+        if self._home is not None:
+            for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
+                env.pop(name, None)
         # 设备码流程不需要本地浏览器；禁掉防止 CLI 调起桌面浏览器
         env.setdefault("BROWSER", "/bin/false")
         env.update(codex_proxy_env(self._settings))

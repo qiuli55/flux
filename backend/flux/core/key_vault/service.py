@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import threading
 import uuid
@@ -22,9 +23,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from flux.config import Settings
+from flux.core.agent_runtime.claude_account import ClaudeAccountService, claude_account_home
+from flux.core.agent_runtime.codex_account import CodexAccountService, codex_account_home
 from flux.core.agent_runtime.model_catalog import (
     KEY_PROVIDERS,
+    PROVIDER_CLAUDE_SUBSCRIPTION,
+    PROVIDER_CODEX_SUBSCRIPTION,
     PROVIDER_TITLES,
+    SUBSCRIPTION_RUNTIMES,
     KeyEntry,
     default_base_url,
     models_for_runtime,
@@ -59,12 +65,20 @@ class KeyVaultService:
         self._settings = settings
         self._box: SecretBox | None = None
         self._box_lock = threading.Lock()
+        self._accounts: dict[uuid.UUID, CodexAccountService | ClaudeAccountService] = {}
 
     # --- 查询 ---
 
-    async def list_entries(self, *, enabled_only: bool = False) -> list[ApiKey]:
+    async def list_entries(
+        self,
+        *,
+        enabled_only: bool = False,
+        subscriptions: bool = False,
+    ) -> list[ApiKey]:
         async with self._session_factory() as session:
             stmt = select(ApiKey).order_by(ApiKey.created_at.asc(), ApiKey.name.asc())
+            if not subscriptions:
+                stmt = stmt.where(ApiKey.provider.not_in(SUBSCRIPTION_RUNTIMES))
             if enabled_only:
                 stmt = stmt.where(ApiKey.enabled.is_(True))
             rows = (await session.scalars(stmt)).all()
@@ -76,8 +90,107 @@ class KeyVaultService:
 
     async def catalog_entries(self, *, enabled_only: bool = True) -> list[KeyEntry]:
         """给模型目录用的安全投影（id 为字符串，含 models / provider / enabled）。"""
-        rows = await self.list_entries(enabled_only=enabled_only)
-        return [_entry_of(row) for row in rows]
+        rows = await self.list_entries(enabled_only=enabled_only, subscriptions=True)
+        return [
+            _entry_of(row)
+            for row in rows
+            if row.provider not in SUBSCRIPTION_RUNTIMES or self._account_ready(row)
+        ]
+
+    def _account(self, row: ApiKey) -> CodexAccountService | ClaudeAccountService:
+        if row.provider not in SUBSCRIPTION_RUNTIMES:
+            raise NotFoundError("订阅账号不存在")
+        account = self._accounts.get(row.id)
+        if account is None:
+            if row.provider == PROVIDER_CODEX_SUBSCRIPTION:
+                home = codex_account_home(self._settings) / "profiles" / row.id.hex
+                account = CodexAccountService(self._settings, home=home)
+            else:
+                home = claude_account_home(self._settings) / "profiles" / row.id.hex
+                account = ClaudeAccountService(self._settings, home=home)
+            self._accounts[row.id] = account
+        return account
+
+    def _account_ready(self, row: ApiKey) -> bool:
+        account = self._account(row)
+        if isinstance(account, ClaudeAccountService):
+            return account.has_token()
+        return account.status()["auth_mode"] == "chatgpt"
+
+    async def subscription_account(
+        self,
+        profile_id: uuid.UUID,
+        provider: str,
+    ) -> CodexAccountService | ClaudeAccountService:
+        row = await self.get(profile_id)
+        if row.provider != provider:
+            raise NotFoundError("订阅账号不存在")
+        return self._account(row)
+
+    async def list_subscriptions(self, provider: str) -> list[dict[str, object]]:
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(ApiKey).where(ApiKey.provider == provider).order_by(ApiKey.created_at)
+            )
+            return [
+                {
+                    "id": str(row.id),
+                    "name": row.name,
+                    "models": row.models,
+                    "logged_in": self._account_ready(row),
+                }
+                for row in rows
+            ]
+
+    async def create_subscription(
+        self,
+        provider: str,
+        name: str,
+        models: Iterable[str] = (),
+    ) -> ApiKey:
+        runtime = SUBSCRIPTION_RUNTIMES[provider]
+        configured = models_for_runtime(self._settings, runtime)
+        if provider == PROVIDER_CLAUDE_SUBSCRIPTION and not models:
+            # CLI 原生订阅别名与服务器全局 API 网关的默认模型无关。
+            configured = ["sonnet", "opus", "haiku"]
+        selected = _normalize_models(models or configured) if models or configured else []
+        row = ApiKey(
+            name=_require_name(name),
+            provider=provider,
+            models=selected,
+            key_ciphertext=b"",
+            wire_api="auto" if not models and provider == PROVIDER_CODEX_SUBSCRIPTION else "",
+        )
+        async with self._session_factory() as session:
+            session.add(row)
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                raise ConflictError(f"来源名称 {name!r} 已存在") from exc
+            await session.refresh(row)
+        return row
+
+    async def refresh_codex_subscription_models(self, profile_id: uuid.UUID) -> None:
+        row = await self.get(profile_id)
+        if row.provider != PROVIDER_CODEX_SUBSCRIPTION or row.wire_api != "auto":
+            return
+        account = self._account(row)
+        if not isinstance(account, CodexAccountService):
+            return
+        try:
+            models = await account.available_models()
+            if not models:
+                return
+            selected = _normalize_models(models)
+        except (OSError, ValueError, RuntimeError, TimeoutError, BadRequestError):
+            logger.info("Codex 订阅模型目录暂未同步 profile=%s", profile_id)
+            return
+        async with self._session_factory() as session:
+            await session.execute(
+                update(ApiKey).where(ApiKey.id == profile_id).values(models=selected)
+            )
+            await session.commit()
 
     async def resolve_selection(
         self,
@@ -113,6 +226,8 @@ class KeyVaultService:
                 f"当前 Agent 的 runtime（{runtime or 'dsh'}）不能使用 {provider_title} 协议的密钥",
                 details={"key_id": str(row.id), "provider": row.provider, "runtime": runtime},
             )
+        if row.provider in SUBSCRIPTION_RUNTIMES and not self._account_ready(row):
+            raise BadRequestError(f"订阅账号 {row.name!r} 需要登录")
         models = [str(item).strip() for item in (row.models or []) if str(item).strip()]
         if not wanted:
             if not models:
@@ -200,6 +315,8 @@ class KeyVaultService:
             row = await session.get(ApiKey, key_uuid)
             if row is None:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
+            if row.provider in SUBSCRIPTION_RUNTIMES:
+                raise BadRequestError("请在「订阅与账号」管理该登录态")
             if name is not _UNSET:
                 row.name = _require_name(str(name))
             if provider is not _UNSET:
@@ -241,6 +358,8 @@ class KeyVaultService:
             row = await session.get(ApiKey, key_uuid)
             if row is None:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
+            if row.provider in SUBSCRIPTION_RUNTIMES:
+                raise BadRequestError("请在「订阅与账号」管理该登录态")
             # fail-safe：引用该 key 的任务回到 Agent 默认模型，避免下一次 Run 用不存在的凭据
             await session.execute(
                 update(Task).where(Task.api_key_id == key_uuid).values(model=None, api_key_id=None)
@@ -280,6 +399,8 @@ class KeyVaultService:
         return await self._channel(row, model)
 
     async def _channel(self, row: ApiKey, model: str) -> ModelChannel:
+        if row.provider in SUBSCRIPTION_RUNTIMES:
+            return self._subscription_channel(row, model)
         base_url = _normalize_base_url(
             row.provider, row.base_url, require=False
         ) or default_base_url(self._settings, row.provider)
@@ -295,6 +416,38 @@ class KeyVaultService:
             wire_api=row.wire_api,
             label=row.name,
             key_id=str(row.id),
+        )
+
+    def _subscription_channel(self, row: ApiKey, model: str) -> ModelChannel:
+        if model not in (row.models or []):
+            raise ConfigurationError(f"订阅账号 {row.name!r} 没有登记模型 {model}")
+        account = self._account(row)
+        token = ""
+        if isinstance(account, ClaudeAccountService):
+            token = account.token() or ""
+            if not token:
+                raise ConfigurationError(f"订阅账号 {row.name!r} 需要登录")
+            identity = hashlib.sha256(token.encode()).hexdigest()
+            path = account.token_path
+        else:
+            status = account.status()
+            if status["auth_mode"] != "chatgpt":
+                raise ConfigurationError(f"订阅账号 {row.name!r} 需要登录")
+            path = account.auth_path
+            identity = f"{status['account_id']}:{status['email']}"
+        try:
+            revision = path.stat().st_mtime_ns
+        except OSError as exc:
+            raise ConfigurationError(f"订阅账号 {row.name!r} 需要重新登录") from exc
+        return ModelChannel(
+            provider=row.provider,
+            base_url="",
+            api_key=token,
+            key_id=str(row.id),
+            label=row.name,
+            account_home=account.home,
+            account_identity=hashlib.sha256(identity.encode()).hexdigest(),
+            account_revision=revision,
         )
 
     # --- 加密 ---

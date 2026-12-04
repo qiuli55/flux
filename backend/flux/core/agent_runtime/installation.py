@@ -7,14 +7,18 @@ Scanner 只负责发现事实，不强行修改用户环境；状态沿
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe
+from flux.core.agent_runtime.manager import AgentManager, AgentSpec
+from flux.core.agent_runtime.runtimes.base import ACP_RUNTIMES
 from flux.core.event.bus import EventBus, Events
-from flux.enums import AgentInstallStatus
+from flux.core.permissions.capabilities import runtime_label
+from flux.enums import AgentInstallStatus, AgentRole
 from flux.errors import ValidationError
 from flux.logging import get_logger
 from flux.models.agent_installation import AgentInstallation
@@ -108,9 +112,12 @@ class InstallationService:
         *,
         bus: EventBus | None = None,
         adapters: Sequence[CliAgentAdapter] = (),
+        agents: AgentManager | None = None,
     ) -> None:
         self._repository = repository
         self._bus = bus
+        self._agents = agents
+        self._profile_lock = asyncio.Lock()
         self._adapters: dict[str, CliAgentAdapter] = {a.name: a for a in adapters}
 
     @property
@@ -137,6 +144,16 @@ class InstallationService:
         if probe.status is AgentInstallStatus.NOT_INSTALLED:
             raise ValidationError(f"Agent 未安装，无法接入：{name}", details={"agent": name})
         row = await self._record(probe)
+        if self._agents is not None and name in ACP_RUNTIMES:
+            async with self._profile_lock:
+                if not any(agent.spec.runtime == name for agent in self._agents.list()):
+                    await self._agents.create(
+                        AgentSpec(
+                            name=runtime_label(name),
+                            role=AgentRole.DEVELOPER,
+                            runtime=name,
+                        )
+                    )
         return await self._advance(row.name, AgentInstallStatus.READY)
 
     async def connect_all(self) -> list[AgentInstallation]:

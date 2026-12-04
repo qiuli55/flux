@@ -150,6 +150,7 @@ data class V2ChatState(
     val decisionMode: String = "auto",
     /** 对话权限模式：plan = 只读 + 计划文档；normal = 高风险命令才问；full = 跳过逐步审批。 */
     val permissionMode: String = "normal",
+    val permissionModes: List<String> = emptyList(),
     /** 从上一段对话接手时的前情摘要；非空时新对话以摘要卡开篇。 */
     val pendingSummary: String? = null,
     /** 摘要来源任务 id，随新对话首条消息一起带给后端（仅溯源）。 */
@@ -187,6 +188,7 @@ fun V2ChatScreen(
     onPickDesign: (DesignSummary) -> Unit = {},
     /** 首条消息发出后等待 Agent 回复。 */
     sending: Boolean = false,
+    sendBlocked: Boolean = false,
     /** 本轮实时流：正文、思考、工具步骤、连接状态（纯快照，最多 ~30fps 更新一次）。 */
     stream: StreamUiSnapshot = StreamUiSnapshot(),
     /** 终态错误后的「重试」：重连实时流，不清掉已经生成的正文。 */
@@ -269,12 +271,24 @@ fun V2ChatScreen(
     onOpenChanges: (() -> Unit)? = null,
     /** 消息列表状态：测试可注入；生产环境用内部 remember 的默认值。 */
     listState: LazyListState = rememberLazyListState(),
+    initialMessage: String? = null,
+    onInitialMessageSent: () -> Unit = {},
+    onOpenAssistantSettings: (() -> Unit)? = null,
+    onOpenDelegatedTask: (String) -> Unit = {},
+    onOpenConversationSource: (String) -> Unit = {},
 ) {
     val agent = demoAgent(chat.agentId)
+    val authorName = if (chat.isAssistant) "助理" else agent.name
     // 草稿跨配置变更/低内存重建保留：用户打了一半的字不能因为返回或旋转就消失。
     var input by rememberSaveable(chat.conversationId) { mutableStateOf("") }
     var agentMenuOpen by remember { mutableStateOf(false) }
-    var modelMenuOpen by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
+    val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }
+    val modelSelectionEnabled = !chat.isAssistant && canSwitchModel && selectableModels.isNotEmpty() && !locked
+    val showModelMenu = modelMenuOpen && modelSelectionEnabled
+    LaunchedEffect(modelSelectionEnabled) {
+        if (!modelSelectionEnabled) modelMenuOpen = false
+    }
     var contextInfoOpen by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
     var modeSheetOpen by remember { mutableStateOf(false) }
@@ -306,7 +320,7 @@ fun V2ChatScreen(
     val sendGuard = remember { StopTapGuard(windowMs = 800L) }
     val hasDraft = input.isNotBlank() || attachments.isNotEmpty()
     val requestSend: (String) -> Unit = { text ->
-        val accepted = inputEnabled && sendGuard.tryAccept(SystemClock.elapsedRealtime())
+        val accepted = inputEnabled && !sendBlocked && sendGuard.tryAccept(SystemClock.elapsedRealtime())
         if (accepted) {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -319,6 +333,13 @@ fun V2ChatScreen(
                 FLUX_UX_LOG_TAG,
                 "send tap ignored enabled=$inputEnabled (debounce or busy)",
             )
+        }
+    }
+    LaunchedEffect(initialMessage, inputEnabled, sendBlocked) {
+        if (initialMessage != null && inputEnabled && !sendBlocked) {
+            input = initialMessage
+            onInitialMessageSent()
+            requestSend(initialMessage)
         }
     }
     val requestBack: () -> Unit = {
@@ -335,12 +356,16 @@ fun V2ChatScreen(
     }
     // 本地 Sheet / 菜单打开时，返回先交给它们；只有“裸”对话页才弹丢弃确认。
     val localOverlayOpen = modeSheetOpen || designSheetOpen || bubbleMenu != null ||
-        headerMenuOpen || agentMenuOpen || modelMenuOpen || contextInfoOpen
+        headerMenuOpen || agentMenuOpen || showModelMenu || contextInfoOpen
     // 预览/测试环境可能没有 Activity 的 dispatcher：有才注册，避免组合期崩溃。
     if (LocalOnBackPressedDispatcherOwner.current != null) {
         BackHandler(enabled = hasDraft && !localOverlayOpen) {
             Log.i(FLUX_UX_LOG_TAG, "system back with draft: confirm discard")
             discardConfirmOpen = true
+        }
+        BackHandler(enabled = showModelMenu) {
+            focusManager.clearFocus()
+            modelMenuOpen = false
         }
     }
     // 发送完成才知道成功与否：失败时保留输入（用户可直接重试），成功才清空。
@@ -370,12 +395,8 @@ fun V2ChatScreen(
         label = "chat-composer-border",
     )
 
-    // 有阶段时整段过程（思考 / 正文 / 命令组 / 工具组）由同一个 item 顺序渲染；
-    // 还没收到任何阶段时仍保留原来的「正在生成」等待气泡。
-    // 列表 key 必须唯一：服务端在收尾瞬间（落库消息 + 增量补发）偶尔会给出重复 id，
-    // LazyColumn 遇到重复 key 会直接抛 IllegalArgumentException 闪退。
-    // 先按 id 去重，再给缺 id / 冲突项补一个确定性的后缀。
-    val displayedMessages = remember(messages) {
+    // 服务端可能补发同一条落库消息。保留稳定的列表 key 和唯一的回复。
+    val history = remember(messages) {
         val seenIds = HashSet<String>()
         val seenKeys = HashSet<String>()
         messages.filter { message ->
@@ -386,44 +407,46 @@ fun V2ChatScreen(
             message to unique
         }
     }
-    val showStages = stream.hasActivity
-    val showLiveBubble = !showStages && (stream.liveActive || stream.liveText.isNotBlank())
+    val turn = stream.turnOutput()
+    val persistedReply = turn.persistedReply(history.map { it.first })
+    val savedReply = persistedReply?.let { it.copy(text = turn.legacyAnswer(it.text)) }
+    val displayedMessages = history.filterNot { it.first === persistedReply }
+    val firstMessage = history.firstOrNull()?.first
+    val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId }]
+    val liveAnswer = turn.answer
+    val failedOrStopped = stream.cancelled || stream.terminalError != null ||
+        traceRun?.status == "failed" || traceRun?.status == "cancelled"
+    val process = if (failedOrStopped && savedReply != null && liveAnswer != null &&
+        !streamAnswerMatchesPersisted(liveAnswer.text, savedReply.text)
+    ) stream else turn.process
+    val replyText = savedReply?.text ?: liveAnswer?.text
+    val writing = savedReply == null && liveAnswer != null && stream.liveActive &&
+        stream.stages.lastOrNull()?.id == liveAnswer.id
+    val timeline = process.stages.timelineRows()
+    val currentStageId = stream.stages.lastOrNull()?.id?.takeIf { stream.liveActive }
+    val currentActivity = currentStageId != null &&
+        (timeline.lastOrNull() as? StreamTimelineRow.Activity)?.stages?.last()?.id == currentStageId
+    val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
+    val showStreamFooter = showStreamTurn && if (stream.liveActive) {
+        !currentActivity && !writing
+    } else {
+        stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank()
+    }
     val showStreamStatus = stream.terminalError != null ||
         stream.cancelled ||
         stream.connection == StreamConnection.RECONNECTING ||
         stream.connection == StreamConnection.FAILED
-    // 时间线的最后一段正文就是本轮的最终答复：落库消息只保留头像/名称，正文由时间线
-    // 末尾补上，避免「整篇答案顶在最上面、过程 log 全堆在下面」。
-    val lastAgentEntry = displayedMessages.lastOrNull { it.first.role == V2MessageRole.AGENT }
-    val lastAgentMessage = lastAgentEntry?.first
-    val trailingStreamText = (stream.stages.lastOrNull() as? StreamTextStage)?.text.orEmpty()
-    // 只对普通文字答复做合成。任务跑完时最终答复落库的 kind 是 run_finished（正文就是
-    // Agent 的最终回复原文），聊天接口则是 text；安全输入卡正文会跟卡片一起渲染，排除。
-    val answerFollowsTimeline = showStages &&
-        !stream.liveActive &&
-        lastAgentMessage != null &&
-        lastAgentMessage.kind != "secure_input" &&
-        streamAnswerMatchesPersisted(trailingStreamText, lastAgentMessage.text)
-    // 顶部「已执行 N 步 · 用时 …」和底部「共用时」是两套时钟。收尾后只要底部那条
-    // 「共用时」能画出来（有本轮起止时间），就只保留它，执行详情入口也由那行 meta 提供。
-    // 流式进行中 / 没有本轮计时时仍保留顶部胶囊：那是另一轮或唯一可用的耗时。
-    val streamOwnsDuration = showStages &&
-        !stream.liveActive &&
-        stream.runStartedAtMs > 0L &&
-        stream.runEndedAtMs != null &&
-        lastAgentEntry != null
-    // 微信式：消息直接出现，不做错峰入场；进入对话与新增消息都瞬时贴底，不慢慢滚到底。
-    // 目标索引按当前内容自己算（摘要卡 / 消息 / 执行过程 / 流式气泡 / 等待行 / 状态行），
-    // 不能依赖 layoutInfo（首帧还没量出来，会得到 0 并停在最早的消息）。
-    val bottomIndex = (if (!chat.pendingSummary.isNullOrBlank()) 1 else 0) +
-        (if (chat.pendingSummary.isNullOrBlank() && displayedMessages.isEmpty() && chat.conversationId == null) 1 else 0) +
-        (if (!displayedMessages.firstOrNull()?.first?.time.isNullOrBlank()) 1 else 0) +
+    val showNewChatHero = chat.pendingSummary.isNullOrBlank() && history.isEmpty() && chat.conversationId == null
+    val showPendingChanges = pendingChangeCount > 0 && onOpenChanges != null
+    val bottomIndex = (if (!chat.pendingSummary.isNullOrBlank() || showNewChatHero) 1 else 0) +
+        (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
-        (if (showStages) 1 else 0) +
-        (if (answerFollowsTimeline) 1 else 0) +
-        (if (pendingChangeCount > 0 && onOpenChanges != null) 1 else 0) +
-        (if (showStages) 1 else 0) +
-        (if (showLiveBubble) 1 else if (sending) 1 else 0) +
+        (if (showStreamTurn || sending) 1 else 0) +
+        timeline.size +
+        (if (process.errorLines.isNotEmpty()) 1 else 0) +
+        (if (replyText != null) 1 else 0) +
+        (if (showStreamFooter) 1 else 0) +
+        (if (showPendingChanges) 1 else 0) +
         (if (showStreamStatus) 1 else 0) - 1
 
     // 手指拖动 = 用户想自己看：立即停止跟随。程序化 scrollToItem 不会产生 DragInteraction，
@@ -452,8 +475,7 @@ fun V2ChatScreen(
     LaunchedEffect(
         displayedMessages.size,
         stream.revision,
-        showStages,
-        showLiveBubble,
+        showStreamTurn,
         sending,
         bottomIndex,
         followingStream,
@@ -588,7 +610,17 @@ fun V2ChatScreen(
                             },
                         )
                     }
-                    if (canSwitchAgent) {
+                    val assistantSettings = onOpenAssistantSettings
+                    if (assistantSettings != null) {
+                        DropdownMenuItem(
+                            text = { Label("助理设置", 12f, V2Colors.ink(.88f)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                assistantSettings()
+                            },
+                        )
+                    }
+                    if (!chat.isAssistant && canSwitchAgent) {
                         DropdownMenuItem(
                             text = { Label("切换 Agent 与模型", 12f, V2Colors.ink(.88f)) },
                             onClick = {
@@ -661,7 +693,7 @@ fun V2ChatScreen(
                 if (!chat.pendingSummary.isNullOrBlank()) {
                     // 新对话开篇：只带上一段对话的摘要，不搬旧消息
                     item { SummaryCard(chat.pendingSummary, "刚刚", note = "从上一段对话接手") }
-                } else if (displayedMessages.isEmpty() && chat.conversationId == null) {
+                } else if (showNewChatHero) {
                     // 新对话空态：居中提示可以做什么（设计稿 07）
                     item(key = "new-chat-hero") {
                         Box(
@@ -670,7 +702,6 @@ fun V2ChatScreen(
                         ) { NewChatHero() }
                     }
                 }
-                val firstMessage = displayedMessages.firstOrNull()?.first
                 val firstTime = firstMessage?.time
                 if (!firstTime.isNullOrBlank()) {
                     // 日期分隔：与设计稿一致，只在首条消息上方标一次时间
@@ -683,18 +714,17 @@ fun V2ChatScreen(
                     // 稳定且唯一 key：流式增量刷新时历史气泡不会被当成新 item 重建（滚动位置也不跳），
                     // 收尾时的重复 id 也不会撞 key 崩溃。
                     key = { _, entry -> entry.second },
-                ) { index, entry ->
+                ) { _, entry ->
                     val message = entry.first
                     // 不做入场动画：像微信一样，消息直接出现。
                     // 待审批卡已固定在输入框上方，列表里不再重复渲染（避免两处按钮）。
                     val pinned = message.kind == "decision" &&
                         message.approvalCard?.id == pendingApproval?.id
                     if (pinned) return@itemsIndexed
-                    val isStreamedAnswer = answerFollowsTimeline && entry.second == lastAgentEntry?.second
                     MessageRow(
                         message = message,
                         run = runSummaries[message.runId],
-                        agentName = agent.name,
+                        agentName = authorName,
                         onOpenRunTrace = onOpenRunTrace,
                         onOpenUrl = onOpenUrl,
                         onOpenDesign = onOpenDesign,
@@ -703,39 +733,66 @@ fun V2ChatScreen(
                         onLongPress = openBubbleMenu,
                         onSubmitSecureInput = onSubmitSecureInput,
                         secureInputBusy = secureInputBusy,
-                        hideAnswerBody = isStreamedAnswer,
-                        showRunSummary = !(streamOwnsDuration && entry.second == lastAgentEntry?.second),
                     )
+                    AssistantReferences(message, onOpenDelegatedTask, onOpenConversationSource, Modifier.padding(start = 30.dp))
                 }
-                if (showStages) {
-                    // 多阶段时间线：思考 / 中途正文 / 命令组 / 工具组按发生顺序穿插。
-                    // 终态时最后一段正文交给落库消息补在时间线末尾，UI 不会把整篇答案顶在最上面。
-                    // 固定 key：正文增量刷新时整条消息不重建，展开状态也不会被重置。
-                    item(key = "stream-stages") {
-                        StreamStagesColumn(
-                            stream = stream,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                            omitTrailingAnswer = answerFollowsTimeline,
-                            showFooter = false,
-                        )
+                if (showStreamTurn) {
+                    item(key = "stream-author") { ChatAgentHeader(authorName) }
+                    val contentInset = Modifier.padding(start = 30.dp)
+                    streamTimeline(
+                        rows = timeline,
+                        errorLines = process.errorLines,
+                        currentStageId = currentStageId,
+                        modifier = contentInset,
+                        onOpenUrl = onOpenUrl,
+                        onSend = onSend,
+                        onInspect = {
+                            // 手动查看中间步骤时，后续输出留在下方。
+                            if (listState.canScrollBackward) followingStream = false
+                        },
+                    )
+                    if (replyText != null) {
+                        // 未分相的旧流转为正文时沿用那段文字的 key，阅读位置不会跳动。
+                        val replyKey = if (liveAnswer != null && process !== stream) {
+                            "stream-stage-${liveAnswer.id}"
+                        } else {
+                            "stream-answer"
+                        }
+                        item(key = replyKey) {
+                            Box(Modifier.fillMaxWidth().then(contentInset)) {
+                                if (savedReply != null) {
+                                    Column {
+                                        AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
+                                        AssistantReferences(savedReply, onOpenDelegatedTask, onOpenConversationSource)
+                                    }
+                                } else {
+                                    RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = onSend)
+                                }
+                            }
+                        }
                     }
-                }
-                if (answerFollowsTimeline && lastAgentMessage != null) {
-                    // 最终答复 = 内容的最后一块：接在全部过程步骤之后，文字用完整落库正文
-                    // （流式单段有长度上限，避免长回答被截断）。
-                    item(key = "stream-final-answer") {
-                        AgentAnswerBody(
-                            message = lastAgentMessage,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                            onLongPress = openBubbleMenu,
-                        )
+                    if (showStreamFooter) {
+                        item(key = "stream-footer") {
+                            StreamRunFooter(
+                                stream = stream,
+                                modifier = contentInset,
+                                durationMs = traceRun?.durationMs,
+                                onOpenTrace = traceRun?.let { run -> { onOpenRunTrace(run.runId) } },
+                                onCopy = replyText?.takeIf { it.isNotBlank() }?.let { text ->
+                                    { copyChatText(context, text) }
+                                },
+                            )
+                        }
+                    }
+                } else if (sending) {
+                    item(key = "waiting-agent") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Label(if (chat.isAssistant) "助理正在回复…" else "Agent 正在处理…", 11f, V2Colors.ink(.48f), mono = true)
+                        }
                     }
                 }
                 val openChanges = onOpenChanges
                 if (pendingChangeCount > 0 && openChanges != null) {
-                    // 文件审核卡放在最终结果之后、短 meta 附近，不插在正文和过程之间。
                     item(key = "pending-changes") {
                         PendingChangesCard(
                             count = pendingChangeCount,
@@ -743,38 +800,6 @@ fun V2ChatScreen(
                             removed = pendingChangeRemoved,
                             onClick = openChanges,
                         )
-                    }
-                }
-                if (showStages) {
-                    // 结束后只留一行短 meta（共用时）；同一行也是本轮的执行详情入口。
-                    val traceRun = lastAgentMessage?.runId?.let { runSummaries[it] }
-                    item(key = "stream-footer") {
-                        StreamRunFooter(
-                            stream = stream,
-                            onOpenTrace = if (traceRun != null) {
-                                ({ onOpenRunTrace(traceRun.runId) })
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                } else if (showLiveBubble) {
-                    // 还没有任何阶段（刚开始生成）：保留原来的等待气泡。
-                    // 终态错误 / 手动停止时 liveActive=false，但保留已生成的部分输出。
-                    item(key = "live-streaming") {
-                        StreamingRow(
-                            text = stream.liveText,
-                            label = stream.liveLabel,
-                            streaming = stream.liveActive,
-                            onOpenUrl = onOpenUrl,
-                            onSend = onSend,
-                        )
-                    }
-                } else if (sending) {
-                    item(key = "waiting-agent") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Label("Agent 正在处理…", 11f, V2Colors.ink(.30f), mono = true)
-                        }
                     }
                 }
                 if (showStreamStatus) {
@@ -796,7 +821,7 @@ fun V2ChatScreen(
                 messageList()
             }
             // 离开底部后浮出「回到最新」；有新内容时换文案，点一下恢复跟随。
-            if (!followingStream && (messages.isNotEmpty() || showLiveBubble || stream.hasActivity)) {
+            if (!followingStream && (messages.isNotEmpty() || showStreamTurn)) {
                 JumpToBottomButton(
                     hasNewContent = unseenWhileAway,
                     onClick = jumpToBottom,
@@ -973,87 +998,80 @@ fun V2ChatScreen(
                         null
                     },
                 )
-                // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
-                // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .testTag(V2ComposerTags.PERMISSION)
-                        .clip(CircleShape)
-                        .clickable(enabled = !locked) {
-                            Log.i(FLUX_UX_LOG_TAG, "permission sheet opened locked=$locked")
-                            modeSheetOpen = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val permissionMeta = permissionModeMeta(chat.permissionMode)
+                if (!chat.isAssistant) {
+                    // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
+                    // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。
                     Box(
                         Modifier
-                            .size(32.dp)
+                            .size(48.dp)
+                            .testTag(V2ComposerTags.PERMISSION)
                             .clip(CircleShape)
-                            .background(permissionMeta.color.copy(alpha = .08f))
-                            .border(1.dp, permissionMeta.color.copy(alpha = .26f), CircleShape),
+                            .clickable(enabled = !locked) {
+                                Log.i(FLUX_UX_LOG_TAG, "permission sheet opened locked=$locked")
+                                modeSheetOpen = true
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            permissionMeta.icon,
-                            contentDescription = "对话权限模式：${permissionMeta.name}",
-                            tint = if (locked) V2Colors.ink(.22f) else permissionMeta.color,
-                            modifier = Modifier.size(16.dp),
+                        val permissionMeta = permissionModeMeta(chat.permissionMode)
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(permissionMeta.color.copy(alpha = .08f))
+                                .border(1.dp, permissionMeta.color.copy(alpha = .26f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                permissionMeta.icon,
+                                contentDescription = "对话权限模式：${permissionMeta.name}",
+                                tint = if (locked) V2Colors.ink(.22f) else permissionMeta.color,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    // 中间空档把右侧图标组顶到工具条末端；宽度不足时只压缩空档，
+                    // 加号 / 盾牌 / 发送仍按固定尺寸量出来，不会消失。
+                }
+                Spacer(Modifier.weight(1f))
+                if (!chat.isAssistant) {
+                    // Agent 触发器只画官方运行时图标：当前 Agent 名称放进 contentDescription
+                    // 与下拉菜单，不再用 weight / fillMaxWidth 拉满，避免名字后拖出一长截空尾。
+                    Box(Modifier.testTag(V2ComposerTags.MODEL_CHIP)) {
+                        AgentPill(
+                            agent = agent,
+                            pendingAgentLabel = pendingAgentLabel,
+                            enabled = !locked,
+                            size = 44.dp,
+                            onClick = {
+                                if (agentOptions.isNotEmpty()) {
+                                    agentMenuOpen = true
+                                } else {
+                                    onOpenAgentPicker()
+                                }
+                            },
+                        )
+                        // 菜单仍保留图标 + Agent 名称（以及排队/选中信息），方便同 runtime 的多个 Agent 区分。
+                        FluxAgentMenu(
+                            expanded = agentMenuOpen && agentOptions.isNotEmpty(),
+                            onDismissRequest = { agentMenuOpen = false },
+                            options = agentOptions,
+                            currentAgentId = chat.agentId,
+                            currentModel = chat.model,
+                            currentModelKeyId = chat.modelKeyId,
+                            pendingAgentId = pendingAgentId,
+                            onPick = { agentId ->
+                                // 已排队时再点当前 Agent = 撤销排队，后端会把 pending 清掉
+                                if (agentId != chat.agentId || pendingAgentId != null) onSwitchAgent(agentId)
+                            },
                         )
                     }
-                }
-                // 中间空档把右侧图标组顶到工具条末端；宽度不足时只压缩空档，
-                // 加号 / 盾牌 / 发送仍按固定尺寸量出来，不会消失。
-                Spacer(Modifier.weight(1f))
-                // Agent 触发器只画官方运行时图标：当前 Agent 名称放进 contentDescription
-                // 与下拉菜单，不再用 weight / fillMaxWidth 拉满，避免名字后拖出一长截空尾。
-                Box(Modifier.testTag(V2ComposerTags.MODEL_CHIP)) {
-                    AgentPill(
-                        agent = agent,
-                        pendingAgentLabel = pendingAgentLabel,
-                        enabled = !locked,
-                        size = 44.dp,
-                        onClick = {
-                            if (agentOptions.isNotEmpty()) {
-                                agentMenuOpen = true
-                            } else {
-                                onOpenAgentPicker()
-                            }
-                        },
-                    )
-                    // 菜单仍保留图标 + Agent 名称（以及排队/选中信息），方便同 runtime 的多个 Agent 区分。
-                    FluxAgentMenu(
-                        expanded = agentMenuOpen && agentOptions.isNotEmpty(),
-                        onDismissRequest = { agentMenuOpen = false },
-                        options = agentOptions,
-                        currentAgentId = chat.agentId,
-                        currentModel = chat.model,
-                        currentModelKeyId = chat.modelKeyId,
-                        pendingAgentId = pendingAgentId,
-                        onPick = { agentId ->
-                            // 已排队时再点当前 Agent = 撤销排队，后端会把 pending 清掉
-                            if (agentId != chat.agentId || pendingAgentId != null) onSwitchAgent(agentId)
-                        },
-                    )
-                }
-                // 模型线框立方体：入口仍在工具条上，菜单里才显示模型名称。
-                Box {
                     ModelCubeButton(
-                        enabled = canSwitchModel && modelOptions.isNotEmpty() && !locked,
-                        onClick = { modelMenuOpen = true },
-                        diameter = 40.dp,
-                    )
-                    FluxModelMenu(
-                        expanded = modelMenuOpen && modelOptions.isNotEmpty(),
-                        onDismissRequest = { modelMenuOpen = false },
-                        options = modelOptions,
-                        currentModel = chat.model,
-                        currentModelKeyId = chat.modelKeyId,
-                        onPick = { option ->
-                            val selected = option.model == chat.model && option.keyId == chat.modelKeyId
-                            if (!selected) onSwitchModel(option)
+                        enabled = modelSelectionEnabled,
+                        onClick = {
+                            focusManager.clearFocus()
+                            modelMenuOpen = true
                         },
+                        diameter = 40.dp,
                     )
                 }
                 // 上下文占用环：真实对话才有数据；新建对话不显示空仪表。
@@ -1073,10 +1091,10 @@ fun V2ChatScreen(
                         }
                     }
                 }
-                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading
+                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
                 // 发送 / 停止共用同一个圆钮：执行中就地变成停止
                 ChatSendButton(
-                    running = taskRunning,
+                    running = taskRunning && !chat.isAssistant,
                     sendEnabled = enabled,
                     stopping = stopping,
                     onSend = {
@@ -1095,10 +1113,24 @@ fun V2ChatScreen(
         }
         Spacer(Modifier.height(16.dp))
     }
+    // SheetFrame 需要整页约束，与输入栏一起布局会挤压消息列表。
+    if (showModelMenu) {
+        FluxModelMenu(
+            options = selectableModels,
+            currentModel = chat.model,
+            currentModelKeyId = chat.modelKeyId,
+            onPick = onSwitchModel,
+            onDismissRequest = {
+                focusManager.clearFocus()
+                modelMenuOpen = false
+            },
+        )
+    }
     // 模式面板与内容平级叠放，避免嵌在 Column 里拿不到高度（设计工作室踩过的坑）
     if (modeSheetOpen) {
         PermissionModeSheet(
             mode = chat.permissionMode,
+            modes = chat.permissionModes,
             onSelect = { mode ->
                 modeSheetOpen = false
                 onPermissionModeChange(mode)
@@ -1137,9 +1169,7 @@ fun V2ChatScreen(
                 BubbleMenuCard(
                     canResend = inputEnabled,
                     onCopy = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("消息", menu.text))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        copyChatText(context, menu.text)
                         bubbleMenu = null
                     },
                     onQuote = {
@@ -1519,17 +1549,13 @@ private fun ContextPromptCard(
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Label("上下文快满了", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
+            Label("上下文发送预算", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             Label("已用 ${usage.percent}%", 9f, V2Colors.amber700, mono = true)
         }
         Spacer(Modifier.height(4.dp))
         Label(
-            if (usage.level == "full") {
-                "再聊下去，最早的消息就会被挤出模型视野。新建一段对话，这段的摘要会一起带过去。"
-            } else {
-                "再聊几轮，最早的消息就会被挤出模型视野。要新建一段对话吗？"
-            },
+            contextUsageHint(usage.level),
             9.5f,
             V2Colors.ink(.55f),
         )
@@ -1542,6 +1568,48 @@ private fun ContextPromptCard(
                 enabled = !busy,
                 onClick = onNewChat,
             )
+        }
+    }
+}
+
+@Composable
+private fun AssistantReferences(
+    message: V2Message,
+    onOpenTask: (String) -> Unit,
+    onOpenSource: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (message.delegatedTaskId == null && message.delegationError == null &&
+        message.conversationSources.isEmpty()
+    ) return
+    Column(
+        modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        message.delegatedTaskId?.let { id ->
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(V2Colors.surface).border(1.dp, V2Colors.line, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                message.delegatedDescription?.let { Label(it, 13f, maxLines = 3) }
+                val route = listOfNotNull(message.delegatedAgent, message.delegatedModel).joinToString(" · ")
+                if (route.isNotBlank()) Label(route, 11f, V2Colors.ink(.56f))
+                PromptAction("查看已创建的任务", primary = false, enabled = true) { onOpenTask(id) }
+            }
+        }
+        message.delegationError?.let { Label(it, 12f, V2Colors.rose) }
+        if (message.conversationSources.isNotEmpty()) {
+            Label("参考对话", 11f, V2Colors.ink(.55f))
+            message.conversationSources.forEach { source ->
+                Label(
+                    source.title.ifBlank { "打开历史对话" },
+                    13f, V2Colors.accent, maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenSource(source.taskId) }
+                        .padding(vertical = 7.dp),
+                )
+            }
         }
     }
 }
@@ -1655,37 +1723,6 @@ private fun SummaryCard(text: String, time: String, note: String = "来自上一
 }
 
 @Composable
-private fun StreamingRow(
-    text: String,
-    label: String?,
-    streaming: Boolean = true,
-    onOpenUrl: (String) -> Unit = {},
-    onSend: (String) -> Unit = {},
-) {
-    // 流式气泡沿用在场 Agent 气泡的样式，只比最终消息多一个光标，避免跳动
-    val shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-        Column(
-            Modifier
-                .widthIn(max = 344.dp)
-                .clip(shape)
-                .background(V2Colors.surface(.75f))
-                .innerGlow(shape)
-                .border(1.dp, V2Colors.ink(.08f), shape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-        ) {
-            if (text.isBlank()) {
-                Label((label ?: "正在处理…") + "▍", 15f, V2Colors.ink(.42f))
-            } else {
-                // 流式正文与最终答复共用同一套卡片渲染：代码/表格在生成过程中就能成卡。
-                // 连接中断/停止后仍保留这段部分输出，只是不再显示光标。
-                RichMessageBody(text, streaming = streaming, onOpenUrl = onOpenUrl, onAction = onSend)
-            }
-        }
-    }
-}
-
-@Composable
 private fun MessageRow(
     message: V2Message,
     run: TaskRunSummary? = null,
@@ -1703,10 +1740,6 @@ private fun MessageRow(
     /** 安全输入卡片提交：messageId 是卡片消息本身，value 是用户粘贴的密钥。 */
     onSubmitSecureInput: (String, String) -> Unit = { _, _ -> },
     secureInputBusy: Boolean = false,
-    /** 本轮最终正文已经由时间线末尾单独渲染：这里只保留头像/名称，不再重复整篇答案。 */
-    hideAnswerBody: Boolean = false,
-    /** 时间线在场时底部「共用时」是唯一用时，隐藏顶部这枚耗时胶囊避免两个时钟打架。 */
-    showRunSummary: Boolean = true,
 ) {
     var bubbleBounds by remember { mutableStateOf(Rect.Zero) }
     val secureCard = message.secureInputCard
@@ -1789,47 +1822,14 @@ private fun MessageRow(
             }
         }
         V2MessageRole.AGENT -> {
-            // 设计稿：Agent 名行 + 执行耗时胶囊 + 纯文本正文（不再套气泡）
             Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(V2Colors.accent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = V2Colors.actionInk,
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Label(
-                        agentName.ifBlank { "Agent" },
-                        12f,
-                        V2Colors.ink(.45f),
-                        maxLines = 1,
-                    )
-                }
-                if (!hideAnswerBody) {
-                    Spacer(Modifier.height(8.dp))
-                    if (showRunSummary && run != null) {
+                ChatAgentHeader(agentName)
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.fillMaxWidth().padding(start = 30.dp)) {
+                    if (run != null) {
                         RunDurationRow(run) { onOpenRunTrace(run.runId) }
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
-                            .v2CombinedPressable(
-                                pressScale = .99f,
-                                onLongClick = { onLongPress(message, bubbleBounds) },
-                            ) {},
-                    ) {
-                        RichMessageBody(message.text, onOpenUrl = onOpenUrl, onAction = onSend)
-                    }
+                    AgentAnswerBody(message, onOpenUrl, onSend, onLongPress)
                 }
             }
         }
@@ -1840,8 +1840,7 @@ private fun MessageRow(
                     Modifier
                         .widthIn(max = 320.dp)
                         .clip(shape)
-                        .background(V2Colors.accent)
-                        .innerGlow(shape, color = V2Colors.actionInk, alpha = .24f)
+                        .background(V2Colors.accentBg)
                         .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
                         .v2CombinedPressable(
                             pressScale = .98f,
@@ -1849,19 +1848,41 @@ private fun MessageRow(
                         ) {}
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 ) {
-                    Label(message.text, 15f, V2Colors.actionInk)
+                    Label(message.text, 15f, V2Colors.ink)
                 }
             }
         }
     }
 }
 
-/**
- * 时间线之后的最终答复：用落库消息的完整正文渲染，接在全部过程步骤后面。
- *
- * 与 [MessageRow] 里的正文保持同样的排版（Agent 名称行已经在时间线上方渲染过）
- * 和长按菜单行为；两者不会同时出现，所以同一段最终答复只会画一遍。
- */
+@Composable
+private fun ChatAgentHeader(agentName: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(V2Colors.accent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = V2Colors.actionInk,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Label(agentName.ifBlank { "Agent" }, 12f, V2Colors.ink(.58f), maxLines = 1)
+    }
+}
+
+private fun copyChatText(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("消息", text))
+    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+}
+
 @Composable
 private fun AgentAnswerBody(
     message: V2Message,
@@ -1873,7 +1894,6 @@ private fun AgentAnswerBody(
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(end = 20.dp)
             .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
             .v2CombinedPressable(
                 pressScale = .99f,
@@ -2200,7 +2220,7 @@ private fun ArtifactCardMessage(card: V2ArtifactCard, time: String, onClick: () 
 }
 
 /**
- * 一轮 Run 的「任务耗时」入口：答案气泡上方一行，点开看执行详情。
+ * 历史轮次的执行过程入口，点开查看已保存的执行轨迹。
  * 失败/取消的轮次用对应颜色标注，避免把失败误读成正常耗时。
  */
 @Composable
@@ -2237,9 +2257,9 @@ private fun RunDurationRow(run: TaskRunSummary, onClick: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Label(
                 if (steps > 0) {
-                    "已执行 $steps 步 · 用时 ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · $steps 项 · ${formatRunDuration(run.durationMs)}$suffix"
                 } else {
-                    "用时 ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · ${formatRunDuration(run.durationMs)}$suffix"
                 },
                 12f,
                 tone,

@@ -3,6 +3,7 @@ package top.qiuli55.flux.mobile.ui.v2
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,9 @@ import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +52,65 @@ import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.ClaudeLoginSession
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.CodexLoginSession
+import top.qiuli55.flux.mobile.data.SubscriptionProfile
+import top.qiuli55.flux.mobile.data.SubscriptionRuntime
+
+@Composable
+private fun SubscriptionProfilePicker(
+    profiles: List<SubscriptionProfile>,
+    selectedId: String?,
+    onSelect: (String?) -> Unit,
+    onAdd: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ModelSourceChip("默认账号", selectedId == null) { onSelect(null) }
+        profiles.forEach { profile ->
+            Spacer(Modifier.width(7.dp))
+            ModelSourceChip(profile.name, selectedId == profile.id) { onSelect(profile.id) }
+        }
+        Spacer(Modifier.width(7.dp))
+        ModelSourceChip("＋ 添加账号", false, onAdd)
+    }
+}
+
+@Composable
+private fun AddSubscriptionDialog(
+    runtime: SubscriptionRuntime,
+    onCreate: (String, List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = V2Colors.surface,
+        title = { Label(if (runtime == SubscriptionRuntime.CODEX) "添加 Codex 账号" else "添加 Claude 账号", 18f) },
+        text = {
+            Column {
+                OutlinedTextField(name, { name = it }, label = { Label("账号别名", 13f) }, singleLine = true)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    models, { models = it },
+                    label = { Label("模型 ID，可留空", 13f) },
+                    supportingText = { Label("多个模型用逗号分隔", 11f, V2Colors.ink(.58f)) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    val ids = models.split(',', '，', '\n').map(String::trim).filter(String::isNotEmpty)
+                    onCreate(name.trim(), ids)
+                },
+            ) { Label("添加", 14f, V2Colors.accent) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Label("取消", 14f) } },
+    )
+}
 
 /** 统一订阅入口的文案（测试锁定两家订阅都从这里进）。 */
 internal val SUBSCRIPTION_PROVIDERS = listOf("ChatGPT", "Claude Code")
@@ -73,7 +136,23 @@ fun SubscriptionsScreen(
     onClaudeLogout: () -> Unit,
     onSubmitClaudeCode: (loginId: String, code: String, onResult: (String?) -> Unit) -> Unit,
     onOpenClaudeUrl: (String) -> Unit,
+    profiles: Map<SubscriptionRuntime, List<SubscriptionProfile>> = emptyMap(),
+    codexProfileId: String? = null,
+    claudeProfileId: String? = null,
+    onSelectProfile: (SubscriptionRuntime, String?) -> Unit = { _, _ -> },
+    onCreateProfile: (SubscriptionRuntime, String, List<String>) -> Unit = { _, _, _ -> },
 ) {
+    var creating by remember { mutableStateOf<SubscriptionRuntime?>(null) }
+    creating?.let { runtime ->
+        AddSubscriptionDialog(
+            runtime = runtime,
+            onDismiss = { creating = null },
+            onCreate = { name, models ->
+                onCreateProfile(runtime, name, models)
+                creating = null
+            },
+        )
+    }
     LaunchedEffect(Unit) { onRefresh() }
 
     Column(Modifier.fillMaxSize()) {
@@ -124,6 +203,11 @@ fun SubscriptionsScreen(
             Spacer(Modifier.height(10.dp))
             WhiteCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 CodexAccountHeader(account = codexAccount, login = codexLogin, loading = codexLoading)
+                SubscriptionProfilePicker(
+                    profiles[SubscriptionRuntime.CODEX].orEmpty(), codexProfileId,
+                    onSelect = { onSelectProfile(SubscriptionRuntime.CODEX, it) },
+                    onAdd = { creating = SubscriptionRuntime.CODEX },
+                )
                 ThinDivider(V2Colors.ink(.05f))
                 if (codexAccount?.loggedIn == true) {
                     SettingsActionRow(
@@ -154,6 +238,11 @@ fun SubscriptionsScreen(
                     account = claudeAccount,
                     login = claudeLogin,
                     loading = claudeLoading,
+                )
+                SubscriptionProfilePicker(
+                    profiles[SubscriptionRuntime.CLAUDE].orEmpty(), claudeProfileId,
+                    onSelect = { onSelectProfile(SubscriptionRuntime.CLAUDE, it) },
+                    onAdd = { creating = SubscriptionRuntime.CLAUDE },
                 )
                 ThinDivider(V2Colors.ink(.05f))
                 if (claudeAccount?.loggedIn == true) {

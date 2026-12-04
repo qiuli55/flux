@@ -33,7 +33,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from flux.api.deps import get_container
 from flux.cloud.session import verify_hs256
 from flux.config import Settings
-from flux.errors import AuthenticationError
+from flux.errors import AuthenticationError, PermissionDeniedError
 
 #: 视为"同机直连"的来源地址。Unix socket 下 ASGI 的 client 为 None，不算回环。
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -97,3 +97,24 @@ def require_rest_auth(
     # 常量时间比对：不因"前缀对上了"而早退，不给计时侧信道。
     if not provided or not hmac.compare_digest(provided, expected):
         raise AuthenticationError("缺少或无效的访问令牌")
+
+
+def require_assistant_owner(request: Request, settings: Settings) -> None:
+    """Apply the worker's owner boundary to assistant history and billable credentials."""
+    if is_trusted_local(request):
+        return
+    header = request.headers.get("authorization", "")
+    scheme, _, bearer = header.partition(" ")
+    token = bearer if scheme.casefold() == "bearer" else request.cookies.get("flux_auth_token", "")
+    expected = (settings.auth_token or "").strip()
+    if expected and hmac.compare_digest(token, expected):
+        return
+    if not expected and not (settings.cloud_secret_key or "").strip():
+        # Preserve the existing zero-configuration development worker.
+        return
+    secret = (settings.cloud_secret_key or "").strip()
+    owner = settings.assistant_cloud_owner_id.strip()
+    claims = verify_hs256(token, secret) if token and secret and owner else None
+    if claims and claims.get("typ") == _CLOUD_ACCESS_TYP and str(claims.get("sub", "")) == owner:
+        return
+    raise PermissionDeniedError("请使用此工作节点的访问令牌或绑定的 Flux 账号访问助理")

@@ -4,7 +4,8 @@ import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -12,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -44,7 +46,12 @@ data class AccountSession(
 
     /** 账号模式下 Flux 的基址：云端中转入口。 */
     val proxyBaseUrl: String
-        get() = "${cloudUrl.trimEnd('/')}/api/devices/$deviceId/p"
+        get() = cloudUrl.trimEnd('/').toHttpUrl().newBuilder()
+            .addPathSegments("api/devices")
+            .addPathSegment(deviceId)
+            .addPathSegment("p")
+            .build()
+            .toString()
 
     companion object {
         const val DEFAULT_CLOUD_URL = "https://flux.qiuli55.top"
@@ -101,6 +108,7 @@ data class DeviceInfo(
 class CloudApiException(
     val code: String,
     override val message: String,
+    val httpStatus: Int? = null,
 ) : Exception(message)
 
 /**
@@ -303,6 +311,10 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
         return validateWebSessionUrl(url, baseUrl)
     }
 
+    suspend fun checkAccess(accessToken: String) {
+        getJson("api/auth/me", accessToken)
+    }
+
     suspend fun refresh(refreshToken: String): AccountSession =
         toSession(
             postJson(
@@ -335,6 +347,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
 
     private fun toSession(text: String): AccountSession {
         val dto = json.decodeFromString<CloudTokenResponse>(text)
+        if (dto.accessToken.isBlank()) throw CloudApiException("invalid_response", "账号云未返回有效会话")
         val now = System.currentTimeMillis() / 1000
         return AccountSession(
             cloudUrl = baseUrl,
@@ -343,7 +356,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
             username = dto.user.username,
             displayName = dto.user.displayName ?: dto.user.username,
             email = dto.user.email ?: "",
-            expiresAtEpochSec = now + dto.expiresIn,
+            expiresAtEpochSec = if (dto.expiresIn > 0) now + dto.expiresIn else 0,
         )
     }
 
@@ -390,14 +403,16 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
  */
 internal fun parseCloudError(text: String, status: Int): CloudApiException {
     val info = parseApiError(text, status)
-    return CloudApiException(info.code, info.message)
+    return CloudApiException(info.code, info.message, status)
 }
 
 /** OAuth 回跳（flux://auth?code=...）把授权码交给登录页。 */
 object CloudAuthBus {
-    val codes = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    // The redirect may start a new Android process before the login screen is composed.
+    private val pending = Channel<String>(capacity = 4)
+    val codes = pending.receiveAsFlow()
 
     fun publish(code: String) {
-        if (code.isNotBlank()) codes.tryEmit(code)
+        if (code.isNotBlank()) pending.trySend(code)
     }
 }

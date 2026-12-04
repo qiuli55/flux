@@ -143,7 +143,7 @@ def claude_mcp_config(
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def claude_session_file(session_id: str) -> Path | None:
+def claude_session_file(session_id: str, config_home: str | None = None) -> Path | None:
     """找到某个 Claude Code 会话的 jsonl 文件；不存在返回 None。
 
     会话落在 `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<编码后的 cwd>/<session_id>.jsonl`。
@@ -153,7 +153,7 @@ def claude_session_file(session_id: str) -> Path | None:
     value = (session_id or "").strip()
     if not value:
         return None
-    projects = claude_config_dir() / "projects"
+    projects = (Path(config_home).expanduser() if config_home else claude_config_dir()) / "projects"
     try:
         for candidate in projects.glob(f"*/{value}.jsonl"):
             if candidate.is_file():

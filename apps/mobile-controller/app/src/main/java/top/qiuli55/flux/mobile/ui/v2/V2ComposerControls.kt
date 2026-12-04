@@ -5,10 +5,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.data.TaskContextUsage
+import java.text.NumberFormat
 
 /**
  * 输入栏右侧的小控件：Agent 官方图标、上下文占用环、模型线框立方体。
@@ -189,46 +193,53 @@ internal fun contextRingColor(usage: TaskContextUsage): Color = when (usage.leve
 
 /** 点环後展开的占用详情文案：等级提示 + 具体数字，不丢信息。 */
 internal fun contextUsageHint(level: String): String = when (level) {
-    "full" -> "已满：建议新建一段对话，并带上这段的摘要。"
-    "warning" -> "快满了：再聊几轮，最早的消息会被挤出模型视野。"
-    else -> "还有余量，可以继续当前的对话。"
+    "full" -> "下一轮内容已达到发送预算。可以新建对话并带上摘要。"
+    "warning" -> "下一轮内容接近发送预算。可以新建对话并带上摘要。"
+    else -> "下一轮还有发送余量。"
 }
 
-/** 上下文占用详情：环形点击后的 DropdownMenu 内容。 */
+/** 平台分配的是发送字符预算，历史条数单独展示。 */
 @Composable
 internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Modifier) {
+    val percent = usage.percent.coerceIn(0, 100)
+    val numbers = remember { NumberFormat.getIntegerInstance() }
+    val used = numbers.format(usage.usedChars.coerceAtLeast(0))
+    val capacity = numbers.format(usage.budgetChars)
     Column(
-        modifier
-            .width(224.dp)
-            .testTag(V2ComposerTags.CONTEXT_INFO)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier.width(262.dp).testTag(V2ComposerTags.CONTEXT_INFO)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Label("上下文占用", 11f, V2Colors.ink(.50f), weight = FontWeight.Medium)
+            Label("下一轮上下文", 14f, V2Colors.ink(.88f), weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            Label("${usage.percent.coerceIn(0, 100)}%", 18f, contextRingColor(usage), weight = FontWeight.SemiBold, mono = true)
-        }
-        Spacer(Modifier.height(6.dp))
-        if (usage.limit > 0) {
-            Label(
-                "消息 ${usage.usedMessages} / ${usage.limit} 条",
-                10f,
-                V2Colors.ink(.62f),
-                mono = true,
-            )
-            Spacer(Modifier.height(2.dp))
+            if (usage.budgetChars > 0) {
+                Label("$percent%", 18f, contextRingColor(usage), FontWeight.SemiBold, mono = true)
+            }
         }
         if (usage.budgetChars > 0) {
-            Label(
-                "字符 ${usage.usedChars} / ${usage.budgetChars}",
-                10f,
-                V2Colors.ink(.62f),
-                mono = true,
-            )
-            Spacer(Modifier.height(2.dp))
+            Box(
+                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                    .background(V2Colors.ringTrack),
+            ) {
+                if (percent > 0) {
+                    Box(Modifier.fillMaxWidth(percent / 100f).height(4.dp).background(contextRingColor(usage)))
+                }
+            }
+            Label("发送预算 · $used / $capacity 字符", 12f, V2Colors.ink(.73f))
+            val over = usage.usedChars - usage.budgetChars
+            if (over > 0) {
+                Label("超出预算 ${numbers.format(over)} 字符", 11f, V2Colors.rose)
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Label(contextUsageHint(usage.level), 10f, V2Colors.ink(.52f))
+        val count = usage.messageCount.coerceAtLeast(usage.usedMessages).coerceAtLeast(0)
+        Label("可参考的历史 · ${numbers.format(count)} 条", 12f, V2Colors.ink(.73f))
+        if (usage.instructionChars > 0) {
+            Label("占用按组装后的指令、摘要和工作记忆计算。", 11f, V2Colors.ink(.57f))
+        }
+        if (usage.level == "full" || usage.level == "warning") {
+            Label(contextUsageHint(usage.level), 11f, contextRingColor(usage))
+        }
     }
 }
 

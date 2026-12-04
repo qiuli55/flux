@@ -77,6 +77,7 @@ data class AgentSpec(
     val runtime: String = "",
     /** 是否原生逐 token 流式；false 时界面标注「非逐字流式」（Agent 仍可正常使用）。 */
     @SerialName("native_streaming") val nativeStreaming: Boolean = true,
+    @SerialName("permission_modes") val permissionModes: List<String> = emptyList(),
     /** 该 runtime 的默认模型；任务未覆盖时实际用它。 */
     val model: String = "",
     /** 该 runtime 支持的模型（移动端「切换模型」下拉的数据源）。 */
@@ -304,14 +305,13 @@ data class Change(
         }
 }
 
-/** 已上传的聊天附件：id 用于发送消息时回传，path 是服务端给 Agent 读的绝对路径。 */
+/** 已上传的聊天附件：id 用于发送消息时回传；服务端不再返回服务器路径。 */
 @Serializable
 data class UploadedAttachment(
     val id: String = "",
     val name: String = "",
     val size: Long = 0,
     val mime: String = "",
-    val path: String = "",
 ) {
     companion object {
         /** 单个附件上限，与服务端一致。 */
@@ -389,6 +389,7 @@ data class TaskContextUsage(
     @SerialName("message_count") val messageCount: Int = 0,
     @SerialName("used_messages") val usedMessages: Int = 0,
     @SerialName("used_chars") val usedChars: Int = 0,
+    @SerialName("instruction_chars") val instructionChars: Int = 0,
     @SerialName("budget_chars") val budgetChars: Int = 0,
     val ratio: Double = 0.0,
     val percent: Int = 0,
@@ -817,6 +818,19 @@ data class CodexAccountStatus(
     @SerialName("binary_found") val binaryFound: Boolean = false,
     @SerialName("pending_login") val pendingLogin: CodexLoginSession? = null,
 )
+
+@Serializable
+data class SubscriptionProfile(
+    val id: String = "",
+    val name: String = "",
+    val models: List<String> = emptyList(),
+    @SerialName("logged_in") val loggedIn: Boolean = false,
+)
+
+enum class SubscriptionRuntime(val path: String) {
+    CODEX("codex-account"),
+    CLAUDE("claude-account"),
+}
 
 /** 设备码登录会话：url + code 给用户授权，status 供轮询。 */
 @Serializable

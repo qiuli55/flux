@@ -1,6 +1,7 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,45 +14,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
+import top.qiuli55.flux.mobile.core.datastore.ThemeMode
+import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxRootHeader
+import top.qiuli55.flux.mobile.core.designsystem.component.list.FluxSettingRow
+import top.qiuli55.flux.mobile.core.designsystem.icon.FluxIcons
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 
-/**
- * 「我的」一级页面：账号卡 + 三组管理入口。
- *
- * 管理类功能（设备、终端、密钥、额度、记忆、偏好、更新）全部收在这一页，
- * 「对话」页只保留对话本身。
- */
 @Composable
 fun V2ProfileScreen(
     accountName: String,
     deviceName: String,
     deviceCount: Int,
-    memoryCount: Int,
-    billingNote: String,
     version: String,
     connectorCount: Int,
     subscriptionCount: Int,
@@ -59,189 +52,134 @@ fun V2ProfileScreen(
     onOpenDevices: () -> Unit,
     onOpenConnectors: () -> Unit,
     onOpenSubscriptions: () -> Unit,
-    onOpenTerminals: () -> Unit,
     onOpenKeys: () -> Unit,
-    onOpenBilling: () -> Unit,
-    onOpenMemories: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenAccountSecurity: () -> Unit,
     onOpenSettings: () -> Unit,
     onCheckUpdate: () -> Unit,
+    accountEmail: String = "",
 ) {
+    val context = LocalContext.current
+    val preferences = remember(context) { FluxDataStores.app(context) }
+    val currentMode by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
+    val scope = rememberCoroutineScope()
+    var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+
     Column(
         Modifier
             .fillMaxSize()
+            .padding(top = extraTop)
             .verticalScroll(rememberScrollState())
-            .padding(top = extraTop, bottom = 24.dp),
+            .padding(bottom = 24.dp),
     ) {
-        V2PageTitle("我的")
-        Spacer(Modifier.height(4.dp))
-        AccountCard(
+        FluxRootHeader(
+            title = "我的",
+            subtitle = "把日常的偏好，安放妥当。",
+            actionIcon = FluxIcons.settings,
+            actionDescription = "外观与偏好",
+            onAction = { appearanceOpen = true },
+        )
+        PaperAccountCard(
             name = accountName,
-            deviceName = deviceName,
+            detail = accountEmail.ifBlank { "当前设备 · $deviceName" },
             onClick = onOpenAccountSecurity,
         )
+        Spacer(Modifier.height(12.dp))
+        FluxSettingRow(
+            FluxIcons.person, "订阅与账号", onOpenSubscriptions,
+            subtitle = if (subscriptionCount > 0) "$subscriptionCount 个已登录" else "查看可用的订阅来源",
+        )
+        FluxSettingRow(
+            FluxIcons.link, "连接器", onOpenConnectors,
+            subtitle = if (connectorCount > 0) "$connectorCount 个已连接" else "GitHub 与 MCP",
+        )
+        FluxSettingRow(FluxIcons.key, "模型与密钥", onOpenKeys, subtitle = "管理密钥与连通性检查")
+        FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
+        FluxSettingRow(
+            FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
+            subtitle = paperThemeLabel(currentMode),
+        )
+        FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
+        FluxSettingRow(
+            FluxIcons.settings, "设备与连接", onOpenDevices,
+            subtitle = if (deviceCount > 0) "当前设备 · $deviceName" else "查看账号下的设备",
+        )
+        FluxSettingRow(FluxIcons.globe, "内置浏览器", onOpenBrowser, subtitle = "打开网页或链接")
+        FluxSettingRow(
+            FluxIcons.download, "检查更新", onCheckUpdate,
+            subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
+        )
+    }
 
-        Spacer(Modifier.height(14.dp))
-        V2SettingsCard {
-            // 账号卡与这一行走同一个账号云入口；不再误链到「通知与偏好」。
-            V2SettingRow(
-                icon = Icons.Outlined.Security,
-                title = "账号与安全",
-                onClick = onOpenAccountSecurity,
+    if (appearanceOpen) {
+        SheetFrame(onDismiss = { appearanceOpen = false }, maxHeightFraction = .65f) {
+            Text(
+                "外观与偏好",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                style = FluxTheme.type.titleL,
+                color = FluxTheme.colors.ink,
             )
-        }
-
-        Spacer(Modifier.height(14.dp))
-        V2SettingsCard {
-            V2SettingRow(
-                icon = Icons.Outlined.Devices,
-                title = "设备与连接",
-                onClick = onOpenDevices,
-                value = "$deviceCount 台",
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.Extension,
-                title = "连接器",
-                onClick = onOpenConnectors,
-                value = if (connectorCount > 0) "$connectorCount 个" else "未连接",
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.Terminal,
-                title = "终端会话",
-                onClick = onOpenTerminals,
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-        V2SettingsCard {
-            V2SettingRow(
-                icon = Icons.Outlined.WorkspacePremium,
-                title = "订阅与账号",
-                onClick = onOpenSubscriptions,
-                value = if (subscriptionCount > 0) {
-                    "$subscriptionCount 个已登录"
-                } else {
-                    "未登录"
-                },
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-        V2SettingsCard {
-            V2SettingRow(
-                icon = Icons.Outlined.Key,
-                title = "模型与密钥",
-                onClick = onOpenKeys,
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.Speed,
-                title = "套餐额度",
-                onClick = onOpenBilling,
-                value = billingNote,
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.Description,
-                title = "用户记忆",
-                onClick = onOpenMemories,
-                value = "$memoryCount 条",
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
-        V2SettingsCard {
-            // 独立浏览入口：不新增底栏 Tab，从「我的」直接开一个空白会话再输入网址
-            V2SettingRow(
-                icon = Icons.Outlined.Language,
-                title = "内置浏览器",
-                onClick = onOpenBrowser,
-                value = "输入网址",
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.NotificationsNone,
-                title = "通知与偏好",
-                onClick = onOpenSettings,
-                showDivider = true,
-            )
-            V2SettingRow(
-                icon = Icons.Outlined.Refresh,
-                title = "检查更新",
-                onClick = onCheckUpdate,
-                value = version,
-            )
+            ThemeMode.entries.forEach { mode ->
+                FluxSettingRow(
+                    icon = when (mode) {
+                        ThemeMode.SYSTEM -> FluxIcons.settings
+                        ThemeMode.LIGHT -> FluxIcons.sun
+                        ThemeMode.DARK -> FluxIcons.moon
+                    },
+                    title = paperThemeLabel(mode),
+                    onClick = {
+                        scope.launch {
+                            try {
+                                preferences.setThemeMode(mode)
+                            } catch (_: java.io.IOException) {
+                                android.widget.Toast.makeText(context, "无法保存外观设置，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    valueText = if (currentMode == mode) "已选中" else null,
+                    valueColor = FluxTheme.colors.accent,
+                    showArrow = false,
+                    isLast = mode == ThemeMode.DARK,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AccountCard(
-    name: String,
-    deviceName: String,
-    onClick: () -> Unit,
-) {
-    WhiteCard(Modifier.padding(horizontal = 16.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+private fun PaperAccountCard(name: String, detail: String, onClick: () -> Unit) {
+    val colors = FluxTheme.colors
+    val shape = FluxTheme.shapes.r20
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(shape)
+            .background(colors.surface).border(1.dp, colors.line, shape)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(64.dp).background(colors.accentBg, FluxTheme.shapes.r20),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(V2Colors.accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = accountsInitials(name),
-                    color = V2Colors.actionInk,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Label(name, 18f, V2Colors.ink(.96f), FontWeight.SemiBold, maxLines = 1)
-                Spacer(Modifier.height(3.dp))
-                Label("当前设备 · $deviceName", 13f, V2Colors.ink(.40f), maxLines = 1)
-            }
-            Icon(
-                Icons.Outlined.ChevronRight,
-                contentDescription = null,
-                tint = V2Colors.ink(.22f),
-                modifier = Modifier.size(16.dp),
-            )
+            Text(name.trim().take(1).ifBlank { "F" }.uppercase(), style = FluxTheme.type.serifHeadline, color = colors.accent)
         }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, style = FluxTheme.type.titleL, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            Text(detail, style = FluxTheme.type.caption, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(FluxIcons.next, null, tint = colors.secondary)
     }
 }
 
-/** li qiu → LQ；单段名字取前两个字符。 */
-private fun accountsInitials(name: String): String {
-    val parts = name.trim().split(" ").filter { it.isNotBlank() }
-    return when {
-        parts.size >= 2 -> (parts[0].take(1) + parts[1].take(1)).uppercase()
-        parts.size == 1 -> parts[0].take(2).uppercase()
-        else -> "FL"
-    }
+private fun paperThemeLabel(mode: ThemeMode): String = when (mode) {
+    ThemeMode.SYSTEM -> "跟随系统"
+    ThemeMode.LIGHT -> "浅色"
+    ThemeMode.DARK -> "深色"
 }
 
-/** 「我的」里的二级入口标题；GitHub 与 ChatGPT 不再从这里直接登录。 */
 internal val PROFILE_SETTINGS_TITLES = listOf(
-    "设备与连接",
-    "连接器",
-    "终端会话",
-    "订阅与账号",
-    "模型与密钥",
-    "套餐额度",
-    "用户记忆",
-    "账号与安全",
-    "通知与偏好",
-    "检查更新",
+    "订阅与账号", "连接器", "模型与密钥", "交互偏好", "外观与偏好",
+    "账号与安全", "设备与连接", "内置浏览器", "检查更新",
 )

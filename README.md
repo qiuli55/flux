@@ -8,6 +8,8 @@ Flux **本身不做 agent**——没有 loop、不组装 prompt、不替 agent �
 
 架构方向以 [FLUX_TARGET_ARCHITECTURE.md](docs/FLUX_TARGET_ARCHITECTURE.md) 为最高优先级；规格的唯一权威来源是 [Flux_Master_Spec_v0.1.md](docs/Flux_Master_Spec_v0.1.md)。代码与规格不一致时以规格为准，实施期发现的新问题回写到规格附录 A。
 
+纸间版的折纸 F 标志与 Android 图标在 [Flux 品牌资源](docs/brand/) 下载。
+
 ---
 
 ## 快速开始
@@ -38,6 +40,37 @@ make run
 curl -s http://127.0.0.1:8000/api/v1/health/ready
 # {"success":true,"code":"ok","message":"","data":{"database":true,"providers":["local","deepseek"],"agents":1},"metadata":{}}
 ```
+
+
+## Flux 助理
+
+手机端在助理对话右上角打开「助理设置」。在「助理对话」选择模型来源，在「任务委派」选择执行 Agent 和模型。留空时由助理从可用路线中选择。已创建的任务在独立会话等待启动。助理可以按对话标题或 ID 查找工作节点上的历史。
+
+助理的 Claude 模型使用密钥库中的 Anthropic Console API 密钥。ChatGPT 订阅通过独立的 Sign in with ChatGPT 授权，为 Flux 对话启用 Responses API。首次授权在能打开浏览器的 Linux 或 WSL 环境中运行：
+
+```bash
+cd backend
+python -m pip install 'PyJWT[crypto]'
+PYTHONPATH=. python -m flux.core.model_gateway.chatgpt_sign_in primary --model YOUR_PLAN_MODEL
+```
+
+把 `YOUR_PLAN_MODEL` 换成账号可用的模型标识，可以重复传 `--model`。对于自行托管的工作节点，可在节点上先用 `--init-host` 建好主机 ID，并按 [OpenAI 自托管 VM 授权指南](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) 将授权文件通过 SSH 安全传到节点的 `FLUX_DSH_HOME/assistant/chatgpt/`。授权文件权限为 `0600`，每个文件对应一个账号来源。只由接收节点续期同一授权文件。
+
+工作节点配置了访问令牌时，手机可用该节点的访问令牌连接。如果使用 Flux 账号云登录访问该节点的助理，节点管理员设置 `FLUX_ASSISTANT_CLOUD_OWNER_ID` 为实际使用者的 Flux 用户 ID。
+
+## 外部 ACP Agent
+
+Flux 可以连接工作节点上已安装的 Cursor CLI、Google Antigravity、Kiro CLI、GitHub Copilot CLI 和 Gemini CLI。用对应官方 CLI 完成授权后，从同一系统用户下运行 `flux agents connect <名称>`。例如 `flux agents connect cursor`。连接成功会登记对应的 Agent 档案，手机重新加载工作节点后即可选择。
+
+| Flux 标识 | 工作节点可执行文件 |
+| --- | --- |
+| `cursor` | `cursor-agent` |
+| `antigravity` | `agy` |
+| `kiro` | `kiro-cli` |
+| `copilot` | `copilot` |
+| `gemini` | `gemini` |
+
+可以通过 `FLUX_<名称大写>_CLI_BINARY` 指定可执行文件路径。该批接入使用 ACP 原生只读模式，支持流式正文和工具状态。CLI 声明支持加载时按会话 ID 续聊。默认模型与账号由各家原生 CLI 管理。需要写文件或运行命令的任务可选择支持相应权限模式的执行 Agent。
 
 ## 一键 demo
 

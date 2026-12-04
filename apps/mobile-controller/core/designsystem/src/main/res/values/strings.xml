@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FE-01：设计系统组件自带文案，前缀 ds_（docs/ENGINEERING.md 5.8）。 -->
+<resources>
+    <!-- 底部导航三项（FE-02 路由层后续复用同一文案）。 -->
+    <string name="ds_bottom_nav_chat">对话</string>
+    <string name="ds_bottom_nav_create">创作</string>
+    <string name="ds_bottom_nav_me">我的</string>
+    <string name="ds_bottom_nav_me_unread">我的，有未读提醒</string>
+    <string name="ds_bottom_nav_collection">底部导航</string>
+
+    <!-- 电脑离线排队提示。 -->
+    <string name="ds_computer_offline_queued">电脑不在线，开机后自动处理</string>
+
+    <!-- 通用无障碍描述 / 组件默认文案。 -->
+    <string name="ds_back">返回</string>
+    <string name="ds_close">关闭</string>
+    <string name="ds_more">更多</string>
+    <string name="ds_search">搜索</string>
+    <string name="ds_settings">设置</string>
+    <string name="ds_send">发送</string>
+    <string name="ds_send_disabled">不可用，请先输入内容</string>
+    <string name="ds_add_attachment">添加技能、连接器或附件</string>
+    <string name="ds_voice_input">端侧语音转文字</string>
+    <string name="ds_stop_recording">停止转写</string>
+    <string name="ds_show_password">显示密码</string>
+    <string name="ds_hide_password">隐藏密码</string>
+    <string name="ds_remove">移除</string>
+    <string name="ds_retry">重试</string>
+    <string name="ds_expand">展开</string>
+    <string name="ds_collapse">收起</string>
+    <string name="ds_loading">加载中</string>
+    <string name="ds_unavailable">不可用</string>
+    <string name="ds_selected">已选中</string>
+    <string name="ds_assistant">助理</string>
+    <string name="ds_assistant_switch">切换助理</string>
+    <string name="ds_new_chat">新建单聊</string>
+    <string name="ds_remove_tag">移除 %1$s</string>
+    <string name="ds_offline_notice">离线提示</string>
+    <string name="ds_state_stamp_success">已完成</string>
+    <string name="ds_state_stamp_error">失败</string>
+</resources>

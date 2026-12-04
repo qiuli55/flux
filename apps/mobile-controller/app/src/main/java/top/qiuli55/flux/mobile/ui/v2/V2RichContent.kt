@@ -1,6 +1,11 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import android.net.Uri
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -36,8 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -303,67 +313,78 @@ internal fun RichMessageBody(
     streaming: Boolean = false,
     onOpenUrl: (String) -> Unit = {},
     onAction: (String) -> Unit = {},
+    progress: Boolean = false,
 ) {
     val blocks = remember(text) { RichContentParser.parse(text) }
-    // 流式末尾的闪烁光标：按 530ms 节奏切换，不占整页重组（只有这一处 Text 变化）。
-    val cursorOn = rememberBlinkCursor(streaming)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEachIndexed { index, block ->
+            val cursor = streaming && index == blocks.lastIndex
             when (block) {
                 is RichBlock.Paragraph -> {
-                    val cursor = streaming && index == blocks.lastIndex
-                    val body = if (cursor && cursorOn) block.text + "▍" else block.text
+                    val body = remember(block.text, cursor, V2Colors.isDark) {
+                        inlineStyled(block.text).withCaret(cursor)
+                    }
                     Text(
-                        text = inlineStyled(body),
-                        color = V2Colors.ink(.82f),
-                        fontSize = 15.sp,
-                        lineHeight = 25.sp,
+                        text = body,
+                        color = V2Colors.ink(if (progress) .65f else .86f),
+                        fontSize = if (progress) 13.sp else 15.sp,
+                        lineHeight = if (progress) 22.sp else 25.sp,
+                        inlineContent = if (cursor) streamingCaretContent else emptyMap(),
                     )
                 }
-                is RichBlock.Heading -> HeadingBlock(block.level, block.text)
-                is RichBlock.Bullets -> BulletsBlock(block.items)
-                is RichBlock.Code -> CodeCard(block.lang, block.code)
+                is RichBlock.Heading -> HeadingBlock(block.level, block.text, progress)
+                is RichBlock.Bullets -> BulletsBlock(block.items, progress)
+                is RichBlock.Code -> CodeCard(block.lang, block.code, cursor)
                 is RichBlock.Table -> TableCard(block.header, block.rows)
                 is RichBlock.Link -> LinkCard(block.url, onOpenUrl)
                 is RichBlock.Generative -> GenerativeCard(block.card, onAction)
             }
         }
-        // 光标只在最后一段正文里；如果尾巴是代码/表格/卡片，单独补一行，
-        // 流式时始终能看到「还在写」，又不会把 ▍ 塞进代码内容里。
-        if (streaming && cursorOn && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph) {
-            Text(
-                text = "▍",
-                color = V2Colors.ink(.50f),
-                fontSize = 15.sp,
-                lineHeight = 25.sp,
-            )
+        if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph &&
+            blocks.last() !is RichBlock.Code
+        ) {
+            StreamingCaret()
         }
     }
 }
 
-/** 流式光标闪烁：只在 streaming 时循环，停止后回到常亮（不再占用协程）。 */
+private fun AnnotatedString.withCaret(show: Boolean): AnnotatedString =
+    if (show) buildAnnotatedString {
+        append(this@withCaret)
+        appendInlineContent("stream-caret")
+    } else this
+
+private val streamingCaretContent = mapOf(
+    "stream-caret" to InlineTextContent(Placeholder(6.sp, 15.sp, PlaceholderVerticalAlign.TextCenter)) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { StreamingCaret() }
+    },
+)
+
 @Composable
-private fun rememberBlinkCursor(enabled: Boolean): Boolean {
-    var on by remember { mutableStateOf(true) }
-    LaunchedEffect(enabled) {
-        if (!enabled) {
-            on = true
-            return@LaunchedEffect
-        }
-        while (true) {
-            delay(530L)
-            on = !on
-        }
+private fun StreamingCaret() {
+    val shape = Modifier.size(2.dp, 14.dp)
+    val motion = if (LocalReduceMotion.current) {
+        Modifier
+    } else {
+        val transition = rememberInfiniteTransition(label = "stream-caret")
+        val opacity by transition.animateFloat(
+            initialValue = .52f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+            label = "stream-caret-opacity",
+        )
+        Modifier.graphicsLayer { alpha = opacity }
     }
-    return on
+    Box(shape.then(motion).background(V2Colors.accent, RoundedCornerShape(1.dp)))
 }
 
 /** 标题对齐截图里「总结」「证据」的层级：一级最粗最大，往下逐级收。 */
 @Composable
-private fun HeadingBlock(level: Int, text: String) {
-    val size = when (level) {
-        1 -> 21f
-        2 -> 18f
+private fun HeadingBlock(level: Int, text: String, progress: Boolean) {
+    val size = when {
+        progress -> 14f
+        level == 1 -> 21f
+        level == 2 -> 18f
         else -> 16.5f
     }
     Text(
@@ -377,7 +398,7 @@ private fun HeadingBlock(level: Int, text: String) {
 }
 
 @Composable
-private fun BulletsBlock(items: List<BulletItem>) {
+private fun BulletsBlock(items: List<BulletItem>, progress: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         items.forEach { item ->
             Row {
@@ -385,16 +406,16 @@ private fun BulletsBlock(items: List<BulletItem>) {
                     text = item.marker,
                     modifier = Modifier.width(20.dp),
                     color = V2Colors.cyan700,
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    fontSize = if (progress) 13.sp else 15.sp,
+                    lineHeight = if (progress) 21.sp else 24.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = inlineStyled(item.text),
                     modifier = Modifier.weight(1f),
-                    color = V2Colors.ink(.82f),
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    color = V2Colors.ink(if (progress) .65f else .86f),
+                    fontSize = if (progress) 13.sp else 15.sp,
+                    lineHeight = if (progress) 21.sp else 24.sp,
                 )
             }
         }
@@ -609,7 +630,7 @@ private fun inlineStyled(text: String): AnnotatedString = buildAnnotatedString {
 }
 
 @Composable
-private fun CodeCard(lang: String, code: String) {
+private fun CodeCard(lang: String, code: String, streaming: Boolean) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -662,7 +683,8 @@ private fun CodeCard(lang: String, code: String) {
         Spacer(Modifier.height(6.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .08f)))
         Text(
-            text = code,
+            text = AnnotatedString(code).withCaret(streaming),
+            inlineContent = if (streaming) streamingCaretContent else emptyMap(),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())

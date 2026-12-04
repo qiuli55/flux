@@ -16,9 +16,10 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 
+from flux.api.auth import require_assistant_owner
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
@@ -55,17 +56,20 @@ from flux.core.task_engine.context_usage import (
     context_message_limit,
     measure_context,
 )
+from flux.core.task_engine.coordination import AssistantPreferences
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
     DshRunStatus,
+    PermissionMode,
     TaskMessageRole,
     TaskOrigin,
     TaskStatus,
 )
 from flux.errors import (
+    AIOSError,
     BadRequestError,
     ConflictError,
     NotFoundError,
@@ -73,7 +77,7 @@ from flux.errors import (
     ValidationError,
 )
 from flux.logging import get_logger
-from flux.models.task import Task
+from flux.models.task import Task, TaskMessage
 from flux.schemas.api import (
     ConfirmationUpdateRequest,
     DecisionChooseRequest,
@@ -200,10 +204,14 @@ class _StreamingDeltaRedactor:
 
 
 async def _record_attachments(
-    container: Container, task_uuid: uuid.UUID, files: list[UploadedFile]
+    container: Container,
+    task_uuid: uuid.UUID,
+    files: list[UploadedFile],
+    *,
+    message_id: uuid.UUID | None = None,
 ) -> None:
     """把本轮附件记成一条 kind=attachments 的消息：刷新/换设备后仍能看到发过哪些文件。"""
-    if not files:
+    if not files or (message_id and await container.task_repo.get_message(task_uuid, message_id)):
         return
     message = (
         await container.task_repo.add_messages(
@@ -214,6 +222,7 @@ async def _record_attachments(
                     kind="attachments",
                     content="、".join(item.name for item in files),
                     payload={"files": [item.to_dict() for item in files]},
+                    message_id=message_id,
                 )
             ],
         )
@@ -282,9 +291,23 @@ def _task_runtime(container: Container, task: Task) -> str:
 
 @router.post("")
 async def create_task(
-    payload: TaskCreateRequest, container: Container = Depends(get_container)
+    payload: TaskCreateRequest, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
+    coordinator = payload.origin == TaskOrigin.ASSISTANT
+    if coordinator:
+        require_assistant_owner(request, container.settings)
+        # Older clients sent the default execution Agent even for these conversations.
+        payload = payload.model_copy(
+            update={
+                "agent_id": None,
+                "model": None,
+                "key_id": None,
+                "start": False,
+                "permission_mode": PermissionMode.NORMAL,
+                "thinking_level": "none",
+            }
+        )
     agent_id = _parse_uuid(payload.agent_id, field="agent_id") if payload.agent_id else None
     runtime = DEFAULT_RUNTIME
     if agent_id is not None:
@@ -416,17 +439,77 @@ async def sync_context(container: Container = Depends(get_container)) -> dict[st
     return ok(result)
 
 
+@router.get("/assistant-settings")
+async def get_assistant_settings(
+    request: Request,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    require_assistant_owner(request, container.settings)
+    coordinator = container.assistant_coordinator
+    return ok(
+        {
+            "preferences": coordinator.preferences().model_dump(mode="json"),
+            "models": await coordinator.model_options(),
+            "task_routes": list((await coordinator.task_routes(AssistantPreferences())).values()),
+        }
+    )
+
+
+@router.put("/assistant-settings")
+async def update_assistant_settings(
+    prefs: AssistantPreferences,
+    request: Request,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    require_assistant_owner(request, container.settings)
+    await container.assistant_coordinator.update(prefs)
+    return await get_assistant_settings(request, container)
+
+
+async def _assistant_delegate(
+    container: Container,
+    source: Task,
+    message_id: uuid.UUID,
+    description: str,
+    route: dict[str, Any],
+) -> Task:
+    model, key_id = await container.key_vault.resolve_selection(
+        runtime=route["runtime"], model=route["model"] or "", key_id=route["key_id"]
+    )
+    capabilities = await container.agent_capabilities.snapshot_for(route["runtime"])
+    return Task(
+        id=uuid.uuid5(message_id, "assistant-delegation"),
+        description=description,
+        status=TaskStatus.PENDING.value,
+        priority=100,
+        project_id=source.project_id,
+        agent_id=uuid.UUID(route["agent_id"]),
+        model=model,
+        api_key_id=key_id,
+        origin=TaskOrigin.CHAT.value,
+        permission_mode=route["permission_mode"],
+        agent_capabilities=capabilities,
+    )
+
+
+def _require_task_reader(task: Task, request: Request, container: Container) -> None:
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        require_assistant_owner(request, container.settings)
+
+
 @router.get("/{task_id}")
 async def get_task(
-    task_id: str, container: Container = Depends(get_container)
+    task_id: str, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     task = await container.task_repo.get(_task_id(task_id))
+    _require_task_reader(task, request, container)
     return ok(task_projection(container, task))
 
 
 @router.get("/{task_id}/messages")
 async def list_task_messages(
     task_id: str,
+    request: Request,
     limit: int = 30,
     before: int | None = None,
     container: Container = Depends(get_container),
@@ -434,8 +517,10 @@ async def list_task_messages(
     """按 seq 升序返回一段任务消息；before 为向上加载更早消息的游标。"""
     if limit < 1 or limit > 200:
         raise BadRequestError("limit 必须在 1~200 之间", details={"limit": limit})
+    task = await container.task_repo.get(_task_id(task_id))
+    _require_task_reader(task, request, container)
     messages, has_more = await container.task_repo.list_messages(
-        _task_id(task_id), limit=limit, before=before
+        task.id, limit=limit, before=before
     )
     return ok(
         [redacted_message(container, m) for m in messages],
@@ -505,7 +590,7 @@ async def get_run_trace(
 
 @router.get("/{task_id}/context")
 async def get_task_context(
-    task_id: str, container: Container = Depends(get_container)
+    task_id: str, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     """对话上下文占用（「上下文快满」提醒的唯一口径）。
 
@@ -516,6 +601,7 @@ async def get_task_context(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_task_reader(task, request, container)
     # 与真实开跑共用一套装配，避免「占用条」与「Agent 实际收到」两套口径
     instruction = await container.task_run_service.preview_instruction(task)
     limit = context_message_limit()
@@ -528,7 +614,7 @@ async def get_task_context(
 
 @router.post("/{task_id}/handoff")
 async def create_task_handoff(
-    task_id: str, container: Container = Depends(get_container)
+    task_id: str, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     """把一段对话压成前情摘要，供客户端带进新对话。
 
@@ -538,6 +624,7 @@ async def create_task_handoff(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    _require_task_reader(task, request, container)
     if task.status == TaskStatus.RUNNING.value:
         raise ConflictError(
             "这段对话正在执行，结束后再新建带摘要的对话",
@@ -571,6 +658,7 @@ async def create_task_handoff(
 async def create_task_message(
     task_id: str,
     payload: TaskMessageCreateRequest,
+    request: Request,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """发一条消息并取回助手的真实回复。
@@ -580,27 +668,87 @@ async def create_task_message(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    if task.origin != TaskOrigin.ASSISTANT.value:
+        return await _reply_to_task(task, payload, container)
+    require_assistant_owner(request, container.settings)
+    lock = container.assistant_coordinator.conversation_lock(task_uuid)
+    if lock.locked():
+        raise ConflictError("助理正在处理上一条消息，请稍后再试")
+    async with lock:
+        return await _reply_to_task(task, payload, container)
+
+
+async def _reply_to_task(
+    task: Task, payload: TaskMessageCreateRequest, container: Container
+) -> dict[str, object]:
+    task_uuid = task.id
+    task_id = str(task_uuid)
     content = payload.content.strip()
+    coordinator = task.origin == TaskOrigin.ASSISTANT.value
+    request_id = payload.request_id if coordinator else None
+    message_id = uuid.uuid5(task_uuid, f"assistant-input:{request_id}") if request_id else None
+    reply_id = uuid.uuid5(message_id, "reply") if message_id else None
+    user_message = (
+        await container.task_repo.get_message(task_uuid, message_id) if message_id else None
+    )
+    if user_message is not None:
+        if (
+            user_message.content != content
+            or (user_message.payload or {}).get("attachment_ids", []) != payload.attachment_ids
+        ):
+            raise ConflictError("这条重试请求与原消息内容不一致")
+        reply = await container.task_repo.get_message(task_uuid, reply_id)
+        if reply is not None:
+            model = (reply.payload or {}).get("model", {})
+            return _assistant_response(container, task, user_message, reply, model)
+
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
             "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
         )
-    if task.status in _FINAL_STATUSES:
+    if task.status in _FINAL_STATUSES and not coordinator:
         raise ConflictError(
             f"任务 {task_id} 已处于终态 {task.status}，不能再追加消息",
             details={"task_id": task_id, "status": task.status},
         )
 
-    user_message = (
-        await container.task_repo.add_messages(
-            task_uuid, [MessageDraft(role=TaskMessageRole.USER.value, content=content)]
+    if (
+        coordinator
+        and task.run_id
+        and task.status
+        in {
+            TaskStatus.RUNNING.value,
+            TaskStatus.WAITING_FOR_USER_DECISION.value,
+        }
+    ):
+        raise ConflictError("请等待此旧版助理对话中已启动的任务结束")
+    if coordinator and task.status in _FINAL_STATUSES:
+        task = await container.task_repo.reopen(task_uuid)
+
+    if user_message is None:
+        user_message = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [
+                    MessageDraft(
+                        role=TaskMessageRole.USER.value,
+                        content=content,
+                        payload={"attachment_ids": payload.attachment_ids} if message_id else None,
+                        message_id=message_id,
+                    )
+                ],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "user_message", {"message": redacted_message(container, user_message)}
         )
-    )[0]
-    await container.task_stream.publish(
-        task_uuid, "user_message", {"message": redacted_message(container, user_message)}
+    await _record_attachments(
+        container,
+        task_uuid,
+        files,
+        message_id=uuid.uuid5(message_id, "attachments") if message_id else None,
     )
-    await _record_attachments(container, task_uuid, files)
 
     history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
     context = (
@@ -628,17 +776,51 @@ async def create_task_message(
     prompt_text = content or _attachments_brief(files)
     if files and content:
         prompt_text = content + "\n\n" + _attachments_brief(files)
+    routes: dict[str, dict[str, Any]] = {}
+    route_error = None
+    sources: dict[str, Any] = {}
     try:
+        provider = None
+        if coordinator:
+            service = container.assistant_coordinator
+            prefs = service.preferences()
+            provider = await service.provider(prefs)
+            try:
+                routes = await service.task_routes(prefs)
+            except AIOSError as exc:
+                route_error = redact_text(container, str(exc))
+            prior_tasks = list(
+                dict.fromkeys(
+                    linked["task_id"]
+                    for msg in reversed(history)
+                    if msg.role == TaskMessageRole.ASSISTANT.value
+                    and isinstance(linked := (msg.payload or {}).get("delegated_task"), dict)
+                    and isinstance(linked.get("task_id"), str)
+                )
+            )[:4]
+            snapshot = await service.context(
+                task, redact_text(container, content), routes, prior_tasks
+            )
+            sources = {item["id"]: item["title"] for item in snapshot["conversations"]}
+            context = json.dumps(snapshot, ensure_ascii=False)
         turn = await container.assistant.respond(
             description=task.description,
-            message=prompt_text,
+            message=redact_text(container, prompt_text) if coordinator else prompt_text,
             history=[
-                ChatMessage(role=m.role, content=m.content)
+                ChatMessage(
+                    role=m.role,
+                    content=redact_text(container, m.content) if coordinator else m.content,
+                )
                 for m in history
-                if m.kind in CONTEXT_MESSAGE_KINDS and m.id != user_message.id
+                if m.kind in CONTEXT_MESSAGE_KINDS
+                and m.seq < user_message.seq
+                and (
+                    not coordinator or m.role in {"assistant", "user"} and m.kind != "secure_input"
+                )
             ],
             context=context,
             on_delta=_on_delta,
+            **({"coordinator": True, "provider": provider} if coordinator else {}),
         )
     except asyncio.CancelledError:
         # 取消也算中途结束：只放安全前缀，别把未完成的字面量 / 令牌残片当成正文发出去。
@@ -659,8 +841,43 @@ async def create_task_message(
     await _flush_delta()
     # 落库前与流式 flush 同口径消毒：模型恰好停在字面量 / 令牌前半段时，
     # 不能把 `CUSTOM_LITE` 这类残片写进 assistant 消息（GET / messages 会原样读到）。
+    reply_payload = turn.payload()
+    if coordinator and turn.source_ids:
+        citations = [
+            {"task_id": source_id, "title": sources[source_id]}
+            for source_id in turn.source_ids
+            if source_id in sources
+        ]
+        if citations:
+            reply_payload["conversation_sources"] = citations
+    delegated = None
+    if coordinator and turn.delegation:
+        suggested = turn.delegation["route_id"]
+        route = routes.get(suggested) if suggested else next(iter(routes.values()), None)
+        if suggested and route is None and routes:
+            route_error = "助理选中的执行路线已不可用，请重试或指定默认 Agent"
+        if route:
+            try:
+                delegated = await _assistant_delegate(
+                    container,
+                    task,
+                    user_message.id,
+                    redact_text(container, turn.delegation["description"]),
+                    route,
+                )
+            except AIOSError as exc:
+                route_error = redact_text(container, str(exc))
+            if delegated is not None:
+                reply_payload["delegated_task"] = {
+                    "task_id": str(delegated.id),
+                    "description": delegated.description,
+                    "agent": route["name"],
+                    "model": delegated.model,
+                }
+        if delegated is None:
+            reply_payload["delegation_error"] = route_error or "没有已接入的可用执行 Agent"
     stored_reply, stored_payload = sanitize_assistant_message_fields(
-        container, turn.reply, turn.payload()
+        container, turn.reply, reply_payload
     )
     reply = (
         await container.task_repo.add_messages(
@@ -672,10 +889,14 @@ async def create_task_message(
                     kind="secure_input" if turn.secure_input else "text",
                     content=stored_reply,
                     payload=stored_payload,
+                    message_id=reply_id,
                 )
             ],
+            **({"delegated_task": delegated} if delegated is not None else {}),
         )
     )[0]
+    if delegated is not None:
+        await container.bus.publish(Events.TASK_CREATED, task_projection(container, delegated))
     await container.task_stream.publish(
         task_uuid, "assistant_message", {"message": redacted_message(container, reply)}
     )
@@ -690,9 +911,21 @@ async def create_task_message(
             {"items": confirmation_items, "actor": "assistant", "updated_at": _now_iso()},
         )
 
-    if task.status == TaskStatus.PENDING.value:
+    if not coordinator and task.status == TaskStatus.PENDING.value:
         # 平台已真实开始处理这条任务：状态从 pending 进入 running（有实际动作才改状态）
         task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+    return _assistant_response(
+        container, task, user_message, reply, {"provider": turn.provider, "model": turn.model}
+    )
+
+
+def _assistant_response(
+    container: Container,
+    task: Task,
+    user_message: TaskMessage,
+    reply: TaskMessage,
+    model: dict[str, Any],
+) -> dict[str, object]:
     return ok(
         {
             "task": task_projection(container, task),
@@ -701,7 +934,7 @@ async def create_task_message(
                 redacted_message(container, reply),
             ],
         },
-        metadata={"provider": turn.provider, "model": turn.model},
+        metadata={"provider": model.get("provider", ""), "model": model.get("model", "")},
     )
 
 
@@ -806,6 +1039,7 @@ async def submit_secure_input(
 @router.get("/{task_id}/stream")
 async def stream_task(
     task_id: str,
+    request: Request,
     after_seq: int = 0,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
     container: Container = Depends(get_container),
@@ -816,7 +1050,8 @@ async def stream_task(
     最终消息仍以 GET /tasks/{id}/messages 为准：断线期间漏掉的增量由客户端重拉补齐。
     """
     task_uuid = _task_id(task_id)
-    await container.task_repo.get(task_uuid)
+    task = await container.task_repo.get(task_uuid)
+    _require_task_reader(task, request, container)
     resume_from = after_seq
     if last_event_id:
         with suppress(ValueError):
@@ -840,6 +1075,7 @@ async def stream_task(
 @router.get("/{task_id}/events")
 async def poll_task_events(
     task_id: str,
+    request: Request,
     after_seq: int = 0,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
@@ -850,7 +1086,8 @@ async def poll_task_events(
     if after_seq < 0:
         raise BadRequestError("after_seq 不能为负数", details={"after_seq": after_seq})
     task_uuid = _task_id(task_id)
-    await container.task_repo.get(task_uuid)
+    task = await container.task_repo.get(task_uuid)
+    _require_task_reader(task, request, container)
     events = container.task_stream.poll(task_uuid, after_seq=after_seq)
     return ok(
         [event.to_dict() for event in events],
@@ -871,6 +1108,8 @@ async def continue_task(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        raise BadRequestError("请在助理创建的独立任务中开始执行")
     content = payload.content.strip()
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
@@ -1074,6 +1313,8 @@ async def switch_task_agent(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        raise BadRequestError("助理的模型和派发偏好由助理设置管理")
     _parse_uuid(payload.agent_id, field="agent_id")
     target = container.agents.get(payload.agent_id)
     if target.spec.kind == AGENT_KIND_EXTERNAL:
@@ -1112,6 +1353,8 @@ async def switch_task_model(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        raise BadRequestError("助理的模型和派发偏好由助理设置管理")
     if task.status == TaskStatus.RUNNING.value:
         raise ConflictError(
             f"任务 {task_id} 正在执行，先停止 Agent 再切换模型",
@@ -1148,6 +1391,8 @@ async def start_task(
     """
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        raise BadRequestError("请在助理创建的独立任务中开始执行")
     if task.run_id:
         raise ConflictError(
             f"任务 {task_id} 已开始执行，不能重复触发",

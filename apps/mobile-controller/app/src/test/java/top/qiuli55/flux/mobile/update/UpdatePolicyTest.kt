@@ -18,7 +18,7 @@ class UpdatePolicyTest {
         {
           "version_code": 11,
           "version_name": "0.3.2",
-          "apk_url": "https://flux.app.qiuli55.top/flux-mobile/flux-mobile-0.3.2-vc11.apk",
+          "apk_url": "https://github.com/qiuli55/flux/releases/download/v0.3.2/flux-mobile-0.3.2-vc11.apk",
           "sha256": "abc123",
           "size_bytes": 19000000,
           "published_at": "2026-10-23T19:40:00+08:00",
@@ -48,7 +48,7 @@ class UpdatePolicyTest {
     @Test
     fun rejects_http_apk_url() {
         val plain = json.decodeFromString<UpdateManifest>(sample)
-            .copy(apkUrl = "http://flux.app.qiuli55.top/flux-mobile/app.apk")
+            .copy(apkUrl = "http://github.com/qiuli55/flux/releases/download/v0.3.2/flux-mobile-0.3.2-vc11.apk")
         assertFalse(plain.isNewerThan(10))
     }
 

@@ -42,6 +42,9 @@ RETRY_FAIL_SECONDS = 60.0
 COMPACT_TIMEOUT_SECONDS = 180.0
 
 TextHandler = Callable[[str], Awaitable[None]]
+PhasedTextHandler = Callable[[str, str], Awaitable[None]]
+_ANSWER_PHASES = {"partial_answer", "final_answer"}
+_MESSAGE_PHASES = _ANSWER_PHASES | {"commentary"}
 ThinkingHandler = Callable[[str], Awaitable[None]]
 ToolHandler = Callable[[dict[str, Any], str], Awaitable[None]]
 #: 原生命令审批：给一条命令，返回是否放行
@@ -78,6 +81,7 @@ class CodexAppServerSession:
         #: 本轮绑定的参数（bind 逐轮覆盖；未 bind 不允许 run）
         self._cwd = ""
         self._on_text: TextHandler | None = None
+        self._on_phased_text: PhasedTextHandler | None = None
         self._on_thinking: ThinkingHandler | None = None
         self._on_tool: ToolHandler | None = None
         self._approval_handler: ApprovalHandler | None = None
@@ -110,6 +114,7 @@ class CodexAppServerSession:
         on_text: TextHandler,
         on_thinking: ThinkingHandler,
         on_tool: ToolHandler,
+        on_phased_text: PhasedTextHandler | None = None,
         idle_timeout: float = IDLE_TIMEOUT_SECONDS,
         retry_fail_seconds: float = RETRY_FAIL_SECONDS,
         permission_mode: str = "normal",
@@ -120,6 +125,7 @@ class CodexAppServerSession:
         """把会话换绑到当前 Run：回调、时限、权限模式、审批入口与停止信号。"""
         self._cwd = cwd
         self._on_text = on_text
+        self._on_phased_text = on_phased_text
         self._on_thinking = on_thinking
         self._on_tool = on_tool
         self._permission_mode = permission_mode
@@ -178,29 +184,11 @@ class CodexAppServerSession:
             if self._broken:
                 raise RuntimeError("codex app-server 会话已作废（上一轮异常中断）")
             raise RuntimeError(self._exit_reason())
-        loop = asyncio.get_running_loop()
-        if self._loop is not None and self._loop is not loop:
-            raise RuntimeError("codex app-server 会话已绑定其他事件循环，不能跨循环复用")
-        self._loop = loop
-        self._pump = _TextPump(self._on_text, self._on_thinking)
+        await self._initialize()
+        self._pump = _TextPump(self._on_text, self._on_thinking, self._on_phased_text)
         self._delta_items.clear()
         # 上一轮结束后可能还有迟到通知（用量/状态）：开新轮前清空，避免串进本轮正文
         self._discard_notifications()
-        if not self._reader_started:
-            self._reader_started = True
-            threading.Thread(
-                target=self._read_stdout,
-                args=(loop,),
-                name="codex-app-server-stdout",
-                daemon=True,
-            ).start()
-        if not self._initialized:
-            await self._request(
-                "initialize",
-                {"clientInfo": {"name": "flux", "title": "Flux", "version": "1"}},
-                timeout=INITIALIZE_TIMEOUT_SECONDS,
-            )
-            self._initialized = True
         overrides = _model_overrides(model, model_provider)
         previous = thread_id.strip()
         thread_id = ""
@@ -254,6 +242,41 @@ class CodexAppServerSession:
             raise
         result.thread_id = thread_id
         return result
+
+    async def _initialize(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not None and self._loop is not loop:
+            raise RuntimeError("codex app-server 会话已绑定其他事件循环，不能跨循环复用")
+        self._loop = loop
+        if not self._reader_started:
+            self._reader_started = True
+            threading.Thread(
+                target=self._read_stdout,
+                args=(loop,),
+                name="codex-app-server-stdout",
+                daemon=True,
+            ).start()
+        if not self._initialized:
+            await self._request(
+                "initialize",
+                {"clientInfo": {"name": "flux", "title": "Flux", "version": "1"}},
+                timeout=INITIALIZE_TIMEOUT_SECONDS,
+            )
+            self._initialized = True
+
+    async def list_models(self, *, limit: int = 64) -> list[str]:
+        """读取该进程登录来源的可见模型列表。"""
+        await self._initialize()
+        result = await self._request("model/list", {"limit": limit}, timeout=6.0)
+        rows = result.get("data", []) if isinstance(result, dict) else []
+        return [
+            row["model"]
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("model"), str)
+            and row["model"].strip()
+            and not row.get("hidden", False)
+        ][:limit]
 
     def _discard_notifications(self) -> None:
         """丢掉上一轮迟到/遗留的通知（含进程关闭哨兵）。"""
@@ -516,7 +539,8 @@ class CodexAppServerSession:
     async def _consume_turn(self) -> CodexTurnResult:
         assert self._pump is not None
         texts: list[str] = []
-        final_text: str | None = None
+        item_texts: dict[str, list[str]] = {}
+        item_phases: dict[str, str] = {}
         usage: dict[str, Any] = {}
         #: 本轮请求的上下文规模：下一轮据此判断要不要压缩（0 = 未报送）
         context_tokens = 0
@@ -585,10 +609,11 @@ class CodexAppServerSession:
                 if delta:
                     self._delta_items.add(item_id)
                     texts.append(delta)
+                    item_texts.setdefault(item_id, []).append(delta)
                     retry_started = None
                     retry_count = 0
                     last_retry_message = ""
-                    self._pump.add("text", delta)
+                    self._pump.add(item_phases.get(item_id, "text"), delta)
                     await self._pump.maybe_flush()
             elif method in (
                 "item/reasoning/textDelta",
@@ -603,19 +628,28 @@ class CodexAppServerSession:
                     await self._pump.maybe_flush()
             elif method == "item/started":
                 item = params.get("item") if isinstance(params.get("item"), dict) else {}
-                await self._emit_tool(item, "started")
+                if item.get("type") == "agentMessage":
+                    phase = item.get("phase")
+                    if isinstance(phase, str) and phase in _MESSAGE_PHASES:
+                        item_phases[str(item.get("id") or "")] = phase
+                else:
+                    await self._pump.flush()
+                    await self._emit_tool(item, "started")
             elif method == "item/completed":
                 item = params.get("item") if isinstance(params.get("item"), dict) else {}
                 item_type = str(item.get("type") or "")
                 if item_type == "agentMessage":
                     text = str(item.get("text") or "")
                     item_id = str(item.get("id") or "")
-                    if text and item_id not in self._delta_items:
-                        # 老版本不推 delta 时的唯一兜底：整段只推一次
-                        self._delta_items.add(item_id)
-                        texts.append(text)
-                        self._pump.add("text", text)
-                    final_text = text or final_text
+                    phase = item.get("phase")
+                    if isinstance(phase, str) and phase in _MESSAGE_PHASES:
+                        item_phases[item_id] = phase
+                    if text:
+                        if item_id not in self._delta_items:
+                            self._delta_items.add(item_id)
+                            texts.append(text)
+                            self._pump.add(item_phases.get(item_id, "text"), text)
+                        item_texts[item_id] = [text]
                 elif item_type == "reasoning":
                     # 没有增量时用完成态的推理摘要兜底
                     if not self._pump.has_thinking:
@@ -623,6 +657,7 @@ class CodexAppServerSession:
                         if text:
                             self._pump.add("thinking", text)
                 else:
+                    await self._pump.flush()
                     await self._emit_tool(item, "completed")
             elif method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage")
@@ -640,8 +675,18 @@ class CodexAppServerSession:
                 status = str(turn.get("status") or "completed")
                 error = _turn_error(turn)
                 await self._pump.flush()
+                answers = [
+                    (item_phases.get(item_id), "".join(parts))
+                    for item_id, parts in item_texts.items()
+                    if item_phases.get(item_id) != "commentary"
+                    and any(part.strip() for part in parts)
+                ]
+                final = next(
+                    (text for phase, text in reversed(answers) if phase == "final_answer"),
+                    answers[-1][1] if answers else "",
+                )
                 return CodexTurnResult(
-                    text="".join(texts) or (final_text or ""),
+                    text=final if status == "completed" else "".join(texts),
                     status=status,
                     error=error,
                     usage=usage,
@@ -683,9 +728,15 @@ class CodexAppServerSession:
 class _TextPump:
     """text/thinking 增量攒批；同一段连续输出不拆成多条时间线。"""
 
-    def __init__(self, on_text: TextHandler, on_thinking: ThinkingHandler) -> None:
+    def __init__(
+        self,
+        on_text: TextHandler,
+        on_thinking: ThinkingHandler,
+        on_phased_text: PhasedTextHandler | None = None,
+    ) -> None:
         self._on_text = on_text
         self._on_thinking = on_thinking
+        self._on_phased_text = on_phased_text
         self._pending: list[tuple[str, str]] = []
         self._chars = 0
         self._opened = 0.0
@@ -721,6 +772,8 @@ class _TextPump:
                 continue
             if kind == "thinking":
                 await self._on_thinking(text)
+            elif kind in _MESSAGE_PHASES and self._on_phased_text is not None:
+                await self._on_phased_text(text, kind)
             else:
                 await self._on_text(text)
 

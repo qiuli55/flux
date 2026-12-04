@@ -101,6 +101,7 @@ from flux.core.supervisor import (
 from flux.core.task_engine.agent_switch import AgentSwitchService
 from flux.core.task_engine.assistant import TaskAssistant
 from flux.core.task_engine.conversation_summary import ConversationSummarizer
+from flux.core.task_engine.coordination import AssistantCoordinator
 from flux.core.task_engine.dsh_bridge import AUTO_RETRY_FOLLOWUP, TaskRunBridge
 from flux.core.task_engine.memory_repository import TaskMemoryRepository
 from flux.core.task_engine.repository import TaskRepository
@@ -163,6 +164,7 @@ class Container:
     #: Agent 切换（执行中排队、本轮收尾后生效、交接卡）
     agent_switch: AgentSwitchService = field(init=False)
     assistant: TaskAssistant = field(init=False)
+    assistant_coordinator: AssistantCoordinator = field(init=False)
     #: 对话交接摘要（「上下文快满 → 新建对话带前情」）
     conversation_summarizer: ConversationSummarizer = field(init=False)
     #: 任务对话的实时增量（SSE）：进程内广播，最终消息仍以数据库为准
@@ -265,6 +267,7 @@ class Container:
             InstallationRepository(self.session_factory),
             bus=self.bus,
             adapters=cli_adapters,
+            agents=self.agents,
         )
         self.agent_lifecycle = AgentLifecycleService(self.installations)
         # 能力导入（批次③ §5）：扫描本机 Agent / Skill / Connector → Flux 标准对象 → 注册表。
@@ -282,6 +285,7 @@ class Container:
         )
         # Solo 对话助手：平台侧助手（非 agent），回复内容来自 router 的真实模型调用
         self.assistant = TaskAssistant(self.router)
+        self.assistant_coordinator = AssistantCoordinator(self)
         # 对话交接摘要：新对话带旧对话前情时使用，与助手共用平台模型通道
         self.conversation_summarizer = ConversationSummarizer(self.router)
         self.task_stream = TaskStreamHub()

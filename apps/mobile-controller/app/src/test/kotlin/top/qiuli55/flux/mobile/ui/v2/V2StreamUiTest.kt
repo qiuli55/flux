@@ -1,5 +1,9 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import android.content.ClipboardManager
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import top.qiuli55.flux.mobile.data.TaskRunSummary
 
@@ -65,7 +70,7 @@ class V2StreamUiTest {
         active: Boolean = true,
         revision: Int = 1,
     ) = StreamUiSnapshot(
-        stages = listOf(StreamTextStage(id = "text-1", text = text)),
+        stages = listOf(StreamTextStage(id = "text-1", text = text, phase = StreamTextPhase.FINAL_ANSWER)),
         liveActive = active,
         runStartedAtMs = 1_000L,
         revision = revision,
@@ -84,6 +89,16 @@ class V2StreamUiTest {
         status = status,
         category = "command",
     )
+
+    @Composable
+    private fun StreamStagesColumn(stream: StreamUiSnapshot) {
+        LazyColumn {
+            items(stream.stages, key = { it.id }) { stage ->
+                StreamStageContent(stage)
+            }
+            item { StreamRunFooter(stream) }
+        }
+    }
 
     // ------------------------------------------------------------ 思考
 
@@ -467,8 +482,9 @@ class V2StreamUiTest {
     }
 
     @Test
-    fun `completed answer follows process timeline once with a single duration`() {
-        val finalAnswer = "最终答复：前端已启动，状态码 200。"
+    fun `chat folds adjacent activity while keeping progress and one settled answer`() {
+        val finalAnswer = "前端已启动，状态码 200。"
+        val progress = "先看一下项目结构。"
         val user = V2Message(
             role = V2MessageRole.USER,
             text = "你现在是 opencode 吗",
@@ -478,47 +494,70 @@ class V2StreamUiTest {
         // 真实任务跑完时最终答复落库的 kind 是 run_finished，正文就是 Agent 的最终回复原文
         val agent = V2Message(
             role = V2MessageRole.AGENT,
-            text = finalAnswer,
+            text = "先看一下项目 结构。\n\n$finalAnswer",
             time = "11:35",
             id = "m-final",
             kind = "run_finished",
             runId = "run-1",
         )
-        val stream = StreamUiSnapshot(
+        val started = System.currentTimeMillis() - 12_000L
+        val finished = StreamUiSnapshot(
             stages = listOf(
                 StreamThoughtStage(
                     id = "thought-1",
                     text = "先确认目录。",
-                    startedAtMs = 1_000L,
-                    endedAtMs = 3_000L,
+                    startedAtMs = started,
+                    endedAtMs = started + 2_000L,
                     active = false,
                 ),
-                StreamTextStage(id = "text-1", text = "先看一下项目结构。"),
+                StreamTextStage(id = "text-1", text = progress),
+                StreamThoughtStage(id = "thought-2", text = "用命令确认。", active = false),
                 StreamToolGroupStage(
                     id = "group-1",
                     type = StreamStageType.COMMAND,
                     steps = listOf(commandStep("c1", "ls apps/", StreamToolStatus.DONE, output = "web")),
-                    startedAtMs = 4_000L,
-                    endedAtMs = 5_000L,
+                    startedAtMs = started + 3_000L,
+                    endedAtMs = started + 4_000L,
                     open = false,
                 ),
                 StreamTextStage(id = "text-2", text = finalAnswer),
             ),
             liveActive = false,
-            runStartedAtMs = 1_000L,
-            runEndedAtMs = 13_000L,
+            runStartedAtMs = started,
+            runEndedAtMs = started + 12_000L,
             revision = 5,
+            runId = "run-1",
+            resultMessageId = "m-final",
         )
+        val group = finished.toolGroups.single()
+        var stream by mutableStateOf(
+            finished.copy(
+                stages = listOf(
+                    finished.stages[0],
+                    finished.stages[1],
+                    finished.stages[2],
+                    group.copy(
+                        open = true,
+                        endedAtMs = null,
+                        steps = listOf(commandStep("c1", "ls apps/", StreamToolStatus.RUNNING)),
+                    ),
+                ),
+                liveActive = true,
+                runEndedAtMs = null,
+                resultMessageId = "",
+            ),
+        )
+        var messages by mutableStateOf(listOf(user))
         val run = TaskRunSummary(
             runId = "run-1",
             status = "finished",
-            durationMs = 29 * 60_000L + 51_000L,
+            durationMs = 12_000L,
             commands = 45,
         )
         rule.setContent {
             V2ChatScreen(
                 chat = chatState(),
-                messages = listOf(user, agent),
+                messages = messages,
                 extraTop = 0.dp,
                 showBack = false,
                 onBack = {},
@@ -527,33 +566,46 @@ class V2StreamUiTest {
                 onSend = {},
                 stream = stream,
                 runSummaries = mapOf("run-1" to run),
-                pendingChangeCount = 7,
+                pendingChangeCount = if (stream.liveActive) 0 else 7,
                 pendingChangeAdded = 629,
                 pendingChangeRemoved = 0,
                 onOpenChanges = {},
             )
         }
 
-        // 同一段最终答复只出现一次：不再既在历史气泡里、又在时间线里各画一遍
-        rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
+        val command = rule.onNodeWithTag(V2StreamTags.tool("c1"), useUnmergedTree = true)
+        val progressNode = rule.onNodeWithText(progress, useUnmergedTree = true)
+        val activity = rule.onNodeWithTag(V2StreamTags.activity("thought-2"), useUnmergedTree = true)
+        progressNode.assertIsDisplayed()
+        activity.assertIsDisplayed()
+        command.assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER, useUnmergedTree = true).assertDoesNotExist()
+        rule.onAllNodesWithText("正在运行命令…", useUnmergedTree = true).assertCountEquals(1)
+        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top < activity.fetchSemanticsNode().boundsInRoot.top)
+        activity.performClick()
+        command.assertIsDisplayed()
+        activity.performClick()
 
-        // 顺序：中途正文 → 命令组 → 最终答复 → 文件审核卡。
-        // 整页消息列表带 clickable 会合并语义，这里必须查未合并树才能定位内部节点。
-        val midTop = rule.onNodeWithTag(V2StreamTags.text("text-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
-        val groupTop = rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
+        rule.runOnIdle {
+            messages = listOf(user, agent)
+            stream = finished.copy(revision = 6)
+        }
+        command.assertDoesNotExist()
+        rule.onNodeWithText("执行过程", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
+        rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("最终回复", useUnmergedTree = true).assertDoesNotExist()
         val answerTop = rule.onNodeWithText(finalAnswer, useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
         val cardTop = rule.onNodeWithText("7 个文件改动待审核", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
-        assertTrue(midTop < groupTop)
-        assertTrue(groupTop < answerTop)
+        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top < answerTop)
         assertTrue(answerTop < cardTop)
-
-        // 只有底部一处用时，顶部「已执行 N 步 · 用时 …」不再和它对不上
-        rule.onAllNodesWithText("共用时", substring = true, useUnmergedTree = true).assertCountEquals(1)
-        rule.onAllNodesWithText("已执行", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithText("12秒", substring = true, useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("复制正文", useUnmergedTree = true).performClick()
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
+        assertEquals(finalAnswer, clipboard.primaryClip?.getItemAt(0)?.text)
     }
 
     // ------------------------------------------------------------ 连接状态

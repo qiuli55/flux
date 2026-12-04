@@ -5,6 +5,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import top.qiuli55.flux.mobile.data.AssistantPreferences
+import top.qiuli55.flux.mobile.data.AssistantSettings
 import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.SupervisorSettings
@@ -33,6 +36,12 @@ data class V2AssistantState(
         get() = observations.isNotEmpty() || tickets.isNotEmpty() || timeline.isNotEmpty()
 }
 
+data class V2AssistantSettingsState(
+    val data: AssistantSettings? = null,
+    val busy: Boolean = false,
+    val error: String? = null,
+)
+
 /** 助理（Supervisor）：观察事件 → 判定 → 拆工单 → 派发给子 Agent。 */
 class V2AssistantViewModel : FluxViewModel() {
 
@@ -40,6 +49,30 @@ class V2AssistantViewModel : FluxViewModel() {
     val state = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private val _preferences = MutableStateFlow(V2AssistantSettingsState())
+    val preferences = _preferences.asStateFlow()
+
+    fun loadPreferences() = updatePreferences()
+
+    fun savePreferences(value: AssistantPreferences, onSaved: () -> Unit) =
+        updatePreferences(value, onSaved)
+
+    private fun updatePreferences(value: AssistantPreferences? = null, onSaved: () -> Unit = {}) {
+        if (_preferences.value.busy) return
+        _preferences.value = _preferences.value.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                val data = if (value == null) api().assistantSettings() else api().updateAssistantSettings(value)
+                _preferences.value = V2AssistantSettingsState(data = data)
+                if (value != null) onSaved()
+            } catch (e: CancellationException) {
+                _preferences.value = _preferences.value.copy(busy = false)
+                throw e
+            } catch (e: Exception) {
+                _preferences.value = _preferences.value.copy(busy = false, error = readable(e))
+            }
+        }
+    }
 
     fun load(quiet: Boolean = false) {
         if (loadJob?.isActive == true) return

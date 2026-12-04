@@ -35,7 +35,17 @@ class AgentCreateRequest(BaseModel):
     #: 执行该 Agent 的 runtime（P2-1 §6.2）：内置 DSH 默认，或本机 CLI
     #: （codex / opencode / claude-code）。
     #: 取值在边界即校验（非法 → 422），并由 AgentManager 再校验一次（内部调用方同样受约束）。
-    runtime: Literal["dsh", "codex", "opencode", "claude-code"] = "dsh"
+    runtime: Literal[
+        "dsh",
+        "codex",
+        "opencode",
+        "claude-code",
+        "cursor",
+        "antigravity",
+        "kiro",
+        "copilot",
+        "gemini",
+    ] = "dsh"
     #: 接入方式：local 由 Flux 执行并展示；external 只经 MCP 接入，不被 Flux 调用、不展示。
     kind: Literal["local", "external"] = "local"
 
@@ -94,6 +104,7 @@ class TaskMessageCreateRequest(BaseModel):
 
     content: str = Field(default="", max_length=8000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    request_id: uuid.UUID | None = None
 
 
 class SecureInputRequest(BaseModel):
@@ -630,6 +641,11 @@ class ClaudeLoginCodeRequest(BaseModel):
     """把 Claude 授权页显示的 `code#state` 粘回登录进程。"""
 
     code: str = Field(min_length=1, max_length=4096)
+
+
+class SubscriptionProfileCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    models: list[str] = Field(default_factory=list, max_length=64)
 
 
 class McpConnectorCreateRequest(BaseModel):

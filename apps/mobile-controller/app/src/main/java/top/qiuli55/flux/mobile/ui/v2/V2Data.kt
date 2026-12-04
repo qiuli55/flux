@@ -19,13 +19,16 @@ data class V2Agent(
     val nativeStreaming: Boolean = true,
     /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配官方图标。 */
     val runtime: String = "",
+    val permissionModes: List<String> = emptyList(),
 )
 
-/** 一个可选模型：keyId 非空表示来自密钥库。 */
+/** 模型与来源一起标识可选项，防止不同账号的同名模型互相覆盖。 */
 data class V2ModelOption(
     val model: String,
     val label: String = model,
     val keyId: String? = null,
+    val sourceLabel: String = "默认通道",
+    val sourceKind: String = "",
 )
 
 data class V2DeviceAgent(val agentId: String, val models: List<V2ModelOption>)
@@ -124,6 +127,8 @@ data class V2SecureInputCard(
     val stored: Boolean = false,
 )
 
+data class V2ConversationSource(val taskId: String, val title: String)
+
 data class V2Message(
     val role: V2MessageRole,
     val text: String,
@@ -153,6 +158,12 @@ data class V2Message(
     /** kind = handoff 时的交接双方（平台自动生成的 Agent 交接卡）。 */
     val handoffFrom: String = "",
     val handoffTo: String = "",
+    val delegatedTaskId: String? = null,
+    val delegationError: String? = null,
+    val delegatedDescription: String? = null,
+    val delegatedAgent: String? = null,
+    val delegatedModel: String? = null,
+    val conversationSources: List<V2ConversationSource> = emptyList(),
 )
 
 /**
@@ -291,6 +302,9 @@ private fun globalModelOptions(): List<V2ModelOption> = V2Registry.models.map { 
 
 fun agentsForDevice(deviceName: String): List<V2AgentOption> {
     fun modelsOf(agentId: String, fallback: List<V2ModelOption>): List<V2ModelOption> =
+        if (demoAgent(agentId).permissionModes == listOf("plan")) {
+            V2Registry.agentModels[agentId].orEmpty()
+        } else
         V2Registry.agentModels[agentId]?.takeIf { it.isNotEmpty() }
             ?: fallback.takeIf { it.isNotEmpty() }
             ?: globalModelOptions()
