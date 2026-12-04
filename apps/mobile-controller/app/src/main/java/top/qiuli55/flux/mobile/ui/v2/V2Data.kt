@@ -126,6 +126,8 @@ data class V2SecureInputCard(
     val stored: Boolean = false,
 )
 
+data class V2ConversationSource(val taskId: String, val title: String)
+
 data class V2Message(
     val role: V2MessageRole,
     val text: String,
@@ -157,6 +159,10 @@ data class V2Message(
     val handoffTo: String = "",
     val delegatedTaskId: String? = null,
     val delegationError: String? = null,
+    val delegatedDescription: String? = null,
+    val delegatedAgent: String? = null,
+    val delegatedModel: String? = null,
+    val conversationSources: List<V2ConversationSource> = emptyList(),
 )
 
 /**

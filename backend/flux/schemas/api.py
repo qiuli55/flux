@@ -94,6 +94,7 @@ class TaskMessageCreateRequest(BaseModel):
 
     content: str = Field(default="", max_length=8000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    request_id: uuid.UUID | None = None
 
 
 class SecureInputRequest(BaseModel):

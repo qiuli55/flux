@@ -112,7 +112,7 @@ private sealed interface V2Route {
     data object Terminals : V2Route
 
     data class TaskDetail(val taskId: String) : V2Route
-    data class TaskChat(val taskId: String) : V2Route
+    data class TaskChat(val taskId: String, val referenceFrom: TaskChat? = null) : V2Route
     data class Confirmation(val taskId: String) : V2Route
     data class Changes(val taskId: String) : V2Route
     data class Diff(val changeId: String, val taskId: String) : V2Route
@@ -519,7 +519,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             settingsOpen -> settingsOpen = false
             else -> route = when (val current = route) {
                   is V2Route.TaskDetail -> taskOrigin
-                  is V2Route.TaskChat -> chatOrigin
+                  is V2Route.TaskChat -> current.referenceFrom ?: chatOrigin
                   V2Route.AssistantPreferences -> assistantSettingsOrigin
                   is V2Route.Confirmation -> V2Route.TaskDetail(current.taskId)
                   is V2Route.Changes -> V2Route.TaskDetail(current.taskId)
@@ -1017,8 +1017,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             extraTop = extraTop,
                             showBack = showBack,
                             onBack = {
-                                route = chatOrigin
-                                if (chatOrigin == V2Route.Home) {
+                                route = current.referenceFrom ?: chatOrigin
+                                if (route == V2Route.Home) {
                                     chat = null
                                     chatMessages.clear()
                                 }
@@ -1042,6 +1042,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onOpenDelegatedTask = { taskId ->
                                 taskOrigin = current
                                 route = V2Route.TaskDetail(taskId)
+                            },
+                            onOpenConversationSource = { taskId ->
+                                if (taskId != current.taskId) {
+                                    route = V2Route.TaskChat(taskId, referenceFrom = current)
+                                }
                             },
                             initialAssistantPrompt = assistantPrompt?.takeIf { it.first == current.taskId }?.second,
                             onInitialAssistantPromptSent = { assistantPrompt = null },

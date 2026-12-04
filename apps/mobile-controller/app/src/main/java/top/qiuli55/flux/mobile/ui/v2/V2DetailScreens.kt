@@ -544,6 +544,7 @@ fun V2TaskChatScreen(
     onInitialAssistantPromptSent: () -> Unit = {},
     onOpenAssistantSettings: (() -> Unit)? = null,
     onOpenDelegatedTask: (String) -> Unit = {},
+    onOpenConversationSource: (String) -> Unit = {},
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
@@ -753,6 +754,7 @@ fun V2TaskChatScreen(
             onOpenAssistantBoard = onOpenAssistantBoard?.takeIf { chat.isAssistant },
             onOpenAssistantSettings = onOpenAssistantSettings?.takeIf { chat.isAssistant },
             onOpenDelegatedTask = onOpenDelegatedTask,
+            onOpenConversationSource = onOpenConversationSource,
             initialMessage = initialAssistantPrompt?.text,
             onInitialMessageSent = {
                 initialAssistantPrompt?.let { vm.setInitialAttachments(it.files) }
@@ -869,7 +871,16 @@ private fun TaskMessage.toV2Message(): V2Message? {
         mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind,
         runId = runId,
         delegatedTaskId = (delegated?.get("task_id") as? JsonPrimitive)?.contentOrNull,
-        delegationError = (root?.get("delegation_error") as? JsonPrimitive)?.contentOrNull,
+        delegationError = root?.stringField("delegation_error"),
+        delegatedDescription = delegated?.stringField("description"),
+        delegatedAgent = delegated?.stringField("agent"),
+        delegatedModel = delegated?.stringField("model"),
+        conversationSources = (root?.get("conversation_sources") as? JsonArray).orEmpty()
+            .mapNotNull { item ->
+                val source = item as? JsonObject ?: return@mapNotNull null
+                val id = source.stringField("task_id") ?: return@mapNotNull null
+                V2ConversationSource(id, source.stringField("title").orEmpty())
+            }.distinctBy { it.taskId }.take(5),
     )
 }
 

@@ -140,10 +140,12 @@ class FluxApi(
         taskId: String,
         content: String,
         attachmentIds: List<String> = emptyList(),
+        requestId: String? = null,
     ): TaskReplyOutcome = post(
         "api/v1/tasks/$taskId/messages",
         buildJsonObject {
             put("content", content)
+            if (requestId != null) put("request_id", requestId)
             putAttachmentIds(attachmentIds)
         },
     )

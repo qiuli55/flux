@@ -1,5 +1,6 @@
 package top.qiuli55.flux.mobile.ui.tasks
 
+import java.util.UUID
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -857,17 +858,31 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         runCatching { event.data[key]?.jsonPrimitive?.contentOrNull.orEmpty() }
             .getOrDefault("")
 
+    private var pendingAssistantSend: AssistantSend? = null
+
+    private data class AssistantSend(
+        val content: String,
+        val attachments: List<String>,
+        val id: String = UUID.randomUUID().toString(),
+    )
+
     fun send() {
         val current = _state.value
         val content = current.draft.trim()
         val attachmentIds = current.pendingAttachments.map { it.id }
         if (current.sending || current.busyAction != null || current.uploading) return
         if (content.isEmpty() && attachmentIds.isEmpty()) return
+        val assistantSend = if (current.task?.origin == "assistant") {
+            pendingAssistantSend?.takeIf { it.content == content && it.attachments == attachmentIds }
+                ?: AssistantSend(content, attachmentIds).also { pendingAssistantSend = it }
+        } else {
+            null
+        }
+        _state.value = _state.value.withSendStarted()
         viewModelScope.launch {
             // 新的一轮：上一轮的思考/命令过程清掉（连接与 seq 水位保留）。
             cancelledByUser = false
             applyStreamSnapshot(streamReducer.resetActivity())
-            _state.value = _state.value.withSendStarted()
             try {
                 val api = api()
                 // 已结束的对话：新消息走续跑，重开任务并起新一轮 Agent Run；
@@ -875,8 +890,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 val outcome = if (current.task?.isFinished == true && current.task.origin != "assistant") {
                     api.continueTask(taskId, content, attachmentIds)
                 } else {
-                    api.sendMessage(taskId, content, attachmentIds)
+                    api.sendMessage(taskId, content, attachmentIds, assistantSend?.id)
                 }
+                pendingAssistantSend = null
                 _state.value = _state.value.copy(
                     sending = false,
                     task = outcome.task,

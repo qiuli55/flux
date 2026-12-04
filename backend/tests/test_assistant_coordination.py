@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -152,3 +153,45 @@ async def test_plan_refresh_stream_and_completion_without_tools(
     )
     with pytest.raises(ProviderUnavailableError):
         await provider.chat([ChatMessage("user", "Read history")])
+
+
+def test_assistant_retries_the_same_message_and_validates_history_links(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flux.errors import ProviderUnavailableError
+
+    container = client.app.state.container
+    monkeypatch.setattr(container.assistant_coordinator, "_directory", tmp_path)
+    monkeypatch.setattr(
+        container.assistant_coordinator, "provider", AsyncMock(return_value=object())
+    )
+    historical = client.post(TASKS, json={"description": "支付回调验签", "start": False}).json()[
+        "data"
+    ]["id"]
+    for n in range(12):
+        client.post(TASKS, json={"description": f"其他项目 {n}", "start": False})
+    assistant = client.post(TASKS, json={"description": "助理", "origin": "assistant"}).json()[
+        "data"
+    ]
+    responder = AsyncMock(
+        side_effect=[
+            ProviderUnavailableError("temporary"),
+            AssistantTurn(reply="有一条相关对话。", source_ids=(historical, "unverified")),
+        ]
+    )
+    monkeypatch.setattr(container.assistant, "respond", responder)
+
+    message = {"content": "帮我查一下支付回调验签的进度", "request_id": str(uuid.uuid4())}
+    url = f"{TASKS}/{assistant['id']}/messages"
+    assert client.post(url, json=message).status_code == 503
+    result = client.post(url, json=message)
+    assert result.status_code == 200, result.json()
+    assert client.post(url, json=message).json() == result.json()
+    messages = client.get(url).json()["data"]
+    assert len(messages) == 2
+    assert responder.await_count == 2
+    assert messages[-1]["payload"]["conversation_sources"] == [
+        {"task_id": historical, "title": "支付回调验签"},
+    ]
+    changed = client.post(url, json={**message, "content": "另一条消息"})
+    assert changed.status_code == 409

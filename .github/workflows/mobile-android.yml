@@ -65,6 +65,8 @@ jobs:
           fi
 
       - name: Run JVM tests
+        env:
+          ROBOLECTRIC_REPOSITORY: https://repo.maven.apache.org/maven2
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Assemble debug APK

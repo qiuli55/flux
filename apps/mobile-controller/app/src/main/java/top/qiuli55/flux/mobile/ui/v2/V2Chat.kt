@@ -274,6 +274,7 @@ fun V2ChatScreen(
     onInitialMessageSent: () -> Unit = {},
     onOpenAssistantSettings: (() -> Unit)? = null,
     onOpenDelegatedTask: (String) -> Unit = {},
+    onOpenConversationSource: (String) -> Unit = {},
 ) {
     val agent = demoAgent(chat.agentId)
     val authorName = if (chat.isAssistant) "助理" else agent.name
@@ -732,7 +733,7 @@ fun V2ChatScreen(
                         onSubmitSecureInput = onSubmitSecureInput,
                         secureInputBusy = secureInputBusy,
                     )
-                    DelegationResult(message, onOpenDelegatedTask)
+                    AssistantReferences(message, onOpenDelegatedTask, onOpenConversationSource, Modifier.padding(start = 30.dp))
                 }
                 if (showStreamTurn) {
                     item(key = "stream-author") { ChatAgentHeader(authorName) }
@@ -761,7 +762,7 @@ fun V2ChatScreen(
                                 if (savedReply != null) {
                                     Column {
                                         AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
-                                        DelegationResult(savedReply, onOpenDelegatedTask)
+                                        AssistantReferences(savedReply, onOpenDelegatedTask, onOpenConversationSource)
                                     }
                                 } else {
                                     RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = onSend)
@@ -1570,14 +1571,44 @@ private fun ContextPromptCard(
 }
 
 @Composable
-private fun DelegationResult(message: V2Message, onOpen: (String) -> Unit) {
-    message.delegatedTaskId?.let { id ->
-        Row(Modifier.fillMaxWidth().padding(start = 30.dp, top = 6.dp)) {
-            PromptAction("查看已创建的任务", primary = false, enabled = true) { onOpen(id) }
+private fun AssistantReferences(
+    message: V2Message,
+    onOpenTask: (String) -> Unit,
+    onOpenSource: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (message.delegatedTaskId == null && message.delegationError == null &&
+        message.conversationSources.isEmpty()
+    ) return
+    Column(
+        modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        message.delegatedTaskId?.let { id ->
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(V2Colors.surface).border(1.dp, V2Colors.line, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                message.delegatedDescription?.let { Label(it, 13f, maxLines = 3) }
+                val route = listOfNotNull(message.delegatedAgent, message.delegatedModel).joinToString(" · ")
+                if (route.isNotBlank()) Label(route, 11f, V2Colors.ink(.56f))
+                PromptAction("查看已创建的任务", primary = false, enabled = true) { onOpenTask(id) }
+            }
         }
-    }
-    message.delegationError?.let { error ->
-        Label(error, 12f, V2Colors.rose, modifier = Modifier.padding(start = 30.dp))
+        message.delegationError?.let { Label(it, 12f, V2Colors.rose) }
+        if (message.conversationSources.isNotEmpty()) {
+            Label("参考对话", 11f, V2Colors.ink(.55f))
+            message.conversationSources.forEach { source ->
+                Label(
+                    source.title.ifBlank { "打开历史对话" },
+                    13f, V2Colors.accent, maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenSource(source.taskId) }
+                        .padding(vertical = 7.dp),
+                )
+            }
+        }
     }
 }
 

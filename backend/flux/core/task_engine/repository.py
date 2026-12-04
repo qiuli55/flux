@@ -47,6 +47,7 @@ class MessageDraft:
     content: str
     kind: str = "text"
     payload: dict[str, Any] | None = None
+    message_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +199,8 @@ class TaskRepository:
         origin: TaskOrigin | None = None,
         keyword: str | None = None,
         search_messages: bool = False,
+        search_terms: Sequence[str] = (),
+        include_assistant: bool = True,
         limit: int = 50,
     ) -> list[ConversationSummary]:
         """对话列表 + 每条的消息条数 / 最后消息时间与摘录（助理通读全部对话用）。
@@ -233,21 +236,27 @@ class TaskRepository:
             statement = statement.where(Task.status == status.value)
         if origin is not None:
             statement = statement.where(Task.origin == origin.value)
-        if keyword:
-            term = keyword.strip()
-            title_match = Task.description.icontains(term, autoescape=True)
+        if not include_assistant:
+            statement = statement.where(Task.origin != TaskOrigin.ASSISTANT.value)
+        terms = tuple(search_terms) or ((keyword.strip(),) if keyword and keyword.strip() else ())
+        if terms:
+            matches = [Task.description.icontains(term, autoescape=True) for term in terms]
             if search_messages:
-                message_match = (
+                matches.append(
                     select(TaskMessage.id)
                     .where(
                         TaskMessage.task_id == Task.id,
-                        TaskMessage.kind.in_(("text", "summary", "final")),
-                        TaskMessage.content.icontains(term, autoescape=True),
+                        TaskMessage.kind.in_(("text", "summary", "final", "run_finished")),
+                        or_(
+                            *(
+                                TaskMessage.content.icontains(term, autoescape=True)
+                                for term in terms
+                            )
+                        ),
                     )
                     .exists()
                 )
-                title_match = or_(title_match, message_match)
-            statement = statement.where(title_match)
+            statement = statement.where(or_(*matches))
         async with self._session_factory() as session:
             rows = await session.execute(statement)
             return [
@@ -490,7 +499,7 @@ class TaskRepository:
                     # 会误伤高熵 base64，导致会话里的图片预览损坏。
                     content, payload = self._sanitize_assistant_fields(content, payload)
                 message = TaskMessage(
-                    id=uuid.uuid4(),
+                    id=draft.message_id or uuid.uuid4(),
                     task_id=task_id,
                     seq=seq,
                     role=draft.role,
@@ -544,6 +553,24 @@ class TaskRepository:
         window = rows[:limit]
         window.reverse()
         return window, has_more
+
+    async def assistant_search_messages(
+        self, task_id: uuid.UUID, terms: Sequence[str], kinds: Sequence[str], *, limit: int = 2
+    ) -> list[TaskMessage]:
+        if not terms:
+            return []
+        statement = (
+            select(TaskMessage)
+            .where(
+                TaskMessage.task_id == task_id,
+                TaskMessage.kind.in_(kinds),
+                or_(*(TaskMessage.content.icontains(term, autoescape=True) for term in terms)),
+            )
+            .order_by(TaskMessage.seq.desc())
+            .limit(limit)
+        )
+        async with self._session_factory() as session:
+            return list(await session.scalars(statement))
 
     async def get_message(self, task_id: uuid.UUID, message_id: uuid.UUID) -> TaskMessage | None:
         """按 id 取任务内的单条消息（不属于该任务时返回 None）。
