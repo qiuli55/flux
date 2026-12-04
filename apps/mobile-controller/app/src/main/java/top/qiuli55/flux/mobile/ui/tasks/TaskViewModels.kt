@@ -363,6 +363,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         _state.value = _state.value.copy(draft = value)
     }
 
+    fun setInitialAttachments(files: List<UploadedAttachment>) {
+        _state.value = _state.value.copy(pendingAttachments = files)
+    }
+
     fun dismissNotice() {
         _state.value = _state.value.withDismissedNotice()
     }
@@ -868,7 +872,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 val api = api()
                 // 已结束的对话：新消息走续跑，重开任务并起新一轮 Agent Run；
                 // 进行中的对话：仍走追加消息由助手回话。
-                val outcome = if (current.task?.isFinished == true) {
+                val outcome = if (current.task?.isFinished == true && current.task.origin != "assistant") {
                     api.continueTask(taskId, content, attachmentIds)
                 } else {
                     api.sendMessage(taskId, content, attachmentIds)

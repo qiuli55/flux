@@ -801,6 +801,17 @@ class FluxApi(
     suspend fun supervisorProcess(limit: Int = 20): SupervisorProcessResult =
         post("api/v1/supervisor/process?limit=$limit", buildJsonObject {})
 
+    suspend fun assistantSettings(): AssistantSettings = get("api/v1/tasks/assistant-settings")
+
+    suspend fun updateAssistantSettings(preferences: AssistantPreferences): AssistantSettings =
+        putRequest("api/v1/tasks/assistant-settings", buildJsonObject {
+            put("source", preferences.source)
+            put("model", preferences.model)
+            put("task_agent_id", preferences.taskAgentId)
+            put("task_model", preferences.taskModel)
+            put("task_key_id", preferences.taskKeyId)
+        })
+
     suspend fun supervisorSettings(): SupervisorSettings = get("api/v1/supervisor/settings")
 
     suspend fun updateSupervisorSettings(settings: SupervisorSettings): SupervisorSettings =

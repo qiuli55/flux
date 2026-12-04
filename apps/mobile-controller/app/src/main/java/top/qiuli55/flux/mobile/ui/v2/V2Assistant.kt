@@ -104,6 +104,7 @@ fun V2AssistantScreen(
     showBack: Boolean = true,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onOpenAssistantSettings: () -> Unit = {},
     onSaveSettings: (String, String, String, Int, Int, Int) -> Unit,
     onAssess: (String) -> Unit,
     onPlan: (String, Boolean) -> Unit,
@@ -178,6 +179,13 @@ fun V2AssistantScreen(
                         onDismissRequest = { menuOpen = false },
                         modifier = Modifier.background(V2Colors.surface),
                     ) {
+                        DropdownMenuItem(
+                            text = { Label("助理设置", 12f, V2Colors.ink(.88f)) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenAssistantSettings()
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Label("推进队列", 12f, V2Colors.ink(.88f)) },
                             onClick = {

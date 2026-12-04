@@ -155,6 +155,8 @@ data class V2Message(
     /** kind = handoff 时的交接双方（平台自动生成的 Agent 交接卡）。 */
     val handoffFrom: String = "",
     val handoffTo: String = "",
+    val delegatedTaskId: String? = null,
+    val delegationError: String? = null,
 )
 
 /**

@@ -81,6 +81,7 @@ import java.time.format.DateTimeFormatter
 private sealed interface V2Route {
     data object Home : V2Route
     data object Assistant : V2Route
+    data object AssistantPreferences : V2Route
     data object Designs : V2Route
     /** 一级页面：对话产出的成品（设计稿 / 页面 / 文档）。 */
     data object Artifacts : V2Route
@@ -145,11 +146,14 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     val artifactsState by artifactsVm.state.collectAsState()
     val assistantVm: V2AssistantViewModel = viewModel(viewModelStoreOwner = workspaceOwner)
     val assistantState by assistantVm.state.collectAsState()
+    val assistantPreferences by assistantVm.preferences.collectAsState()
     val update by UpdateCenter.state.collectAsState()
 
     var route by remember { mutableStateOf<V2Route>(V2Route.Home) }
     var taskOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
     var chatOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
+    var assistantSettingsOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
+    var assistantPrompt by remember { mutableStateOf<Pair<String, V2AssistantPrompt>?>(null) }
     var device by remember { mutableStateOf(ALL_DEVICES) }
 
     // 对话链接、Codex / GitHub 授权页一律交给 App 内的浏览器，不跳系统浏览器
@@ -316,19 +320,19 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         route = V2Route.ArtifactDetail(artifactId)
     }
 
-    fun createChat(option: V2AgentOption, assistant: Boolean = false) {
+    fun createChat(option: V2AgentOption? = null, assistant: Boolean = false) {
         val chatDevice = if (device == ALL_DEVICES) {
             V2Registry.devices.firstOrNull()?.name ?: "本机"
         } else {
             device
         }
-        val firstModel = option.models.firstOrNull()
+        val firstModel = option?.models?.firstOrNull()
         chat = V2ChatState(
             conversationId = null,
             title = if (assistant) "助理" else "新的对话",
             device = chatDevice,
-            agentId = option.agent.id,
-            model = firstModel?.model ?: V2Registry.models.firstOrNull() ?: "",
+            agentId = option?.agent?.id.orEmpty(),
+            model = if (assistant) "" else firstModel?.model ?: V2Registry.models.firstOrNull().orEmpty(),
             modelKeyId = firstModel?.keyId,
             isAssistant = assistant,
         )
@@ -357,12 +361,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             openChat(recent.id, V2Route.Home)
             return
         }
-        val chatDevice = if (device == ALL_DEVICES) {
-            V2Registry.devices.firstOrNull()?.name ?: "本机"
-        } else {
-            device
-        }
-        createChat(agentsForDevice(chatDevice).first(), assistant = true)
+        createChat(assistant = true)
+    }
+
+    fun openAssistantSettings() {
+        assistantSettingsOrigin = route
+        route = V2Route.AssistantPreferences
+        assistantVm.loadPreferences()
     }
 
     fun sendDraftMessage(text: String) {
@@ -410,7 +415,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             )
         }
         vm.createTask(
-            description,
+            if (current.isAssistant) "助理" else description,
             current.agentId,
             current.decisionMode,
             current.permissionMode,
@@ -419,7 +424,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             // 从旧对话接手：摘要随首条消息落库，新对话只带摘要、不搬旧消息
             summary = current.pendingSummary,
             summaryFrom = current.summaryFrom,
-            attachmentIds = attachmentIds,
+            attachmentIds = if (current.isAssistant) emptyList() else attachmentIds,
             origin = if (current.isAssistant) "assistant" else "chat",
             onFailed = { message ->
                 // 建任务失败：把乐观气泡回滚掉，避免用户重试后出现两条一样的消息。
@@ -432,11 +437,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 Log.w(FLUX_UX_LOG_TAG, "draft send failed, draft kept: ${message.take(160)}")
             },
         ) { taskId ->
-            // 发送成功才清空附件；失败时保留在页面本地状态里等用户重试
+            if (current.isAssistant) {
+                assistantPrompt = taskId to V2AssistantPrompt(text.trim(), draftAttachments.toList())
+            } else {
+                vm.startTask(taskId)
+            }
             draftAttachments.clear()
             draftAttachmentError = null
-            // 新对话第一次发送 = 建任务并立即交给 Agent；只建不跑会让用户以为消息没发出去。
-            vm.startTask(taskId)
             chat = current.copy(
                 conversationId = taskId,
                 title = text.take(40).ifBlank { "附件对话" },
@@ -513,6 +520,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             else -> route = when (val current = route) {
                   is V2Route.TaskDetail -> taskOrigin
                   is V2Route.TaskChat -> chatOrigin
+                  V2Route.AssistantPreferences -> assistantSettingsOrigin
                   is V2Route.Confirmation -> V2Route.TaskDetail(current.taskId)
                   is V2Route.Changes -> V2Route.TaskDetail(current.taskId)
                   is V2Route.Diff -> V2Route.Changes(current.taskId)
@@ -607,6 +615,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             showBack = showBack,
                             onBack = { route = V2Route.Home },
                             onRefresh = { assistantVm.load() },
+                            onOpenAssistantSettings = { openAssistantSettings() },
                             onSaveSettings = { mode, provider, model, maxTickets, maxDepth, maxRuns ->
                                 assistantVm.saveSettings(mode, provider, model, maxTickets, maxDepth, maxRuns)
                             },
@@ -620,6 +629,18 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onOpenDetail = { assistantVm.openDetail(it) },
                             onCloseDetail = { assistantVm.closeDetail() },
                             onDismissMessages = { assistantVm.clearMessages() },
+                        )
+
+                        V2Route.AssistantPreferences -> V2AssistantPreferencesScreen(
+                            state = assistantPreferences,
+                            extraTop = extraTop,
+                            onBack = { route = assistantSettingsOrigin },
+                            onReload = { assistantVm.loadPreferences() },
+                            onSave = { prefs ->
+                                assistantVm.savePreferences(prefs) {
+                                    if (route == V2Route.AssistantPreferences) route = assistantSettingsOrigin
+                                }
+                            },
                         )
 
                         V2Route.Artifacts -> ArtifactsScreen(
@@ -945,7 +966,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     showHandoff = false,
                                     // 新对话也在输入栏里就地切 Agent / 模型：
                                     // 切 Agent 后模型清单立刻换成新 Agent 支持的模型（后端注入）。
-                                    agentOptions = agentsForDevice(active.device),
+                                    agentOptions = if (active.isAssistant) emptyList() else agentsForDevice(active.device),
+                                    onOpenAssistantSettings = if (active.isAssistant) { { openAssistantSettings() } } else null,
                                     modelOptions = modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
@@ -1016,6 +1038,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onRequestDesigns = { designVm.loadDesigns(quiet = true) },
                             // 助理对话右上角可回到进度看板；普通对话不给这个入口
                             onOpenAssistantBoard = { route = V2Route.Assistant },
+                            onOpenAssistantSettings = { openAssistantSettings() },
+                            onOpenDelegatedTask = { taskId ->
+                                taskOrigin = current
+                                route = V2Route.TaskDetail(taskId)
+                            },
+                            initialAssistantPrompt = assistantPrompt?.takeIf { it.first == current.taskId }?.second,
+                            onInitialAssistantPromptSent = { assistantPrompt = null },
                             onOpenChanges = { route = V2Route.Changes(current.taskId) },
                         )
 
@@ -1565,7 +1594,7 @@ private fun RailButton(
 private fun v2RouteDepth(route: V2Route): Int = when (route) {
     V2Route.Home, V2Route.Artifacts, V2Route.Profile -> 0
     V2Route.Assistant, V2Route.Terminals, V2Route.Chat -> 1
-    V2Route.Connectors, V2Route.Subscriptions -> 1
+    V2Route.Connectors, V2Route.Subscriptions, V2Route.AssistantPreferences -> 1
     V2Route.Designs, is V2Route.ArtifactDetail -> 1
     is V2Route.Browser -> v2RouteDepth(route.origin) + 1
     is V2Route.TaskDetail -> 2

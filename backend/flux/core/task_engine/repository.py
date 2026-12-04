@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -197,6 +197,7 @@ class TaskRepository:
         status: TaskStatus | None = None,
         origin: TaskOrigin | None = None,
         keyword: str | None = None,
+        search_messages: bool = False,
         limit: int = 50,
     ) -> list[ConversationSummary]:
         """对话列表 + 每条的消息条数 / 最后消息时间与摘录（助理通读全部对话用）。
@@ -233,7 +234,20 @@ class TaskRepository:
         if origin is not None:
             statement = statement.where(Task.origin == origin.value)
         if keyword:
-            statement = statement.where(Task.description.ilike(f"%{keyword.strip()}%"))
+            term = keyword.strip()
+            title_match = Task.description.icontains(term, autoescape=True)
+            if search_messages:
+                message_match = (
+                    select(TaskMessage.id)
+                    .where(
+                        TaskMessage.task_id == Task.id,
+                        TaskMessage.kind.in_(("text", "summary", "final")),
+                        TaskMessage.content.icontains(term, autoescape=True),
+                    )
+                    .exists()
+                )
+                title_match = or_(title_match, message_match)
+            statement = statement.where(title_match)
         async with self._session_factory() as session:
             rows = await session.execute(statement)
             return [
@@ -444,7 +458,11 @@ class TaskRepository:
     # --- 任务对话消息（task_messages）---
 
     async def add_messages(
-        self, task_id: uuid.UUID, drafts: Sequence[MessageDraft]
+        self,
+        task_id: uuid.UUID,
+        drafts: Sequence[MessageDraft],
+        *,
+        delegated_task: Task | None = None,
     ) -> list[TaskMessage]:
         """向任务追加一批消息，返回落库后的消息（seq 连续、含 created_at）。
 
@@ -482,7 +500,11 @@ class TaskRepository:
                 )
                 session.add(message)
                 created.append(message)
+            if delegated_task is not None:
+                session.add(delegated_task)
             await self._commit(session)
+            if delegated_task is not None:
+                await session.refresh(delegated_task)
             for message in created:
                 # 同 create()：created_at 来自 server_default，离开会话前取回
                 await session.refresh(message)

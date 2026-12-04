@@ -517,4 +517,52 @@ class V2ComposerControlsTest {
         rule.onNodeWithText("gpt-mini").assertIsDisplayed()
         rule.onNodeWithText("claude-native").assertDoesNotExist()
     }
+
+    @Test
+    fun `assistant sends its opening message once without execution controls`() {
+        var opening by mutableStateOf<String?>("帮我看看昨天的任务")
+        var sends = 0
+        var openedTask: String? = null
+        rule.setContent {
+            V2ChatScreen(
+                chat = V2ChatState(
+                    conversationId = "assistant-chat",
+                    title = "助理",
+                    device = "本机",
+                    agentId = agentA.id,
+                    model = "legacy-model",
+                    isAssistant = true,
+                ),
+                messages = listOf(V2Message(
+                    V2MessageRole.AGENT, "已整理任务", "09:10",
+                    delegatedTaskId = "pending-task",
+                )),
+                extraTop = 0.dp,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = { error("助理打开了 Agent 选择器") },
+                onSend = { text ->
+                    assertEquals("帮我看看昨天的任务", text)
+                    sends += 1
+                },
+                initialMessage = opening,
+                onInitialMessageSent = { opening = null },
+                agentOptions = listOf(V2AgentOption(agentA, emptyList())),
+                modelOptions = listOf(V2ModelOption("legacy-model")),
+                taskRunning = true,
+                onOpenDelegatedTask = { openedTask = it },
+                suggestions = emptyList(),
+                showHandoff = false,
+            )
+        }
+        rule.onNodeWithTag(V2ComposerTags.PERMISSION).assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_CHIP).assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).assertDoesNotExist()
+        rule.onNodeWithText("查看已创建的任务").performClick()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals("pending-task", openedTask)
+        }
+    }
+
 }

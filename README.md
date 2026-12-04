@@ -39,6 +39,23 @@ curl -s http://127.0.0.1:8000/api/v1/health/ready
 # {"success":true,"code":"ok","message":"","data":{"database":true,"providers":["local","deepseek"],"agents":1},"metadata":{}}
 ```
 
+
+## Flux 助理
+
+手机端在助理对话右上角打开「助理设置」。在「助理对话」选择模型来源，在「任务委派」选择执行 Agent 和模型。留空时由助理从可用路线中选择。已创建的任务在独立会话等待启动。助理可以按对话标题或 ID 查找工作节点上的历史。
+
+助理的 Claude 模型使用密钥库中的 Anthropic Console API 密钥。ChatGPT 订阅通过独立的 Sign in with ChatGPT 授权，为 Flux 对话启用 Responses API。首次授权在能打开浏览器的 Linux 或 WSL 环境中运行：
+
+```bash
+cd backend
+python -m pip install 'PyJWT[crypto]'
+PYTHONPATH=. python -m flux.core.model_gateway.chatgpt_sign_in primary --model YOUR_PLAN_MODEL
+```
+
+把 `YOUR_PLAN_MODEL` 换成账号可用的模型标识，可以重复传 `--model`。对于自行托管的工作节点，可在节点上先用 `--init-host` 建好主机 ID，并按 [OpenAI 自托管 VM 授权指南](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) 将授权文件通过 SSH 安全传到节点的 `FLUX_DSH_HOME/assistant/chatgpt/`。授权文件权限为 `0600`，每个文件对应一个账号来源。只由接收节点续期同一授权文件。
+
+工作节点配置了访问令牌时，手机可用该节点的访问令牌连接。如果使用 Flux 账号云登录访问该节点的助理，节点管理员设置 `FLUX_ASSISTANT_CLOUD_OWNER_ID` 为实际使用者的 Flux 用户 ID。
+
 ## 一键 demo
 
 ```bash

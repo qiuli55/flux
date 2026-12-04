@@ -223,3 +223,38 @@ data class SupervisorDispatchThreadResult(
     val dispatched: Int = 0,
     val outcomes: List<SupervisorDispatchOutcome> = emptyList(),
 )
+
+
+@Serializable
+data class AssistantPreferences(
+    val source: String = "",
+    val model: String = "",
+    @SerialName("task_agent_id") val taskAgentId: String? = null,
+    @SerialName("task_model") val taskModel: String = "",
+    @SerialName("task_key_id") val taskKeyId: String? = null,
+)
+
+@Serializable
+data class AssistantModelSource(
+    val source: String,
+    val label: String,
+    val models: List<String> = emptyList(),
+    val kind: String = "",
+)
+
+@Serializable
+data class AssistantSettings(
+    val preferences: AssistantPreferences = AssistantPreferences(),
+    val models: List<AssistantModelSource> = emptyList(),
+    @SerialName("task_routes") val taskRoutes: List<AssistantTaskRoute> = emptyList(),
+)
+
+@Serializable
+data class AssistantTaskRoute(
+    @SerialName("agent_id") val agentId: String,
+    val name: String,
+    val runtime: String = "",
+    val model: String? = null,
+    @SerialName("key_id") val keyId: String? = null,
+    val source: String = "",
+)

@@ -270,14 +270,19 @@ fun V2ChatScreen(
     onOpenChanges: (() -> Unit)? = null,
     /** 消息列表状态：测试可注入；生产环境用内部 remember 的默认值。 */
     listState: LazyListState = rememberLazyListState(),
+    initialMessage: String? = null,
+    onInitialMessageSent: () -> Unit = {},
+    onOpenAssistantSettings: (() -> Unit)? = null,
+    onOpenDelegatedTask: (String) -> Unit = {},
 ) {
     val agent = demoAgent(chat.agentId)
+    val authorName = if (chat.isAssistant) "助理" else agent.name
     // 草稿跨配置变更/低内存重建保留：用户打了一半的字不能因为返回或旋转就消失。
     var input by rememberSaveable(chat.conversationId) { mutableStateOf("") }
     var agentMenuOpen by remember { mutableStateOf(false) }
     var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
     val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }
-    val modelSelectionEnabled = canSwitchModel && selectableModels.isNotEmpty() && !locked
+    val modelSelectionEnabled = !chat.isAssistant && canSwitchModel && selectableModels.isNotEmpty() && !locked
     val showModelMenu = modelMenuOpen && modelSelectionEnabled
     LaunchedEffect(modelSelectionEnabled) {
         if (!modelSelectionEnabled) modelMenuOpen = false
@@ -326,6 +331,13 @@ fun V2ChatScreen(
                 FLUX_UX_LOG_TAG,
                 "send tap ignored enabled=$inputEnabled (debounce or busy)",
             )
+        }
+    }
+    LaunchedEffect(initialMessage, inputEnabled, sendBlocked) {
+        if (initialMessage != null && inputEnabled && !sendBlocked) {
+            input = initialMessage
+            onInitialMessageSent()
+            requestSend(initialMessage)
         }
     }
     val requestBack: () -> Unit = {
@@ -596,7 +608,17 @@ fun V2ChatScreen(
                             },
                         )
                     }
-                    if (canSwitchAgent) {
+                    val assistantSettings = onOpenAssistantSettings
+                    if (assistantSettings != null) {
+                        DropdownMenuItem(
+                            text = { Label("助理设置", 12f, V2Colors.ink(.88f)) },
+                            onClick = {
+                                headerMenuOpen = false
+                                assistantSettings()
+                            },
+                        )
+                    }
+                    if (!chat.isAssistant && canSwitchAgent) {
                         DropdownMenuItem(
                             text = { Label("切换 Agent 与模型", 12f, V2Colors.ink(.88f)) },
                             onClick = {
@@ -700,7 +722,7 @@ fun V2ChatScreen(
                     MessageRow(
                         message = message,
                         run = runSummaries[message.runId],
-                        agentName = agent.name,
+                        agentName = authorName,
                         onOpenRunTrace = onOpenRunTrace,
                         onOpenUrl = onOpenUrl,
                         onOpenDesign = onOpenDesign,
@@ -710,9 +732,10 @@ fun V2ChatScreen(
                         onSubmitSecureInput = onSubmitSecureInput,
                         secureInputBusy = secureInputBusy,
                     )
+                    DelegationResult(message, onOpenDelegatedTask)
                 }
                 if (showStreamTurn) {
-                    item(key = "stream-author") { ChatAgentHeader(agent.name) }
+                    item(key = "stream-author") { ChatAgentHeader(authorName) }
                     val contentInset = Modifier.padding(start = 30.dp)
                     streamTimeline(
                         rows = timeline,
@@ -736,7 +759,10 @@ fun V2ChatScreen(
                         item(key = replyKey) {
                             Box(Modifier.fillMaxWidth().then(contentInset)) {
                                 if (savedReply != null) {
-                                    AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
+                                    Column {
+                                        AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
+                                        DelegationResult(savedReply, onOpenDelegatedTask)
+                                    }
                                 } else {
                                     RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = onSend)
                                 }
@@ -759,7 +785,7 @@ fun V2ChatScreen(
                 } else if (sending) {
                     item(key = "waiting-agent") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Label("Agent 正在处理…", 11f, V2Colors.ink(.48f), mono = true)
+                            Label(if (chat.isAssistant) "助理正在回复…" else "Agent 正在处理…", 11f, V2Colors.ink(.48f), mono = true)
                         }
                     }
                 }
@@ -970,78 +996,82 @@ fun V2ChatScreen(
                         null
                     },
                 )
-                // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
-                // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .testTag(V2ComposerTags.PERMISSION)
-                        .clip(CircleShape)
-                        .clickable(enabled = !locked) {
-                            Log.i(FLUX_UX_LOG_TAG, "permission sheet opened locked=$locked")
-                            modeSheetOpen = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    val permissionMeta = permissionModeMeta(chat.permissionMode)
+                if (!chat.isAssistant) {
+                    // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
+                    // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。
                     Box(
                         Modifier
-                            .size(32.dp)
+                            .size(48.dp)
+                            .testTag(V2ComposerTags.PERMISSION)
                             .clip(CircleShape)
-                            .background(permissionMeta.color.copy(alpha = .08f))
-                            .border(1.dp, permissionMeta.color.copy(alpha = .26f), CircleShape),
+                            .clickable(enabled = !locked) {
+                                Log.i(FLUX_UX_LOG_TAG, "permission sheet opened locked=$locked")
+                                modeSheetOpen = true
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            permissionMeta.icon,
-                            contentDescription = "对话权限模式：${permissionMeta.name}",
-                            tint = if (locked) V2Colors.ink(.22f) else permissionMeta.color,
-                            modifier = Modifier.size(16.dp),
+                        val permissionMeta = permissionModeMeta(chat.permissionMode)
+                        Box(
+                            Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(permissionMeta.color.copy(alpha = .08f))
+                                .border(1.dp, permissionMeta.color.copy(alpha = .26f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                permissionMeta.icon,
+                                contentDescription = "对话权限模式：${permissionMeta.name}",
+                                tint = if (locked) V2Colors.ink(.22f) else permissionMeta.color,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    // 中间空档把右侧图标组顶到工具条末端；宽度不足时只压缩空档，
+                    // 加号 / 盾牌 / 发送仍按固定尺寸量出来，不会消失。
+                }
+                Spacer(Modifier.weight(1f))
+                if (!chat.isAssistant) {
+                    // Agent 触发器只画官方运行时图标：当前 Agent 名称放进 contentDescription
+                    // 与下拉菜单，不再用 weight / fillMaxWidth 拉满，避免名字后拖出一长截空尾。
+                    Box(Modifier.testTag(V2ComposerTags.MODEL_CHIP)) {
+                        AgentPill(
+                            agent = agent,
+                            pendingAgentLabel = pendingAgentLabel,
+                            enabled = !locked,
+                            size = 44.dp,
+                            onClick = {
+                                if (agentOptions.isNotEmpty()) {
+                                    agentMenuOpen = true
+                                } else {
+                                    onOpenAgentPicker()
+                                }
+                            },
+                        )
+                        // 菜单仍保留图标 + Agent 名称（以及排队/选中信息），方便同 runtime 的多个 Agent 区分。
+                        FluxAgentMenu(
+                            expanded = agentMenuOpen && agentOptions.isNotEmpty(),
+                            onDismissRequest = { agentMenuOpen = false },
+                            options = agentOptions,
+                            currentAgentId = chat.agentId,
+                            currentModel = chat.model,
+                            currentModelKeyId = chat.modelKeyId,
+                            pendingAgentId = pendingAgentId,
+                            onPick = { agentId ->
+                                // 已排队时再点当前 Agent = 撤销排队，后端会把 pending 清掉
+                                if (agentId != chat.agentId || pendingAgentId != null) onSwitchAgent(agentId)
+                            },
                         )
                     }
-                }
-                // 中间空档把右侧图标组顶到工具条末端；宽度不足时只压缩空档，
-                // 加号 / 盾牌 / 发送仍按固定尺寸量出来，不会消失。
-                Spacer(Modifier.weight(1f))
-                // Agent 触发器只画官方运行时图标：当前 Agent 名称放进 contentDescription
-                // 与下拉菜单，不再用 weight / fillMaxWidth 拉满，避免名字后拖出一长截空尾。
-                Box(Modifier.testTag(V2ComposerTags.MODEL_CHIP)) {
-                    AgentPill(
-                        agent = agent,
-                        pendingAgentLabel = pendingAgentLabel,
-                        enabled = !locked,
-                        size = 44.dp,
+                    ModelCubeButton(
+                        enabled = modelSelectionEnabled,
                         onClick = {
-                            if (agentOptions.isNotEmpty()) {
-                                agentMenuOpen = true
-                            } else {
-                                onOpenAgentPicker()
-                            }
+                            focusManager.clearFocus()
+                            modelMenuOpen = true
                         },
-                    )
-                    // 菜单仍保留图标 + Agent 名称（以及排队/选中信息），方便同 runtime 的多个 Agent 区分。
-                    FluxAgentMenu(
-                        expanded = agentMenuOpen && agentOptions.isNotEmpty(),
-                        onDismissRequest = { agentMenuOpen = false },
-                        options = agentOptions,
-                        currentAgentId = chat.agentId,
-                        currentModel = chat.model,
-                        currentModelKeyId = chat.modelKeyId,
-                        pendingAgentId = pendingAgentId,
-                        onPick = { agentId ->
-                            // 已排队时再点当前 Agent = 撤销排队，后端会把 pending 清掉
-                            if (agentId != chat.agentId || pendingAgentId != null) onSwitchAgent(agentId)
-                        },
+                        diameter = 40.dp,
                     )
                 }
-                ModelCubeButton(
-                    enabled = modelSelectionEnabled,
-                    onClick = {
-                        focusManager.clearFocus()
-                        modelMenuOpen = true
-                    },
-                    diameter = 40.dp,
-                )
                 // 上下文占用环：真实对话才有数据；新建对话不显示空仪表。
                 if (chat.conversationId != null && contextUsage != null) {
                     Box {
@@ -1062,7 +1092,7 @@ fun V2ChatScreen(
                 val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
                 // 发送 / 停止共用同一个圆钮：执行中就地变成停止
                 ChatSendButton(
-                    running = taskRunning,
+                    running = taskRunning && !chat.isAssistant,
                     sendEnabled = enabled,
                     stopping = stopping,
                     onSend = {
@@ -1536,6 +1566,18 @@ private fun ContextPromptCard(
                 onClick = onNewChat,
             )
         }
+    }
+}
+
+@Composable
+private fun DelegationResult(message: V2Message, onOpen: (String) -> Unit) {
+    message.delegatedTaskId?.let { id ->
+        Row(Modifier.fillMaxWidth().padding(start = 30.dp, top = 6.dp)) {
+            PromptAction("查看已创建的任务", primary = false, enabled = true) { onOpen(id) }
+        }
+    }
+    message.delegationError?.let { error ->
+        Label(error, 12f, V2Colors.rose, modifier = Modifier.padding(start = 30.dp))
     }
 }
 

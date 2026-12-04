@@ -32,7 +32,7 @@ from flux.core.task_engine.conversation_trace import (
     build_dialogue_trace,
 )
 from flux.enums import AgentInstallStatus, MemoryLayer, TaskMessageRole, TaskStatus
-from flux.errors import AIOSError, ConflictError, NotFoundError
+from flux.errors import AIOSError, BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.task import Task
 
@@ -72,6 +72,8 @@ class TaskRunService:
         *,
         followup: str | None = None,
     ) -> RunStartResult:
+        if getattr(task, "origin", None) == "assistant":
+            raise BadRequestError("请在助理创建的独立任务中开始执行")
         container = self._container
         task_uuid = task.id
 
@@ -90,7 +92,7 @@ class TaskRunService:
         ensure_permission_mode_supported(
             runtime_id, getattr(task, "permission_mode", None), action="running"
         )
-        await self._require_ready(runtime_id)
+        await self.require_ready(runtime_id)
         # 会话是否已在该 Agent + runtime 上存在：决定要不要省掉「原任务背景」（会话里本来就有）
         resumed = await _has_session(container, task_uuid, runtime_id, task.agent_id)
 
@@ -215,7 +217,7 @@ class TaskRunService:
             container=container,
         )
 
-    async def _require_ready(self, runtime_id: str) -> None:
+    async def require_ready(self, runtime_id: str) -> None:
         """CLI runtime 启动前必须已接入（installation = READY），否则 409 并给出上线指引。"""
         if runtime_id not in CLI_RUNTIMES:
             return
