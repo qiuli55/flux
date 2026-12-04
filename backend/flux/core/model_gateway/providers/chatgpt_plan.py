@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from flux.core.agent_runtime.platforms import is_private_file, protect_private_file
 from flux.core.model_gateway.base import ChatMessage, ChatResult, ModelProviderBase, TokenUsage
 from flux.enums import ModelProvider
 from flux.errors import ProviderAuthError, ProviderRateLimitedError, ProviderUnavailableError
@@ -24,21 +25,21 @@ PLAN_SCOPE = "chatgpt.tokens.use.direct"
 
 def write_private_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
-        try:
+    try:
+        if not protect_private_file(temporary):
+            raise PermissionError("Cannot protect the ChatGPT subscription credential file")
+        with temporary.open("w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False)
-            handle.close()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def read_plan(path: Path) -> dict[str, Any]:
     try:
-        if path.stat().st_mode & 0o077:
+        if not is_private_file(path):
             return {}
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):

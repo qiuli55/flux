@@ -252,7 +252,68 @@ def secure_file(path: str | Path) -> bool:
     return True
 
 
+def protect_private_file(path: Path) -> bool:
+    """Restrict a credential file to the current account before writing to it."""
+    if IS_WINDOWS:
+        return _windows_private_file(path, protect=True)
+    return secure_file(path)
+
+
+def is_private_file(path: Path) -> bool:
+    """Check that a credential file is restricted to the current account."""
+    if IS_WINDOWS:
+        return path.is_file() and _windows_private_file(path, protect=False)
+    try:
+        return (path.stat().st_mode & 0o077) == 0
+    except OSError:
+        return False
+
+
 # --- 内部 ---
+
+
+def _windows_private_file(path: Path, *, protect: bool) -> bool:
+    # Use the current token SID. A short username may resolve to a different account.
+    script = """
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$sidType = [Security.Principal.SecurityIdentifier]
+$acl = Get-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -ErrorAction Stop
+if ($env:FLUX_PROTECT_PRIVATE_FILE -eq '1') {
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in $acl.GetAccessRules($true, $false, $sidType)) {
+        $acl.RemoveAccessRuleSpecific($rule)
+    }
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow')
+    $acl.SetAccessRule($rule)
+    Set-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -AclObject $acl -ErrorAction Stop
+    $acl = Get-Acl -LiteralPath $env:FLUX_PRIVATE_FILE -ErrorAction Stop
+}
+$owner = $acl.GetOwner($sidType).Value
+$rules = @($acl.GetAccessRules($true, $true, $sidType))
+if ($acl.AreAccessRulesProtected -and
+    $owner -in @($user.Value, 'S-1-5-18', 'S-1-5-32-544') -and
+    $rules.Count -eq 1 -and $rules[0].IdentityReference.Value -eq $user.Value -and
+    $rules[0].AccessControlType -eq 'Allow') { exit 0 }
+exit 1
+"""
+    try:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={
+                **os.environ,
+                "FLUX_PRIVATE_FILE": str(path),
+                "FLUX_PROTECT_PRIVATE_FILE": "1" if protect else "0",
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
 
 
 def _wait_process_gone(

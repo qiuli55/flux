@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -13,12 +14,52 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flux.config import Settings
+from flux.core.agent_runtime import platforms
 from flux.core.model_gateway.base import ChatMessage
 from flux.core.model_gateway.providers import chatgpt_plan
 from flux.core.task_engine.assistant import AssistantTurn
 from flux.errors import ProviderUnavailableError
 
 TASKS = "/api/v1/tasks"
+
+
+def test_plan_rejects_shared_credentials(tmp_path: Path) -> None:
+    record = tmp_path / "plan.json"
+    chatgpt_plan.write_private_json(
+        record,
+        {
+            "scope": chatgpt_plan.PLAN_SCOPE,
+            "client_id": "oaiapp_test",
+            "access_token": "test-token",
+            "expires_at": time.time() + 3600,
+        },
+    )
+    assert chatgpt_plan.read_plan(record)
+
+    if platforms.IS_WINDOWS:
+        subprocess.run(["icacls", str(record), "/grant", "*S-1-1-0:R"], check=True)
+    else:
+        record.chmod(0o644)
+
+    assert chatgpt_plan.read_plan(record) == {}
+
+
+def test_plan_preserves_previous_file_if_permissions_cannot_be_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "plan.json"
+    chatgpt_plan.write_private_json(record, {"test": "previous"})
+
+    def reject_permissions(path: Path) -> bool:
+        assert path.read_bytes() == b""
+        return False
+
+    monkeypatch.setattr(chatgpt_plan, "protect_private_file", reject_permissions)
+    with pytest.raises(PermissionError):
+        chatgpt_plan.write_private_json(record, {"test": "new"})
+
+    assert json.loads(record.read_text(encoding="utf-8")) == {"test": "previous"}
+    assert list(tmp_path.iterdir()) == [record]
 
 
 def test_assistant_reads_history_and_creates_a_separate_pending_task(
