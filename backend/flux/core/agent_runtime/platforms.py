@@ -223,28 +223,11 @@ def terminate_process_tree(
 def secure_file(path: str | Path) -> bool:
     """把敏感文件收紧到"仅属主可访问"，返回是否成功收紧。
 
-    POSIX：`chmod 0600`；Windows：`icacls /inheritance:r /grant:r <user>:F`。
-    失败不抛异常——调用方据此记 warning 并把"文件权限弱化"如实告知用户（不静默）。
+    POSIX 使用 chmod 0600。Windows 按当前访问令牌的 SID 设置 ACL。
     """
     target = str(path)
     if IS_WINDOWS:
-        user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-        if not user:
-            return False
-        try:
-            completed = subprocess.run(
-                ["icacls", target, "/inheritance:r", "/grant:r", f"{user}:F"],
-                capture_output=True,
-                text=True,
-                # 路径含中文时 icacls 输出不是 locale 可解码的：Windows 默认 cp1252 会在
-                # _readerthread 抛 UnicodeDecodeError（仅告警但污染日志），显式钉 UTF-8。
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-        except OSError:
-            return False
-        return completed.returncode == 0
+        return _windows_private_file(Path(path), protect=True)
     try:
         os.chmod(target, 0o600)
     except OSError:
@@ -254,8 +237,6 @@ def secure_file(path: str | Path) -> bool:
 
 def protect_private_file(path: Path) -> bool:
     """Restrict a credential file to the current account before writing to it."""
-    if IS_WINDOWS:
-        return _windows_private_file(path, protect=True)
     return secure_file(path)
 
 

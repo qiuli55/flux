@@ -105,10 +105,13 @@ def test_is_self_group_detects_flux_own_group() -> None:
     assert platforms.is_self_group(0) is False
 
 
-def test_secure_file_tightens_sensitive_file(tmp_path) -> None:
+def test_secure_file_tightens_sensitive_file(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("USERNAME", "wrong-display-name")
     path = tmp_path / "run-config.yaml"
     path.write_text("token: redacted\n", encoding="utf-8")
     assert platforms.secure_file(path) is True
+    assert platforms.is_private_file(path)
+    assert path.read_text(encoding="utf-8") == "token: redacted\n"
     if not platforms.IS_WINDOWS:
         assert (path.stat().st_mode & 0o777) == 0o600
 

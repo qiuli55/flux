@@ -46,11 +46,18 @@ def check_desktop_runtime() -> None:
     from deepseek_harness import DeepSeekHarness
     from deepseek_harness_runtime import bundled_runtime_path
 
+    from flux.core.agent_runtime.platforms import secure_file
+
     with TemporaryDirectory(prefix="flux-runtime-check-") as scratch:
+        patch = Path(scratch) / "packaging-check.yml"
+        patch.write_text("[]\n", encoding="utf-8")
+        if not secure_file(patch):
+            raise PermissionError("Cannot protect the DSH packaging-check overlay")
         with DeepSeekHarness(
             dsh_bin=str(bundled_runtime_path()),
             cwd=scratch,
             dsh_home=str(Path(scratch) / "dsh"),
+            patches=(str(patch),),
             api_key="flux-local-packaging-check",
             base_url="http://127.0.0.1:9",
         ):

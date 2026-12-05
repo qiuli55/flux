@@ -50,7 +50,7 @@ jobs:
       - name: Test Windows terminal, process deadlines, and proposal verification
         if: runner.os == 'Windows'
         working-directory: backend
-        run: python -m pytest -q tests/test_capability_import.py tests/test_human_pty.py tests/test_workspace_process.py tests/test_desktop_proposal_review.py
+        run: python -m pytest -q tests/test_capability_import.py tests/test_human_pty.py tests/test_workspace_process.py tests/test_desktop_proposal_review.py tests/test_agent_runtime_platforms.py
       - name: Freeze backend
         run: python scripts/build_desktop_backend.py
       - name: Build installer
