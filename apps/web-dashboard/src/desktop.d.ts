@@ -40,7 +40,10 @@ export interface FluxDesktopBridge {
   readonly isDesktop: boolean;
   readonly platform: string;
   showAppMenu: (menu: "file" | "edit" | "view" | "help", position: { x: number; y: number }) => Promise<void>;
+  checkDesktopUpdate?: () => Promise<{ version: string } | null>;
+  downloadDesktopUpdate?: () => Promise<void>;
   setChromeTheme: (theme: "light" | "dark") => Promise<void>;
+  activateWorkspaceRoot?: (root: string) => Promise<string>;
   chooseWorkspaceRoot: () => Promise<string | null>;
   /** 文件库「在文件夹中显示」（仅桌面端）。 */
   showItemInFolder?: (path: string) => Promise<void>;

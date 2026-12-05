@@ -141,6 +141,24 @@ class BillingRepository:
         async with self._session_factory() as session:
             return [str(value) for value in await session.scalars(statement)]
 
+    async def task_totals(self, task_id: uuid.UUID) -> dict[str, int]:
+        statement = select(
+            func.count(UsageRecord.id),
+            func.coalesce(func.sum(UsageRecord.input_tokens), 0),
+            func.coalesce(func.sum(UsageRecord.output_tokens), 0),
+            func.coalesce(func.sum(UsageRecord.total_tokens), 0),
+        ).where(UsageRecord.task_id == task_id)
+        async with self._session_factory() as session:
+            count, input_tokens, output_tokens, total_tokens = (
+                await session.execute(statement)
+            ).one()
+        return {
+            "records": count,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+        }
+
     async def records_by_run(self, run_id: str, *, limit: int = 200) -> list[UsageRecord]:
         statement = (
             select(UsageRecord)

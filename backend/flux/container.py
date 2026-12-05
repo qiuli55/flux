@@ -668,6 +668,11 @@ class Container:
         if not resolved.is_dir():
             raise ValueError(f"工作目录不存在或不是目录：{resolved}")
         value = str(resolved)
+        if (
+            self.settings.env == "local"
+            and self.settings.dsh_workspace == self.settings.workspace_root
+        ):
+            self.settings.dsh_workspace = value
         self.settings.workspace_root = value
         self.apply_engine.workspace_root = value
         self.terminal.workspace_root = value

@@ -71,6 +71,15 @@ class ProjectBrainRepository:
         async with self._session_factory() as session:
             return list(await session.scalars(statement))
 
+    async def set_local_root(self, project_id: uuid.UUID, root: str) -> Project:
+        async with self._session_factory() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                raise NotFoundError(f"项目 {project_id} 不存在")
+            project.meta = {**(project.meta or {}), "local_workspace_root": root}
+            await self._persist(session, project, "项目")
+            return project
+
     # --- 记忆 ---
 
     async def replace_section(

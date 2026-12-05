@@ -47,7 +47,7 @@ it("keeps the four menus, navigates them with the keyboard, and restores content
   bridge();
   const input = document.createElement("input"); document.body.append(input); input.focus();
   const bar = mountBar();
-  const buttons = bar.querySelectorAll("button");
+  const buttons = bar.querySelectorAll("button[data-menu]");
   expect(buttons).toHaveLength(4);
   fireEvent.keyDown(window, { key: "F10" });
   expect(document.activeElement).toBe(buttons[0]);
@@ -100,4 +100,17 @@ it("synchronizes native overlay geometry after zoom even when CSS env dimensions
   overlay.dispatchEvent(new Event("geometrychange"));
   expect(document.documentElement.style.getPropertyValue("--flux-chrome-height")).toBe("");
   delete (navigator as Navigator & { windowControlsOverlay?: unknown }).windowControlsOverlay;
+});
+
+it("shows a download action after the host confirms a desktop update", async () => {
+  const native = bridge();
+  native.checkDesktopUpdate = vi.fn().mockResolvedValue({ version: "1.2.0" });
+  native.downloadDesktopUpdate = vi.fn().mockResolvedValue(undefined);
+  const bar = mountBar();
+  const update = bar.querySelector<HTMLButtonElement>(".flux-chrome-update")!;
+  expect(update.hidden).toBe(true);
+  await waitFor(() => expect(update.hidden).toBe(false));
+  expect(update.textContent).toBe("下载更新 1.2.0");
+  fireEvent.click(update);
+  expect(native.downloadDesktopUpdate).toHaveBeenCalledOnce();
 });

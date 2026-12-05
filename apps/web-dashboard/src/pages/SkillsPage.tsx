@@ -14,6 +14,8 @@ import { toast } from "../app/toast";
 import { Icon } from "../shell/Icon";
 import { Badge, Button, Card, Empty, PageHead, Segmented } from "../shell/ui";
 import { Modal } from "../shell/Overlay";
+import { AgentInstallPanel } from "../components/workspace/AgentInstallPanel";
+import { platform } from "../app/platform";
 import { useSection } from "../app/router";
 
 type Filter = "all" | "agent" | "skill" | "connector";
@@ -178,6 +180,8 @@ export function SkillsPage() {
           扫描导入
         </Button>
       </PageHead>
+
+      {platform.isDesktop ? <AgentInstallPanel /> : null}
 
       <div className="fx-toolbar">
         <Segmented<Filter>

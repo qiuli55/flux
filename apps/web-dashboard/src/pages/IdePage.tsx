@@ -41,6 +41,8 @@ import { openTerminalWindow } from "../app/terminalWindow";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { MonacoCodeArea } from "../components/ide/MonacoCodeArea";
+import { DesktopAccountFooter } from "../components/workspace/DesktopAccountFooter";
+import type { View } from "../app/router";
 import { ProposalVerification } from "../components/ide/ProposalVerification";
 import { Modal } from "../shell/Overlay";
 import { Icon } from "../shell/Icon";
@@ -416,10 +418,10 @@ function failureSummary(log: string): string {
   return lines[0] ?? "未知原因";
 }
 
-export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
+export function IdePage({ active = true, onBackToSolo, navigate }: {
   active?: boolean;
   onBackToSolo: () => void;
-  onOpenSettings: () => void;
+  navigate: (view: View) => void;
 }) {
   const desktopWorkspace = useDesktopWorkspace();
   const desktopMode = Boolean(desktopWorkspace);
@@ -567,8 +569,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
     try {
       const list = await api.listProjects();
       setProjects(list);
-      if (initializeProject && list[0]) initializeProject(list[0].id);
-      else setProjectId((current) => current ?? list[0]?.id ?? null);
+      if (!initializeProject) setProjectId((current) => current ?? list[0]?.id ?? null);
     } catch (error) {
       toast(errorMessage(error), "error");
     }
@@ -579,6 +580,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
     if (!id) {
       setEntries([]);
       setTreeRoot("");
+      setTreeError(null);
       setTreeLoading(false);
       return;
     }
@@ -858,12 +860,14 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setFocusedChangeId(null);
       refreshExplorer();
       void loadChanges();
+      void loadProjects();
+      void api.dshStatus().then(setDsh).catch(() => setDsh(null));
     });
     return () => {
       window.removeEventListener("flux:explorer-refresh", refreshExplorer);
       unsubscribe?.();
     };
-  }, [desktop, projectId, loadTree, loadGit, loadChanges]);
+  }, [desktop, projectId, loadTree, loadGit, loadChanges, loadProjects]);
 
   /* ---------- 视图状态（与设计稿同一套 body 类） ---------- */
 
@@ -2410,9 +2414,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
             <button type="button" aria-label="Flux AI 对话" aria-pressed={isMobile ? mPanel === "agent" : !agentClosed} onClick={toggleAgent}>
               <Icon name="bot" /><span aria-hidden="true">Flux AI 对话</span>
             </button>
-            <button type="button" className="ide-activity-settings" aria-label="设置" onClick={onOpenSettings}>
-              <Icon name="settings" /><span aria-hidden="true">设置</span>
-            </button>
+            {active ? <DesktopAccountFooter taskId={sharedTaskId ?? null} navigate={navigate} compact /> : null}
           </nav>
         ) : null}
         {/* 移动端抽屉遮罩：点空白处收起文件/Agent 抽屉 */}
@@ -2432,6 +2434,13 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
             >
               ⟳
             </button> : null}
+            {desktopMode && !isMobile ? <button
+              type="button"
+              className="icon-btn sm"
+              aria-label="收起资源管理器"
+              title="收起资源管理器"
+              onClick={() => setFilesCollapsed(true)}
+            ><Icon name="chevleft" /></button> : null}
             <button
               type="button"
               className="icon-btn sm m-only"
@@ -2449,7 +2458,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
               ) : treeError ? (
                 <div className="fl-empty">{treeError}</div>
               ) : tree.length === 0 ? (
-                <div className="fl-empty">工作区里没有可展示的文件。</div>
+                <div className="fl-empty">{projectId ? "工作目录里没有可展示的文件。" : "请从顶部工作区菜单打开本地文件夹。"}</div>
               ) : (
                 <ul className="tree">
                   <li className="t-root open">

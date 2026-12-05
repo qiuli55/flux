@@ -35,6 +35,7 @@ import {
 } from "./desktopControl.js";
 import { DesktopHostClient, type DesktopCommand } from "./host.js";
 import { unusedPort, WorkbenchServer } from "./server.js";
+import { checkDesktopUpdate, type DesktopUpdate } from "./updates.js";
 import { chromeTheme, menuRequest, windowChrome } from "./chrome.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -818,6 +819,11 @@ async function chooseWorkspace(): Promise<string | null> {
   });
   const root = result.filePaths[0];
   if (result.canceled || !root) return null;
+  return changeWorkspace(root);
+}
+
+async function changeWorkspace(root: string): Promise<string> {
+  if (!backend || state.phase !== "ready" || !isAbsolute(root)) throw new Error("工作目录不可用");
   const response = await fetch(`${backendOrigin}/api/v1/workspace/root`, {
     method: "PUT", headers: { "Content-Type": "application/json", "X-Flux-Desktop": "1" },
     body: JSON.stringify({ root }), signal: AbortSignal.timeout(15_000),
@@ -841,7 +847,30 @@ async function beginLogin(): Promise<void> {
   await shell.openExternal(login.toString());
 }
 
+let desktopUpdate: DesktopUpdate | null = null;
+let updateCheckedAt = 0;
+let checkingUpdate: Promise<DesktopUpdate | null> | null = null;
+
+function refreshDesktopUpdate(): Promise<DesktopUpdate | null> {
+  if (checkingUpdate) return checkingUpdate;
+  if (Date.now() - updateCheckedAt < 15 * 60_000) return Promise.resolve(desktopUpdate);
+  checkingUpdate = checkDesktopUpdate(app.getVersion(), process.platform, process.arch)
+    .then((update) => { desktopUpdate = update; updateCheckedAt = Date.now(); return update; })
+    .finally(() => { checkingUpdate = null; });
+  return checkingUpdate;
+}
+
 function installIpc(): void {
+  ipcMain.handle("desktop:check-update", async (event) => {
+    trusted(event);
+    const update = await refreshDesktopUpdate();
+    return update ? { version: update.version } : null;
+  });
+  ipcMain.handle("desktop:download-update", async (event) => {
+    trusted(event);
+    if (!desktopUpdate) throw new Error("没有可下载的桌面更新");
+    await shell.openExternal(desktopUpdate.url);
+  });
   ipcMain.handle("desktop:chrome-theme", (event, theme: unknown) => {
     trusted(event);
     const overlay = chromeTheme(theme);
@@ -862,6 +891,11 @@ function installIpc(): void {
   ipcMain.handle("desktop:state", (event) => { trusted(event); return state; });
   ipcMain.handle("desktop:restart", async (event) => { trusted(event); await restartBackend(); });
   ipcMain.handle("desktop:choose-workspace", async (event) => { trusted(event); return chooseWorkspace(); });
+  ipcMain.handle("desktop:activate-workspace", (event, root: unknown) => {
+    trusted(event);
+    if (typeof root !== "string") throw new Error("工作目录无效");
+    return changeWorkspace(root);
+  });
   // 文件库「在文件夹中显示」：只接受工作台发来的绝对路径，交给 Electron 原生 shell。
   ipcMain.handle("desktop:show-item-in-folder", (event, target: unknown) => {
     trusted(event);
@@ -1090,6 +1124,7 @@ async function restartBackend(): Promise<void> {
     const command = app.isPackaged ? executable : await findPython(repoRoot);
     if (app.isPackaged) await access(command);
     await mkdir(join(dataDir, "workspace"), { recursive: true });
+    const workspace = prefs.workspaceRoot || process.env.FLUX_WORKSPACE_ROOT || join(dataDir, "workspace");
     const env = {
       ...process.env,
       PATH: process.env.FLUX_GIT_PATH ? `${dirname(process.env.FLUX_GIT_PATH)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? process.env.Path ?? ""}` : (process.env.PATH ?? process.env.Path),
@@ -1097,14 +1132,15 @@ async function restartBackend(): Promise<void> {
       PYTHONUNBUFFERED: "1", PYTHONIOENCODING: "utf-8",
       FLUX_ENV: "local", FLUX_DATA_DIR: dataDir,
       FLUX_DATABASE_URL: `sqlite+aiosqlite:///${join(dataDir, "flux.db").replaceAll("\\", "/")}`,
-      FLUX_WORKSPACE_ROOT: prefs.workspaceRoot || process.env.FLUX_WORKSPACE_ROOT || join(dataDir, "workspace"),
+      FLUX_WORKSPACE_ROOT: workspace,
       FLUX_BACKUP_ROOT: join(dataDir, "backups"),
       FLUX_LOG_DIR: join(dataDir, "logs"), FLUX_CLOUD_SESSION_FILE: join(dataDir, "cloud.json"),
       FLUX_KEY_VAULT_KEY_FILE: join(dataDir, "key-vault.key"),
       FLUX_MEMORY_PREFS_FILE: join(dataDir, "memory-prefs.json"),
       FLUX_COMPLETION_PREFS_FILE: join(dataDir, "completion-prefs.json"),
       FLUX_COMPLETION_STATS_FILE: join(dataDir, "completion-stats.json"),
-      FLUX_DSH_HOME: join(dataDir, "dsh"), FLUX_DSH_WORKSPACE: join(dataDir, "dsh-workspace"),
+      FLUX_DSH_ENABLED: process.env.FLUX_DSH_ENABLED ?? "1",
+      FLUX_DSH_HOME: join(dataDir, "dsh"), FLUX_DSH_WORKSPACE: workspace,
       FLUX_UPLOADS_DIR: join(dataDir, "uploads"), FLUX_DELIVERIES_DIR: join(dataDir, "deliveries"),
       FLUX_CODEX_ACCOUNT_HOME: join(dataDir, "codex-account"), FLUX_CLAUDE_ACCOUNT_HOME: join(dataDir, "claude-account"),
       FLUX_GITHUB_ACCOUNT_FILE: join(dataDir, "github/account.json"),

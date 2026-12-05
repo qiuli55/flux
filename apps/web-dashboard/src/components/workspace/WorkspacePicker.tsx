@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import type { Project } from "../../api/types";
 import { platform } from "../../app/platform";
 import { useDesktopWorkspace } from "../../app/DesktopWorkspace";
 import { Icon } from "../../shell/Icon";
@@ -61,17 +62,42 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
     };
   }, [desktop]);
 
-  const choose = async () => {
-    if (!desktop?.chooseWorkspaceRoot) {
-      setOpen(false);
-      return;
-    }
+  const initialize = workspace?.initializeProject;
+  const selectProject = workspace?.selectProject;
+  const rememberProject = useCallback((project: Project) => {
+    queryClient.setQueryData<Project[]>(["workspace-projects"], (list) => [
+      ...(list ?? []).filter((item) => item.id !== project.id), project,
+    ]);
+  }, [queryClient]);
+
+  useEffect(() => {
+    if (!root || !initialize || workspace?.projectId || workspace?.taskId) return;
+    let current = true;
+    void api.openLocalProject().then((project) => {
+      if (!current) return;
+      rememberProject(project);
+      initialize(project.id);
+    }).catch((reason: unknown) => {
+      if (current) setError(reason instanceof Error ? reason.message : "无法登记本地目录");
+    });
+    return () => { current = false; };
+  }, [root, initialize, workspace?.projectId, workspace?.taskId, rememberProject]);
+
+  const choose = async (projectId?: string) => {
+    if (!desktop?.chooseWorkspaceRoot || busy) return;
     setBusy(true);
     setError("");
     try {
       const nextRoot = await desktop.chooseWorkspaceRoot();
-      if (nextRoot) setRoot(nextRoot);
+      if (!nextRoot) return;
+      setRoot(nextRoot);
+      if (selectProject) {
+        const project = await api.openLocalProject(projectId);
+        rememberProject(project);
+        selectProject(project.id);
+      }
       setOpen(false);
+      trigger.current?.focus();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法打开工作目录");
     } finally {
@@ -79,10 +105,31 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
     }
   };
 
+  const openProject = async (project: Project) => {
+    if (!selectProject || busy) return;
+    const linked = project.metadata?.local_workspace_root ?? project.repository;
+    const folder = typeof linked === "string" && /^(?:[A-Za-z]:[\\/]|[\\/]{2}|\/)/.test(linked) ? linked : null;
+    setBusy(true);
+    setError("");
+    try {
+      if (folder && folder !== root && desktop?.activateWorkspaceRoot) {
+        setRoot(await desktop.activateWorkspaceRoot(folder));
+      }
+      selectProject(project.id);
+      setOpen(false);
+      trigger.current?.focus();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法打开项目目录");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedProject = projectList.data?.find((project) => project.id === workspace?.projectId);
   const directoryName = root
     ? (root.split(/[\\/]/).filter(Boolean).at(-1) ?? root)
     : "Workspace";
-  const name = projectList.data?.find((project) => project.id === workspace?.projectId)?.name ?? directoryName;
+  const name = selectedProject?.name ?? directoryName;
 
   return (
     <div className="flux-workspace-picker">
@@ -129,11 +176,8 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
                       type="button"
                       className="flux-workspace-open"
                       aria-pressed={workspace.projectId === project.id}
-                      onClick={() => {
-                        workspace.selectProject(project.id);
-                        setOpen(false);
-                        trigger.current?.focus();
-                      }}
+                      disabled={busy}
+                      onClick={() => void openProject(project)}
                     >
                       {project.name}
                     </button>
@@ -158,6 +202,12 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
               <span>▣</span>
               {busy ? "正在打开…" : "打开本地文件夹…"}
             </button>
+            {selectedProject && desktop ? (
+              <button type="button" className="flux-workspace-open" disabled={busy}
+                onClick={() => void choose(selectedProject.id)}>
+                为 {selectedProject.name} 选择本地文件夹…
+              </button>
+            ) : null}
             {onOverview ? (
               <button type="button" className="flux-workspace-open" onClick={() => {
                 setOpen(false);

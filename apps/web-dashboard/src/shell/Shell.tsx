@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { api } from "../api/client";
@@ -20,6 +21,13 @@ import { WorkspaceContent } from "./WorkspaceContent";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { WorkspacePicker } from "../components/workspace/WorkspacePicker";
 import { BrandMark } from "../brand/BrandMark";
+import { DesktopAccountFooter } from "../components/workspace/DesktopAccountFooter";
+
+const desktopRailItems = [
+  ...(NAV_GROUPS[0]?.items ?? []),
+  ...NAV_MODES.filter((item) => item.id === "assistant"),
+  ...NAV_GROUPS.slice(1).flatMap((group) => group.items).filter((item) => item.id !== "settings"),
+];
 
 export function Shell({
   view,
@@ -29,7 +37,20 @@ export function Shell({
   navigate: (v: View) => void;
 }) {
   const prefs = usePrefs();
-  const desktop = Boolean(useDesktopWorkspace());
+  const workspace = useDesktopWorkspace();
+  const desktop = Boolean(workspace);
+  const [chrome, setChrome] = useState<{ modes: HTMLElement; tools: HTMLElement } | null>(null);
+  useEffect(() => {
+    if (!desktop) return;
+    const findChrome = () => {
+      const modes = document.querySelector<HTMLElement>("flux-window-bar [data-flux-chrome-modes]");
+      const tools = document.querySelector<HTMLElement>("flux-window-bar [data-flux-chrome-tools]");
+      if (modes && tools) setChrome({ modes, tools });
+    };
+    findChrome();
+    window.addEventListener("flux:chrome-ready", findChrome);
+    return () => window.removeEventListener("flux:chrome-ready", findChrome);
+  }, [desktop]);
   const embedded = view === "solo" || view === "ide";
   const desktopMode = desktop && embedded;
   const location = useLocation();
@@ -46,6 +67,8 @@ export function Shell({
     queryFn: api.dshStatus,
     refetchInterval: 30_000,
   });
+  const refreshDsh = dsh.refetch;
+  useEffect(() => platform.desktop?.onWorkspaceChanged?.(() => { void refreshDsh(); }), [refreshDsh]);
 
   useEffect(() => {
     setMobileOpen(false);
@@ -112,9 +135,41 @@ export function Shell({
       {view === item.id ? <i /> : null}
     </button>
   );
+  const modeSwitch = (
+    <nav className="flx-mode-switch" aria-label="工作模式">
+      <button type="button" aria-current={view !== "ide" ? "page" : undefined} onClick={() => go("solo")}>
+        <Icon name="bot" /> Solo
+      </button>
+      <button type="button" aria-current={view === "ide" ? "page" : undefined} onClick={() => go("ide")}>
+        <Icon name="code" /> IDE
+      </button>
+    </nav>
+  );
+  const searchButton = (
+    <button type="button" className="flx-search" aria-label="搜索页面或命令" title={`搜索页面或命令 · ${platform.modifier} K`} onClick={openCommandPalette}>
+      <Icon name="search" />
+      <span>搜索页面或命令</span>
+      <kbd>{platform.modifier} K</kbd>
+    </button>
+  );
+  const themeButton = (
+    <button type="button" className="fx-iconbtn"
+      aria-label={prefs.theme === "light" ? "切换深色主题" : "切换浅色主题"}
+      title="切换主题"
+      onClick={() => setPref("theme", prefs.theme === "light" ? "dark" : "light")}>
+      <Icon name={prefs.theme === "light" ? "moon" : "sun"} />
+    </button>
+  );
+  const desktopTools = (
+    <div className="flx-desktop-tools">
+      <WorkspacePicker onOverview={() => go("overview")} />
+      {searchButton}
+      {themeButton}
+    </div>
+  );
   return (
     <div
-      className={`fx-root flx-app ${prefs.wide ? "is-wide" : "is-compact"} ${mobileOpen ? "nav-open" : ""}${desktopMode ? " flx-desktop-mode" : ""}`}
+      className={`fx-root flx-app ${prefs.wide ? "is-wide" : "is-compact"} ${mobileOpen ? "nav-open" : ""}${desktop ? " flx-desktop-shell" : ""}${desktopMode ? " flx-desktop-mode" : ""}${desktop && view !== "ide" ? " has-resource-rail" : ""}`}
     >
       <a className="flx-skip" href="#workspace-content">
         跳到主要内容
@@ -126,7 +181,26 @@ export function Shell({
           onClick={() => setMobileOpen(false)}
         />
       ) : null}
-      {!desktopMode ? <aside
+      {desktop && view !== "ide" ? (
+        <aside className="desktop-resource-rail" aria-label="Solo 工作台">
+          <nav aria-label="Solo 功能">
+            {desktopRailItems.map((item) => (
+              <button type="button" key={item.id}
+                aria-label={item.label} aria-current={item.id === view ? "page" : undefined}
+                onClick={() => go(item.id)}>
+                <Icon name={item.icon} />
+                <span aria-hidden="true">{item.label}</span>
+              </button>
+            ))}
+            <button type="button" aria-label="安装 Agent" onClick={() => go("skills")}>
+              <Icon name="download" />
+              <span aria-hidden="true">安装 Agent</span>
+            </button>
+          </nav>
+          <DesktopAccountFooter taskId={workspace?.taskId ?? null} navigate={go} compact />
+        </aside>
+      ) : null}
+      {!desktop ? <aside
         ref={navigationRef}
         className="flx-sidebar"
         aria-label="主导航"
@@ -154,7 +228,7 @@ export function Shell({
         <nav className="flx-navigation">
           <div className="flx-nav-group">
             <div className="flx-nav-caption">开始工作</div>
-            {!desktop ? NAV_MODES.map(navButton) : null}
+            {NAV_MODES.map(navButton)}
           </div>
           {NAV_GROUPS.map((group) => (
             <div className="flx-nav-group" key={group.label}>
@@ -190,65 +264,32 @@ export function Shell({
         </div>
       </aside> : null}
       <div className="flx-body" inert={mobileOpen}>
-        <header className="flx-topbar">
-          {!desktopMode ? <button
-            ref={menuRef}
-            className="flx-mobile-menu fx-iconbtn"
-            aria-label="打开导航"
-            aria-expanded={mobileOpen}
-            onClick={() => setMobileOpen(!mobileOpen)}
-          >
-            <Icon name="grid" />
-          </button> : null}
-          {desktop ? (
-            <>
-              {desktopMode && (
-                <button type="button" className="flx-mode-brand" aria-label="Flux 工作概览" onClick={() => go("overview")}>
-                  <BrandMark /><span>Flux</span>
-                </button>
-              )}
-              <nav className="flx-mode-switch" aria-label="工作模式">
-                <button type="button" aria-current={view === "solo" ? "page" : undefined} onClick={() => go("solo")}>
-                  <Icon name="bot" /> Solo
-                </button>
-                <button type="button" aria-current={view === "ide" ? "page" : undefined} onClick={() => go("ide")}>
-                  <Icon name="code" /> IDE
-                </button>
-              </nav>
-              <div className="flx-mode-project"><WorkspacePicker onOverview={() => go("overview")} /></div>
-            </>
-          ) : <div className="flx-breadcrumb">
-            <span>{VIEW_GROUP[view]}</span>
-            <Icon name="chevron" />
-            <strong>{VIEW_LABEL[view]}</strong>
-          </div>}
-          <button className="flx-search" aria-label="搜索页面或命令" onClick={openCommandPalette}>
-            <Icon name="search" />
-            <span>搜索页面或命令</span>
-            <kbd>{platform.modifier} K</kbd>
-          </button>
-          {!desktopMode ? <button
-            className="fx-iconbtn"
-            aria-label="打开 Agent 终端"
-            title="Agent 终端"
-            onClick={openTerminalWindow}
-          >
-            <Icon name="terminal" />
-          </button> : null}
-          <button
-            className="fx-iconbtn"
-            aria-label={
-              prefs.theme === "light" ? "切换深色主题" : "切换浅色主题"
-            }
-            title="切换主题"
-            onClick={() =>
-              setPref("theme", prefs.theme === "light" ? "dark" : "light")
-            }
-          >
-            <Icon name={prefs.theme === "light" ? "moon" : "sun"} />
-          </button>
-        </header>
-        {embedded && !desktopMode ? (
+        {desktop ? (
+          chrome ? <>
+            {createPortal(modeSwitch, chrome.modes)}
+            {createPortal(desktopTools, chrome.tools)}
+          </> : <header className="flx-topbar flx-desktop-fallback">
+            <button type="button" className="flx-mode-brand" aria-label="Flux 工作概览" onClick={() => go("overview")}><BrandMark /></button>
+            {modeSwitch}
+            {desktopTools}
+          </header>
+        ) : (
+          <header className="flx-topbar">
+            <button ref={menuRef} className="flx-mobile-menu fx-iconbtn" aria-label="打开导航"
+              aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>
+              <Icon name="grid" />
+            </button>
+            <div className="flx-breadcrumb">
+              <span>{VIEW_GROUP[view]}</span><Icon name="chevron" /><strong>{VIEW_LABEL[view]}</strong>
+            </div>
+            {searchButton}
+            <button className="fx-iconbtn" aria-label="打开 Agent 终端" title="Agent 终端" onClick={openTerminalWindow}>
+              <Icon name="terminal" />
+            </button>
+            {themeButton}
+          </header>
+        )}
+        {embedded && !desktop ? (
           <div className="flx-contextbar">
             <div className="flx-context-title">
               {view === "ide" ? (

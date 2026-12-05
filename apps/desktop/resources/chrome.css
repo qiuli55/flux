@@ -47,7 +47,7 @@ flux-window-bar {
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 9px;
   padding: 0 12px;
 }
 .flux-chrome-brand {
@@ -94,4 +94,36 @@ flux-window-bar.is-inactive .flux-chrome-inner { opacity: .65; }
   .flux-chrome-inner { gap: 8px; }
   .flux-chrome-title { display: none; }
   .flux-chrome-menu { padding-inline: 6px; }
+}
+
+.flux-chrome-update {
+  flex: none;
+  padding: 5px 8px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--flux-chrome-accent);
+  font: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.flux-chrome-update:hover { background: var(--flux-chrome-hover); }
+
+[data-flux-chrome-modes],
+[data-flux-chrome-tools] {
+  -webkit-app-region: no-drag;
+}
+[data-flux-chrome-modes]:empty,
+[data-flux-chrome-tools]:empty { display: none; }
+[data-flux-chrome-tools] { min-width: 0; margin-left: auto; }
+.flux-chrome-inner:has([data-flux-chrome-tools]:not(:empty)) .flux-chrome-title {
+  padding-right: 0;
+}
+@media (max-width: 700px) {
+  .flux-chrome-brand > span { display: none; }
+}
+@media (max-width: 500px) {
+  .flux-chrome-inner { gap: 4px; padding-inline: 6px; }
+  .flux-chrome-menu { padding-inline: 3px; }
+  .flux-chrome-update { max-width: 75px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

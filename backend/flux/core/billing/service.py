@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -36,7 +37,7 @@ from flux.core.billing.plans import (
 )
 from flux.core.billing.pricing import PriceBook, load_price_book
 from flux.core.billing.repository import BillingRepository
-from flux.core.billing.sources import build_sources, resolve_default_model
+from flux.core.billing.sources import ChatGptCodexUsageSource, build_sources, resolve_default_model
 from flux.errors import ConflictError
 from flux.logging import get_logger
 
@@ -141,6 +142,7 @@ class BillingService:
         #: plan_key → 最近一次采集尝试的时刻（失败也算，避免反复打官方接口）
         self._cache_at: dict[str, datetime] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._profile_quota_cache: dict[str, tuple[int, datetime, dict[str, Any]]] = {}
         #: 跨设备归集：本机账本增量上传 + 云端「全部设备」合计（关闭时整体不发起请求）
         self._cloud_sync = CloudBillingSync(settings, self._repo)
         #: 汇总键（plan|account|window）→ 云端合计
@@ -267,6 +269,64 @@ class BillingService:
     def prices(self) -> dict[str, Any]:
         """官方价目表（前端只读展示，USD / 1M tokens）。"""
         return self._prices.view()
+
+    async def task_totals(self, task_id: uuid.UUID) -> dict[str, int]:
+        return await self._repo.task_totals(task_id)
+
+    async def profile_quota(self, account_home: str) -> dict[str, Any]:
+        """Read the selected profile's own official Codex windows."""
+        if not self.enabled:
+            return {"windows": [], "error": "用量统计已关闭"}
+        from pathlib import Path
+
+        try:
+            revision = (Path(account_home) / "auth.json").stat().st_mtime_ns
+        except OSError:
+            return {"windows": [], "error": "订阅账号需要重新登录"}
+        cache = self._profile_quota_cache
+        async with self._locks.setdefault(f"codex-profile:{account_home}", asyncio.Lock()):
+            now = _utcnow()
+            cached = cache.get(account_home)
+            if (
+                cached
+                and cached[0] == revision
+                and (now - cached[1]).total_seconds() < max(15, self._refresh_seconds)
+            ):
+                return cached[2]
+            settings = self._settings.model_copy(update={"codex_account_home": account_home})
+            result = await ChatGptCodexUsageSource(settings).fetch()
+            view = {
+                "error": result.error,
+                "windows": [
+                    {
+                        "key": row.window_key,
+                        "percent": row.percent,
+                        "resets_at": row.resets_at.isoformat() if row.resets_at else None,
+                    }
+                    for row in result.rows
+                    if row.percent is not None
+                ],
+            }
+            cache[account_home] = (revision, now, view)
+            return view
+
+    async def task_quota(self, model: str, runtime: str) -> dict[str, Any] | None:
+        plan = resolve_plan(model, runtime, self._plans)
+        if plan is None or not self.enabled:
+            return None
+        view = await self.plan_view(plan.key)
+        windows = [
+            {
+                "key": window["key"],
+                "percent": window["official"]["percent"],
+                "resets_at": window["official"]["resets_at"],
+            }
+            for window in view["windows"]
+            if window["official"]
+            and not window["official"]["error"]
+            and window["official"]["percent"] is not None
+        ]
+        return {"label": view["label"], "windows": windows, "error": None}
 
     async def run_usage(self, run_id: str) -> dict[str, Any]:
         """按 Run 回放明细并汇总。"""

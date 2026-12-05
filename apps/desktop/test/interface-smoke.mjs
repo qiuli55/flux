@@ -43,6 +43,10 @@ const app = await _electron.launch({
     ...process.env,
     FLUX_DATA_DIR: dataDir,
     FLUX_CLOUD_LOGIN_REQUIRED: "0",
+    FLUX_DEFAULT_PROVIDER: "local",
+    FLUX_MEMORY_CLOUD_SYNC: "0",
+    FLUX_BILLING_CLOUD_SYNC: "0",
+    FLUX_CONTEXT_CLOUD_SYNC: "0",
     FLUX_LOG_LEVEL: "WARNING",
   },
   timeout: 60_000,
@@ -114,9 +118,36 @@ try {
   await page.keyboard.press("Escape");
   await visit("tasks", "tasks");
   await page.getByRole("button", { name: "新建任务", exact: true }).click();
-  await page.getByRole("dialog", { name: "创建新 Bot" }).waitFor();
-  await captureDesktop(app, join(artifacts, "create-task.png"));
+  const message = page.getByRole("textbox", { name: "任务需求或补充说明" });
+  await message.waitFor();
+  assert.equal(await message.inputValue(), "");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const draftTitle = "普通对话回归";
+  const initialTasks = await (await page.request.get(`${origin}/api/v1/tasks`)).json();
+  assert.equal(initialTasks.data.length, 1);
+  await message.fill(draftTitle);
+  await message.press("Shift+Enter");
+  await message.press("End");
+  await page.keyboard.insertText("第二行");
+  assert.equal(await message.inputValue(), `${draftTitle}\n第二行`);
+  await captureDesktop(app, join(artifacts, "new-conversation.png"));
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await page.getByRole("heading", { name: draftTitle, exact: true }).waitFor();
+  const tasks = await (await page.request.get(`${origin}/api/v1/tasks`)).json();
+  assert.equal(tasks.data.length, 2);
+  const newTask = tasks.data.find((task) => task.description === `${draftTitle}\n第二行`);
+  assert.ok(newTask);
+  assert.equal(newTask.bot_name, null);
+  await page.getByRole("button", { name: "查看当前对话用量" }).click();
+  await page.getByRole("region", { name: "对话用量详情" }).waitFor();
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "账户与设置" }).click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.waitForURL(/\/settings$/);
+  await visit("solo", "install-entry");
+  await page.getByRole("button", { name: "安装 Agent", exact: true }).click();
+  await page.waitForURL(/\/skills$/);
+  await page.getByRole("strong").filter({ hasText: "安装与接入 Agent" }).waitFor();
   for (const [route, sections] of [
     ["assistant", ["tickets", "events", "reports", "settings"]],
     ["skills", ["all", "agent", "skill", "connector"]],
@@ -143,6 +174,17 @@ try {
   await captureDesktop(app, join(artifacts, "settings-dark.png"));
   await page.getByRole("button", { name: "切换浅色主题", exact: true }).click();
   // Exercise only files in this smoke run's isolated workspace.
+  const chosenFolder = join(dataDir, "qa-selected-workspace");
+  await mkdir(chosenFolder);
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, chosenFolder);
+  await page.locator(".flux-workspace-trigger").click();
+  await page.getByRole("button", { name: "打开本地文件夹…" }).click();
+  await page.getByRole("button", { name: "当前项目：qa-selected-workspace" }).waitFor();
+  const dsh = await (await page.request.get(`${origin}/api/v1/dsh/status`)).json();
+  assert.equal(dsh.data.enabled, true);
+  assert.equal(dsh.data.workspace, chosenFolder);
   const rootResult = await (
     await page.request.get(`${origin}/api/v1/workspace/root`)
   ).json();
@@ -168,6 +210,10 @@ try {
   );
   assert.equal(fileResult.ok(), true, await fileResult.text());
   await visit("ide", "code");
+  await page.getByRole("button", { name: "收起资源管理器" }).click();
+  assert.equal(await page.locator(".ide-files").isVisible(), false);
+  await page.getByRole("button", { name: "资源管理器", exact: true }).click();
+  assert.equal(await page.locator(".ide-files").isVisible(), true);
   const file = page
     .locator(".t-row.is-file")
     .filter({ hasText: "ui-smoke.ts" });
@@ -241,15 +287,21 @@ try {
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 600, height: 820 });
   await visit("overview", "overview-narrow");
-  await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  const rail = page.getByRole("navigation", { name: "Solo 功能" });
+  const overviewInRail = rail.getByRole("button", { name: "工作概览" });
+  await overviewInRail.waitFor();
+  assert.equal(await overviewInRail.locator("span").isVisible(), false);
+  await overviewInRail.hover();
+  assert.equal(await overviewInRail.locator("span").isVisible(), true);
+  assert.equal(await rail.getByRole("button", { name: "设置", exact: true }).count(), 0);
+  if (process.platform !== "darwin") {
+    await page.locator("flux-window-bar").getByRole("navigation", { name: "工作模式" }).waitFor();
+    assert.equal(await page.locator(".flx-topbar").count(), 0);
+  }
+  await page.getByRole("button", { name: "账户与设置" }).click();
   await page.keyboard.press("Escape");
-  assert.equal(
-    await page
-      .getByRole("button", { name: "打开导航", exact: true })
-      .evaluate((button) => button === document.activeElement),
-    true,
-  );
-  await page.getByRole("button", { name: "打开导航", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "账户与设置" }).evaluate((button) => button === document.activeElement), true);
+  await page.getByRole("button", { name: "账户与设置" }).click();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.waitForURL(/\/settings$/);
   await ready();

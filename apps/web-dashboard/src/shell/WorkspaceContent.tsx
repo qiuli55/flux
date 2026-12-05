@@ -81,7 +81,7 @@ export function WorkspaceContent({
       {mode === "solo" ? (
         <SoloPage active={view === mode} navigate={navigate} onOpenWorkspace={() => navigate("ide")} />
       ) : (
-        <IdePage active={view === mode} onOpenSettings={() => navigate("settings")} onBackToSolo={() => navigate("solo")} />
+        <IdePage active={view === mode} navigate={navigate} onBackToSolo={() => navigate("solo")} />
       )}
     </WorkspacePage>
   );
@@ -108,6 +108,23 @@ export function WorkspaceContent({
   );
 }
 
+function LoadingPage() {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(true), 15_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (delayed) return (
+    <div className="flx-load-state" role="status">
+      <p>页面加载时间较长</p>
+      <Button onClick={() => window.location.reload()}>重新加载工作台</Button>
+    </div>
+  );
+  return <div className="flx-load-state" role="status" aria-label="Flux" aria-busy="true">
+    <span className="flx-loading-mark" />
+  </div>;
+}
+
 function WorkspacePage({ embedded = false, hidden = false, children }: {
   embedded?: boolean;
   hidden?: boolean;
@@ -115,13 +132,7 @@ function WorkspacePage({ embedded = false, hidden = false, children }: {
 }) {
   const page = (
     <PageBoundary>
-      <Suspense
-        fallback={
-          <div className="flx-load-state" role="status" aria-label="Flux" aria-busy="true">
-            <span className="flx-loading-mark" />
-          </div>
-        }
-      >
+      <Suspense fallback={<LoadingPage />}>
         <div
           className={`fx-view-enter ${embedded ? "fx-embed" : ""}`}
         >

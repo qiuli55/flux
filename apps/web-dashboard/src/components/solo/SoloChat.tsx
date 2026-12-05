@@ -249,14 +249,14 @@ export function SoloChat({
             <div className="chat-hint">正在加载任务消息…</div>
           ) : error ? (
             <div className="chat-hint err">{error}</div>
-          ) : (
+          ) : messages.length > 0 ? (
             <div
               className={`chat-done${hasMore ? " is-hidden" : ""}`}
               id="soloChatDone"
             >
               — 已加载全部消息 —
             </div>
-          )}
+          ) : null}
 
           {messages.map((message) => {
             const isUser = message.role === "user";

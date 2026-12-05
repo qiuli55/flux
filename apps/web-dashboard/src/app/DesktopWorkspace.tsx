@@ -10,6 +10,7 @@ interface DesktopWorkspace extends Selection {
   initializeProject: (id: string) => void;
   selectProject: (id: string) => void;
   selectTask: (task: Task) => void;
+  clearTask: () => void;
 }
 
 const WorkspaceContext = createContext<DesktopWorkspace | null>(null);
@@ -25,8 +26,11 @@ export function DesktopWorkspaceProvider({ children }: { children: ReactNode }) 
   const selectTask = useCallback((task: Task) => {
     setSelection({ projectId: task.project_id, taskId: task.id });
   }, []);
-  const value = useMemo(() => ({ ...selection, initializeProject, selectProject, selectTask }), [
-    selection, initializeProject, selectProject, selectTask,
+  const clearTask = useCallback(() => {
+    setSelection((current) => ({ ...current, taskId: null }));
+  }, []);
+  const value = useMemo(() => ({ ...selection, initializeProject, selectProject, selectTask, clearTask }), [
+    selection, initializeProject, selectProject, selectTask, clearTask,
   ]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

@@ -10,7 +10,9 @@ Project Scanner（⑩）只读不写：遍历工作区目录产出画像。Proje
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
@@ -19,6 +21,7 @@ from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
 from flux.core.project_files.explorer import DEFAULT_TREE_DEPTH, MAX_SEARCH_RESULTS, MAX_TREE_DEPTH
+from flux.errors import BadRequestError, NotFoundError
 from flux.schemas.api import (
     MemoryWriteRequest,
     ProjectCreateRequest,
@@ -46,6 +49,47 @@ async def create_project(
     project = await container.brain.create_project(
         name=payload.name, repository=payload.repository, meta=payload.metadata or None
     )
+    return ok(project.to_dict())
+
+
+@router.post("/local", summary="登记当前桌面工作目录并返回对应项目")
+async def open_local_project(
+    project_id: uuid.UUID | None = None,
+    container: Container = Depends(get_container),
+    x_flux_desktop: str | None = Header(default=None),
+) -> dict[str, object]:
+    _require_desktop_file_operation(container, x_flux_desktop)
+    configured = container.settings.workspace_root
+    if not configured:
+        raise HTTPException(status_code=409, detail="请先打开本地文件夹")
+    root = Path(configured).resolve()
+    if not root.is_dir():
+        raise HTTPException(status_code=409, detail="本地工作目录已不存在")
+    canonical = os.path.normcase(str(root))
+    if project_id:
+        project = await container.brain_repo.set_local_root(project_id, str(root))
+        return ok(project.to_dict())
+    for project in await container.brain.list_projects():
+        linked = (project.meta or {}).get("local_workspace_root") or project.repository
+        if (
+            isinstance(linked, str)
+            and Path(linked).is_absolute()
+            and os.path.normcase(str(Path(linked).resolve())) == canonical
+        ):
+            return ok(project.to_dict())
+    project_id = uuid.uuid5(uuid.NAMESPACE_URL, f"flux-local-workspace:{canonical}")
+    try:
+        project = await container.brain_repo.create_project(
+            project_id=project_id,
+            name=(root.name or str(root))[:128],
+            meta={"local_workspace_root": str(root)},
+        )
+    except BadRequestError as error:
+        # Concurrent openings of the same physical folder use the same project ID.
+        try:
+            project = await container.brain.get_project(project_id)
+        except NotFoundError:
+            raise error from None
     return ok(project.to_dict())
 
 

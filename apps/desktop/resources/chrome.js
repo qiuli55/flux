@@ -5,8 +5,9 @@
   class FluxWindowBar extends HTMLElement {
     connectedCallback() {
       this.bridge = window.fluxDesktop;
-      this.innerHTML = `<div class="flux-chrome-inner"><div class="flux-chrome-brand" aria-label="Flux"><img src="/brand/flux-mark.svg" alt="" draggable="false"><span>flux</span></div><nav class="flux-chrome-menus" role="menubar" aria-label="应用菜单">${menus.map(([id, label, key], index) => `<button type="button" class="flux-chrome-menu" role="menuitem" data-menu="${id}" aria-label="${label} (Alt+${key.toUpperCase()})" aria-haspopup="menu" aria-expanded="false" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join("")}</nav><span class="flux-chrome-title"></span><span class="flux-chrome-error" role="status"></span></div>`;
+      this.innerHTML = `<div class="flux-chrome-inner"><div class="flux-chrome-brand" aria-label="Flux"><img src="/brand/flux-mark.svg" alt="" draggable="false"><span>flux</span></div><div data-flux-chrome-modes></div><nav class="flux-chrome-menus" role="menubar" aria-label="应用菜单">${menus.map(([id, label, key], index) => `<button type="button" class="flux-chrome-menu" role="menuitem" data-menu="${id}" aria-label="${label} (Alt+${key.toUpperCase()})" aria-haspopup="menu" aria-expanded="false" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join("")}</nav><span class="flux-chrome-title"></span><div data-flux-chrome-tools></div><span class="flux-chrome-error" role="status"></span></div>`;
       document.documentElement.classList.add("flux-has-chrome");
+      window.dispatchEvent(new Event("flux:chrome-ready"));
       this.abort = new AbortController();
       const options = { signal: this.abort.signal };
       // Electron can update its overlay rectangle before CSS env() is invalidated.
@@ -24,7 +25,33 @@
       window.addEventListener("resize", geometry, options);
       window.visualViewport?.addEventListener("resize", geometry, options);
       geometry();
-      const buttons = [...this.querySelectorAll("button")];
+      const buttons = [...this.querySelectorAll("button[data-menu]")];
+      const updateButton = document.createElement("button");
+      updateButton.type = "button";
+      updateButton.className = "flux-chrome-update";
+      updateButton.hidden = true;
+      this.querySelector(".flux-chrome-menus").after(updateButton);
+      const refreshUpdate = async () => {
+        try {
+          const update = await this.bridge.checkDesktopUpdate?.();
+          if (options.signal.aborted) return;
+          updateButton.hidden = !update;
+          if (update) updateButton.textContent = `下载更新 ${update.version}`;
+        } catch {
+          // A failed check keeps the previous result and will retry on focus.
+        }
+      };
+      updateButton.addEventListener("click", () => {
+        void this.bridge.downloadDesktopUpdate?.().catch(() => {
+          this.querySelector(".flux-chrome-error").textContent = "无法打开更新下载，请重试";
+        });
+      }, options);
+      if (location.pathname !== "/_desktop/start" && new URLSearchParams(location.search).get("window") !== "terminal") {
+        void refreshUpdate();
+        window.addEventListener("focus", refreshUpdate, options);
+        const timer = window.setInterval(refreshUpdate, 30 * 60_000);
+        options.signal.addEventListener("abort", () => window.clearInterval(timer), { once: true });
+      }
       const focus = (index) => {
         buttons.forEach((button, i) => { button.tabIndex = i === index ? 0 : -1; });
         buttons[index].focus();
@@ -37,6 +64,7 @@
         if (!this.contains(document.activeElement)) this.previousFocus = document.activeElement;
       }, options);
       this.addEventListener("focusin", (event) => {
+        if (!buttons.includes(event.target)) return;
         buttons.forEach((button) => { button.tabIndex = button === event.target ? 0 : -1; });
       }, options);
       this.addEventListener("keydown", (event) => {

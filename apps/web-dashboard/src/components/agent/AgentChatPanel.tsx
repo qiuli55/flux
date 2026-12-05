@@ -122,6 +122,7 @@ function readThinkingLevel(storageKey: string): ThinkingLevel {
 interface Props {
   /** localStorage 命名空间：会话 id 与对话记录按它分开存（如 flux.solo.agent.<taskId>） */
   storageKey: string;
+  taskId?: string | null;
   /** 执行者：null / 缺省 = 内置 DSH；切换不会清空已有会话 */
   agentId?: string | null;
   /** 传了 agents 才渲染顶部的执行者下拉 */
@@ -146,6 +147,7 @@ interface Props {
 
 export function AgentChatPanel({
   storageKey,
+  taskId,
   agentId = null,
   agents,
   onAgentChange,
@@ -308,6 +310,7 @@ export function AgentChatPanel({
         permissionMode,
         // 单 Agent 对话固定走内置 DSH，档位能力恒为不支持，因此不会发送思考档位。
         CHAT_THINKING_CAPABILITY.supported ? thinkingLevel : undefined,
+        ...(taskId ? [taskId] as const : []),
       );
       sessionRef.current = run.session_id;
       window.localStorage.setItem(`${storageKey}.session`, run.session_id);
@@ -331,6 +334,7 @@ export function AgentChatPanel({
     dshReady,
     agentId,
     storageKey,
+    taskId,
     selectedModel,
     permissionMode,
     thinkingLevel,

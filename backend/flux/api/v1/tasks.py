@@ -25,6 +25,10 @@ from flux.api.response import ok
 from flux.container import Container
 from flux.core.agent_capabilities import permission_rank, pop_choices_enabled
 from flux.core.agent_runtime.manager import AGENT_KIND_EXTERNAL
+from flux.core.agent_runtime.model_catalog import (
+    PROVIDER_CLAUDE_SUBSCRIPTION,
+    PROVIDER_CODEX_SUBSCRIPTION,
+)
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
 from flux.core.agent_runtime.thinking import (
@@ -1095,6 +1099,39 @@ async def poll_task_events(
         [event.to_dict() for event in events],
         metadata={"count": len(events), "after_seq": after_seq},
     )
+
+
+@router.get("/{task_id}/usage", summary="当前对话用量与所选订阅的官方额度")
+async def task_usage(
+    task_id: str,
+    request: Request,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    task = await container.task_repo.get(_task_id(task_id))
+    _require_task_reader(task, request, container)
+    totals = await container.billing.task_totals(task.id)
+    quota = None
+    if task.api_key_id is not None:
+        try:
+            key = await container.key_vault.get(task.api_key_id)
+        except NotFoundError:
+            key = None
+        if key is not None and key.provider == PROVIDER_CODEX_SUBSCRIPTION:
+            account = await container.key_vault.subscription_account(key.id, key.provider)
+            quota = {"label": key.name, **await container.billing.profile_quota(str(account.home))}
+        elif key is not None and key.provider == PROVIDER_CLAUDE_SUBSCRIPTION:
+            quota = {"label": key.name, "windows": [], "error": "官方额度暂不可用"}
+    else:
+        runtime = DEFAULT_RUNTIME
+        if task.agent_id is not None:
+            try:
+                agent = container.agents.get(str(task.agent_id))
+            except NotFoundError:
+                agent = None
+            if agent is not None:
+                runtime = agent.spec.runtime
+        quota = await container.billing.task_quota(task.model or "", runtime)
+    return ok({"task_id": str(task.id), "totals": totals, "quota": quota})
 
 
 @router.post("/{task_id}/continue")

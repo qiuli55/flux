@@ -35,7 +35,7 @@ import type {
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
-  TaskReplyOutcome, TaskStartOutcome,
+  TaskReplyOutcome, TaskStartOutcome, TaskUsage,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -93,13 +93,16 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   }
   const token = getAccessToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  const signal = AbortSignal.timeout(method === "GET" ? 25_000 : 180_000);
   try {
     return await fetch(`${API_BASE}${path}`, {
+      signal,
       method,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
+    if (signal.aborted) throw new ApiError("请求超时，请稍后重试", "request_timeout", 0);
     throw new ApiError("无法连接后端服务，请确认 Flux 后端已启动", "network_error", 0);
   }
 }
@@ -148,6 +151,7 @@ export const api = {
     getData<{ path: string }>("PATCH", `/projects/${projectId}/files`, { path, new_path: newPath }),
   deleteWorkspacePath: (projectId: string, path: string) =>
     getData<{ path: string }>("DELETE", `/projects/${projectId}/files`, { path }),
+  openLocalProject: (projectId?: string) => getData<Project>("POST", `/projects/local${query({ project_id: projectId })}`),
   listProjects: () => getData<Project[]>("GET", "/projects"),
   createProject: (body: { name: string; repository: string | null }) => getData<Project>("POST", "/projects", body),
   scanProject: (projectId: string) => getData<ScanOutcome>("POST", `/projects/${projectId}/scan`, { record: true }),
@@ -272,6 +276,8 @@ export const api = {
     /** false = 只建空 bot，不立刻调度执行；建 bot 必须传 false */
     start?: boolean;
   }) => getData<Task>("POST", "/tasks", body),
+  taskUsage: (taskId: string) => getData<TaskUsage>("GET", `/tasks/${encodeURIComponent(taskId)}/usage`),
+  cloudSession: () => getData<{ authenticated: boolean; user: { id: string; username: string } | null }>("GET", "/cloud/session"),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
   /** 执行 Agent 附加能力（R5）：按 Agent 独立存储；缺行后端返回默认值。 */
   listAgentCapabilities: () => getData<AgentCapability[]>("GET", "/agent-capabilities"),

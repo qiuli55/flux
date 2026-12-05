@@ -823,6 +823,16 @@ export interface BillingGate {
 }
 
 /** 本地账本在某个窗口内的合计 */
+export interface TaskUsage {
+  task_id: string;
+  totals: { records: number; input_tokens: number; output_tokens: number; total_tokens: number };
+  quota: {
+    label: string;
+    error: string | null;
+    windows: { key: string; percent: number; resets_at: string | null }[];
+  } | null;
+}
+
 export interface BillingTotals {
   records: number;
   input_tokens: number;
