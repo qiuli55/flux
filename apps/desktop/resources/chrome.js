@@ -26,32 +26,6 @@
       window.visualViewport?.addEventListener("resize", geometry, options);
       geometry();
       const buttons = [...this.querySelectorAll("button[data-menu]")];
-      const updateButton = document.createElement("button");
-      updateButton.type = "button";
-      updateButton.className = "flux-chrome-update";
-      updateButton.hidden = true;
-      this.querySelector(".flux-chrome-menus").after(updateButton);
-      const refreshUpdate = async () => {
-        try {
-          const update = await this.bridge.checkDesktopUpdate?.();
-          if (options.signal.aborted) return;
-          updateButton.hidden = !update;
-          if (update) updateButton.textContent = `下载更新 ${update.version}`;
-        } catch {
-          // A failed check keeps the previous result and will retry on focus.
-        }
-      };
-      updateButton.addEventListener("click", () => {
-        void this.bridge.downloadDesktopUpdate?.().catch(() => {
-          this.querySelector(".flux-chrome-error").textContent = "无法打开更新下载，请重试";
-        });
-      }, options);
-      if (location.pathname !== "/_desktop/start" && new URLSearchParams(location.search).get("window") !== "terminal") {
-        void refreshUpdate();
-        window.addEventListener("focus", refreshUpdate, options);
-        const timer = window.setInterval(refreshUpdate, 30 * 60_000);
-        options.signal.addEventListener("abort", () => window.clearInterval(timer), { once: true });
-      }
       const focus = (index) => {
         buttons.forEach((button, i) => { button.tabIndex = i === index ? 0 : -1; });
         buttons[index].focus();

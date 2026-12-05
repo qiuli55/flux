@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { View } from "../../app/router";
 import { Icon } from "../../shell/Icon";
+import { DesktopUpdateButton } from "./DesktopUpdateButton";
 
 const windows: Record<string, string> = {
   "rolling_5h": "5 小时", "daily": "每日", "weekly": "每周", "monthly": "每月",
@@ -66,6 +67,7 @@ export function DesktopAccountFooter({ taskId, navigate, compact = false }: {
   }
 
   return <div className={`desktop-account-footer${compact ? " is-compact" : ""}`} ref={container}>
+    <DesktopUpdateButton />
     <button className="desktop-footer-button" type="button" ref={usageButton}
       aria-expanded={menu === "usage"} aria-label="查看当前对话用量" title={`${description} · ${status}`}
       onClick={() => setMenu(menu === "usage" ? null : "usage")}>

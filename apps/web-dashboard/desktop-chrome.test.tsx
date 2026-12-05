@@ -2,9 +2,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { StrictMode } from "react";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { DesktopChrome } from "./src/desktop/DesktopChrome";
+import { DesktopAccountFooter } from "./src/components/workspace/DesktopAccountFooter";
+import { ToastHost } from "./src/app/toast";
 
 const source = readFileSync(resolve(process.cwd(), "../desktop/resources/chrome.js"), "utf8");
 
@@ -21,6 +24,17 @@ function mountBar() {
   if (customElements.get("flux-window-bar")) document.body.prepend(document.createElement("flux-window-bar"));
   else window.eval(source);
   return document.querySelector("flux-window-bar")!;
+}
+function mountFooter() {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(["desktop-cloud-session"], { authenticated: false });
+  render(
+    <QueryClientProvider client={client}>
+      <DesktopAccountFooter taskId={null} navigate={vi.fn()} compact />
+      <ToastHost />
+    </QueryClientProvider>,
+  );
+  return client;
 }
 afterEach(() => {
   cleanup();
@@ -102,15 +116,59 @@ it("synchronizes native overlay geometry after zoom even when CSS env dimensions
   delete (navigator as Navigator & { windowControlsOverlay?: unknown }).windowControlsOverlay;
 });
 
-it("shows a download action after the host confirms a desktop update", async () => {
+it("shows the update above the usage ring and opens the desktop download only on click", async () => {
   const native = bridge();
   native.checkDesktopUpdate = vi.fn().mockResolvedValue({ version: "1.2.0" });
-  native.downloadDesktopUpdate = vi.fn().mockResolvedValue(undefined);
+  let finishDownload!: () => void;
+  const pendingDownload = new Promise<void>((resolve) => { finishDownload = resolve; });
+  native.downloadDesktopUpdate = vi.fn().mockReturnValue(pendingDownload);
   const bar = mountBar();
-  const update = bar.querySelector<HTMLButtonElement>(".flux-chrome-update")!;
-  expect(update.hidden).toBe(true);
-  await waitFor(() => expect(update.hidden).toBe(false));
-  expect(update.textContent).toBe("下载更新 1.2.0");
+  mountFooter();
+  expect(screen.queryByRole("button", { name: /下载 Flux/ })).toBeNull();
+  const update = await screen.findByRole("button", { name: "下载 Flux 1.2.0 更新" });
+  expect(update.nextElementSibling).toBe(screen.getByRole("button", { name: "查看当前对话用量" }));
+  expect(bar.querySelector(".flux-chrome-update")).toBeNull();
+  expect(native.downloadDesktopUpdate).not.toHaveBeenCalled();
+  fireEvent.click(update);
+  await waitFor(() => expect((update as HTMLButtonElement).disabled).toBe(true));
   fireEvent.click(update);
   expect(native.downloadDesktopUpdate).toHaveBeenCalledOnce();
+  finishDownload();
+  await screen.findByText("已在浏览器打开更新下载");
+});
+
+it("shows no update until a successful check finds one and hides it if the release is removed", async () => {
+  const native = bridge();
+  const check = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ version: "1.2.0" })
+    .mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(null);
+  native.checkDesktopUpdate = check;
+  native.downloadDesktopUpdate = vi.fn();
+  const client = mountFooter();
+  await waitFor(() => expect(client.getQueryState(["desktop-update"])?.status).toBe("success"));
+  const update = () => screen.queryByRole("button", { name: /下载 Flux/ });
+  expect(update()).toBeNull();
+
+  fireEvent.focus(window);
+  await screen.findByRole("button", { name: "下载 Flux 1.2.0 更新" });
+  fireEvent.focus(window);
+  await waitFor(() => expect(client.getQueryState(["desktop-update"])?.status).toBe("error"));
+  expect(update()).not.toBeNull();
+
+  fireEvent.focus(window);
+  await waitFor(() => expect(update()).toBeNull());
+  expect(check).toHaveBeenCalledTimes(4);
+});
+
+it("allows retry after the host fails to open the download", async () => {
+  const native = bridge();
+  native.checkDesktopUpdate = vi.fn().mockResolvedValue({ version: "1.2.0" });
+  native.downloadDesktopUpdate = vi.fn().mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(undefined);
+  mountFooter();
+  const update = await screen.findByRole("button", { name: "下载 Flux 1.2.0 更新" });
+  fireEvent.click(update);
+  await screen.findByText("无法打开更新下载，请重试");
+  fireEvent.click(update);
+  await screen.findByText("已在浏览器打开更新下载");
+  expect(native.downloadDesktopUpdate).toHaveBeenCalledTimes(2);
 });

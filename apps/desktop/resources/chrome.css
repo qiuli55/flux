@@ -96,19 +96,6 @@ flux-window-bar.is-inactive .flux-chrome-inner { opacity: .65; }
   .flux-chrome-menu { padding-inline: 6px; }
 }
 
-.flux-chrome-update {
-  flex: none;
-  padding: 5px 8px;
-  border: 1px solid currentColor;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--flux-chrome-accent);
-  font: inherit;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-.flux-chrome-update:hover { background: var(--flux-chrome-hover); }
-
 [data-flux-chrome-modes],
 [data-flux-chrome-tools] {
   -webkit-app-region: no-drag;
@@ -125,5 +112,4 @@ flux-window-bar.is-inactive .flux-chrome-inner { opacity: .65; }
 @media (max-width: 500px) {
   .flux-chrome-inner { gap: 4px; padding-inline: 6px; }
   .flux-chrome-menu { padding-inline: 3px; }
-  .flux-chrome-update { max-width: 75px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

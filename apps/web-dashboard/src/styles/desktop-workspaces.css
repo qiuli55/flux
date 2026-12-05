@@ -604,6 +604,18 @@ body.m-agent-open:not(.focus-mode) .is-narrow-workspace.is-desktop-workspace .id
 .desktop-footer-button[aria-expanded="true"],
 .desktop-footer-popover button:hover { background: var(--tn-panel-3); }
 .desktop-account-footer { position: relative; }
+.desktop-footer-button.desktop-update-button { color: var(--tn-accent); }
+.desktop-update-button:disabled { cursor: progress; opacity: .65; }
+.desktop-update-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+  background: var(--tn-accent-soft);
+}
+.desktop-update-icon .fx-icon { width: 16px; height: 16px; }
 .desktop-usage-ring,
 .desktop-account-avatar {
   width: 25px;
