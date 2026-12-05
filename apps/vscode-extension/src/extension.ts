@@ -15,6 +15,8 @@ import { ChangeContentProvider, ChangeNode, ChangesProvider, openChangeDiff } fr
 import { TaskPanel } from "./panel";
 import { LanguageService } from "./lsp";
 import { FluxCompletionService } from "./completion";
+import { FluxWelcomeView } from "./welcome";
+import { openFluxDesktop } from "./desktop";
 
 let statusItem: vscode.StatusBarItem;
 let client: FluxClient;
@@ -25,6 +27,7 @@ let changesView: vscode.TreeView<ChangeNode>;
 let projectsView: vscode.TreeView<ProjectNode>;
 let tasksView: vscode.TreeView<TaskNode>;
 let healthTimer: NodeJS.Timeout | undefined;
+let welcomeView: FluxWelcomeView | undefined;
 let connected = false;
 
 function selectedChanges(arg?: ChangeNode | ChangeNode[]): ChangeNode[] {
@@ -110,8 +113,14 @@ async function updateStatus(): Promise<void> {
     (statusItem.tooltip as vscode.MarkdownString).isTrusted = false;
     statusItem.backgroundColor = undefined;
     statusItem.color = undefined;
+    welcomeView?.updateStatus({ connected: true, serverUrl: serverUrl() });
   } catch (err) {
     connected = false;
+    welcomeView?.updateStatus({
+      connected: false,
+      serverUrl: serverUrl(),
+      detail: (err as Error).message,
+    });
     statusItem.text = "$(debug-disconnect) Flux 离线";
     statusItem.tooltip = new vscode.MarkdownString(
       [
@@ -275,6 +284,14 @@ export function activate(context: vscode.ExtensionContext): void {
   statusItem.command = "flux.quickMenu";
   context.subscriptions.push(statusItem);
 
+  // Flux 欢迎视图：活动栏侧栏最上方，替代原版杂乱的 Get Started 入口
+  welcomeView = new FluxWelcomeView(context.extensionUri);
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(FluxWelcomeView.viewType, welcomeView, {
+      webviewOptions: { retainContextWhenHidden: true },
+    })
+  );
+
   projectsView = vscode.window.createTreeView("fluxProjects", { treeDataProvider: projectsProvider });
   tasksView = vscode.window.createTreeView("fluxTasks", { treeDataProvider: tasksProvider });
   changesView = vscode.window.createTreeView("fluxChanges", {
@@ -302,6 +319,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("flux.openSettings", () =>
       vscode.commands.executeCommand("workbench.action.openSettings", "@ext:flux.flux-vscode")
     ),
+    vscode.commands.registerCommand("flux.openDesktop", () => openFluxDesktop()),
     vscode.commands.registerCommand("flux.openChangeDiff", async (changeId: string) => {
       try {
         await openChangeDiff(() => client, changeId);
@@ -556,6 +574,13 @@ export function activate(context: vscode.ExtensionContext): void {
   void updateStatus();
   projectsProvider.refresh();
   tasksProvider.refresh();
+
+  // 没有已打开的编辑器时，把焦点放到 Flux 欢迎视图；不额外弹编辑器标签页
+  setTimeout(() => {
+    if (vscode.window.visibleTextEditors.length === 0) {
+      welcomeView?.focus();
+    }
+  }, 800);
 
   healthTimer = setInterval(() => {
     void updateStatus();

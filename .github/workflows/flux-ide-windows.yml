@@ -1,0 +1,55 @@
+# Flux IDE · Windows win32-x64 打包
+#
+# 用 windows-latest 组装独立 Flux IDE：VSCodium 底座 + Flux 扩展 + 中文语言包 +
+# 品牌化 product.json + Flux 图标，产物解压后即可被桌面端 IdeLauncher 一键唤起。
+name: Flux IDE (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/build_flux_ide.sh"
+      - "scripts/build_flux_ide_win.ps1"
+      - "scripts/brand_flux_ide_product.py"
+      - "scripts/flux_ide_defaults.json"
+      - "apps/vscode-extension/**"
+      - ".github/workflows/flux-ide-windows.yml"
+  pull_request:
+    paths:
+      - "scripts/build_flux_ide.sh"
+      - "scripts/build_flux_ide_win.ps1"
+      - "scripts/brand_flux_ide_product.py"
+      - "scripts/flux_ide_defaults.json"
+      - "apps/vscode-extension/**"
+      - ".github/workflows/flux-ide-windows.yml"
+
+jobs:
+  build:
+    name: 打包 Flux IDE（win32-x64）
+    runs-on: windows-latest
+    env:
+      # Windows runner 默认 cp1252；品牌化脚本会打印中文，必须走 UTF-8。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 与仓库其它前端 CI 保持一致：Node 20 + lockfile 精确安装
+      - name: 安装 Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/vscode-extension/package-lock.json
+
+      - name: 组装 Flux IDE（VSCodium 底座 / 中文语言包 / 品牌化）
+        run: pwsh scripts/build_flux_ide_win.ps1
+
+      - name: 上传 Flux IDE 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: flux-ide-win32-x64
+          path: apps/vscode-extension/release/flux-ide-win32-x64.zip
+          if-no-files-found: error
+          retention-days: 14
