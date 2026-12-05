@@ -131,7 +131,23 @@ try {
   await page.keyboard.insertText("第二行");
   assert.equal(await message.inputValue(), `${draftTitle}\n第二行`);
   await captureDesktop(app, join(artifacts, "new-conversation.png"));
+  assert.equal(await page.getByRole("tab", { name: "流水线" }).count(), 0);
+  assert.equal(await page.getByText("需求确认 · 六维度", { exact: true }).count(), 0);
+  // The backend runtime integration is tested with a fake DSH harness in pytest.
+  // Keep the desktop UI smoke offline and check the actual renderer request here.
+  const directTurn = "**/api/v1/tasks/*/continue";
+  await page.route(directTurn, async (route) => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.begin_if_pending, true);
+    assert.equal(body.content, `${draftTitle}\n第二行`);
+    assert.equal(typeof body.request_id, "string");
+    const url = route.request().url().replace(/\/continue$/, "");
+    const result = await (await page.request.get(url)).json();
+    await route.fulfill({ json: { success: true, data: { task: result.data, messages: [] } } });
+  }, { times: 1 });
+  const directRequest = page.waitForRequest((request) => /\/tasks\/[^/]+\/continue$/.test(request.url()));
   await page.getByRole("button", { name: "发送消息" }).click();
+  await directRequest;
   await page.getByRole("heading", { name: draftTitle, exact: true }).waitFor();
   const tasks = await (await page.request.get(`${origin}/api/v1/tasks`)).json();
   assert.equal(tasks.data.length, 2);
@@ -323,12 +339,8 @@ try {
   await captureDesktop(app, join(artifacts, "keys-form-narrow.png"));
   await page.keyboard.press("Escape");
   await keyForm.waitFor({ state: "hidden" });
-  assert.equal(
-    await page
-      .getByRole("button", { name: "添加密钥", exact: true })
-      .evaluate((button) => button === document.activeElement),
-    true,
-  );
+  await page.getByRole("button", { name: "添加密钥", exact: true })
+    .and(page.locator(":focus")).waitFor();
   const browser = await chromium.launch({
     executablePath: browserPath,
     headless: true,

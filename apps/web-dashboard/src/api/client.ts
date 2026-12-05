@@ -269,6 +269,8 @@ export const api = {
     /** 新建对话的思考档位；仅在该 runtime + 模型支持时传 */
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
+    model?: string | null;
+    key_id?: string | null;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
     avatar_shape?: string;
@@ -344,6 +346,12 @@ export const api = {
   },
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
+  sendAgentTurn: (taskId: string, content: string, requestId: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${encodeURIComponent(taskId)}/continue`, {
+      content, request_id: requestId, begin_if_pending: true,
+    }),
+  setTaskModel: (taskId: string, model: string, keyId: string | null) =>
+    getData<Task>("POST", `/tasks/${encodeURIComponent(taskId)}/model`, { model: model || null, key_id: keyId }),
   continueTask: (taskId: string, content: string, failedChangeId?: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
       content,

@@ -1140,12 +1140,19 @@ async def continue_task(
     payload: TaskContinueRequest,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。
+    """在同一对话里开始或继续 Agent Run。
 
     与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，
     让同一个对话接着执行（历史消息、项目关联与标题都保留）。
     """
     task_uuid = _task_id(task_id)
+    async with container.task_run_service.turn_lock(task_uuid):
+        return await _continue_task_turn(task_uuid, payload, container)
+
+
+async def _continue_task_turn(
+    task_uuid: uuid.UUID, payload: TaskContinueRequest, container: Container
+) -> dict[str, object]:
     task = await container.task_repo.get(task_uuid)
     if task.origin == TaskOrigin.ASSISTANT.value:
         raise BadRequestError("请在助理创建的独立任务中开始执行")
@@ -1153,29 +1160,58 @@ async def continue_task(
     if payload.failed_change_id is not None:
         change = await container.workspace.get(payload.failed_change_id)
         content = proposal_repair_instruction(
-            task, change, content, literals=tuple(container.settings.redaction_literal_list),
+            task,
+            change,
+            content,
+            literals=tuple(container.settings.redaction_literal_list),
         )
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
-            "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
+            "消息内容不能为空", details={"task_id": str(task_uuid), "attachments": len(files)}
         )
-    if task.status not in _FINAL_STATUSES:
+    first_turn = (
+        payload.begin_if_pending
+        and payload.failed_change_id is None
+        and task.status in {TaskStatus.PENDING.value, TaskStatus.RUNNING.value}
+        and task.run_id is None
+    )
+    message_id = (
+        uuid.uuid5(task_uuid, f"agent-turn:{payload.request_id}")
+        if payload.begin_if_pending and payload.request_id and not files
+        else None
+    )
+    user_message = (
+        await container.task_repo.get_message(task_uuid, message_id) if message_id else None
+    )
+    if user_message is not None:
+        if user_message.content != content:
+            raise ConflictError("这条重试请求与原消息内容不一致")
+        if task.run_id is not None:
+            return _agent_turn_response(container, task, user_message)
+
+    if not first_turn and task.status not in _FINAL_STATUSES:
         raise ConflictError(
-            f"对话 {task_id} 仍在进行中，直接追加消息即可，不需要续跑",
-            details={"task_id": task_id, "status": task.status},
+            "对话仍在进行中，请等待本轮结束或停止后再发送",
+            details={"task_id": str(task_uuid), "status": task.status},
         )
     previous_status = task.status
-    task = await container.task_repo.reopen(task_uuid)
-    user_message = (
-        await container.task_repo.add_messages(
-            task_uuid,
-            [MessageDraft(role=TaskMessageRole.USER.value, content=content)],
+    if not first_turn:
+        task = await container.task_repo.reopen(task_uuid)
+    if user_message is None:
+        user_message = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [
+                    MessageDraft(
+                        role=TaskMessageRole.USER.value, content=content, message_id=message_id
+                    )
+                ],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "user_message", {"message": redacted_message(container, user_message)}
         )
-    )[0]
-    await container.task_stream.publish(
-        task_uuid, "user_message", {"message": redacted_message(container, user_message)}
-    )
     await _record_attachments(container, task_uuid, files)
     followup = content or _attachments_brief(files)
     try:
@@ -1190,9 +1226,15 @@ async def continue_task(
         }:
             await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
         raise
+    return _agent_turn_response(container, result.task, user_message)
+
+
+def _agent_turn_response(
+    container: Container, task: Task, user_message: TaskMessage
+) -> dict[str, object]:
     return ok(
         {
-            "task": task_projection(container, result.task),
+            "task": task_projection(container, task),
             "messages": [redacted_message(container, user_message)],
         }
     )
@@ -1414,7 +1456,7 @@ async def switch_task_model(
             )
         runtime = getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME)
     model, key_id = await container.key_vault.resolve_selection(
-        runtime=runtime, model=payload.model, key_id=payload.key_id
+        runtime=runtime, model=payload.model or "", key_id=payload.key_id
     )
     task = await container.task_repo.set_model(task_uuid, model, key_id)
     return ok(task_projection(container, task))
@@ -1434,34 +1476,37 @@ async def start_task(
     "假装开始执行"的 200。
     """
     task_uuid = _task_id(task_id)
-    task = await _require_open_task(container, task_uuid, task_id)
-    if task.origin == TaskOrigin.ASSISTANT.value:
-        raise BadRequestError("请在助理创建的独立任务中开始执行")
-    if task.run_id:
-        raise ConflictError(
-            f"任务 {task_id} 已开始执行，不能重复触发",
-            details={"task_id": task_id, "run_id": task.run_id},
-        )
-    if task.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
-        raise ConflictError(
-            f"任务 {task_id} 正在等待你做出决策，请先完成选择",
-            details={"task_id": task_id},
-        )
-    # R5：启动时再核对一次快照——关闭「弹选择题」的会话不能把 manual 策略带进 Run。
-    capabilities = getattr(task, "agent_capabilities", None) or {}
-    if not pop_choices_enabled(capabilities) and task.decision_mode != DecisionMode.AUTO.value:
-        task = await container.task_repo.set_decision_mode(task_uuid, DecisionMode.AUTO)
+    async with container.task_run_service.turn_lock(task_uuid):
+        task = await _require_open_task(container, task_uuid, task_id)
+        if task.origin == TaskOrigin.ASSISTANT.value:
+            raise BadRequestError("请在助理创建的独立任务中开始执行")
+        if task.run_id:
+            raise ConflictError(
+                f"任务 {task_id} 已开始执行，不能重复触发",
+                details={"task_id": task_id, "run_id": task.run_id},
+            )
+        if task.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
+            raise ConflictError(
+                f"任务 {task_id} 正在等待你做出决策，请先完成选择",
+                details={"task_id": task_id},
+            )
+        # R5：启动时再核对一次快照——关闭「弹选择题」的会话不能把 manual 策略带进 Run。
+        capabilities = getattr(task, "agent_capabilities", None) or {}
+        if not pop_choices_enabled(capabilities) and task.decision_mode != DecisionMode.AUTO.value:
+            task = await container.task_repo.set_decision_mode(task_uuid, DecisionMode.AUTO)
 
-    result = await container.task_run_service.start(task, payload.confirmation)
-    return ok(
-        {
-            "task": task_projection(container, result.task),
-            "run": result.run,
-            "message": (
-                redacted_message(container, result.message) if result.message is not None else None
-            ),
-        }
-    )
+        result = await container.task_run_service.start(task, payload.confirmation)
+        return ok(
+            {
+                "task": task_projection(container, result.task),
+                "run": result.run,
+                "message": (
+                    redacted_message(container, result.message)
+                    if result.message is not None
+                    else None
+                ),
+            }
+        )
 
 
 @router.post("/{task_id}/decisions")

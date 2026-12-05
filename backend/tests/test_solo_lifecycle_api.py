@@ -439,6 +439,104 @@ def test_cancel_after_run_completed_keeps_task_completed(
                 harness.cancel_event.set()
 
 
+def test_desktop_direct_turn_bypasses_confirmation_and_reuses_the_task(
+    settings: Settings,
+    tmp_path: Path,
+) -> None:
+    with _solo(settings, tmp_path, behavior=default_dsh_behavior) as (client, factory):
+        task = _create(client, description="修复历史记录排序")
+        task_id = task["id"]
+        endpoint = f"{PREFIX}/tasks/{task_id}/continue"
+        assert client.post(endpoint, json={"content": "普通续修"}).status_code == 409
+
+        # An older conversation could be marked running by the planning assistant
+        # before it ever launched an Agent run.
+        assert (
+            client.post(
+                f"{PREFIX}/tasks/{task_id}/messages", json={"content": "原来的说明"}
+            ).status_code
+            == 200
+        )
+        old = _task(client, task_id)
+        assert old["status"] == "running" and old["run_id"] is None
+
+        body = {
+            "content": "先检查记录排序",
+            "begin_if_pending": True,
+            "request_id": str(uuid.uuid4()),
+        }
+        first = client.post(endpoint, json=body)
+        assert first.status_code == 200, first.text
+        first_turn = first.json()["data"]
+        _wait_status(client, task_id, "completed")
+        _wait_harnesses(factory, 1)
+        assert "先检查记录排序" in factory.created[0].prompts[0]
+        assert first_turn["task"]["id"] == task_id
+        assert "需求确认" not in factory.created[0].prompts[0]
+        replay = client.post(endpoint, json=body).json()["data"]
+        assert replay["messages"] == first_turn["messages"]
+        assert replay["task"]["run_id"] == first_turn["task"]["run_id"]
+
+        second = client.post(
+            endpoint,
+            json={
+                **body,
+                "content": "再检查同一条对话",
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        assert second.status_code == 200, second.text
+        second_task = second.json()["data"]["task"]
+        assert second_task["id"] == task_id
+        assert second_task["run_id"] != first_turn["task"]["run_id"]
+        _wait_status(client, task_id, "completed")
+        _wait_harnesses(factory, 2)
+        assert "再检查同一条对话" in factory.created[1].prompts[0]
+        assert (
+            sum(message["content"] == body["content"] for message in _messages(client, task_id))
+            == 1
+        )
+
+
+def test_desktop_direct_turn_retries_failed_start_without_duplicating_input(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _solo(settings, tmp_path) as (client, _factory):
+        task = _create(client)
+        task_id = task["id"]
+        container = client.app.state.container
+        endpoint = f"{PREFIX}/tasks/{task_id}/continue"
+        body = {
+            "content": "修复启动故障",
+            "begin_if_pending": True,
+            "request_id": str(uuid.uuid4()),
+        }
+        with monkeypatch.context() as patch:
+            patch.setattr(container.settings, "dsh_enabled", False)
+            failed = client.post(endpoint, json=body)
+            assert failed.status_code == 503, failed.text
+        assert _task(client, task_id)["run_id"] is None
+
+        sent = client.post(endpoint, json=body)
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["data"]["task"]["status"] == "running"
+        different = client.post(
+            endpoint,
+            json={
+                **body,
+                "content": "不能和上一轮一起起",
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        assert different.status_code == 409, different.text
+        messages = _messages(client, task_id)
+        assert [message["content"] for message in messages if message["role"] == "user"] == [
+            body["content"],
+        ]
+
+
 def test_continue_reopens_a_finished_conversation(settings: Settings, tmp_path: Path) -> None:
     """终态对话收到新消息：重开同一任务并起第二轮 Run，历史与用户消息都保留。"""
     with _solo(settings, tmp_path, behavior=default_dsh_behavior) as (client, factory):

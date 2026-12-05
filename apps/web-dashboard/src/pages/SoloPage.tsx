@@ -18,6 +18,7 @@ import type {
   Change,
   ConfirmationItem,
   DshStatus,
+  DshModels,
   Installation,
   Project,
   Task,
@@ -494,6 +495,10 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
   const [toolsOpen, setToolsOpen] = useState(false);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const sendInFlight = useRef(false);
+  const turnRequest = useRef<{ taskId: string; content: string; key: string } | null>(null);
+  const [newModel, setNewModel] = useState({ model: "", keyId: null as string | null });
+  const [modelBusy, setModelBusy] = useState(false);
+  const [dshModels, setDshModels] = useState<DshModels | null>(null);
   const conversationSwitch = useRef(0);
 
   const [messages, setMessages] = useState<TaskMessage[]>([]);
@@ -563,7 +568,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [taskListOpen, setTaskListOpen] = useState(false);
-  const [taskDetail, setTaskDetail] = useState<"plan" | "log" | null>(null);
+  const [taskLogOpen, setTaskLogOpen] = useState(false);
   const [projectListOpen, setProjectListOpen] = useState(false);
 
   // 需求确认（P0-06）：draft 是用户在面板里改的版本，保存/执行都以它为准
@@ -615,7 +620,13 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
     const picked = agentId ? agents.find((agent) => agent.id === agentId) : null;
     return picked?.spec.runtime ?? "dsh";
   }, [task?.agent_id, taskAgentId, agents]);
-  const thinkingModel = task?.model ?? "";
+  const thinkingModel = task ? task.model ?? "" : newModel.model;
+  const selectedKey = task ? task.api_key_id ?? null : newModel.keyId;
+  const agentSpec = agents.find((agent) => agent.id === (task ? task.agent_id : taskAgentId))?.spec;
+  const catalog = agentSpec?.runtime && agentSpec.runtime !== "dsh" ? agentSpec : dshModels;
+  const modelValue = JSON.stringify([thinkingModel, selectedKey]);
+  const selectableModels = catalog?.models ?? [];
+  const selectableKeys = catalog?.key_models ?? [];
   const taskChanges = useMemo(() => taskId ? changes.filter((change) => change.task_id === taskId) : [], [changes, taskId]);
   const latestTaskChanges = useMemo(() => [...new Map(taskChanges.map((change) => [change.file_path, change])).values()], [taskChanges]);
   const latestTaskChangeIds = useMemo(() => new Set(latestTaskChanges.map((change) => change.id)), [latestTaskChanges]);
@@ -627,6 +638,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
   const pendingDecision = task?.pending_decision ?? null;
   /** 任务是否已开始执行：已起过 DSH Run 就不能再改确认卡或重复执行 */
   const taskStarted = Boolean(task?.run_id);
+  const agentActive = (task?.status === "running" && taskStarted) || task?.status === "waiting_for_user_decision";
   const taskFinal =
     task?.status === "completed" || task?.status === "failed" || task?.status === "cancelled";
 
@@ -645,6 +657,32 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
     installations.some((item) => item.name === runtime && item.status === "READY");
 
   // --- 加载 ---
+
+  useEffect(() => {
+    if (!active || !desktopMode || (agentSpec?.runtime && agentSpec.runtime !== "dsh")) return;
+    let current = true;
+    void api.getDshModels().then((result) => {
+      if (current) setDshModels(result);
+    }).catch(() => { if (current) setDshModels(null); });
+    return () => { current = false; };
+  }, [active, desktopMode, agentSpec?.runtime]);
+
+  const chooseModel = async (selection: string) => {
+    const [model, keyId] = JSON.parse(selection) as [string, string | null];
+    if (!task) {
+      setNewModel({ model, keyId });
+      return;
+    }
+    setModelBusy(true);
+    try {
+      const updated = await api.setTaskModel(task.id, model, keyId);
+      setTasks((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setModelBusy(false);
+    }
+  };
 
   const loadProjects = useCallback(async () => {
     try {
@@ -975,8 +1013,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
     setMsgError(null);
     setMScreen("task");
     window.requestAnimationFrame(() => {
-      const field = inputRef.current ?? document.querySelector<HTMLTextAreaElement>(".s-main .ag-compose textarea");
-      field?.focus();
+      inputRef.current?.focus();
     });
   }, [clearTask, deepTaskId, setSearchParams]);
 
@@ -1033,7 +1070,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
 
   const send = useCallback(async () => {
     const content = draft.trim();
-    if (!content || sending || sendInFlight.current) return;
+    if (!content || sending || sendInFlight.current || (desktopMode && (agentActive || modelBusy || switchingAgent))) return;
     const selection = conversationSwitch.current;
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」\n\n${content}` : content;
     if (payload.length > 8000) { toast("消息过长，请分段发送", "error"); return; }
@@ -1045,8 +1082,9 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
         const created = await api.createTask({
           description: content,
           project_id: projectId,
-          decision_mode: strategy,
+          decision_mode: desktopMode ? "auto" : strategy,
           agent_id: taskAgentId,
+          ...(desktopMode && newModel.model ? { model: newModel.model, key_id: newModel.keyId } : {}),
           permission_mode: permissionMode,
           thinking_level: thinkingCapability?.supported ? thinkingLevel : undefined,
           start: false,
@@ -1060,7 +1098,17 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
           else setTaskId(created.id);
         }
       }
-      const outcome = await (taskId && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
+      let outcome;
+      if (desktopMode) {
+        const previous = turnRequest.current;
+        const key = previous?.taskId === target && previous.content === payload
+          ? previous.key : crypto.randomUUID();
+        turnRequest.current = { taskId: target, content: payload, key };
+        outcome = await api.sendAgentTurn(target, payload, key);
+        turnRequest.current = null;
+      } else {
+        outcome = await api.sendTaskMessage(target, payload);
+      }
       setTasks((prev) => prev.map((item) => item.id === target ? outcome.task : item));
       if (selection === conversationSwitch.current) {
         setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
@@ -1081,8 +1129,8 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
       sendInFlight.current = false;
       setSending(false);
     }
-  }, [draft, quote, sending, taskId, taskFinal, projectId, strategy, taskAgentId,
-      permissionMode, thinkingCapability, thinkingLevel, selectTask]);
+  }, [draft, quote, sending, taskId, projectId, strategy, taskAgentId, agentActive, modelBusy,
+      switchingAgent, desktopMode, newModel, permissionMode, thinkingCapability, thinkingLevel, selectTask]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || !canRepairProposal(change)) return;
@@ -1394,6 +1442,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
   /** 选择新任务的执行 Agent（只在"新任务"态可选；已建任务的执行者由建档时的 agent_id 决定） */
   const pickEngine = (agentId: string | null) => {
     setTaskAgentId(agentId);
+    setNewModel({ model: "", keyId: null });
     setEngineOpen(false);
     if (!agentId) {
       toast("新任务的执行者：内置 DSH（默认）");
@@ -2125,7 +2174,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 {task ? <span>{TASK_STATUS_LABELS[task.status]}</span> : null}
               </div>
             )}
-            {!isMobile ? (
+            {!desktopMode && !isMobile ? (
               <div className="s-mode" role="tablist" aria-label="对话模式">
                 <button
                   type="button"
@@ -2149,28 +2198,19 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 </button>
               </div>
             ) : null}
-            {desktopMode && soloMode === "agent" ? (
-              <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>工具与上下文</button>
-            ) : null}
-            {desktopMode && task && !taskFinal && !taskStarted && !confirmDraft && soloMode === "pipeline" ? (
-              <button type="button" className="btn btn-primary btn-xs" disabled={startBusy} onClick={() => void startExecution()}>
-                {startBusy ? "正在开始…" : "开始执行"}
+            {desktopMode && task && agentActive ? (
+              <button type="button" className="btn btn-ghost btn-xs" disabled={cancelBusy} onClick={() => void cancelExecution()}>
+                {cancelBusy ? "正在停止…" : "停止执行"}
               </button>
             ) : null}
             {desktopMode && task ? (
               <details className="solo-task-details">
                 <summary><Icon name="layers" /> 任务详情</summary>
                 <div className="solo-workspace-links">
-                  {soloMode === "pipeline" ? <>
-                    <button type="button" onClick={(event) => {
-                      event.currentTarget.closest("details")?.removeAttribute("open");
-                      setTaskDetail("plan");
-                    }}>执行计划</button>
-                    <button type="button" onClick={(event) => {
-                      event.currentTarget.closest("details")?.removeAttribute("open");
-                      setTaskDetail("log");
-                    }}>任务日志</button>
-                  </> : null}
+                  <button type="button" onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    setTaskLogOpen(true);
+                  }}>任务日志</button>
                   <button type="button" onClick={(event) => {
                     event.currentTarget.closest("details")?.removeAttribute("open");
                     setAgentOpen(true);
@@ -2219,7 +2259,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
             </section>
           ) : null}
 
-          {!isMobile && soloMode === "agent" ? (
+          {!desktopMode && !isMobile && soloMode === "agent" ? (
             <AgentChatPanel
               storageKey={`flux.solo.agent.${taskId ?? (blankSession || "none")}`}
               taskId={taskId}
@@ -2349,7 +2389,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
               </ol>
             </section> : null}
 
-            {task && confirmDraft ? (
+            {!desktopMode && task && confirmDraft ? (
               <section className="card cf-card">
                 <div className="block-head">
                   <span className={`bh-ic${taskStarted ? " ok" : ""}`}>{taskStarted ? "✓" : "☰"}</span>
@@ -2478,13 +2518,13 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                   {pendingChanges.length === 0 && messages.length > 0 ? "✓" : "…"}
                 </span>
                 <div>
-                  <b>{pendingChanges.length > 0 ? (desktopMode ? "变更待审核" : "改动正在自动落盘") : "需求澄清与确认"}</b>
+                  <b>{pendingChanges.length > 0 ? (desktopMode ? "变更待审核" : "改动正在自动落盘") : desktopMode ? "对话" : "需求澄清与确认"}</b>
                   <i>
                     {pendingChanges.length > 0
                       ? (desktopMode ? `${pendingChanges.length} 项改动可在 IDE 审核` : `${pendingChanges.length} 项改动正在自动落盘并运行项目测试`)
                       : messages.length > 0
                         ? `已落库 ${messages.length} 条消息${clarifyCount > 0 ? ` · 澄清结论 ${clarifyCount} 条` : ""}`
-                        : "发送第一条需求，Flux 会先澄清再给计划"}
+                        : desktopMode ? "" : "发送第一条需求，Flux 会先澄清再给计划"}
                   </i>
                 </div>
                 <button
@@ -2506,7 +2546,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 sendingHint={
                   lastModel
                     ? `模型 ${lastModel.provider} · ${lastModel.model} 正在处理`
-                    : "正在调用平台助手"
+                    : desktopMode ? "正在启动 Agent…" : "正在调用平台助手"
                 }
                 onLoadOlder={() => void loadOlder()}
                 onCopy={(text) => void copyMessage(text)}
@@ -2574,6 +2614,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
             {desktopMode ? (
               <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}><Icon name="layers" /> 工具与上下文</button>
             ) : null}
+            {!desktopMode ? (
             <div className="strat-wrap" ref={stratRef}>
               <button
                 type="button"
@@ -2630,6 +2671,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 </div>
               </div>
             </div>
+            ) : null}
             {!task || desktopMode ? (
               <div className="strat-wrap" ref={engineRef}>
                 <button
@@ -2710,6 +2752,22 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 </div>
               </div>
             ) : null}
+            {desktopMode ? (
+              <select className="strat-pill" aria-label="选择模型"
+                value={modelValue} disabled={sending || agentActive || modelBusy || switchingAgent}
+                onChange={(event) => void chooseModel(event.target.value)}>
+                <option value={JSON.stringify(["", null])}>默认模型{catalog?.model ? ` · ${catalog.model}` : ""}</option>
+                {thinkingModel && !(selectedKey
+                  ? selectableKeys.some((entry) => entry.model === thinkingModel && entry.key_id === selectedKey)
+                  : selectableModels.includes(thinkingModel)) ? <option value={modelValue}>{thinkingModel}</option> : null}
+                {selectableModels.map((model) => <option key={model} value={JSON.stringify([model, null])}>{model}</option>)}
+                {selectableKeys.map((entry) => (
+                  <option key={JSON.stringify([entry.model, entry.key_id])} value={JSON.stringify([entry.model, entry.key_id])}>
+                    {entry.model} · {entry.key_name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <ThinkingLevelSelect
               value={thinkingLevel}
               capability={thinkingCapability}
@@ -2726,7 +2784,7 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
                 type="button"
                 className="btn btn-primary btn-send"
                 aria-label="发送消息"
-                disabled={sending || !draft.trim()}
+                disabled={sending || !draft.trim() || (desktopMode && (agentActive || modelBusy || switchingAgent))}
                 onClick={() => void send()}
               >
                 ↑
@@ -2762,15 +2820,8 @@ export function SoloPage({ active = true, navigate, onOpenWorkspace }: {
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
       </Drawer>
-      {active && taskDetail === "plan" ? (
-        <Modal open title="执行计划" onClose={() => setTaskDetail(null)}>
-          <ol className="solo-task-detail-list">{flow.map((step) => <li key={step.name}><strong>{step.name}</strong> {step.note}</li>)}</ol>
-          {planSteps.length ? <ol className="solo-task-detail-list">{planSteps.map((step, index) => <li key={index}>{step}</li>)}</ol>
-            : <p className="rv-sub">这个任务还没有生成执行计划。</p>}
-        </Modal>
-      ) : null}
-      {active && taskDetail === "log" ? (
-        <Modal open large title="任务日志" onClose={() => setTaskDetail(null)}>
+      {active && taskLogOpen ? (
+        <Modal open large title="任务日志" onClose={() => setTaskLogOpen(false)}>
           {task?.run_id ? <p className="rv-sub">Run {task.run_id}</p> : null}
           {messages.some((message) => message.kind.startsWith("run_")) ? (
             <ol className="solo-task-detail-list">{messages.filter((message) => message.kind.startsWith("run_")).map((message) => (

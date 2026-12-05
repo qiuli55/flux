@@ -2646,7 +2646,7 @@
         "type": "object"
       },
       "TaskContinueRequest": {
-        "description": "Continue a finished task, optionally using a persisted failed proposal.",
+        "description": "Send an Agent turn or continue a finished task.",
         "properties": {
           "attachment_ids": {
             "items": {
@@ -2655,6 +2655,12 @@
             "maxItems": 5,
             "title": "Attachment Ids",
             "type": "array"
+          },
+          "begin_if_pending": {
+            "default": false,
+            "description": "Start an unstarted Agent conversation from this message.",
+            "title": "Begin If Pending",
+            "type": "boolean"
           },
           "content": {
             "default": "",
@@ -2901,10 +2907,17 @@
             "title": "Key Id"
           },
           "model": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           }
         },
         "required": [
@@ -14419,7 +14432,7 @@
     },
     "/api/v1/tasks/{task_id}/continue": {
       "post": {
-        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。",
+        "description": "在同一对话里开始或继续 Agent Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。",
         "operationId": "continue_task_api_v1_tasks__task_id__continue_post",
         "parameters": [
           {

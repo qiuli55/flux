@@ -108,7 +108,11 @@ class TaskMessageCreateRequest(BaseModel):
 
 
 class TaskContinueRequest(TaskMessageCreateRequest):
-    """Continue a finished task, optionally using a persisted failed proposal."""
+    """Send an Agent turn or continue a finished task."""
+
+    begin_if_pending: bool = Field(
+        default=False, description="Start an unstarted Agent conversation from this message."
+    )
 
     failed_change_id: uuid.UUID | None = Field(
         default=None,
@@ -179,7 +183,7 @@ class TaskModelRequest(BaseModel):
     `key_id` 非空表示模型来自密钥库；留空 = 原生模型。
     """
 
-    model: str = Field(min_length=1, max_length=128)
+    model: str | None = Field(min_length=1, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
 
 

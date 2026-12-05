@@ -8,10 +8,12 @@ Run 快照仍是 `FluxDshClient` 的原物，CLI 路径返回同形快照。
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from flux.core.agent_runtime.runtimes.base import (
     CLI_RUNTIMES,
@@ -64,6 +66,13 @@ class TaskRunService:
     def __init__(self, container: Container, *, cli_adapters: Any = ()) -> None:
         self._container = container
         self._cli_adapters = tuple(cli_adapters)
+        self._turn_locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
+
+    def turn_lock(self, task_id: uuid.UUID) -> asyncio.Lock:
+        lock = self._turn_locks.get(task_id)
+        if lock is None:
+            lock = self._turn_locks[task_id] = asyncio.Lock()
+        return lock
 
     async def start(
         self,
