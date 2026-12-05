@@ -1,7 +1,4 @@
-"""Human Terminal PTY 隔离与 I/O 测试。
-
-Windows 不启用 native PTY；本文件在 Windows CI 上只做模块导入/收集，不执行 Unix PTY 用例。
-"""
+"""Human Terminal PTY isolation and I/O on Windows and Unix."""
 
 from __future__ import annotations
 
@@ -20,7 +17,13 @@ from flux.core.terminal.pty_service import HumanPtyService, _live_group_members
 from flux.enums import TerminalSessionKind, TerminalSessionStatus
 from flux.errors import ConflictError
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason="native PTY is not enabled on Windows")
+
+def _echo_command(marker: str) -> str:
+    """Keep the marker out of the echoed input so it must come from execution."""
+    first, rest = marker[0], marker[1:]
+    if os.name == "nt":
+        return f"echo {first}^{rest}\r"
+    return f"printf '%s\\n' '{first}''{rest}'\n"
 
 
 async def test_human_terminal_session_is_persistently_isolated(
@@ -57,7 +60,8 @@ async def test_human_terminal_can_receive_input_and_stream_output(
     consumer = asyncio.create_task(consume_until_marker())
     try:
         await asyncio.sleep(0.1)
-        await apply_container.human_pty.send_input(session.id, f"printf '%s\\n' '{marker}'\\n")
+        await apply_container.human_pty.resize(session.id, 100, 30)
+        await apply_container.human_pty.send_input(session.id, _echo_command(marker))
         await asyncio.wait_for(consumer, timeout=5)
         assert marker in "".join(chunks)
     finally:
@@ -127,6 +131,23 @@ async def test_human_terminal_list_excludes_stopped_sessions(
     assert session.id not in {item.id for item in await apply_container.human_pty.list_sessions()}
 
 
+@pytest.mark.skipif(os.name != "nt", reason="exercises per-session Windows Job Objects")
+async def test_windows_terminal_stop_keeps_other_shell_running(apply_container: Container) -> None:
+    service = apply_container.human_pty
+    first = await service.create_session()
+    second = await service.create_session()
+    try:
+        await service.stop(first.id)
+        marker = "flux-win-other-session"
+        await service.send_input(second.id, _echo_command(marker))
+        async with contextlib.aclosing(service.stream_output(second.id)) as output:
+            text = ""
+            while marker not in text:
+                text += await asyncio.wait_for(anext(output), timeout=5)
+    finally:
+        await service.stop(second.id)
+
+
 def test_human_terminal_websocket_rejects_unknown_session(apply_client) -> None:
     ws_path = "/api/v1/terminal/pty/sessions/00000000-0000-0000-0000-000000000000/ws"
     with pytest.raises(WebSocketDisconnect) as exc, apply_client.websocket_connect(ws_path):
@@ -143,7 +164,8 @@ def test_human_terminal_websocket_roundtrip(apply_client) -> None:
     with apply_client.websocket_connect(
         f"/api/v1/terminal/pty/sessions/{session_id}/ws"
     ) as websocket:
-        websocket.send_json({"type": "input", "data": f"printf '%s\\n' '{marker}'\\n"})
+        websocket.send_json({"type": "resize", "cols": 100, "rows": 30})
+        websocket.send_json({"type": "input", "data": _echo_command(marker)})
         chunks: list[str] = []
         for _ in range(20):
             message = websocket.receive_json()
@@ -187,6 +209,7 @@ async def test_human_terminal_creation_cleans_up_when_created_event_fails(
 
     assert apply_container.human_pty._pids == {}
     assert apply_container.human_pty._fds == {}
+    assert apply_container.human_pty._windows_ptys == {}
     created = await apply_container.terminal_repo.list_sessions(
         kind=TerminalSessionKind.HUMAN,
         status=TerminalSessionStatus.CLOSED,
@@ -246,6 +269,7 @@ async def test_pty_group_liveness_ignores_unreaped_zombies() -> None:
         leader.wait(timeout=10)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires Unix process groups")
 async def test_pty_group_confirmation_resends_kill_signal() -> None:
     """忽略 SIGTERM 的组：不重发时窗口内确认不出来，重发 SIGKILL 必须杀干净。
 
@@ -284,6 +308,7 @@ async def test_pty_group_confirmation_resends_kill_signal() -> None:
         leader.wait(timeout=10)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="requires Unix process groups")
 async def test_pty_stop_never_targets_flux_own_group(
     apply_container: Container,
     monkeypatch: pytest.MonkeyPatch,

@@ -36,6 +36,8 @@ def main() -> None:
         "--collect-all",
         "deepseek_harness",
         "--collect-all",
+        "deepseek_harness_runtime",
+        "--collect-all",
         "uvicorn",
         "--hidden-import",
         "sqlalchemy.dialects.sqlite.aiosqlite",
@@ -48,11 +50,18 @@ def main() -> None:
         "flux.desktop_input",
         "--copy-metadata",
         "deepseek-harness-sdk",
-        str(root / "backend" / "desktop_entry.py"),
+        "--copy-metadata",
+        "deepseek-harness-runtime-bin",
     ]
+    if sys.platform == "win32":
+        command.extend(["--collect-all", "winpty"])
+    command.append(str(root / "backend" / "desktop_entry.py"))
     env = dict(os.environ)
     env["PYTHONPATH"] = str(root / "backend") + os.pathsep + env.get("PYTHONPATH", "")
     subprocess.run(command, cwd=root, env=env, check=True)
+    executable = "flux-backend.exe" if sys.platform == "win32" else "flux-backend"
+    frozen = root / "apps" / "desktop" / "runtime" / "flux-backend" / executable
+    subprocess.run([str(frozen), "--check-desktop-runtime"], cwd=root, check=True, timeout=120)
 
 
 if __name__ == "__main__":

@@ -8,8 +8,7 @@ The service owns one reader per PTY and fans output out to websocket subscribers
 is important: a websocket reconnect must never create a second competing reader on the
 same PTY. Sessions live in the process and are reaped by Container.dispose().
 
-Linux/macOS use Python's native pty module. A Windows desktop build needs a ConPTY-backed
-implementation before this service is enabled there.
+Linux/macOS use Python's native pty module. Windows uses ConPTY.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from flux.core.agent_runtime import platforms
 from flux.core.event.bus import EventBus, Events
@@ -42,6 +42,9 @@ from flux.models.terminal import TerminalSession
 if os.name != "nt":
     import pty
     import termios
+
+if TYPE_CHECKING:
+    from flux.core.terminal.windows_pty import WindowsPty
 
 logger = get_logger(__name__)
 
@@ -117,6 +120,7 @@ class HumanPtyService:
         self._bus = bus
         self._configured_root = Path(workspace_root).expanduser() if workspace_root else None
         self._fds: dict[str, int] = {}
+        self._windows_ptys: dict[str, WindowsPty] = {}
         self._pids: dict[str, int] = {}
         self._write_locks: dict[str, asyncio.Lock] = {}
         self._closed: set[str] = set()
@@ -138,39 +142,44 @@ class HumanPtyService:
     async def create_session(
         self, *, cols: int = DEFAULT_COLS, rows: int = DEFAULT_ROWS
     ) -> TerminalSession:
-        if os.name == "nt":
-            raise ConflictError("Windows 暂不支持 Human Terminal PTY，请等待 ConPTY 后端")
         root = resolve_workspace_root(self._configured_root)
         session = await self._repo.create_session(
             workspace_root=str(root),
             run_id=None,
             kind=TerminalSessionKind.HUMAN,
         )
-        try:
-            # pty.fork() must run on the event-loop thread. Forking from an asyncio
-            # worker thread can inherit partially locked runtime state.
-            pid, fd = self._spawn(str(root), cols, rows)
-        except Exception:
-            await self._repo.set_status(session.id, TerminalSessionStatus.CLOSED)
-            raise
-
         key = str(session.id)
-        self._pids[key] = pid
-        self._fds[key] = fd
-        self._buffers[key] = bytearray()
-        self._subscribers[key] = set()
-
-        # Persist session.created before starting the reader so a very fast shell exit
-        # can never make session.closed appear before session.created in the event stream.
         try:
+            if os.name == "nt":
+                from flux.core.terminal.windows_pty import WindowsPty
+
+                start = asyncio.create_task(asyncio.to_thread(WindowsPty, str(root), cols, rows))
+                try:
+                    conpty = await asyncio.shield(start)
+                except asyncio.CancelledError:
+                    # Native spawn cannot be cancelled mid-call. Reap what it created.
+                    with suppress(Exception):
+                        await asyncio.to_thread((await start).close)
+                    raise
+                self._windows_ptys[key] = conpty
+                self._pids[key] = conpty.pid
+            else:
+                # pty.fork() must run on the event-loop thread.
+                pid, fd = self._spawn(str(root), cols, rows)
+                self._pids[key] = pid
+                self._fds[key] = fd
+            self._buffers[key] = bytearray()
+            self._subscribers[key] = set()
+            # Persist session.created before a fast shell exit can trigger session.closed.
             await self._emit(session.id, TerminalEventKind.SESSION_CREATED)
-        except Exception:
-            await self._cleanup_spawned_process(key, pid, fd)
+        except (Exception, asyncio.CancelledError):
+            await self._cleanup_spawned_process(key)
             with suppress(Exception):
                 await self._repo.set_status(session.id, TerminalSessionStatus.CLOSED)
             raise
 
-        self._reader_tasks[key] = asyncio.create_task(self._read_loop(key), name=f"flux-pty-{key}")
+        reader = self._read_windows(key) if os.name == "nt" else self._read_loop(key)
+        self._reader_tasks[key] = asyncio.create_task(reader, name=f"flux-pty-{key}")
         return session
 
     async def recover_orphaned_sessions(self) -> int:
@@ -186,7 +195,7 @@ class HumanPtyService:
         )
         recovered = 0
         for session in sessions:
-            if str(session.id) in self._fds:
+            if str(session.id) in self._pids:
                 continue
             await self._repo.set_status(session.id, TerminalSessionStatus.CLOSED)
             await self._emit(session.id, TerminalEventKind.SESSION_CLOSED)
@@ -209,21 +218,24 @@ class HumanPtyService:
             kind=TerminalSessionKind.HUMAN,
             status=TerminalSessionStatus.ACTIVE,
         )
-        return [session for session in sessions if str(session.id) in self._fds]
+        return [session for session in sessions if str(session.id) in self._pids]
 
     async def send_input(self, session_id: str | uuid.UUID, data: str) -> None:
         key = str(session_id)
-        fd = self._fds.get(key)
-        if fd is None or key in self._closed:
+        if key not in self._pids or key in self._closed:
             raise ConflictError("终端会话已结束", details={"session_id": key})
         if not data:
             return
-        payload = data.encode("utf-8", errors="replace")
         lock = self._write_locks.setdefault(key, asyncio.Lock())
         async with lock:
             try:
-                await asyncio.to_thread(self._write_all, fd, payload)
-            except (OSError, ValueError) as exc:
+                if conpty := self._windows_ptys.get(key):
+                    await asyncio.to_thread(conpty.write, data)
+                else:
+                    await asyncio.to_thread(
+                        self._write_all, self._fds[key], data.encode("utf-8", errors="replace")
+                    )
+            except (OSError, ValueError, KeyError) as exc:
                 raise ConflictError(
                     "终端输入写入失败",
                     details={"session_id": key},
@@ -231,17 +243,22 @@ class HumanPtyService:
 
     async def resize(self, session_id: str | uuid.UUID, cols: int, rows: int) -> None:
         key = str(session_id)
-        fd = self._fds.get(key)
-        if fd is None or key in self._closed:
+        if key not in self._pids or key in self._closed:
             raise ConflictError("终端会话已结束", details={"session_id": key})
         cols = max(20, min(int(cols), 500))
         rows = max(5, min(int(rows), 200))
-        await asyncio.to_thread(self._resize_fd, fd, cols, rows)
+        if conpty := self._windows_ptys.get(key):
+            try:
+                await asyncio.to_thread(conpty.resize, cols, rows)
+            except OSError as exc:
+                raise ConflictError("终端尺寸调整失败", details={"session_id": key}) from exc
+        else:
+            await asyncio.to_thread(self._resize_fd, self._fds[key], cols, rows)
 
     async def stream_output(self, session_id: str | uuid.UUID) -> AsyncIterator[str]:
         """Subscribe to one PTY's output without creating a competing reader."""
         key = str(session_id)
-        if key not in self._fds:
+        if key not in self._pids:
             raise ConflictError("PTY 会话不存在或已结束", details={"session_id": key})
 
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
@@ -269,6 +286,9 @@ class HumanPtyService:
             if finalizer is not None and not finalizer.done():
                 with suppress(asyncio.CancelledError):
                     await asyncio.shield(finalizer)
+            return await self.get_session(session_id)
+        if key in self._windows_ptys:
+            await self._finish(key)
             return await self.get_session(session_id)
         try:
             pgid = os.getpgid(pid)
@@ -333,27 +353,30 @@ class HumanPtyService:
         Never block the whole shutdown path on one PTY.
         """
         for key in list(self._pids):
-            pid = self._pids.get(key)
-            fd = self._fds.get(key)
             try:
                 await self.stop(key, force=True)
             except Exception:
-                if pid is not None and fd is not None:
-                    with suppress(Exception):
-                        await self._cleanup_spawned_process(key, pid, fd)
+                with suppress(Exception):
+                    await self._cleanup_spawned_process(key)
                 with suppress(Exception):
                     await self._repo.set_status(
                         key,
                         TerminalSessionStatus.CLOSED,
                     )
 
-    async def _cleanup_spawned_process(self, key: str, pid: int, fd: int) -> None:
+    async def _cleanup_spawned_process(self, key: str) -> None:
         self._closed.add(key)
-        self._pids.pop(key, None)
-        self._fds.pop(key, None)
+        pid = self._pids.pop(key, None)
+        fd = self._fds.pop(key, None)
+        conpty = self._windows_ptys.pop(key, None)
         self._write_locks.pop(key, None)
         self._subscribers.pop(key, None)
         self._buffers.pop(key, None)
+        if conpty is not None:
+            await asyncio.to_thread(conpty.close)
+            return
+        if pid is None or fd is None:
+            return
         try:
             pgid = os.getpgid(pid)
         except ProcessLookupError:
@@ -371,8 +394,6 @@ class HumanPtyService:
             await asyncio.to_thread(os.waitpid, pid, 0)
 
     def _spawn(self, cwd: str, cols: int, rows: int) -> tuple[int, int]:
-        if os.name == "nt":
-            raise ConflictError("Windows 暂不支持 Human Terminal PTY，请使用 ConPTY 实现")
         shell = os.environ.get("SHELL") or "/bin/bash"
         pid, fd = pty.fork()
         if pid == 0:
@@ -387,8 +408,6 @@ class HumanPtyService:
 
     @staticmethod
     def _resize_fd(fd: int, cols: int, rows: int) -> None:
-        if os.name == "nt":
-            return
         winsize = struct.pack("HHHH", rows, cols, 0, 0)
         with suppress(AttributeError):
             termios.tcsetwinsize(fd, (rows, cols))
@@ -509,18 +528,7 @@ class HumanPtyService:
             if not data:
                 done.set()
                 return
-            buffer = self._buffers.setdefault(key, bytearray())
-            buffer.extend(data)
-            if len(buffer) > SCROLLBACK_BYTES:
-                del buffer[:-SCROLLBACK_BYTES]
-            for queue in tuple(self._subscribers.get(key, ())):
-                try:
-                    queue.put_nowait(data)
-                except asyncio.QueueFull:
-                    with suppress(asyncio.QueueEmpty):
-                        queue.get_nowait()
-                    with suppress(asyncio.QueueFull):
-                        queue.put_nowait(data)
+            self._broadcast_output(key, data)
 
         loop.add_reader(fd, on_readable)
         try:
@@ -529,6 +537,34 @@ class HumanPtyService:
             with suppress(Exception):
                 loop.remove_reader(fd)
             await self._finish(key)
+
+    async def _read_windows(self, key: str) -> None:
+        conpty = self._windows_ptys[key]
+        try:
+            while key in self._pids:
+                data = await asyncio.to_thread(conpty.read)
+                if data is None:
+                    break
+                if data:
+                    self._broadcast_output(key, data)
+                else:
+                    await asyncio.sleep(0.03)
+        except OSError:
+            logger.warning("Windows 交互终端读取失败 session=%s", key, exc_info=True)
+        finally:
+            await self._finish(key)
+
+    def _broadcast_output(self, key: str, data: bytes) -> None:
+        buffer = self._buffers.get(key)
+        if buffer is None:
+            return
+        buffer.extend(data)
+        if len(buffer) > SCROLLBACK_BYTES:
+            del buffer[:-SCROLLBACK_BYTES]
+        for queue in tuple(self._subscribers.get(key, ())):
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(data)
 
     async def _finish(self, key: str) -> None:
         """终结一个 PTY 会话；并发调用共享同一次终结，并且都等它跑完。
@@ -541,7 +577,7 @@ class HumanPtyService:
         async with self._lock:
             finalizer = self._finalizers.get(key)
             if finalizer is None:
-                if key in self._closed and key not in self._fds:
+                if key in self._closed and key not in self._pids:
                     # 状态已被此前的终结摘除（例如创建失败路径已清理），没有要等的东西。
                     return
                 finalizer = asyncio.create_task(self._finalize(key), name=f"flux-pty-finish-{key}")
@@ -554,10 +590,11 @@ class HumanPtyService:
     async def _finalize(self, key: str) -> None:
         try:
             async with self._lock:
-                if key in self._closed and key not in self._fds:
+                if key in self._closed and key not in self._pids:
                     return
                 self._closed.add(key)
                 fd = self._fds.pop(key, None)
+                conpty = self._windows_ptys.pop(key, None)
                 pid = self._pids.pop(key, None)
                 reader = self._reader_tasks.pop(key, None)
                 subscribers = self._subscribers.pop(key, set())
@@ -578,7 +615,9 @@ class HumanPtyService:
             if reader is not None and reader is not asyncio.current_task():
                 reader.cancel()
 
-            if pid is not None:
+            if conpty is not None:
+                await asyncio.to_thread(conpty.close)
+            elif pid is not None:
                 with suppress(ChildProcessError, ProcessLookupError):
                     await asyncio.to_thread(os.waitpid, pid, 0)
 

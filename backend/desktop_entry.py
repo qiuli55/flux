@@ -20,6 +20,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="只执行一次桌面输入注入（stdin JSON → stdout JSON），不启动服务",
     )
+    parser.add_argument(
+        "--check-desktop-runtime",
+        action="store_true",
+        help="在临时目录验证随包 DSH SDK 和终端运行时",
+    )
     return parser
 
 
@@ -31,6 +36,47 @@ def run_desktop_input() -> None:
     from flux.desktop_input import main as desktop_input_main
 
     desktop_input_main()
+
+
+def check_desktop_runtime() -> None:
+    import sys
+    import time
+    from tempfile import TemporaryDirectory
+
+    from deepseek_harness import DeepSeekHarness
+    from deepseek_harness_runtime import bundled_runtime_path
+
+    with TemporaryDirectory(prefix="flux-runtime-check-") as scratch:
+        with DeepSeekHarness(
+            dsh_bin=str(bundled_runtime_path()),
+            cwd=scratch,
+            dsh_home=str(Path(scratch) / "dsh"),
+            api_key="flux-local-packaging-check",
+            base_url="http://127.0.0.1:9",
+        ):
+            print("Bundled DSH SDK handshake OK")
+        if sys.platform == "win32":
+            from flux.core.terminal.windows_pty import WindowsPty
+
+            pty = WindowsPty(scratch, 80, 24)
+            try:
+                pty.resize(100, 30)
+                pty.write("echo flux-conpty-rea^dy\r")
+                deadline = time.monotonic() + 12
+                output = bytearray()
+                while time.monotonic() < deadline:
+                    chunk = pty.read()
+                    if chunk is None:
+                        break
+                    output.extend(chunk)
+                    if b"flux-conpty-ready" in output:
+                        break
+                    time.sleep(0.05)
+                if b"flux-conpty-ready" not in output:
+                    raise RuntimeError("Bundled ConPTY did not return the expected shell output")
+                print("Bundled ConPTY input, output and resize OK")
+            finally:
+                pty.close()
 
 
 def serve(port: int) -> None:
@@ -75,6 +121,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.desktop_input:
         run_desktop_input()
+        return
+    if args.check_desktop_runtime:
+        check_desktop_runtime()
         return
     if args.port is None:
         parser.error("--port is required unless --desktop-input is used")

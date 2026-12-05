@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from flux.core.workspace_process import run_workspace_command
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -55,24 +56,20 @@ class TestRunner:
     def run(self, command: str, *, cwd: Path) -> TestOutcome:
         started = time.monotonic()
         try:
-            completed = subprocess.run(  # noqa: S602 - 命令来自项目配置，不是模型输出
-                command,
-                shell=True,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                # 测试输出常含中文（断言失败信息）。Windows 文本管道默认按 locale
-                # 解码，遇到 UTF-8 汉字会抛 UnicodeDecodeError 把整条门禁链路打断。
-                encoding="utf-8",
-                errors="replace",
-                timeout=self._timeout,
-                check=False,
+            completed = run_workspace_command(
+                command, shell=True, cwd=cwd, timeout=self._timeout,
             )
         except subprocess.TimeoutExpired as exc:
+            output = f"测试命令超时（{self._timeout}s）"
+            for stream in (exc.stdout, exc.stderr):
+                if isinstance(stream, bytes):
+                    stream = stream.decode("utf-8", errors="replace")
+                if stream:
+                    output += "\n" + stream
             return TestOutcome(
                 command=command,
                 exit_code=-1,
-                output=self._truncate(f"测试命令超时（{self._timeout}s）：{exc}"),
+                output=self._truncate(output),
                 timed_out=True,
                 duration_ms=int((time.monotonic() - started) * 1000),
             )

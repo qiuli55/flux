@@ -4,7 +4,7 @@
 
 四条硬约束：
 
-1. **不用 shell**：一律 `subprocess.run(["git", ...])` 传参数列表，不做字符串拼接，
+1. **不用 shell**：执行 Git 时传参数列表，不做字符串拼接，
    文件路径再经 `safe_relative_path` 校验，杜绝命令注入与越出工作区根。
 2. **只在工作区根下执行**：与 Apply Engine、Tester 同一个根（§7.6），未配置即拒绝。
 3. **只做本地、可回退的操作**：不 push、不 force、不 reset —— 提交权与合并权始终在用户手里。
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from flux.core.virtual_workspace.apply_engine import resolve_workspace_root, safe_relative_path
+from flux.core.workspace_process import run_workspace_command
 from flux.errors import GitError, NotAGitRepositoryError, ValidationError
 from flux.logging import get_logger
 
@@ -325,18 +326,7 @@ class GitClient:
     def _run(self, *args: str, root: Path) -> str:
         command = ["git", *_GIT_GLOBAL_ARGS, *args]
         try:
-            completed = subprocess.run(  # noqa: S603 - 参数列表由本模块构造，不经 shell
-                command,
-                cwd=root,
-                capture_output=True,
-                text=True,
-                # git 输出含非 ASCII（中文文件名/提交信息）时按 UTF-8 解码；
-                # Windows 默认 locale 解码会抛 UnicodeDecodeError，直接打断 Git 集成。
-                encoding="utf-8",
-                errors="replace",
-                timeout=self._timeout,
-                check=False,
-            )
+            completed = run_workspace_command(command, cwd=root, timeout=self._timeout)
         except FileNotFoundError as exc:
             raise GitError(
                 "未找到 git 命令，无法执行 Git 操作", details={"args": list(args)}

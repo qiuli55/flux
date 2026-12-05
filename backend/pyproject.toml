@@ -16,6 +16,8 @@ dependencies = [
     "httpx>=0.28",
     # 官方 Python SDK，自带 runtime 可执行，不需要系统 Node（集成方案 §10）
     "deepseek-harness-sdk==0.1.5rc1",
+    "pywinpty>=3.1.2,<4; sys_platform == 'win32'",
+    "pywin32>=312; sys_platform == 'win32'",
     # Agent Manifest 使用 YAML 声明（主规格 §6.2）
     "PyYAML>=6.0",
     # 上下文原文库的存储层压缩（FLUX_CONTEXT_MECHANISM §3.5）：文本 3–8×、日志 10×+，
