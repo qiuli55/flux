@@ -103,6 +103,7 @@ def serve(port: int) -> None:
 
     from flux.main import app
 
+    loop = "flux.core.windows_asyncio:desktop_event_loop" if sys.platform == "win32" else "auto"
     server = uvicorn.Server(
         uvicorn.Config(
             app,
@@ -110,6 +111,7 @@ def serve(port: int) -> None:
             port=port,
             log_level=os.environ.get("FLUX_LOG_LEVEL", "info").lower(),
             proxy_headers=False,
+            loop=loop,
         )
     )
 
