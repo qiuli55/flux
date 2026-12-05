@@ -31,9 +31,14 @@ def test_desktop_listener_survives_aborted_accept() -> None:
             failed = asyncio.get_running_loop().create_future()
             error = OSError("disconnected during accept")
             error.winerror = 64
-            failed.set_exception(error)
-            asyncio.create_task(accept_coro(failed))
-            return failed
+
+            async def cleanup_reports_first():
+                failed.set_exception(error)
+                asyncio.create_task(accept_coro(failed))
+                await asyncio.sleep(0)
+                return await failed
+
+            return cleanup_reports_first()
         return native_accept(proactor, listener)
 
     async def exchange(reader, writer):

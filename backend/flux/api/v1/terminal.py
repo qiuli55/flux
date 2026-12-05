@@ -244,10 +244,12 @@ async def human_terminal_ws(websocket: WebSocket, session_id: str) -> None:
             receive_task = asyncio.create_task(websocket.receive_text())
     finally:
         for task in (receive_task, output_task):
-            if task is not None and not task.done():
+            if task is None:
+                continue
+            if not task.done():
                 task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            with suppress(asyncio.CancelledError, WebSocketDisconnect):
+                await task
 
 
 async def _forward_pty_output(

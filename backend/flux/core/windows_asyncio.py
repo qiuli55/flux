@@ -23,17 +23,16 @@ async def _accept(
         except OSError as exc:
             if listener.fileno() < 0 or getattr(exc, "winerror", None) not in _DISCONNECTED_PEER:
                 raise
-            exc._flux_retried_desktop_accept = True
             await asyncio.sleep(0)
 
 
 def _handle_loop_exception(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
-    # CPython's AcceptEx cleanup task can report the same exception as the
-    # retried future. Preserve errors from every other task or failed accept.
+    # CPython's detached AcceptEx cleanup task also awaits the native future.
+    # The serving task handles the actual result even if cleanup observes it first.
     task = context.get("future")
     if (
         context.get("message") == "Task exception was never retrieved"
-        and getattr(context.get("exception"), "_flux_retried_desktop_accept", False)
+        and getattr(context.get("exception"), "winerror", None) in _DISCONNECTED_PEER
         and isinstance(task, asyncio.Task)
         and getattr(task.get_coro(), "__qualname__", None)
         == "IocpProactor.accept.<locals>.accept_coro"
