@@ -19,6 +19,11 @@ def test_desktop_listener_survives_aborted_accept() -> None:
     native_accept = IocpProactor.accept
     attempts = 0
 
+    async def accept_coro(future):
+        await future
+
+    accept_coro.__qualname__ = "IocpProactor.accept.<locals>.accept_coro"
+
     def accept_once(proactor, listener):
         nonlocal attempts
         attempts += 1
@@ -27,6 +32,7 @@ def test_desktop_listener_survives_aborted_accept() -> None:
             error = OSError("disconnected during accept")
             error.winerror = 64
             failed.set_exception(error)
+            asyncio.create_task(accept_coro(failed))
             return failed
         return native_accept(proactor, listener)
 
@@ -54,9 +60,37 @@ def test_desktop_listener_survives_aborted_accept() -> None:
             assert output.strip() == b"pipe works"
 
     loop = desktop_event_loop()
-    with patch.object(IocpProactor, "accept", accept_once):
+    with (
+        patch.object(IocpProactor, "accept", accept_once),
+        patch.object(loop, "default_exception_handler") as report_error,
+    ):
         try:
             loop.run_until_complete(asyncio.wait_for(verify(), timeout=10))
+            report_error.assert_not_called()
         finally:
             loop.close()
     assert attempts >= 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows IOCP")
+def test_desktop_loop_reports_unrelated_socket_errors() -> None:
+    from flux.core.windows_asyncio import desktop_event_loop
+
+    async def raise_disconnected_peer():
+        error = OSError("unrelated socket failed")
+        error.winerror = 64
+        raise error
+
+    async def verify():
+        task = asyncio.create_task(raise_disconnected_peer())
+        await asyncio.wait({task})
+        del task
+
+    loop = desktop_event_loop()
+    with patch.object(loop, "default_exception_handler") as report_error:
+        try:
+            loop.run_until_complete(verify())
+            report_error.assert_called_once()
+            assert report_error.call_args.args[0]["exception"].winerror == 64
+        finally:
+            loop.close()

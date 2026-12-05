@@ -14,6 +14,7 @@ Linux/macOS use Python's native pty module. Windows uses ConPTY.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import errno
 import os
 import select
@@ -261,18 +262,23 @@ class HumanPtyService:
         if key not in self._pids:
             raise ConflictError("PTY 会话不存在或已结束", details={"session_id": key})
 
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
+        # Reserve one slot for EOF so a full output queue can still close.
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_SIZE + 1)
         subscribers = self._subscribers.setdefault(key, set())
         subscribers.add(queue)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             buffered = bytes(self._buffers.get(key, b""))
-            if buffered:
-                yield buffered.decode("utf-8", errors="replace")
-            while key not in self._closed:
+            if text := decoder.decode(buffered):
+                yield text
+            while True:
                 chunk = await queue.get()
                 if chunk is None:
                     break
-                yield chunk.decode("utf-8", errors="replace")
+                if text := decoder.decode(chunk):
+                    yield text
+            if text := decoder.decode(b"", final=True):
+                yield text
         finally:
             subscribers.discard(queue)
 
@@ -370,7 +376,7 @@ class HumanPtyService:
         fd = self._fds.pop(key, None)
         conpty = self._windows_ptys.pop(key, None)
         self._write_locks.pop(key, None)
-        self._subscribers.pop(key, None)
+        self._close_subscribers(key)
         self._buffers.pop(key, None)
         if conpty is not None:
             await asyncio.to_thread(conpty.close)
@@ -562,9 +568,13 @@ class HumanPtyService:
         if len(buffer) > SCROLLBACK_BYTES:
             del buffer[:-SCROLLBACK_BYTES]
         for queue in tuple(self._subscribers.get(key, ())):
-            if queue.full():
+            if queue.qsize() >= QUEUE_SIZE:
                 queue.get_nowait()
             queue.put_nowait(data)
+
+    def _close_subscribers(self, key: str) -> None:
+        for queue in self._subscribers.pop(key, ()):
+            queue.put_nowait(None)
 
     async def _finish(self, key: str) -> None:
         """终结一个 PTY 会话；并发调用共享同一次终结，并且都等它跑完。
@@ -597,19 +607,15 @@ class HumanPtyService:
                 conpty = self._windows_ptys.pop(key, None)
                 pid = self._pids.pop(key, None)
                 reader = self._reader_tasks.pop(key, None)
-                subscribers = self._subscribers.pop(key, set())
                 self._buffers.pop(key, None)
                 self._write_locks.pop(key, None)
+                self._close_subscribers(key)
 
             if fd is not None:
                 with suppress(OSError):
                     asyncio.get_running_loop().remove_reader(fd)
                 with suppress(OSError):
                     os.close(fd)
-            for queue in subscribers:
-                with suppress(asyncio.QueueFull):
-                    queue.put_nowait(None)
-
             # 只取消、不等待 reader：reader 的收尾里会 await 本次终结（_finish），
             # 终结再等 reader 会互相等待成死锁。
             if reader is not None and reader is not asyncio.current_task():

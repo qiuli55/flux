@@ -13,6 +13,7 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from flux.container import Container
+from flux.core.terminal import pty_service
 from flux.core.terminal.pty_service import HumanPtyService, _live_group_members
 from flux.enums import TerminalSessionKind, TerminalSessionStatus
 from flux.errors import ConflictError
@@ -70,6 +71,35 @@ async def test_human_terminal_can_receive_input_and_stream_output(
             with pytest.raises(asyncio.CancelledError):
                 await consumer
         await apply_container.human_pty.stop(session.id, force=True)
+
+
+async def test_human_terminal_drains_buffered_utf8_on_close(
+    apply_container: Container, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def idle_reader(self, key):
+        await asyncio.Future()
+
+    monkeypatch.setattr(HumanPtyService, "_read_loop", idle_reader)
+    monkeypatch.setattr(HumanPtyService, "_read_windows", idle_reader)
+    monkeypatch.setattr(pty_service, "QUEUE_SIZE", 2)
+    service = apply_container.human_pty
+    session = await service.create_session()
+    key = str(session.id)
+    marker = "收尾完成".encode()
+    try:
+        service._broadcast_output(key, b"ready")
+        async with contextlib.aclosing(service.stream_output(key)) as output:
+            assert await anext(output) == "ready"
+            service._broadcast_output(key, b"older output")
+            service._broadcast_output(key, marker[:2])
+            service._broadcast_output(key, marker[2:])
+            await service.stop(session.id, force=True)
+
+            assert await asyncio.wait_for(anext(output), timeout=2) == "收尾完成"
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(output), timeout=2)
+    finally:
+        await service.stop(session.id, force=True)
 
 
 def test_human_terminal_api_only_lists_human_sessions(apply_client) -> None:
@@ -176,6 +206,13 @@ def test_human_terminal_websocket_roundtrip(apply_client) -> None:
                 break
         assert marker in "".join(chunks)
         websocket.send_json({"type": "stop", "force": True})
+        message = websocket.receive_json()
+        while message["type"] == "output":
+            message = websocket.receive_json()
+        assert message == {"type": "closed"}
+        with pytest.raises(WebSocketDisconnect) as exc:
+            websocket.receive_json()
+        assert exc.value.code == 1000
 
 
 async def test_human_terminal_recovers_stale_persisted_sessions(

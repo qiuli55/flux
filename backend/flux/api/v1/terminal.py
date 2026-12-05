@@ -205,6 +205,7 @@ async def human_terminal_ws(websocket: WebSocket, session_id: str) -> None:
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if output_task in done:
+                await output_task
                 with suppress(Exception):
                     await websocket.close(code=1000, reason="terminal closed")
                 break
@@ -233,7 +234,6 @@ async def human_terminal_ws(websocket: WebSocket, session_id: str) -> None:
                     )
                 elif kind == "stop":
                     await service.stop(session_id, force=bool(message.get("force", False)))
-                    break
                 else:
                     await websocket.send_json(
                         {"type": "error", "message": f"unsupported message: {kind}"}
@@ -256,7 +256,7 @@ async def _forward_pty_output(
     try:
         async for chunk in service.stream_output(session_id):
             await websocket.send_json({"type": "output", "data": chunk})
-    except (WebSocketDisconnect, asyncio.CancelledError):
+    except (ConflictError, WebSocketDisconnect, asyncio.CancelledError):
         return
     finally:
         with suppress(Exception):
