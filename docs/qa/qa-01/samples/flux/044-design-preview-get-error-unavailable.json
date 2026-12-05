@@ -1,0 +1,35 @@
+{
+  "id": "044-design-preview-get-error-unavailable",
+  "spec_id": "044",
+  "spec_section": "8.9",
+  "outcome": "error-unavailable",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/designs/sample-home/preview",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "af76c848-d9a6-4073-9fdf-af98535f1e72"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "design_studio_unavailable",
+      "message": "设计服务连接失败",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

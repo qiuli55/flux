@@ -1,0 +1,37 @@
+{
+  "id": "register-token-register-token-post-error-bad-code",
+  "spec_id": "register-token",
+  "spec_section": "main C3",
+  "outcome": "error-bad-code",
+  "recording_mode": "fastapi-testclient-tmp-copy",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:30:01+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/auth/register/token",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "7fd8f684-2d9d-4ce1-9696-41140ea28653",
+      "Content-Type": "application/json"
+    },
+    "query": {},
+    "body": {
+      "email": "user@example.com",
+      "username": "new-user",
+      "password": "<redacted>",
+      "code": "<redacted>"
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "验证码无效或已过期"
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "在 /tmp 临时拷贝 + 临时 SQLite 上用 TestClient 录制，SMTP 为假实现，未连接线上账号云，也未改动 /workspace/b-account-service。旧接口保持原响应形状（不是五段式信封）。"
+}
