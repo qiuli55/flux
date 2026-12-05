@@ -57,6 +57,13 @@ DEFAULT_CONNECTOR_FILES: tuple[str, ...] = (
 ScanOutcome = tuple[list["CapabilityCandidate"], list["ScanSourceReport"]]
 
 
+def _source_paths(pattern: str, base_dir: Path) -> list[Path]:
+    expanded = base_dir / os.path.expanduser(pattern)
+    if not glob.has_magic(str(expanded)):
+        return [expanded]
+    return [Path(match) for match in sorted(glob.glob(str(expanded)))]
+
+
 @dataclass(frozen=True)
 class ScanSourceReport:
     """一个扫描源的结论（path / kind / 状态 / 候选数）。"""
@@ -150,47 +157,56 @@ class SkillScanner:
         candidates: list[CapabilityCandidate] = []
         sources: list[ScanSourceReport] = []
         for pattern in self._roots:
-            roots = self._expand(pattern)
+            roots = _source_paths(pattern, self._base_dir)
             if not roots:
                 sources.append(ScanSourceReport(pattern, "skill", "missing", 0))
                 continue
             for root in roots:
-                found = self._scan_root(root)
+                try:
+                    found = self._scan_root(root)
+                except (FileNotFoundError, NotADirectoryError):
+                    sources.append(ScanSourceReport(str(root), "skill", "missing", 0))
+                    continue
+                except OSError:
+                    sources.append(ScanSourceReport(str(root), "skill", "unreadable", 0))
+                    continue
                 candidates.extend(found)
                 sources.append(ScanSourceReport(str(root), "skill", "scanned", len(found)))
         candidates.sort(key=lambda candidate: (candidate.name, candidate.source))
         return candidates, sources
-
-    def _expand(self, pattern: str) -> list[Path]:
-        if pattern.startswith("~"):
-            expanded = os.path.expanduser(pattern)
-        elif os.path.isabs(pattern):
-            expanded = pattern
-        else:
-            expanded = str(self._base_dir / pattern)
-        return [Path(match) for match in sorted(glob.glob(expanded)) if Path(match).is_dir()]
 
     def _scan_root(self, root: Path) -> list[CapabilityCandidate]:
         if (root / "SKILL.md").is_file():
             return [self._skill_candidate(root)]
         found: list[CapabilityCandidate] = []
         for child in sorted(root.iterdir()):
-            if child.is_dir() and (child / "SKILL.md").is_file():
+            try:
+                has_entry = child.is_dir() and (child / "SKILL.md").is_file()
+            except OSError:
+                found.append(self._invalid_skill(child, "无法检查 Skill 目录"))
+                continue
+            if has_entry:
                 found.append(self._skill_candidate(child))
         return found
+
+    @staticmethod
+    def _invalid_skill(skill_dir: Path, reason: str) -> CapabilityCandidate:
+        return CapabilityCandidate(
+            kind=CapabilityKind.SKILL,
+            name=skill_dir.name,
+            source=str(skill_dir),
+            spec=None,
+            findings=(Finding(f"skills.{skill_dir.name}.entry", reason),),
+        )
 
     def _skill_candidate(self, skill_dir: Path) -> CapabilityCandidate:
         entry_path = skill_dir / "SKILL.md"
         try:
-            text = entry_path.read_text(encoding="utf-8")
+            text = entry_path.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return self._invalid_skill(skill_dir, "SKILL.md 编码无效，需保存为 UTF-8")
         except OSError:
-            return CapabilityCandidate(
-                kind=CapabilityKind.SKILL,
-                name=skill_dir.name,
-                source=str(skill_dir),
-                spec=None,
-                findings=(Finding(f"skills.{skill_dir.name}.entry", "SKILL.md 不可读"),),
-            )
+            return self._invalid_skill(skill_dir, "SKILL.md 不可读")
 
         frontmatter, parse_error = _parse_frontmatter(text)
         raw_name = frontmatter.get("name")
@@ -263,7 +279,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str | None]:
         return {}, "frontmatter 未闭合"
     try:
         loaded = yaml.safe_load("\n".join(lines[1:end]))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):
         return {}, "frontmatter YAML 解析失败"
     if not isinstance(loaded, Mapping):
         return {}, "frontmatter 必须是对象"
@@ -284,7 +300,7 @@ class ConnectorScanner:
         candidates: list[CapabilityCandidate] = []
         sources: list[ScanSourceReport] = []
         for pattern in self._files:
-            paths = self._expand(pattern)
+            paths = _source_paths(pattern, self._base_dir)
             if not paths:
                 sources.append(ScanSourceReport(pattern, "connector", "missing", 0))
                 continue
@@ -295,23 +311,20 @@ class ConnectorScanner:
         candidates.sort(key=lambda candidate: (candidate.name, candidate.source))
         return candidates, sources
 
-    def _expand(self, pattern: str) -> list[Path]:
-        if pattern.startswith("~"):
-            expanded = os.path.expanduser(pattern)
-        elif os.path.isabs(pattern):
-            expanded = pattern
-        else:
-            expanded = str(self._base_dir / pattern)
-        return [Path(match) for match in sorted(glob.glob(expanded)) if Path(match).is_file()]
-
     def _scan_file(self, path: Path) -> tuple[list[CapabilityCandidate], str]:
         try:
-            text = path.read_text(encoding="utf-8")
+            if not path.is_file():
+                return [], "missing"
+            text = path.read_text(encoding="utf-8-sig")
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return [], "missing"
+        except UnicodeDecodeError:
+            return [], "invalid"
         except OSError:
             return [], "unreadable"
         try:
             payload = json.loads(text)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return [], "invalid"
         section = _servers_section(_flavor_for(path), payload)
         if section is None:

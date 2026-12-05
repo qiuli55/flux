@@ -29,19 +29,20 @@ STOP_GRACE_SECONDS = 5.0
 
 
 def run_probe(argv: Sequence[str], *, timeout: float = PROBE_TIMEOUT_SECONDS) -> tuple[int, str]:
-    """执行一条探测命令，返回 (returncode, stdout+stderr)。命令不存在抛 FileNotFoundError。"""
+    """返回 (returncode, stdout+stderr)，探测超时统一抛 TimeoutError。"""
     # 与 start 同一口径：Windows 上探测目标也可能是 *.cmd（见 executable_argv）
-    completed = subprocess.run(
-        list(platforms.executable_argv(argv)),
-        capture_output=True,
-        text=True,
-        # CLI 协议统一按 UTF-8：Windows 默认走 locale（cp1252），中文版本号/提示会直接抛
-        # UnicodeDecodeError；探测输出里夹带不可解码字节时降级为替换符，不阻断探测。
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            list(platforms.executable_argv(argv)),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("CLI 探测超时") from exc
     merged = f"{completed.stdout or ''}{completed.stderr or ''}".strip()
     return completed.returncode, merged
 

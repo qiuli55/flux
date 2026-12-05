@@ -47,6 +47,10 @@ jobs:
         run: |
           npm --prefix apps/desktop test
           npm --prefix apps/web-dashboard test
+      - name: Test capability import on Windows
+        if: runner.os == 'Windows'
+        working-directory: backend
+        run: python -m pytest -q tests/test_capability_import.py -k "malformed_sources or probe_timeout"
       - name: Freeze backend
         run: python scripts/build_desktop_backend.py
       - name: Build installer

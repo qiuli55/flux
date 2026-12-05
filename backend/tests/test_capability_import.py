@@ -8,12 +8,14 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from flux.container import Container
-from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe
+from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe, run_probe
+from flux.core.agent_runtime.adapters.generic import GenericCliAdapter
 from flux.core.agent_runtime.installation import InstallationRepository, InstallationService
 from flux.core.capability_import.repository import ImportedCapabilityRepository
 from flux.core.capability_import.scanners import AgentScanner, ConnectorScanner, SkillScanner
@@ -477,6 +479,82 @@ def test_capabilities_api_scan_import_conflict_and_replace(client, tmp_path: Pat
     )
     assert replaced.status_code == 200
     assert replaced.json()["data"]["outcome"] == "replaced"
+
+
+def test_capabilities_api_skips_unreadable_and_malformed_sources(
+    client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "skills"
+    _write_skill(root, "demo")
+    bad_skill = root / "broken"
+    bad_skill.mkdir()
+    (bad_skill / "SKILL.md").write_bytes(b"---\nname: broken\n---\n\xff")
+    denied_root = tmp_path / "restricted"
+    denied_root.mkdir()
+    original_iterdir = Path.iterdir
+
+    def iterdir(path: Path):
+        if path == denied_root:
+            raise PermissionError
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    bad_connector = tmp_path / "connector.json"
+    bad_connector.write_bytes(b"\xff")
+    good_connector = tmp_path / ".mcp.json"
+    good_connector.write_bytes(
+        b'\xef\xbb\xbf{"mcpServers":{"demo":{"command":"node","args":["server.js"]}}}'
+    )
+    container = client.app.state.container
+    container.capability_import = CapabilityImportService(
+        ImportedCapabilityRepository(container.session_factory),
+        skills=SkillScanner([str(denied_root), str(root)], base_dir=tmp_path),
+        connectors=ConnectorScanner([str(bad_connector), str(good_connector)], base_dir=tmp_path),
+    )
+
+    response = client.post("/api/v1/capabilities/scan")
+
+    assert response.status_code == 200
+    report = response.json()["data"]
+    assert [(c["kind"], c["name"], c["status"]) for c in report["candidates"]] == [
+        ("skill", "broken", "blocked"),
+        ("skill", "demo", "ok"),
+        ("connector", "demo", "ok"),
+    ]
+    assert [(s["status"], s["candidates"]) for s in report["sources"]] == [
+        ("unreadable", 0),
+        ("scanned", 2),
+        ("invalid", 0),
+        ("scanned", 1),
+    ]
+    imported = client.post("/api/v1/capabilities/import", json={"kind": "skill", "name": "demo"})
+    assert imported.status_code == 200
+
+
+def test_capabilities_api_handles_cli_probe_timeout(client, tmp_path: Path) -> None:
+    def probe(_argv):
+        return run_probe((sys.executable, "-c", "import time; time.sleep(2)"), timeout=0.05)
+
+    slow = GenericCliAdapter(
+        name="slow", executable="slow", which=lambda _name: sys.executable, probe_runner=probe
+    )
+    healthy = _StubAdapter("healthy", _probe(AgentInstallStatus.VERIFIED, name="healthy"))
+    container = client.app.state.container
+    installations = InstallationService(
+        InstallationRepository(container.session_factory), adapters=[slow, healthy]
+    )
+    container.capability_import = _service(
+        container, tmp_path, agents=AgentScanner(installations)
+    )
+
+    response = client.post("/api/v1/capabilities/scan")
+
+    assert response.status_code == 200
+    candidates = response.json()["data"]["candidates"]
+    assert [(c["name"], c["spec"]["install_status"]) for c in candidates] == [
+        ("healthy", "VERIFIED"),
+        ("slow", "DISCOVERED"),
+    ]
 
 
 def test_capabilities_api_rejects_blocked_sample_without_leak(client, tmp_path: Path) -> None:

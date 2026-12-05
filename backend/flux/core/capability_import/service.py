@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -67,7 +68,7 @@ class CapabilityImportService:
         candidates: list[CapabilityCandidate] = []
         sources: list[ScanSourceReport] = []
         for scanner in (self._skills, self._connectors):
-            found, reports = scanner.scan()
+            found, reports = await asyncio.to_thread(scanner.scan)
             candidates.extend(found)
             sources.extend(reports)
         if self._agents is not None:

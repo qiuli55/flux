@@ -3,6 +3,7 @@
  * 数据来自 /api/v1/capabilities：列表、扫描候选、导入；被安全拦截的候选展示拦截原因且不可导入。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, ApiError } from "../api/client";
 import type {
@@ -16,9 +17,16 @@ import { Badge, Button, Card, Empty, PageHead, Segmented } from "../shell/ui";
 import { Modal } from "../shell/Overlay";
 import { AgentInstallPanel } from "../components/workspace/AgentInstallPanel";
 import { platform } from "../app/platform";
-import { useSection } from "../app/router";
+import { pathFor, useSection } from "../app/router";
 
 type Filter = "all" | "agent" | "skill" | "connector";
+
+const SOURCE_STATUS = {
+  scanned: "已扫描",
+  missing: "未找到",
+  unreadable: "无法读取",
+  invalid: "格式或编码有误",
+};
 
 const KIND_META: Record<
   string,
@@ -107,6 +115,8 @@ function CandidateRow({
 
 /* ---------------- 页面 ---------------- */
 export function SkillsPage() {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
   const [filter, setFilter] = useSection<Filter>(
     ["all", "agent", "skill", "connector"],
     "all",
@@ -173,6 +183,15 @@ export function SkillsPage() {
         title="能力资源"
         desc="管理 Agent 档案、Skill 能力包与 Connector；从本机来源扫描并安全导入。"
       >
+        {platform.isDesktop ? (
+          <Button
+            variant="subtle"
+            icon="key"
+            onClick={() => navigate(`${pathFor("settings", pathname)}?section=keys`)}
+          >
+            配置模型
+          </Button>
+        ) : null}
         <Button variant="subtle" icon="refresh" onClick={load} busy={loading}>
           刷新
         </Button>
@@ -250,7 +269,7 @@ export function SkillsPage() {
                           : "orange"
                     }
                   >
-                    {s.status}
+                    {SOURCE_STATUS[s.status]}
                   </Badge>
                   <span className="fx-mono fx-dim fx-ellipsis">{s.path}</span>
                   <span className="fx-dim" style={{ marginLeft: "auto" }}>

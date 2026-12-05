@@ -164,6 +164,25 @@ try {
   await page.getByRole("button", { name: "安装 Agent", exact: true }).click();
   await page.waitForURL(/\/skills$/);
   await page.getByRole("strong").filter({ hasText: "安装与接入 Agent" }).waitFor();
+  await page.getByRole("button", { name: "扫描导入" }).click();
+  await page.getByRole("dialog", { name: "扫描结果" }).waitFor();
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.getByRole("button", { name: "配置模型" }).click();
+  await page.waitForURL(/\/settings\?section=keys$/);
+  await page.getByRole("button", { name: "添加密钥" }).click();
+  const configForm = page.getByRole("dialog", { name: "添加密钥" });
+  await configForm.getByLabel("名称").fill("QA DeepSeek");
+  await configForm.getByLabel("供应商").selectOption("deepseek");
+  await configForm.getByLabel("API Key").fill("smoke-test-placeholder");
+  await configForm.getByLabel("模型（每行一个）").fill("qa-model");
+  await configForm.getByRole("button", { name: "创建", exact: true }).click();
+  await configForm.waitFor({ state: "hidden" });
+  await page.goto(`${origin}/solo`);
+  await ready();
+  const model = page.getByRole("combobox", { name: "选择模型" });
+  await model.getByRole("option", { name: "qa-model · QA DeepSeek" }).waitFor({ state: "attached" });
+  await model.selectOption({ label: "qa-model · QA DeepSeek" });
+  await model.selectOption(JSON.stringify(["", null]));
   for (const [route, sections] of [
     ["assistant", ["tickets", "events", "reports", "settings"]],
     ["skills", ["all", "agent", "skill", "connector"]],

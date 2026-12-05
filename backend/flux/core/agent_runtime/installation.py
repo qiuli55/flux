@@ -118,6 +118,7 @@ class InstallationService:
         self._bus = bus
         self._agents = agents
         self._profile_lock = asyncio.Lock()
+        self._scan_lock = asyncio.Lock()
         self._adapters: dict[str, CliAgentAdapter] = {a.name: a for a in adapters}
 
     @property
@@ -127,8 +128,10 @@ class InstallationService:
     async def scan(self) -> list[AgentInstallation]:
         """扫描全部内置 Adapter，落库并返回当前状态。"""
         results: list[AgentInstallation] = []
-        for adapter in self._adapters.values():
-            results.append(await self._record(adapter.discover()))
+        async with self._scan_lock:
+            for adapter in self._adapters.values():
+                probe = await asyncio.to_thread(adapter.discover)
+                results.append(await self._record(probe))
         return results
 
     async def list(self) -> list[AgentInstallation]:
