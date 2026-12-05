@@ -1,10 +1,11 @@
 {
   "name": "flux-vscode",
-  "displayName": "Flux",
-  "description": "在 VS Code / VSCodium 中接入 Flux 平台：项目、任务与 Agent 对话",
+  "displayName": "Flux IDE 内置扩展",
+  "description": "Flux IDE 自带的内置扩展：项目、任务、Agent 对话与代码智能，默认连接 Flux 后端。",
   "version": "0.1.0",
   "publisher": "flux",
   "license": "MIT",
+  "icon": "media/icons/flux-ide-128.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -13,6 +14,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:fluxWelcome",
     "onView:fluxTasks",
     "onView:fluxProjects",
     "onView:fluxChanges",
@@ -33,7 +35,8 @@
     "onCommand:flux.openTask",
     "onCommand:flux.openTaskPanel",
     "onCommand:flux.quickMenu",
-    "onCommand:flux.openSettings"
+    "onCommand:flux.openSettings",
+    "onCommand:flux.openDesktop"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -48,6 +51,11 @@
     },
     "views": {
       "flux": [
+        {
+          "id": "fluxWelcome",
+          "name": "欢迎",
+          "type": "webview"
+        },
         {
           "id": "fluxProjects",
           "name": "项目"
@@ -192,6 +200,12 @@
         "title": "打开设置",
         "category": "Flux",
         "icon": "$(gear)"
+      },
+      {
+        "command": "flux.openDesktop",
+        "title": "回到 Flux 桌面端",
+        "category": "Flux",
+        "icon": "$(home)"
       }
     ],
     "menus": {
@@ -355,8 +369,12 @@
       "workbench.preferredLightColorTheme": "Flux Dark",
       "window.autoDetectColorScheme": false,
       "window.autoDetectHighContrast": false,
+      "window.title": "${dirty}${activeEditorShort}${separator}Flux IDE",
       "workbench.startupEditor": "none",
       "workbench.tips.enabled": false,
+      "workbench.welcomePage.walkthroughs.openOnInstall": false,
+      "telemetry.telemetryLevel": "off",
+      "update.mode": "manual",
       "workbench.enableExperiments": false,
       "workbench.list.smoothScrolling": true,
       "workbench.editor.tabSizing": "shrink",
@@ -364,7 +382,7 @@
       "workbench.tree.indent": 14,
       "workbench.tree.renderIndentGuides": "onHover",
       "breadcrumbs.enabled": true,
-      "editor.fontFamily": "'JetBrains Mono', 'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Noto Sans Mono CJK SC', monospace",
+      "editor.fontFamily": "Cascadia Mono, Consolas, 'Courier New', monospace",
       "editor.fontSize": 13,
       "editor.fontLigatures": true,
       "editor.lineHeight": 1.7,
@@ -394,7 +412,8 @@
       "files.trimTrailingWhitespace": true,
       "files.insertFinalNewline": true,
       "files.trimFinalNewlines": true,
-      "terminal.integrated.fontFamily": "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
+      "markdown.preview.fontFamily": "Microsoft YaHei UI, Segoe UI, Microsoft YaHei, sans-serif",
+      "terminal.integrated.fontFamily": "Cascadia Mono, Consolas, 'Courier New', monospace",
       "terminal.integrated.fontSize": 12,
       "terminal.integrated.lineHeight": 1.35,
       "terminal.integrated.cursorStyle": "line",
@@ -484,7 +503,7 @@
     "build": "esbuild src/extension.ts --bundle --platform=node --target=node18 --external:vscode --external:bufferutil --external:utf-8-validate --format=cjs --outfile=dist/extension.js",
     "watch": "npm run build -- --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/tests/",
+    "test": "tsc -p tsconfig.test.json && node scripts/run-tests.js",
     "package": "vsce package --no-dependencies --out flux-vscode-0.1.0.vsix"
   },
   "devDependencies": {

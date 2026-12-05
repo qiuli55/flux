@@ -27,6 +27,7 @@ internal static class Program
         CheckTotals();
         CheckDesignOps();
         CheckBrowserProxy();
+        CheckIdeLauncherCandidates();
 
         if (_failed == 0)
         {
@@ -306,6 +307,22 @@ internal static class Program
         Equal("直连文案", "直连 · 不使用代理", BrowserProxy.Describe(direct));
         Equal("自定义文案", "自定义 · socks5://127.0.0.1:7891", BrowserProxy.Describe(socksCustom));
         Equal("首页地址", "https://www.bing.com", BrowserProxy.HomeUrl);
+    }
+
+    private static void CheckIdeLauncherCandidates()
+    {
+        var windows = IdeLauncher.RelativeCandidates(true);
+        True("Windows IDE 首候选是 VSCodium.exe", windows.Count > 0 && windows[0] == "flux-ide/VSCodium.exe");
+        True(
+            "Windows 候选不再包含 bin/flux-ide.exe",
+            !windows.Any(c => c.Replace('\\', '/').EndsWith("bin/flux-ide.exe", StringComparison.OrdinalIgnoreCase)));
+
+        var linux = IdeLauncher.RelativeCandidates(false);
+        True("Linux 候选保留 bin/flux-ide 包装脚本", linux.Contains("flux-ide/bin/flux-ide"));
+        True(
+            "所有平台候选都不含 bin/flux-ide.exe",
+            !windows.Concat(linux).Any(c =>
+                c.Replace('\\', '/').EndsWith("bin/flux-ide.exe", StringComparison.OrdinalIgnoreCase)));
     }
 
     private static WorkspaceChange Change(string path, int added, int removed, string status)

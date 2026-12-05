@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "verifiedAt": "2026-11-30",
+  "notes": [
+    "VSCodium 与中文语言包的版本 / 下载地址 / SHA-256 均来自官方发布 sidecar，禁止在构建时请求 latest。",
+    "VSCodium GitHub release 的下载会 302 到 objects.githubusercontent.com / release-assets.githubusercontent.com / github-releases.githubusercontent.com；构建助手只允许跟随到这些官方 HTTPS 主机。",
+    "中文语言包的初始 URL 只允许 https://open-vsx.org；open-vsx.org 会 302 到 Open VSX / Eclipse Foundation 官方内容 CDN openvsx.eclipsecontent.org，构建助手只允许额外跟随到该 HTTPS 主机，其它主机一律拒绝。",
+    "Open VSX 目前没有与 VSCodium 1.143.17232 匹配的 1.14x 中文语言包，只能钉住最新的 1.131.0，界面可能缺部分译文。"
+  ],
+  "vscodium": {
+    "version": "1.143.17232",
+    "assets": {
+      "win32-x64": {
+        "url": "https://github.com/VSCodium/vscodium/releases/download/1.143.17232/VSCodium-win32-x64-1.143.17232.zip",
+        "sha256": "a1090868af8ac0ac04c22d79fdd02246fa115a78daf38a741d8db06df1753c1d"
+      },
+      "linux-x64": {
+        "url": "https://github.com/VSCodium/vscodium/releases/download/1.143.17232/VSCodium-linux-x64-1.143.17232.tar.gz",
+        "sha256": "ca1895aa040bd91a09c709d79eac7862d8c1aa0237fdc25b503deeb8bcd87efd"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/VSCodium/vscodium/releases/download/1.143.17232/VSCodium-linux-arm64-1.143.17232.tar.gz",
+        "sha256": "9f270ae242561812acd02be9cf5c13c848da359b356327adfe44b815a9532309"
+      }
+    }
+  },
+  "languagePack": {
+    "id": "MS-CEINTL.vscode-language-pack-zh-hans",
+    "version": "1.131.0",
+    "url": "https://open-vsx.org/api/MS-CEINTL/vscode-language-pack-zh-hans/1.131.0/file/MS-CEINTL.vscode-language-pack-zh-hans-1.131.0.vsix",
+    "sha256": "7ffc9dbe980f95942ed56752c1d6ca5f40855013aedd34cf40257929be4d1895",
+    "note": "Open VSX 暂无 1.143 匹配包，可能缺部分译文（engines.vscode = ^1.131.0）。初始 URL 只允许 open-vsx.org，下载时允许 302 到官方内容 CDN openvsx.eclipsecontent.org。"
+  }
+}

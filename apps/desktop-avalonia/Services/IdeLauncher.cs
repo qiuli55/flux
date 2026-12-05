@@ -72,6 +72,9 @@ public static class IdeLauncher
                 psi.ArgumentList.Add("--no-sandbox");
             }
 
+            // Flux IDE 默认简体中文；包装脚本也带同一参数，直接拉起 VSCodium.exe 时由这里兜底
+            psi.ArgumentList.Add("--locale=zh-cn");
+
             // 后端是随机端口：把地址交给 IDE 里的 Flux 扩展（纯回环直连，无需令牌）
             if (!string.IsNullOrWhiteSpace(serverUrl))
             {
@@ -262,13 +265,20 @@ public static class IdeLauncher
         return FromPath();
     }
 
+    /// <summary>
+    /// IDE 安装目录下的相对候选。Windows 只用 VSCodium.exe：打包脚本不再复制
+    /// bin/flux-ide.exe（那是缺少 resources/ 与 ffmpeg.dll 的主程序副本）。
+    /// </summary>
+    public static IReadOnlyList<string> RelativeCandidates(bool windows)
+    {
+        return windows
+            ? new[] { "flux-ide/VSCodium.exe" }
+            : new[] { "flux-ide/bin/flux-ide", "flux-ide/bin/codium" };
+    }
+
     private static IEnumerable<string> Candidates()
     {
-        var relative = OperatingSystem.IsWindows()
-            ? new[] { "flux-ide/VSCodium.exe", "flux-ide/bin/flux-ide.exe" }
-            : new[] { "flux-ide/bin/flux-ide", "flux-ide/bin/codium" };
-
-        foreach (var path in relative)
+        foreach (var path in RelativeCandidates(OperatingSystem.IsWindows()))
         {
             yield return Path.Combine(AppContext.BaseDirectory, path);
             yield return Path.Combine(AppPaths.DataDir, "ide", path);
