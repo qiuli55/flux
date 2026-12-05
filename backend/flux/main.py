@@ -85,6 +85,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 循环内部直接跳过，不产生任何网络请求。
         if app_settings.context_cloud_sync:
             context_sync_task = asyncio.create_task(container.context_cloud.start())
+        # 手机排队任务：设备令牌拉取 + 本机模型执行。开关 / 凭据在 worker 内部判定，
+        # 关闭或无凭据时只空转；退出时先 release 租约（最多 3 秒）再取消循环。
+        container.phone_queue.start()
         # 助理（Supervisor）后台判断：消费 outbox → Gate → Assessment；观察模式只记判断，
         # 不派活。没有事件进入就永远空转等待，不产生任何副作用。
         if app_settings.supervisor_worker_enabled:
@@ -110,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if agent_reaper_task is not None and not agent_reaper_task.done():
             agent_reaper.stop()
             agent_reaper_task.cancel()
+        # 手机排队任务：先 release 持有的租约（最多 3 秒），再取消后台循环。
+        await container.phone_queue.shutdown()
         # 先停助理 worker，再 dispose 容器：避免停库后仍有判断在写 outbox。
         await container.supervisor_worker.stop()
         # 知识库索引同样先停：索引事务不能在引擎 dispose 之后还在写。

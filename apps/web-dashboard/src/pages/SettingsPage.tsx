@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { API_BASE, api, ApiError } from "../api/client";
+import type { PhoneQueueStatus } from "../api/types";
 import { toast } from "../app/toast";
 import { ExecAgentSettings } from "../components/agent/ExecAgentSettings";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
@@ -49,6 +50,104 @@ function Row({
       </div>
       <div className="fx-ctl">{children}</div>
     </div>
+  );
+}
+
+const QUEUE_KIND_LABELS: Record<string, string> = {
+  create_doc: "文档",
+  create_page: "页面",
+};
+
+function phoneQueueStatusText(status: PhoneQueueStatus | null): string {
+  if (!status) return "正在读取状态…";
+  if (!status.enabled) return "已关闭";
+  if (status.current) return `正在处理：${status.current.title || "手机任务"}`;
+  switch (status.phase) {
+    case "logged_out":
+      return "已退出账号云，登录后恢复";
+    case "no_credentials":
+      return "未配置设备凭据";
+    case "unauthorized":
+      return "设备令牌无效";
+    case "backoff":
+      return "网络不稳定，稍后重试";
+    case "running":
+    case "downloading":
+    case "cancelling":
+      return "正在处理手机任务";
+    default:
+      return "空闲，等待手机任务";
+  }
+}
+
+function phoneQueueKinds(status: PhoneQueueStatus | null): string {
+  if (!status || status.supported_kinds.length === 0) return "—";
+  return status.supported_kinds
+    .map((kind) => QUEUE_KIND_LABELS[kind] ?? kind)
+    .join("、");
+}
+
+function PhoneQueueSettings() {
+  const [status, setStatus] = useState<PhoneQueueStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .phoneQueueStatus()
+      .then((next) => {
+        if (alive) setStatus(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const update = async (value: boolean) => {
+    setSaving(true);
+    try {
+      setStatus(await api.updatePhoneQueueSettings(value));
+    } catch (error) {
+      toast(
+        error instanceof ApiError ? error.message : "保存手机任务开关失败",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card pad>
+      <div className="fx-set-group-head">
+        <SectionTitle>手机任务</SectionTitle>
+        <div className="fx-section-sub">
+          电脑开机并运行 Flux 时，自动处理手机在电脑离线时发来的整理和创作任务。
+          结果只保存在本机。
+        </div>
+      </div>
+      <Row
+        title="接受手机排队任务"
+        desc="电脑开机并运行 Flux 时，自动处理手机在电脑离线时发来的整理和创作任务"
+      >
+        <Switch
+          label="接受手机排队任务"
+          on={status?.enabled ?? true}
+          onChange={update}
+          disabled={saving}
+        />
+      </Row>
+      <div className="fx-kv" style={{ marginTop: 12 }}>
+        <Kv k="当前状态" v={phoneQueueStatusText(status)} />
+        <Kv k="支持的任务" v={phoneQueueKinds(status)} />
+      </div>
+      {status?.last_error &&
+      ["backoff", "unauthorized"].includes(status.phase) ? (
+        <p className="fx-d" style={{ marginTop: 10 }}>
+          {status.last_error}
+        </p>
+      ) : null}
+    </Card>
   );
 }
 
@@ -178,6 +277,7 @@ export function SettingsPage() {
                   Plan · 只读不会执行 shell 或改代码；免审核会放行全部审批，请只在明确离开设备时使用。
                 </p>
               </Card>
+              <PhoneQueueSettings />
             </>
           ) : null}
 

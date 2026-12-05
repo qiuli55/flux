@@ -80,3 +80,20 @@
 }
 @media (prefers-reduced-motion: reduce) { .flux-login-spinner { animation: none; }.flux-login-field input { transition: none; } }
 .fx-reduce-motion .flux-login-spinner { animation: none; }
+/* 「正在处理手机发来的任务」浮层：纸白底、石墨字，只在处理中出现。 */
+.flux-phone-queue {
+  position: fixed; z-index: 9000; top: 16px; right: 20px;
+  width: min(320px, calc(100% - 40px)); padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 5px;
+  background: var(--tn-panel); color: var(--tn-text);
+  border: 1px solid var(--tn-line); border-left: 3px solid var(--tn-accent);
+  border-radius: var(--tn-r); box-shadow: var(--tn-shadow-2);
+  font-size: 12px; line-height: 1.5;
+}
+.flux-phone-queue-kicker { color: var(--tn-accent-2); font-size: 10px; letter-spacing: .08em; }
+.flux-phone-queue-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flux-phone-queue-stage { color: var(--tn-text-2); }
+.flux-phone-queue .fx-progress { margin-top: 2px; }
+@media (max-width: 640px) {
+  .flux-phone-queue { top: auto; bottom: 44px; right: 12px; width: calc(100% - 24px); }
+}

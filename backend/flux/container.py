@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from flux.cloud.context_sync import CloudContextSync
 from flux.cloud.memory_sync import CloudMemorySync
+from flux.cloud.queue_worker import PhoneQueueWorker
 from flux.config import Settings, get_settings
 from flux.connectors.base import ConnectorRegistry
 from flux.core.agent_capabilities import AgentCapabilityService
@@ -148,6 +149,8 @@ class Container:
     memory: MemoryService = field(init=False)
     #: Artifacts 成品（页面 / 文档）落 artifacts 表；设计稿仍由 Luma 代理聚合
     artifacts: ArtifactRepository = field(init=False)
+    #: 手机排队任务：设备令牌拉取 + 本机模型执行 + 结果回传（lifespan 启停）
+    phone_queue: PhoneQueueWorker = field(init=False)
     task_repo: TaskRepository = field(init=False)
     #: 本机 Electron 桌面宿主（R8）：在线登记、命令往返、桌面分享范围（进程内）
     desktop_hosts: DesktopHostService = field(init=False)
@@ -375,6 +378,9 @@ class Container:
         # 对话上下文上云（第二阶段）：隐私输入以外的消息增量备份到账号云；
         # 待传队列落在 task_messages.cloud_uploaded_at，未配置设备凭据时自动跳过
         self.context_cloud = CloudContextSync(self.settings, self.task_repo)
+        # 手机排队任务：设备令牌鉴权、本机模型执行、结果回传。未配置设备凭据或
+        # 开关关闭时后台循环只空转，不产生网络请求；lifespan 负责启停。
+        self.phone_queue = PhoneQueueWorker(self.settings, self.artifacts, self.router)
         # IDE 行内补全（AI_COMPLETION_SPEC）：偏好与「当前 Agent」落单文件；
         # 三层上下文直接复用文件浏览 / 项目扫描 / Git 的只读能力，不新建索引。
         self.completion_prefs = CompletionPrefsStore(self.settings.completion_prefs_path)

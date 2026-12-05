@@ -12,7 +12,7 @@ import time
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from flux.api.deps import get_settings_dep
@@ -56,6 +56,12 @@ class CloudRefreshIn(BaseModel):
         max_length=2048,
         description="账号云下发的 refresh token",
     )
+
+
+def _phone_queue(request: Request):
+    """可选地拿到手机排队 worker；独立挂载的测试应用没有 container 时返回 None。"""
+    container = getattr(request.app.state, "container", None)
+    return getattr(container, "phone_queue", None) if container is not None else None
 
 
 def _login_url(settings: Settings) -> str:
@@ -126,6 +132,7 @@ async def _refresh_if_expired(settings: Settings) -> None:
 @router.post("/login", summary="通过既有账号云使用邮箱或用户名登录")
 async def cloud_login(
     body: CloudLoginIn,
+    request: Request,
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, object]:
     try:
@@ -143,12 +150,16 @@ async def cloud_login(
             http_status=503,
         ) from exc
     save_session(settings.cloud_session_path, session)
+    worker = _phone_queue(request)
+    if worker is not None:
+        worker.on_login()
     return ok(_token_payload(session))
 
 
 @router.post("/exchange", summary="用一次性登录码换取本机账号云会话")
 async def cloud_exchange(
     body: CloudExchangeIn,
+    request: Request,
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, object]:
     client = CloudClient(settings.cloud_base_url)
@@ -157,6 +168,9 @@ async def cloud_exchange(
     except (CloudError, httpx.HTTPError) as exc:
         raise AuthenticationError(f"登录码兑换失败：{exc}") from exc
     save_session(settings.cloud_session_path, session)
+    worker = _phone_queue(request)
+    if worker is not None:
+        worker.on_login()
     return ok(_token_payload(session))
 
 
@@ -180,6 +194,12 @@ async def cloud_refresh(
 
 
 @router.post("/logout", summary="清除本机保存的账号云会话")
-async def cloud_logout(settings: Settings = Depends(get_settings_dep)) -> dict[str, object]:
+async def cloud_logout(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
     clear_session(settings.cloud_session_path)
+    worker = _phone_queue(request)
+    if worker is not None:
+        await worker.on_logout()
     return ok({"authenticated": False})

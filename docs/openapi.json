@@ -2134,6 +2134,19 @@
         "title": "PermissionModeRequest",
         "type": "object"
       },
+      "PhoneQueueSettingsIn": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "PhoneQueueSettingsIn",
+        "type": "object"
+      },
       "ProjectCreateRequest": {
         "description": "登记一个项目（⑪ Project Brain 的宿主实体）。",
         "properties": {
@@ -10841,6 +10854,110 @@
         "summary": "Fim",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/api/v1/phone-queue/poll": {
+      "post": {
+        "operationId": "phone_queue_poll_api_v1_phone_queue_poll_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Phone Queue Poll Api V1 Phone Queue Poll Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "立即检查并处理一次手机排队任务",
+        "tags": [
+          "phone-queue"
+        ]
+      }
+    },
+    "/api/v1/phone-queue/settings": {
+      "put": {
+        "operationId": "phone_queue_settings_api_v1_phone_queue_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhoneQueueSettingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Phone Queue Settings Api V1 Phone Queue Settings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "开关「接受手机排队任务」",
+        "tags": [
+          "phone-queue"
+        ]
+      }
+    },
+    "/api/v1/phone-queue/status": {
+      "get": {
+        "operationId": "phone_queue_status_api_v1_phone_queue_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Phone Queue Status Api V1 Phone Queue Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "手机排队任务的运行状态",
+        "tags": [
+          "phone-queue"
         ]
       }
     },

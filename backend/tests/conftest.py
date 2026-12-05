@@ -59,6 +59,9 @@ def settings(tmp_path) -> Settings:
         billing_sync_file=str(tmp_path / "billing-sync.json"),
         # 对话上下文上云同理：测试不能把对话推到开发机 /etc 凭据对应的真实设备
         context_cloud_sync=False,
+        # 手机排队任务：开发机 /etc 下可能有真实设备凭据，测试必须默认关闭并落临时状态
+        phone_queue_enabled=False,
+        phone_queue_state_file=str(tmp_path / "phone-queue.json"),
         # 助理后台 worker 关掉：否则事件刚入队就被判断消费，幂等断言会看到不同的 outbox 数
         supervisor_worker_enabled=False,
         # 知识库同理：后台索引会读写对话/docs，用例自己按需显式触发 run_once
