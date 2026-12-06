@@ -561,6 +561,30 @@
         "title": "CloudExchangeIn",
         "type": "object"
       },
+      "CloudLoginIn": {
+        "properties": {
+          "identifier": {
+            "maxLength": 255,
+            "minLength": 3,
+            "title": "Identifier",
+            "type": "string"
+          },
+          "password": {
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "title": "CloudLoginIn",
+        "type": "object"
+      },
       "CloudRefreshIn": {
         "properties": {
           "refresh_token": {
@@ -1053,6 +1077,18 @@
               }
             ],
             "title": "Session Id"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
           }
         },
         "required": [
@@ -4272,6 +4308,49 @@
           }
         },
         "summary": "用一次性登录码换取本机账号云会话",
+        "tags": [
+          "cloud"
+        ]
+      }
+    },
+    "/api/v1/cloud/login": {
+      "post": {
+        "operationId": "cloud_login_api_v1_cloud_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudLoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cloud Login Api V1 Cloud Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "通过既有账号云使用邮箱或用户名登录",
         "tags": [
           "cloud"
         ]
@@ -12168,7 +12247,7 @@
         ]
       },
       "post": {
-        "description": "Create an interactive user shell backed by a real Unix PTY.",
+        "description": "Create an interactive user shell on a real OS pseudo-terminal (pty / ConPTY).",
         "operationId": "create_human_session_api_v1_terminal_pty_sessions_post",
         "responses": {
           "200": {

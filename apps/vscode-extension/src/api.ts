@@ -48,6 +48,15 @@ export interface FluxChange {
   project_id?: string | null;
   task_id?: string | null;
   apply_error?: string | null;
+  rejection_reason?: string | null;
+  verification?: {
+    status: "passed" | "failed" | "skipped" | "interrupted" | "blocked";
+    note?: string;
+    timed_out?: boolean;
+    rollback?: "restored" | "incomplete";
+    command?: string;
+    output?: string;
+  } | null;
   [key: string]: unknown;
 }
 

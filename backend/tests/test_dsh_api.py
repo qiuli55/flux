@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Callable
 
 from deepseek_harness import Notification, RunResult
@@ -81,14 +82,23 @@ def test_dsh_run_api_chain(settings: Settings, tmp_path, db_schema: None) -> Non
             token_service=container.agent_tokens,
         )
 
+        missing = client.post(
+            f"{PREFIX}/dsh/runs", json={"instruction": "写一个测试", "task_id": str(uuid.uuid4())}
+        )
+        assert missing.status_code == 404
+        task = client.post(f"{PREFIX}/tasks", json={"description": "IDE 对话所属任务", "start": False})
+        assert task.status_code in (200, 201)
+        task_id = task.json()["data"]["id"]
         created = client.post(
-            f"{PREFIX}/dsh/runs", json={"instruction": "写一个测试", "session_id": "api-1"}
+            f"{PREFIX}/dsh/runs",
+            json={"instruction": "写一个测试", "session_id": "api-1", "task_id": task_id},
         )
         assert created.status_code == 200
         run = created.json()["data"]
         # P2-15：起 Run 只登记，实际执行在后台协程里推进（PENDING → STARTING → RUNNING）
         assert run["status"] in {"pending", "starting", "running"}
         assert run["session_id"] == "api-1"
+        assert run["task_id"] == task_id
 
         listed = client.get(f"{PREFIX}/dsh/runs")
         assert listed.status_code == 200

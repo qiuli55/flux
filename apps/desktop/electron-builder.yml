@@ -12,6 +12,13 @@ extraResources:
     to: renderer
   - from: runtime/flux-backend
     to: backend
+  - from: runtime/ide-web
+    to: ide-web
+    filter:
+      - "**/*"
+      - "!node_modules{,/**/*}"
+  - from: runtime/ide-web/node_modules
+    to: ide-web/node_modules
 artifactName: Flux-${version}-${os}-${arch}.${ext}
 win:
   icon: resources/icons/flux.ico

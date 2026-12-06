@@ -179,8 +179,13 @@ def test_apply_failure_records_test_output(apply_settings, db_schema: None, work
     (workspace_root / "auth").mkdir()
     (workspace_root / "auth" / "login.py").write_text(ORIGINAL, encoding="utf-8")
     failing = workspace_root / "failing_check.py"
-    failing.write_text("import sys\nprint('E   assert 1 == 2')\nsys.exit(1)\n", encoding="utf-8")
-    settings = apply_settings.model_copy(update={"test_command": python_script(failing)})
+    failing.write_text(
+        "import sys\nprint('E   assert 1 == 2 TRACE_PRIVATE_123')\nsys.exit(1)\n",
+        encoding="utf-8",
+    )
+    settings = apply_settings.model_copy(update={
+        "test_command": python_script(failing), "redaction_literals": "TRACE_PRIVATE_123",
+    })
     container = _extra_container(settings)
     proposal = _propose(container)
 
@@ -192,6 +197,14 @@ def test_apply_failure_records_test_output(apply_settings, db_schema: None, work
     assert stored.apply_error is not None
     assert "测试未通过" in stored.apply_error
     assert "assert 1 == 2" in stored.apply_error
+    evidence = stored.to_dict()["verification"]
+    assert evidence["status"] == "failed"
+    assert evidence["rollback"] == "restored"
+    assert evidence["exit_code"] == 1
+    assert "assert 1 == 2" in evidence["output"]
+    assert "TRACE_PRIVATE_123" not in evidence["output"]
+    assert "TRACE_PRIVATE_123" not in stored.apply_error
+    assert (workspace_root / "auth" / "login.py").read_text(encoding="utf-8") == ORIGINAL
 
 
 def test_apply_without_workspace_root_is_rejected(container: Container) -> None:
@@ -206,7 +219,10 @@ def test_apply_without_workspace_root_is_rejected(container: Container) -> None:
 
 def test_rejected_proposal_cannot_be_applied(container: Container) -> None:
     proposal = _propose(container)
-    asyncio.run(container.workspace.reject(str(proposal.id)))
+    reason = "该文件不在本任务范围内"
+    asyncio.run(container.workspace.reject(str(proposal.id), reason=reason))
+    stored = asyncio.run(container.workspace.get(str(proposal.id)))
+    assert stored.to_dict()["rejection_reason"] == reason
     with pytest.raises(InvalidTransitionError):
         asyncio.run(container.workspace.apply(str(proposal.id)))
 
@@ -239,6 +255,11 @@ def test_apply_many_success_marks_every_proposal_applied(
     assert sorted(batches[0]["files"]) == ["a.py", "b.py"]
     # 未配置测试命令时 test 为 None，但字段必须存在：订阅方靠"有没有值"区分跳过与通过
     assert "test" in batches[0]
+    expected = "skipped" if batches[0]["test"] is None else "passed"
+    for change in applied:
+        assert change.verification is not None
+        assert change.verification["batch_id"] == batches[0]["batch_id"]
+        assert change.verification["status"] == expected
 
 
 def test_apply_many_failure_marks_all_failed_and_restores_files(
@@ -264,6 +285,55 @@ def test_apply_many_failure_marks_all_failed_and_restores_files(
         assert stored.status == VirtualChangeStatus.FAILED.value
         assert "测试未通过" in (stored.apply_error or "")
         assert "assert 1 == 2" in (stored.apply_error or "")
+
+
+@pytest.mark.parametrize(
+    "initial_status", [VirtualChangeStatus.PENDING, VirtualChangeStatus.ACCEPTED]
+)
+def test_concurrent_approvals_apply_the_same_proposal_once(
+    apply_container, workspace_root, initial_status,
+) -> None:
+    target = workspace_root / "a.py"
+    target.write_text(ORIGINAL, encoding="utf-8")
+    proposal = _propose(apply_container, file_path="a.py")
+    if initial_status is VirtualChangeStatus.ACCEPTED:
+        asyncio.run(apply_container.workspace.accept(str(proposal.id)))
+
+    async def approve_from_both_clients() -> list:
+        return await asyncio.gather(
+            apply_container.workspace.apply(str(proposal.id)),
+            apply_container.workspace.apply(str(proposal.id)),
+            return_exceptions=True,
+        )
+
+    outcomes = asyncio.run(approve_from_both_clients())
+    assert sum(not isinstance(outcome, BaseException) for outcome in outcomes) == 1
+    assert any(isinstance(outcome, (ConflictError, InvalidTransitionError)) for outcome in outcomes)
+    assert target.read_text(encoding="utf-8") == PROPOSED
+    assert sum(event == Events.WORKSPACE_APPLIED for event, _ in apply_container.bus.history) == 1
+    stored = asyncio.run(apply_container.workspace.get(str(proposal.id)))
+    assert stored.status == "applied"
+    assert stored.verification is not None
+    assert stored.verification["status"] in {"passed", "skipped"}
+
+
+def test_stale_approval_cannot_overwrite_a_claimed_proposal(
+    apply_container, workspace_root,
+) -> None:
+    (workspace_root / "a.py").write_text(ORIGINAL, encoding="utf-8")
+    proposal = _propose(apply_container, file_path="a.py")
+
+    async def approve_then_claim() -> None:
+        await apply_container.workspace.accept(proposal.id)
+        await apply_container.proposal_repo.claim_applying(proposal.id)
+        with pytest.raises(ConflictError):
+            await apply_container.proposal_repo.set_status(
+                proposal.id, VirtualChangeStatus.ACCEPTED,
+                expected_status=VirtualChangeStatus.PENDING,
+            )
+        assert (await apply_container.workspace.get(proposal.id)).status == "applying"
+
+    asyncio.run(approve_then_claim())
 
 
 def test_apply_many_preflight_keeps_everything_accepted(

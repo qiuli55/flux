@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     # 这是 Flux 的规则，不是 Agent 自己选的；下发在 flux_context.policy 里，Agent 不得绕过。
     proposal_required: bool = True
 
+    # --- Human Terminal（交互式用户终端）---
+    # Windows 上给 Human Terminal 用的 shell 命令（可带参数，如 `pwsh.exe -NoLogo`）。
+    # 留空 = 自动选择：PowerShell 7 → Windows PowerShell → cmd。POSIX 忽略此项，沿用 $SHELL。
+    human_terminal_shell: str | None = None
+
     # --- Git 集成（主规格 §17.6；实施计划 ⑨）---
     # git 命令超时；Git 操作同样只在 workspace_root 下执行
     git_timeout_seconds: float = 30.0

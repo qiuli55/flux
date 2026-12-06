@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { _electron } from "playwright-core";
+
+const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const executable = process.env.FLUX_SMOKE_EXECUTABLE;
+const electron = executable ?? (await import("electron")).default;
+const data = await mkdtemp(join(tmpdir(), "flux-embedded-"));
+const workspace = join(data, "workspace");
+await mkdir(workspace);
+await writeFile(join(workspace, "sample.txt"), "Flux workbench smoke\n");
+const app = await _electron.launch({
+  executablePath: electron,
+  args: [...(executable ? [] : [appDir]), "--disable-features=CalculateNativeWinOcclusion"],
+  env: {
+    ...process.env,
+    FLUX_DATA_DIR: data,
+    FLUX_WORKSPACE_ROOT: workspace,
+    FLUX_CLOUD_LOGIN_REQUIRED: "0",
+    FLUX_HUMAN_TERMINAL_SHELL: process.platform === "win32" ? "cmd.exe" : "/bin/bash",
+  },
+  timeout: 60_000,
+});
+
+try {
+  const flux = await app.firstWindow();
+  await flux.locator(".flx-mode-switch").waitFor({ timeout: 120_000 });
+  const origin = new URL(flux.url()).origin;
+  const create = async (route, body) => {
+    const response = await flux.request.post(`${origin}/api/v1/${route}`, { data: body });
+    assert.ok(response.ok(), await response.text());
+    return (await response.json()).data;
+  };
+  const project = await create("projects", { name: "Packaged Flux workspace" });
+  await create("tasks", { description: "同窗 IDE 实机验收", project_id: project.id, start: false });
+  await flux.reload();
+  await flux.getByRole("button", { name: /同窗 IDE 实机验收/ }).click();
+  const draft = flux.getByRole("textbox", { name: "任务需求或补充说明" });
+  await draft.fill("保留的 Solo 草稿");
+  const modes = flux.getByRole("navigation", { name: "工作模式" });
+  await modes.getByRole("button", { name: "IDE", exact: true }).click();
+  await flux.getByRole("button", { name: "外部开发工具", exact: true }).click();
+  await flux.getByRole("menuitem", { name: /同窗 IDE/ }).click();
+
+  let workbench;
+  for (let attempt = 0; !workbench && attempt < 100; attempt++) {
+    workbench = app.context().pages().find((page) => page !== flux && page.url().includes("folder="));
+    if (!workbench) await delay(250);
+  }
+  assert.ok(workbench, `Missing embedded Code - OSS workbench: ${await flux.locator(".ide-embedded-surface").innerText()}`);
+  await workbench.locator(".monaco-workbench").waitFor({ timeout: 45_000 });
+  const trust = workbench.getByRole("button", { name: /Yes, I trust the authors/i });
+  const restrictedMode = workbench.getByText("Restricted Mode", { exact: true }).last();
+  const taskTab = workbench.locator(".tab").filter({ hasText: "同窗 IDE 实机验收" });
+  await trust.or(restrictedMode).or(taskTab).first().waitFor({ timeout: 30_000 });
+  if (await trust.isVisible()) {
+    await trust.click();
+  } else if (await restrictedMode.isVisible()) {
+    await restrictedMode.click();
+    await workbench.getByRole("button", { name: "Trust", exact: true }).click();
+    const trustEditor = workbench.locator(".monaco-modal-editor-block");
+    if (await trustEditor.isVisible()) await trustEditor.locator(".modal-editor-action-container .codicon-close").click();
+  }
+  const file = workbench.getByText("sample.txt", { exact: true }).first();
+  await file.dblclick({ timeout: 30_000 });
+  const fileTab = workbench.locator(".tab").filter({ hasText: "sample.txt" });
+  await fileTab.waitFor();
+  await taskTab.waitFor({ timeout: 30_000 });
+  await workbench.locator(".part.auxiliarybar").waitFor({ state: "hidden" });
+  const fileGroup = fileTab.locator("xpath=ancestor::*[contains(@class, 'editor-group-container')][1]");
+  const taskGroup = taskTab.locator("xpath=ancestor::*[contains(@class, 'editor-group-container')][1]");
+  assert.ok((await taskGroup.boundingBox()).x > (await fileGroup.boundingBox()).x, "The Flux conversation should open to the right of the editor");
+  await workbench.keyboard.press("Control+Shift+P");
+  const command = workbench.locator(".quick-input-widget input");
+  await command.fill(">Terminal: Create New Terminal");
+  await command.press("Enter");
+  await workbench.locator(".part.panel .terminal-wrapper .xterm").waitFor();
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+  await modes.getByRole("button", { name: "Solo", exact: true }).click();
+  assert.equal(await draft.inputValue(), "保留的 Solo 草稿");
+  await modes.getByRole("button", { name: "IDE", exact: true }).click();
+  await flux.getByRole("button", { name: "Flux 审核界面", exact: true }).waitFor();
+  assert.equal(workbench.isClosed(), false);
+  assert.equal(await workbench.locator(".tab").filter({ hasText: "sample.txt" }).count(), 1);
+
+  await flux.getByRole("button", { name: "Flux 审核界面", exact: true }).click();
+  await flux.getByRole("button", { name: "终端", exact: true }).click();
+  await flux.locator(".ht-statusbar .is-connected").waitFor();
+  const rows = flux.locator(".ht-pane.is-focused .xterm-rows");
+  await rows.filter({ hasText: process.platform === "win32" ? ">" : /[$#%>]/ }).waitFor();
+  await flux.locator(".ht-pane.is-focused .xterm-helper-textarea").focus();
+  await flux.keyboard.insertText(process.platform === "win32" ? "echo flux-packaged-pty-o^k" : "echo flux-packaged-pty-o''k");
+  await flux.keyboard.press("Enter");
+  await rows.filter({ hasText: "flux-packaged-pty-ok" }).waitFor();
+  console.log("Same-window editor, right-side task conversation, bottom terminal, Solo draft and Flux PTY passed.");
+} finally {
+  await app.close();
+}

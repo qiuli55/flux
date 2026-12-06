@@ -98,7 +98,27 @@ REST `/api/v1` 的 Bearer 鉴权仍由全局 REST dependency 负责。浏览器�
 
 ## 当前平台范围
 
-本实现首先覆盖 Linux/macOS。Windows 桌面版本不能直接依赖 Python `pty` 模块，需要增加 Windows ConPTY adapter。当前代码在 Windows 上保持 import-safe，创建 Human PTY 时会明确返回“不支持”，不会让整个后端因为 Unix-only 模块 import 失败。
+Linux/macOS 使用 Python 原生 `pty` 模块（`pty_service.HumanPtyService`）。Windows 没有
+fork/pty，改用 **ConPTY**（Windows 10 1809+）：`conpty.ConPtyProcess` 用
+`CreatePseudoConsole` 把两条匿名管道接成终端，shell 以 `CREATE_SUSPENDED` 创建后
+放入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job 再恢复运行，`windows_pty.WindowsHumanPtyService`
+复用父类的会话落库、事件、回放与终结逻辑。
+
+两条实现共享同一套外部语义：`create_session / send_input / resize / stop / stream_output`，
+会话 created 事件先于 closed 落库，停止必须确认整棵进程树消失——POSIX 看进程组，
+Windows 看 Job 内的存活进程数（每轮重发 `TerminateJobObject`，覆盖终止后才派生的成员）。
+Windows 的并发写入串行在专用锁上（Windows 没有 POSIX 那样的原子管道写），
+读管道由每会话一条专用线程阻塞读取，不占默认线程池。
+
+平台差异只在实现层：Windows 默认 shell 依次取 PowerShell 7（`pwsh`）→ Windows PowerShell
+→ cmd，可用 `FLUX_HUMAN_TERMINAL_SHELL`（可带参数，如 `pwsh.exe -NoLogo`）覆盖；用户 shell
+的环境会剔除打包运行时注入的 `_PYI_*` / 包内路径变量，避免污染用户在终端里启动的其他程序。
+Flux 进程意外退出时，Job 句柄随进程关闭，内核会杀掉 shell 及其子树；
+正常停止则先关伪控制台（客户端收到 CTRL_CLOSE_EVENT）、确认超时后再强杀。
+
+Windows 上的验证见 `backend/tests/test_human_pty_windows.py`（ConPTY 启停、输入输出、
+中文、resize、进程树清理、shell 自退出、WebSocket 往返、孤儿会话回收）与桌面端
+`apps/desktop/test/interface-smoke.mjs` 中的真实窗口检查。
 
 ## 前端下一步
 

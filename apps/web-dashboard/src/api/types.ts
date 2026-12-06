@@ -114,6 +114,7 @@ export interface FileContent {
 export type ChangeStatus =
   | "pending"
   | "accepted"
+  | "applying"
   | "rejected"
   | "applied"
   | "failed"
@@ -122,6 +123,18 @@ export type ChangeStatus =
 
 /** 变更语义（P1-1）：create 新建 / modify 修改 / delete 删除 */
 export type ChangeKind = "create" | "modify" | "delete";
+
+export interface ChangeVerification {
+  batch_id: string;
+  status: "passed" | "failed" | "skipped" | "interrupted" | "blocked";
+  note?: string;
+  command?: string;
+  exit_code?: number;
+  timed_out?: boolean;
+  output?: string;
+  output_truncated?: boolean;
+  rollback?: "restored" | "incomplete";
+}
 
 /** Virtual Workspace 提案（GET /api/v1/workspace/changes） */
 export interface Change {
@@ -145,6 +158,8 @@ export interface Change {
   status: ChangeStatus;
   backup_path: string | null;
   apply_error: string | null;
+  verification?: ChangeVerification | null;
+  rejection_reason?: string | null;
   expires_at: string | null;
   expired_reason: string | null;
   /** 崩溃恢复挂起项的人工决策结果：null = 待决策，cover / keep = 已处理 */
@@ -364,6 +379,7 @@ export interface Task {
   status: TaskStatus;
   priority: number;
   agent_id: string | null;
+  pending_agent_id?: string | null;
   project_id: string | null;
   result: string | null;
   created_at: string;
@@ -479,7 +495,7 @@ export interface TaskConfirmationOutcome {
 export interface TaskStartOutcome {
   task: Task;
   run: { run_id: string; status: string };
-  message: TaskMessage;
+  message: TaskMessage | null;
 }
 
 /** POST /api/v1/tasks/{id}/decisions/choose 的 data */
@@ -649,7 +665,7 @@ export interface DshRun {
   pgid: number | null;
   timeout_kind: string | null;
   agent_id: string | null;
-  /** 该 Run 归属的任务；独立起 Run（IDE 右栏）时为 null */
+  /** 该 Run 归属的任务；独立起 Run 时为 null */
   task_id: string | null;
   last_state_change_at: string | null;
 }

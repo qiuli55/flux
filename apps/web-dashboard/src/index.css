@@ -6,6 +6,7 @@
 @import "./styles/ui-hierarchy.css";
 @import "./styles/shell.css";
 @import "./styles/workbench.css";
+@import "./styles/desktop-workspaces.css";
 
 /* Tailwind 设计令牌：键名保持不变，值统一指向 --tn-*（唯一真源 tokens.css）。
    不补充旧的 surface / faint 别名，避免激活未使用组件的历史样式。 */

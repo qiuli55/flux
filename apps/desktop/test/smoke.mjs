@@ -82,7 +82,8 @@ try {
   }));
   assert.equal(capabilities.bridge, true);
   assert.equal(capabilities.node, "undefined");
-  await page.getByRole("button", { name: "代码与审查", exact: true }).click();
+  const modes = page.getByRole("navigation", { name: "工作模式" });
+  await modes.getByRole("button", { name: "IDE", exact: true }).click();
   await page.waitForURL(/\/ide$/);
   await page.locator(".flux-workspace-trigger").click();
   await page.getByRole("button", { name: /打开本地文件夹/ }).waitFor();
@@ -116,12 +117,14 @@ try {
   );
   await page.reload();
   await page.locator(".fx-root").waitFor();
-  await page.getByRole("button", { name: "系统诊断", exact: true }).click();
+  await modes.getByRole("button", { name: "Solo", exact: true }).click();
+  await page.getByRole("button", { name: "打开工作台导航", exact: true }).click();
+  await page.getByRole("menuitem", { name: "系统诊断", exact: true }).click();
   await page.waitForURL(/\/diagnostics$/);
   await page.getByText("后端正常 · local", { exact: true }).waitFor();
-  await page.locator(".fx-view-enter").waitFor();
+  await page.locator(".fx-view-enter:visible").waitFor();
   await page.waitForFunction(() => {
-    const content = document.querySelector(".fx-view-enter");
+    const content = [...document.querySelectorAll(".fx-view-enter")].find((item) => item.getClientRects().length > 0);
     return content && getComputedStyle(content).opacity === "1";
   });
   await captureDesktop(app, join(artifacts, "desktop-diagnostics.png"));

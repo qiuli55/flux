@@ -7,6 +7,9 @@ import { dataDirectory, findPython, loadPreferences, savePreferences } from "./c
 import type { DesktopPreferences, DesktopState } from "./contracts.js";
 import { unusedPort, WorkbenchServer } from "./server.js";
 import { chromeTheme, menuRequest, windowChrome } from "./chrome.js";
+import { launchNativeIde, nativeIdeRequest } from "./nativeIde.js";
+import { EmbeddedIde, embeddedBounds, findEmbeddedRuntime } from "./embeddedIde.js";
+import type { NativeIdeRequest } from "./contracts.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../../..");
@@ -30,6 +33,44 @@ let restarting = false;
 let quitting = false;
 let closed = false;
 let saveQueue = Promise.resolve();
+let nativeIdeQueue = Promise.resolve();
+let embeddedIde: EmbeddedIde | undefined;
+let embeddedQueue = Promise.resolve();
+let embeddedGeneration = 0;
+
+const nativeOptions = { dataDir, repoRoot, resourcesDir: process.resourcesPath };
+
+async function localBackendData<T>(path: string): Promise<T> {
+  const response = await fetch(`${backendOrigin}/api/v1/${path}`, { signal: AbortSignal.timeout(10_000) });
+  const payload = await response.json() as { success?: boolean; data?: T; message?: string };
+  if (!response.ok || !payload.success || payload.data == null) throw new Error(payload.message || "无法读取当前工作区");
+  return payload.data;
+}
+
+async function resolveIdeSelection(selection: NativeIdeRequest) {
+  if (quitting || state.phase !== "ready") throw new Error("请等待本地服务连接完成");
+  if (selection.changeId) {
+    const change = await localBackendData<{ task_id: string | null; project_id: string | null }>(`workspace/changes/${selection.changeId}`);
+    selection.taskId = change.task_id ?? selection.taskId;
+    selection.projectId = change.project_id ?? selection.projectId;
+  }
+  if (selection.taskId) {
+    const task = await localBackendData<{ project_id: string | null }>(`tasks/${selection.taskId}`);
+    if (task.project_id && selection.projectId && task.project_id !== selection.projectId) throw new Error("当前任务与项目不一致");
+    selection.projectId = task.project_id ?? selection.projectId;
+  }
+  if (selection.projectId) await localBackendData(`projects/${selection.projectId}`);
+  return localBackendData<{ root: string }>("workspace/root");
+}
+
+function desktopViewBounds(event: IpcMainInvokeEvent, window: BrowserWindow, bounds: unknown) {
+  const zoom = event.sender.getZoomFactor();
+  const rectangle = embeddedBounds(bounds, window.getContentSize().map((size) => size / zoom));
+  return {
+    x: Math.round(rectangle.x * zoom), y: Math.round(rectangle.y * zoom),
+    width: Math.round(rectangle.width * zoom), height: Math.round(rectangle.height * zoom),
+  };
+}
 
 function persist(): Promise<void> {
   const value = structuredClone(prefs);
@@ -108,6 +149,50 @@ function installIpc(): void {
   ipcMain.handle("desktop:restart", async (event) => { trusted(event); await restartBackend(); });
   ipcMain.handle("desktop:choose-workspace", async (event) => { trusted(event); return chooseWorkspace(); });
   ipcMain.handle("desktop:login", async (event) => { trusted(event); await beginLogin(); });
+  ipcMain.handle("desktop:embedded-ide-available", async (event) => {
+    trusted(event);
+    return Boolean(await findEmbeddedRuntime(process.resourcesPath, repoRoot));
+  });
+  ipcMain.handle("desktop:embedded-ide-hide", (event) => {
+    trusted(event);
+    if (event.sender !== mainWindow?.webContents) return;
+    embeddedGeneration++;
+    embeddedIde?.hide();
+  });
+  ipcMain.handle("desktop:embedded-ide-layout", (event, bounds: unknown) => {
+    trusted(event);
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    embeddedIde?.layout(desktopViewBounds(event, mainWindow, bounds));
+  });
+  ipcMain.handle("desktop:embedded-ide-show", (event, raw: unknown, bounds: unknown) => {
+    trusted(event);
+    const window = mainWindow;
+    if (!window || event.sender !== window.webContents) throw new Error("请从 Flux 主窗口打开 IDE");
+    const generation = ++embeddedGeneration;
+    const selection = nativeIdeRequest(raw);
+    const adjusted = desktopViewBounds(event, window, bounds);
+    const job = embeddedQueue.catch(() => undefined).then(async () => {
+      const runtime = await findEmbeddedRuntime(process.resourcesPath, repoRoot);
+      if (!runtime) throw new Error("未安装同窗 Flux IDE 运行组件");
+      const { root } = await resolveIdeSelection(selection);
+      if (generation !== embeddedGeneration || window.isDestroyed()) return;
+      embeddedIde ??= new EmbeddedIde(window, runtime, join(desktopDir, "embedded-ide"));
+      await embeddedIde.show(root, backendOrigin, selection, adjusted);
+    });
+    embeddedQueue = job;
+    return job;
+  });
+  ipcMain.handle("desktop:open-native-ide", (event, raw: unknown) => {
+    trusted(event);
+    if (event.sender !== mainWindow?.webContents) throw new Error("请从 Flux 主窗口打开 IDE");
+    const selection = nativeIdeRequest(raw);
+    const job = nativeIdeQueue.catch(() => undefined).then(async () => {
+      const { root } = await resolveIdeSelection(selection);
+      await launchNativeIde(nativeOptions, root, backendOrigin, selection);
+    });
+    nativeIdeQueue = job;
+    return job;
+  });
 }
 
 function menu(): void {
@@ -171,6 +256,18 @@ async function createWindow(): Promise<void> {
   win.webContents.on("will-navigate", (event, url) => {
     if (server && new URL(url).origin !== server.origin) { event.preventDefault(); void openExternal(url).catch(() => undefined); }
   });
+  win.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame && new URL(url).pathname !== "/ide") {
+      embeddedGeneration++;
+      embeddedIde?.hide();
+    }
+  });
+  win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      embeddedGeneration++;
+      embeddedIde?.hide();
+    }
+  });
   const remember = () => {
     if (win.isDestroyed() || win.isMinimized()) return;
     prefs.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
@@ -178,7 +275,13 @@ async function createWindow(): Promise<void> {
   };
   win.on("resize", remember); win.on("move", remember);
   win.on("close", remember);
-  win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
+  win.on("closed", () => {
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    embeddedGeneration++;
+    void embeddedIde?.close();
+    embeddedIde = undefined;
+  });
   win.once("ready-to-show", () => { if (bounds?.maximized) win.maximize(); win.show(); });
   // The renderer warms while Python migrates. Its startup gate waits for ready
   // before mounting auth or issuing workspace requests, without a second navigation.
@@ -249,6 +352,7 @@ else {
     if (quitting) return;
     quitting = true;
     void (async () => {
+      await embeddedIde?.close();
       await backend?.stop();
       await server?.close();
       await saveQueue.catch(() => undefined);

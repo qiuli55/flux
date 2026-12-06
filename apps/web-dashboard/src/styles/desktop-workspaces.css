@@ -1,0 +1,1006 @@
+.fx-mode-page {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.fx-mode-page[hidden] {
+  display: none;
+}
+
+.flx-app.flx-desktop-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.flx-desktop-mode .flx-topbar {
+  height: 46px;
+  padding: 0 12px;
+  gap: 10px;
+}
+
+.flx-topbar-left,
+.flx-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.flx-topbar-left {
+  flex: 1 1 0;
+}
+
+.flx-topbar-right {
+  flex: 1 1 0;
+  justify-content: flex-end;
+}
+
+.flx-topbar .flx-search {
+  margin-left: 0;
+  flex: 0 1 320px;
+  min-width: 180px;
+  width: 100%;
+}
+
+.flx-app:not(.flx-desktop-mode) .flx-topbar .flx-search {
+  margin-left: auto;
+}
+
+.flx-app:not(.flx-desktop-mode) .flx-topbar-right {
+  flex: none;
+}
+
+.flx-mode-switch,
+.flx-mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.flx-mode-switch {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  background: var(--tn-panel);
+}
+
+.flx-mode-switch button {
+  padding: 4px 10px;
+  border-radius: var(--tn-r-sm);
+  color: var(--tn-text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.flx-mode-switch button[aria-current="page"] {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.flx-mode-switch button:hover:not([aria-current]) {
+  background: var(--tn-panel-2);
+}
+
+.flx-mode-switch .fx-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.flx-mode-project {
+  min-width: 0;
+}
+
+.flx-mode-project .flux-workspace-menu {
+  left: 0;
+  right: auto;
+  max-height: min(560px, calc(100dvh - 120px));
+  overflow: auto;
+}
+
+/* TopBar Popover Menus & Layout Toggles */
+.flx-pop-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.flx-pop-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: transparent;
+}
+
+.flx-pop-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 90;
+  min-width: 210px;
+  padding: 6px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r-lg, 10px);
+  background: var(--tn-panel);
+  box-shadow: var(--tn-shadow-pop);
+  display: grid;
+  gap: 4px;
+}
+
+.flx-app-menu {
+  left: 0;
+  min-width: 216px;
+}
+
+.flx-ext-menu,
+.ed-tab-menu {
+  right: 0;
+  min-width: 224px;
+}
+
+.flx-pop-section + .flx-pop-section {
+  border-top: 1px solid var(--tn-line);
+  padding-top: 5px;
+  margin-top: 2px;
+}
+
+.flx-pop-caption {
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  color: var(--tn-text-3);
+}
+
+.flx-pop-menu button[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--tn-r);
+  color: var(--tn-text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.flx-pop-menu button[role="menuitem"]:hover:not(:disabled),
+.flx-pop-menu button[role="menuitem"].is-current {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.flx-pop-menu button[role="menuitem"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.flx-pop-menu button[role="menuitem"] .fx-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.flx-pop-menu button[role="menuitem"] span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.flx-pop-menu button[role="menuitem"] small {
+  font-size: 11px;
+  color: var(--tn-text-3);
+}
+
+.flx-app-trigger {
+  width: auto;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--tn-text-2);
+  border-color: var(--tn-line);
+  background: var(--tn-panel);
+}
+
+.flx-app-trigger:hover,
+.flx-app-trigger.is-open {
+  background: var(--tn-panel-2);
+  color: var(--tn-text);
+  border-color: var(--tn-line-strong);
+}
+
+.flx-app-trigger .fx-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.flx-layout-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  background: var(--tn-panel);
+}
+
+.flx-layout-group .fx-iconbtn {
+  width: 27px;
+  height: 26px;
+  border-radius: var(--tn-r-sm);
+}
+
+.flx-layout-group .fx-iconbtn .fx-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.flx-layout-group .fx-iconbtn[aria-pressed="true"] {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.flx-ext-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  background: var(--tn-panel);
+  color: var(--tn-text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.flx-ext-trigger:hover,
+.flx-ext-trigger.is-open {
+  background: var(--tn-panel-2);
+  color: var(--tn-text);
+  border-color: var(--tn-line-strong);
+}
+
+.flx-ext-trigger .fx-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Workspace Picker Dropdown */
+.flux-workspace-projects {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.flux-workspace-projects button[aria-pressed="true"] {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.flux-workspace-register {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  margin-block: 9px;
+}
+
+.flux-workspace-register input {
+  min-width: 0;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  padding: 5px 8px;
+}
+
+.flux-workspace-register [role="alert"] {
+  grid-column: 1 / -1;
+  color: var(--tn-danger);
+}
+
+/* Solo Layout & Streamlined Controls */
+.flx-desktop-mode .s-body {
+  display: grid;
+  grid-template-columns: clamp(168px, 21vw, 244px) minmax(0, 1fr);
+}
+
+.flx-desktop-mode .s-nav {
+  display: flex;
+  overflow: auto;
+  background: var(--tn-bg-2);
+  padding: 10px 10px 12px;
+}
+
+.flx-desktop-mode .s-tasks {
+  padding-inline: 0;
+}
+
+.flx-desktop-mode .s-task-new {
+  margin: 0 0 8px;
+  background: var(--tn-panel);
+}
+
+.solo-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 6px;
+  font-size: 11px;
+  color: var(--tn-text-3);
+}
+
+.solo-nav-head small {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tn-panel);
+  border: 1px solid var(--tn-line);
+  font-size: 10.5px;
+}
+
+.flx-desktop-mode .s-main {
+  display: flex;
+  overflow: hidden;
+  background: var(--tn-panel);
+}
+
+.flx-desktop-mode .s-main > .s-crumb {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--tn-line);
+  background: var(--tn-bg);
+}
+
+.solo-crumb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.solo-status-pill,
+.solo-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--tn-line);
+  background: var(--tn-panel);
+  color: var(--tn-text-2);
+  white-space: nowrap;
+}
+
+.solo-step-pill:hover {
+  border-color: var(--tn-accent);
+  color: var(--tn-accent);
+}
+
+.solo-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tn-danger);
+}
+
+.solo-cancel-btn .fx-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.flx-desktop-mode .s-scroll,
+.flx-desktop-mode .s-compose {
+  width: min(780px, 100%);
+  align-self: center;
+}
+
+.flx-desktop-mode .s-compose {
+  width: min(748px, calc(100% - 28px));
+}
+
+/* Two-Row Spacious Solo Composer */
+.s-compose.s-compose-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--tn-line);
+  border-radius: 12px;
+  background: var(--tn-panel);
+  box-shadow: var(--tn-shadow-1, 0 1px 3px rgba(0, 0, 0, 0.04));
+}
+
+.s-compose.s-compose-card:focus-within {
+  border-color: var(--tn-line-strong);
+}
+
+.s-compose-input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 140px;
+  resize: vertical;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--tn-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.s-compose-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--tn-line-soft, var(--tn-line));
+}
+
+.s-compose-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.s-compose-tools .strat-pill .fx-icon,
+.ar-tools-btn .fx-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ar-tools-btn {
+  margin-left: auto;
+}
+
+.flx-desktop-mode .s-side,
+.flx-desktop-mode .side-resize {
+  display: none;
+}
+
+.solo-workspace-links button,
+.solo-task-details summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  border-radius: var(--tn-r);
+  padding: 5px 8px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.solo-workspace-links button {
+  width: 100%;
+}
+
+.solo-workspace-links button:hover,
+.solo-task-details summary:hover {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.solo-workspace-links .fx-icon,
+.solo-task-details .fx-icon,
+.solo-change-list .fx-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.solo-current-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.solo-current-task h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--tn-text);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.solo-task-details {
+  position: relative;
+  flex: none;
+}
+
+.solo-task-details summary {
+  list-style: none;
+  border: 1px solid var(--tn-line);
+  background: var(--tn-panel);
+}
+
+.solo-task-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.solo-task-details > .solo-workspace-links {
+  position: absolute;
+  z-index: 35;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 138px;
+  padding: 4px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  background: var(--tn-panel);
+  box-shadow: var(--tn-shadow-pop);
+}
+
+.solo-task-detail-list {
+  list-style: decimal;
+  padding-left: 20px;
+  margin-block: 8px;
+}
+
+.solo-task-detail-list li {
+  padding-block: 4px;
+}
+
+.solo-change-list {
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r);
+  padding: 9px 12px;
+}
+
+.solo-change-list button,
+.ide-review-list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: var(--tn-r);
+  text-align: left;
+}
+
+.solo-change-list button:hover,
+.ide-review-list button:hover,
+.ide-review-list button[aria-current="true"] {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.solo-proposal + .solo-proposal {
+  border-top: 1px solid var(--tn-line);
+  padding-top: 8px;
+}
+
+.solo-proposal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.solo-proposal-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.solo-proposal-row > button {
+  flex: none;
+  margin-left: auto;
+}
+
+.proposal-verification,
+.proposal-rationale,
+.proposal-review-note {
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.proposal-verification-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.proposal-verification-status > span,
+.solo-proposal-row > small {
+  color: var(--tn-text-3);
+}
+
+.proposal-verification summary {
+  cursor: pointer;
+  margin-block: 4px;
+}
+
+.proposal-verification pre {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.proposal-review-note {
+  display: grid;
+  gap: 5px;
+}
+
+.proposal-review-note > textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+/* IDE Activity Bar, Explorer Actions, and Consolidated Git Panel */
+.ide-review-list button small {
+  margin-left: auto;
+  color: var(--tn-text-3);
+}
+
+.ide-activity {
+  z-index: 45;
+  display: flex;
+  flex: 0 0 44px;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-block: 6px;
+  background: var(--tn-bg-2);
+  border-right: 1px solid var(--tn-line);
+}
+
+.ide-activity button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--tn-r-sm);
+  color: var(--tn-text-3);
+}
+
+.ide-activity button:hover,
+.ide-activity button[aria-pressed="true"] {
+  background: var(--tn-accent-soft);
+  color: var(--tn-accent);
+}
+
+.ide-activity button .fx-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.ide-activity-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--tn-accent);
+  color: #fff;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+
+.ide-activity button span {
+  display: none;
+  position: absolute;
+  left: calc(100% + 7px);
+  z-index: 60;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 3px 7px;
+  border: 1px solid var(--tn-line);
+  border-radius: var(--tn-r-sm);
+  color: var(--tn-text);
+  background: var(--tn-panel);
+  box-shadow: var(--tn-shadow-2);
+}
+
+.ide-activity button:hover span,
+.ide-activity button:focus-visible span {
+  display: block;
+}
+
+.fl-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.fl-head-actions .fx-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.ed-tabs {
+  overflow: visible !important;
+}
+
+.ed-tabs-strip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  height: 100%;
+}
+
+/* Consolidated Git Panel in Left Sidebar */
+.fl-git-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-git-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--tn-line);
+  font-size: 12px;
+  color: var(--tn-text);
+}
+
+.fl-git-branch .fx-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--tn-text-3);
+  flex: none;
+}
+
+.fl-git-branch b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.fl-git-pill {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tn-panel-2);
+  color: var(--tn-text-3);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.fl-git-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--tn-line);
+}
+
+.fl-git-commit textarea {
+  width: 100%;
+  min-height: 54px;
+  max-height: 130px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--tn-line);
+  border-radius: 6px;
+  background: var(--tn-bg);
+  color: var(--tn-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+}
+
+.fl-git-commit textarea:focus {
+  border-color: var(--tn-line-strong);
+}
+
+.fl-git-commit-actions {
+  display: flex;
+}
+
+.fl-git-commit-actions .btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.fl-git-last {
+  font-size: 11px;
+  color: var(--tn-text-3);
+}
+
+.fl-git-section {
+  padding-top: 4px;
+}
+
+.fl-git-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tn-text-3);
+}
+
+.fl-git-panel .gc {
+  padding: 4px 8px;
+  gap: 4px;
+}
+
+.gc-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  color: inherit;
+}
+
+.gc-act {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--tn-text-3);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.gc-act:hover {
+  background: var(--tn-panel-3, var(--tn-bg-2));
+  color: var(--tn-text);
+}
+
+.gc-badge.is-staged {
+  color: var(--tn-success);
+}
+
+.ide-review-list button {
+  width: 100%;
+}
+
+.ide-review-list span,
+.ide-agent-task > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-agent-task {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--tn-line);
+  color: var(--tn-text-3);
+}
+
+.ide-agent-task button {
+  flex: none;
+}
+
+.native-ide-open {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.native-ide-open > .fx-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.is-desktop-workspace .ide-bottom .bp-head {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.is-desktop-workspace .ide-bottom.has-human-terminal .bp-body > [role="status"] {
+  display: block;
+}
+
+body.bottom-closed:not(.focus-mode) .is-desktop-workspace .ide-bottom {
+  display: flex;
+  height: auto !important;
+}
+
+body.bottom-closed .is-desktop-workspace .ide-bottom :is(.bp-body, .bp-resizer, .bp-shell, .bp-head > .btn, .bp-head > .icon-btn),
+body.focus-mode .is-desktop-workspace .ide-activity,
+.is-desktop-workspace .agent-collapsed,
+.is-narrow-workspace.is-desktop-workspace .agent-resize {
+  display: none;
+}
+
+.is-narrow-workspace.is-desktop-workspace :is(.ide-files, .ide-agent) {
+  position: absolute;
+  inset-block: 0;
+  z-index: 40;
+  display: none;
+  transform: none;
+}
+
+.is-narrow-workspace.is-desktop-workspace .ide-files {
+  left: 44px;
+  width: min(68vw, 265px);
+}
+
+.is-narrow-workspace.is-desktop-workspace .ide-agent {
+  right: 0;
+  width: min(80vw, 340px);
+}
+
+.is-narrow-workspace.is-desktop-workspace .fl-head .m-only {
+  display: inline-flex !important;
+}
+
+body.m-files-open:not(.focus-mode) .is-narrow-workspace.is-desktop-workspace .ide-files,
+body.m-agent-open:not(.focus-mode) .is-narrow-workspace.is-desktop-workspace .ide-agent {
+  display: flex;
+}
+
+.is-narrow-workspace.is-desktop-workspace .m-scrim.is-open {
+  position: absolute;
+  inset: 0 0 0 44px;
+  z-index: 30;
+  display: block;
+  background: var(--tn-scrim);
+}
+
+@media (max-width: 960px) {
+  .flx-app-trigger span,
+  .flx-ext-trigger span,
+  .solo-step-pill {
+    display: none;
+  }
+
+  .flx-app-trigger,
+  .flx-ext-trigger {
+    padding: 0 7px;
+  }
+
+  .flx-topbar .flx-search {
+    flex-basis: 190px;
+    min-width: 120px;
+  }
+}
+
+@media (max-width: 720px) {
+  .flx-mode-switch .fx-icon,
+  .solo-status-pill {
+    display: none;
+  }
+
+  .flx-topbar .flx-search {
+    flex: 0 0 32px;
+    min-width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .flx-topbar .flx-search span,
+  .flx-topbar .flx-search kbd {
+    display: none;
+  }
+}
+
+.ide-embedded-surface {
+  position: absolute;
+  z-index: 55;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--tn-panel);
+  color: var(--tn-text);
+  padding: 16px;
+}

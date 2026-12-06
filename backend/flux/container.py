@@ -101,7 +101,7 @@ from flux.core.task_engine.memory_repository import TaskMemoryRepository
 from flux.core.task_engine.repository import TaskRepository
 from flux.core.task_engine.scheduler import TaskScheduler
 from flux.core.task_engine.stream import TaskStreamHub, TaskStreamRelay
-from flux.core.terminal.pty_service import HumanPtyService
+from flux.core.terminal.pty_service import HumanPtyService, create_human_pty_service
 from flux.core.terminal.repository import TerminalRepository
 from flux.core.terminal.service import TerminalService
 from flux.core.virtual_workspace.apply_engine import ApplyEngine
@@ -286,6 +286,7 @@ class Container:
             self.apply_engine,
             proposal_ttl_seconds=self.settings.proposal_ttl_seconds,
             batch_repository=self.batch_repo,
+            redaction_literals=self.settings.redaction_literal_list,
         )
         # 终端会话（Agent Terminal Console §6）：Flux 自己执行命令，命令与输出都可观察、可停止；
         # 工作区根与 Apply 同源（FLUX_WORKSPACE_ROOT），未配置时会话创建即 422
@@ -298,10 +299,12 @@ class Container:
         )
         # Human Terminal 是独立生命周期：PTY 进程要活过客户端 websocket 断线重连，
         # 但必须在 Flux 进程退出时统一回收（详见 doc/HUMAN_TERMINAL_PTY.md）。
-        self.human_pty = HumanPtyService(
+        # Windows 用 ConPTY 实现，POSIX 用原生 pty，接口与事件语义一致。
+        self.human_pty = create_human_pty_service(
             self.terminal_repo,
             self.bus,
             workspace_root=self.settings.workspace_root,
+            shell=self.settings.human_terminal_shell,
         )
         # Git 集成（⑨）：与 Apply 共用同一个工作区根；按 change_ids 提交时
         # 由 GitService 复验提案是否已 applied，未落盘/未过测试的改动进不了 Git 历史

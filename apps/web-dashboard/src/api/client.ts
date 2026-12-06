@@ -197,13 +197,14 @@ export const api = {
   dshStatus: () => getData<DshStatus>("GET", "/dsh/status"),
   /** 起一次 DSH Run：instruction 必填；session_id 复用即同一会话（留空由后端生成）；
    *  agent_id 指定执行者（留空 = 内置 DSH） */
-  startDshRun: (instruction: string, sessionId?: string, agentId?: string | null, model?: string, keyId?: string | null) =>
+  startDshRun: (instruction: string, sessionId?: string, agentId?: string | null, model?: string, keyId?: string | null, taskId?: string | null) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(agentId ? { agent_id: agentId } : {}),
       ...(model ? { model } : {}),
       ...(keyId ? { key_id: keyId } : {}),
+      ...(taskId ? { task_id: taskId } : {}),
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
   getDshRun: (runId: string) => getData<DshRun>("GET", `/dsh/runs/${encodeURIComponent(runId)}`),
@@ -230,6 +231,10 @@ export const api = {
   },
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
+  continueTask: (taskId: string, content: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content }),
+  switchTaskAgent: (taskId: string, agentId: string) =>
+    getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
   startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>
     getData<TaskStartOutcome>(
       "POST",
