@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
+from flux.core.agent_runtime.model_catalog import PROVIDER_GEMINI
 from flux.core.agent_runtime.runtimes.base import ModelChannel
 from flux.core.key_vault.service import KeyVaultService
 from flux.core.model_gateway.base import ChatMessage
@@ -114,6 +116,31 @@ def _blank_result(provider: str, model: str, base_url: str) -> dict[str, Any]:
     }
 
 
+async def _probe_gemini(
+    client: httpx.AsyncClient, channel: ModelChannel, model: str, timeout: float
+) -> str:
+    model_id = quote(model.removeprefix("models/"), safe="")
+    response = await client.post(
+        f"{channel.base_url.rstrip('/')}/v1beta/models/{model_id}:generateContent",
+        headers={"x-goog-api-key": channel.api_key},
+        json={
+            "contents": [{"role": "user", "parts": [{"text": _PROBE_PROMPT}]}],
+            "generationConfig": {"maxOutputTokens": PROBE_MAX_TOKENS},
+        },
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    data = response.json()
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    if not candidates:
+        raise ValueError("Gemini 未返回候选回复")
+    return "".join(
+        part["text"]
+        for part in candidates[0].get("content", {}).get("parts", [])
+        if isinstance(part.get("text"), str) and not part.get("thought")
+    )
+
+
 async def probe_channel(
     channel: ModelChannel,
     model: str,
@@ -128,11 +155,31 @@ async def probe_channel(
     if client is None:
         client = httpx.AsyncClient()
     try:
-        provider = _build_provider(channel, model, timeout=timeout, client=client)
-        reply = await provider.chat(
-            [ChatMessage(role="user", content=_PROBE_PROMPT)],
-            max_tokens=PROBE_MAX_TOKENS,
-        )
+        if channel.provider == PROVIDER_GEMINI:
+            reply = await _probe_gemini(client, channel, model, timeout)
+        else:
+            provider = _build_provider(channel, model, timeout=timeout, client=client)
+            reply = (
+                await provider.chat(
+                    [ChatMessage(role="user", content=_PROBE_PROMPT)],
+                    max_tokens=PROBE_MAX_TOKENS,
+                )
+            ).content
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        code = {
+            400: "provider_bad_request",
+            401: "provider_auth_error",
+            403: "provider_auth_error",
+            404: "provider_bad_request",
+            429: "provider_rate_limited",
+        }.get(status, "provider_unavailable")
+        result.update(error_code=code, error=_FRIENDLY_ERRORS[code], detail=f"HTTP {status}")
+    except httpx.TimeoutException:
+        result.update(error_code="provider_timeout", error=_FRIENDLY_ERRORS["provider_timeout"])
+    except httpx.RequestError:
+        code = "provider_unavailable"
+        result.update(error_code=code, error=_FRIENDLY_ERRORS[code])
     except AIOSError as exc:
         result["error_code"] = exc.code
         status = exc.details.get("status") if isinstance(exc.details, dict) else None
@@ -147,7 +194,7 @@ async def probe_channel(
         result["detail"] = str(exc)[:500]
     else:
         result["ok"] = True
-        result["reply"] = (reply.content or "").strip()[:200]
+        result["reply"] = (reply or "").strip()[:200]
     finally:
         if owned:
             await client.aclose()

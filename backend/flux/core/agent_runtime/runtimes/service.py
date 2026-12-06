@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     CLI_RUNTIMES,
     DEFAULT_RUNTIME,
     AgentRuntime,
@@ -88,7 +89,7 @@ class TaskRunService:
         runtime_id = _runtime_of(agent)
         await self.require_ready(runtime_id)
         # 会话是否已在该 Agent + runtime 上存在：决定要不要省掉「原任务背景」（会话里本来就有）
-        resumed = await _has_session(container, task_uuid, runtime_id, task.agent_id)
+        resumed = await _has_session(container, task, runtime_id)
 
         # 续跑：新消息是这一轮的唯一指令，不叠加上一轮的确认卡与计划（那是历史上下文，
         # 由 Agent 自己的会话/项目 Brain 承接）。
@@ -166,7 +167,7 @@ class TaskRunService:
             memory = await _latest_memory(container, task.id)
             user_memory = await _user_memory_instruction(container)
             runtime_id = _runtime_of(self._agent(task))
-            resumed = await _has_session(container, task.id, runtime_id, task.agent_id)
+            resumed = await _has_session(container, task, runtime_id)
             return _execution_instruction(
                 task,
                 task.confirmation,
@@ -263,21 +264,22 @@ async def _latest_attachments(container: Container, task_uuid: uuid.UUID) -> lis
 
 async def _has_session(
     container: Container,
-    task_uuid: uuid.UUID,
+    task: Task,
     runtime_id: str,
-    agent_id: uuid.UUID | None,
 ) -> bool:
-    """该任务是否已在该 Agent + runtime 上存有可复用的会话；读失败按「没有」处理。"""
+    """该任务是否可复用原生会话；ACP 密钥通道总是带 Flux 对话历史启动新会话。"""
+    if runtime_id in ACP_RUNTIMES and getattr(task, "api_key_id", None) is not None:
+        return False
     repo = getattr(container, "runtime_sessions", None)
     if repo is None:
         return False
     try:
-        return bool(await repo.get(task_uuid, runtime_id, agent_id))
+        return bool(await repo.get(task.id, runtime_id, task.agent_id))
     except Exception:  # noqa: BLE001 - 会话表不可用时退回每轮新建
         logger.warning(
             "读取任务会话绑定失败 task=%s agent=%s runtime=%s",
-            task_uuid,
-            agent_id,
+            task.id,
+            task.agent_id,
             runtime_id,
             exc_info=True,
         )

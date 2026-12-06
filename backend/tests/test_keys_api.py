@@ -284,3 +284,70 @@ def test_switch_agent_and_model_on_a_finished_task(client: TestClient) -> None:
     moved = client.post(f"{PREFIX}/tasks/{task['id']}/agent", json={"agent_id": agent_id})
     assert moved.status_code == 200, moved.text
     assert moved.json()["data"]["agent_id"] == agent_id
+
+
+def test_acp_model_catalog_and_switch_back_to_native(client: TestClient) -> None:
+    google = _create_key(
+        client, name="AI Studio", provider="gemini", base_url="", models=["gemini-example"]
+    )
+    openai = _create_key(
+        client, name="API gateway", provider="openai", base_url="", models=["gpt-example"]
+    )
+    agent_ids = {
+        name: client.post(
+            f"{PREFIX}/agents",
+            json={"name": name, "role": "developer", "runtime": name},
+        ).json()["data"]["id"]
+        for name in ("antigravity", "copilot", "cursor", "kiro", "gemini", "opencode")
+    }
+    agents = {a["spec"]["name"]: a["spec"] for a in client.get(f"{PREFIX}/agents").json()["data"]}
+    choices = {
+        name: {item["key_id"] for item in agent["key_models"]}
+        for name, agent in agents.items()
+    }
+    assert choices["antigravity"] == {google["id"]}
+    assert choices["copilot"] == {openai["id"]}
+    assert not choices["cursor"] and not choices["kiro"] and not choices["gemini"]
+    assert google["id"] not in choices["opencode"]
+
+    task = client.post(
+        f"{PREFIX}/tasks",
+        json={
+            "description": "Review the sample",
+            "agent_id": agent_ids["antigravity"],
+            "permission_mode": "plan",
+        },
+    )
+    assert task.status_code == 200, task.text
+    task_id = task.json()["data"]["id"]
+    path = f"{PREFIX}/tasks/{task_id}/model"
+    wrong = client.post(path, json={"model": "gpt-example", "key_id": openai["id"]})
+    assert wrong.status_code == 400
+    chosen = client.post(path, json={"model": "gemini-example", "key_id": google["id"]})
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["data"]["api_key_id"] == google["id"]
+    reset = client.post(path, json={"model": ""})
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["data"]["model"] is None
+    assert reset.json()["data"]["api_key_id"] is None
+
+
+async def test_gemini_connectivity_probe_uses_native_api_and_header() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/models/gemini-test:generateContent"
+        assert request.headers["x-goog-api-key"] == "sk-test-12345678"
+        assert not request.url.query
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "可用"}]}}]},
+        )
+
+    channel = ModelChannel(
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="sk-test-12345678",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        result = await probe_channel(channel, "models/gemini-test", client=client)
+    assert result["ok"] is True
+    assert result["reply"] == "可用"

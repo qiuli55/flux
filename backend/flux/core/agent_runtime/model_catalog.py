@@ -10,7 +10,7 @@
      （用户配置的 Zen 免费模型因此能在手机/桌面端直接选）；
    - `claude-code`：优先 `FLUX_CLAUDE_CODE_MODEL`；否则读 Claude Code 自己的
      `~/.claude/settings.json` 顶层 `model` / `env.ANTHROPIC_MODEL`（只读模型 id，不读密钥）；
-   - 其它 runtime：空列表（前端只显示当前模型，不提供切换）。
+   - ACP：使用工作节点管理员配置的原生模型 id，执行前由 CLI 会话确认。
 2. 密钥库（`api_keys`）里登记的 key + 模型；按 runtime 的协议兼容性过滤。
 
 `POST /tasks/{id}/model`、`POST /tasks` 与 `POST /dsh/runs` 都用同一份目录做校验，
@@ -28,6 +28,7 @@ from typing import Any
 
 from flux.config import Settings
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     DEFAULT_RUNTIME,
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -40,6 +41,7 @@ PROVIDER_DEEPSEEK = "deepseek"
 PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
 PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_GEMINI = "gemini"
 PROVIDER_CODEX_SUBSCRIPTION = "codex_subscription"
 PROVIDER_CLAUDE_SUBSCRIPTION = "claude_subscription"
 SUBSCRIPTION_RUNTIMES = {
@@ -51,6 +53,7 @@ KEY_PROVIDERS: tuple[str, ...] = (
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_ANTHROPIC,
+    PROVIDER_GEMINI,
 )
 
 PROVIDER_TITLES: dict[str, str] = {
@@ -58,6 +61,7 @@ PROVIDER_TITLES: dict[str, str] = {
     PROVIDER_OPENAI: "OpenAI",
     PROVIDER_OPENAI_COMPATIBLE: "OpenAI 兼容",
     PROVIDER_ANTHROPIC: "Anthropic",
+    PROVIDER_GEMINI: "Gemini",
     PROVIDER_CODEX_SUBSCRIPTION: "Codex 订阅",
     PROVIDER_CLAUDE_SUBSCRIPTION: "Claude 订阅",
 }
@@ -69,9 +73,15 @@ _RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
     # codex 的第三方供应商块只讲 OpenAI wire api（responses / chat）
     RUNTIME_CODEX: frozenset({PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE}),
     # opencode 原生支持多家供应商
-    RUNTIME_OPENCODE: frozenset(KEY_PROVIDERS),
+    RUNTIME_OPENCODE: frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
     # claude-code 只讲 Anthropic 协议（ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL）
     RUNTIME_CLAUDE_CODE: frozenset({PROVIDER_ANTHROPIC}),
+    "antigravity": frozenset({PROVIDER_GEMINI}),
+    "copilot": frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
 }
 
 #: dsh 内部 provider 标识：只有 DeepSeek 官方协议走这个入口
@@ -220,6 +230,9 @@ def models_for_runtime(settings: Settings, runtime: str | None) -> list[str]:
             return [configured]
         model = _claude_settings_model()
         return [model] if model else []
+    if name in ACP_RUNTIMES:
+        configured = settings.acp_native_models.get(name, [])
+        return list(dict.fromkeys(model.strip() for model in configured if model.strip()))
     return []
 
 
@@ -263,6 +276,8 @@ def default_base_url(settings: Settings, provider: str) -> str:
         return (settings.openai_base_url or "").strip()
     if provider == PROVIDER_ANTHROPIC:
         return (settings.anthropic_base_url or "").strip()
+    if provider == PROVIDER_GEMINI:
+        return "https://generativelanguage.googleapis.com"
     return ""
 
 
@@ -295,6 +310,7 @@ __all__ = [
     "KEY_PROVIDERS",
     "PROVIDER_ANTHROPIC",
     "PROVIDER_DEEPSEEK",
+    "PROVIDER_GEMINI",
     "PROVIDER_OPENAI",
     "PROVIDER_OPENAI_COMPATIBLE",
     "PROVIDER_TITLES",

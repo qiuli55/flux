@@ -22,10 +22,11 @@ Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 class AcpSession:
-    def __init__(self, process: Any, runtime: str, emit: Emit) -> None:
+    def __init__(self, process: Any, runtime: str, emit: Emit, *, vault: bool = False) -> None:
         self._stdin = process.popen.stdin
         self._stdout = process.popen.stdout
         self._runtime = runtime
+        self._vault = vault
         self._emit = emit
         self._next_id = 0
         self._session_id = ""
@@ -63,6 +64,10 @@ class AcpSession:
                 if message.get("error"):
                     detail = message["error"]
                     if isinstance(detail, dict) and detail.get("code") == -32000:
+                        if self._vault:
+                            raise ConfigurationError(
+                                "Agent 拒绝密钥通道，请检查 API Key 和 CLI 版本"
+                            )
                         raise ConfigurationError("Agent 需要登录，请在工作节点用官方 CLI 完成授权")
                     raise ConfigurationError(f"Agent 拒绝 ACP 请求：{method}")
                 result = message.get("result")
@@ -112,7 +117,7 @@ class AcpSession:
                 )
 
     async def run(
-        self, *, cwd: str, prompt: str, previous: str, model: str, timeout: float
+        self, *, cwd: str, prompt: str, previous: str, model_ids: tuple[str, ...], timeout: float
     ) -> tuple[str, str]:
         server = await self._request(
             "initialize",
@@ -135,8 +140,8 @@ class AcpSession:
         if not self._session_id:
             raise ConfigurationError("Agent 未返回 ACP 会话 ID")
         await self._set_plan_mode(session)
-        if model:
-            await self._set_model(session, model)
+        if model_ids:
+            await self._set_model(session, model_ids)
         self._prompting = True
         result = await self._request(
             "session/prompt",
@@ -177,30 +182,44 @@ class AcpSession:
             raise ConfigurationError("Agent 未声明可用的原生只读模式，本轮未发送")
         await self._request("session/set_mode", {"sessionId": self._session_id, "modeId": mode})
 
-    async def _set_model(self, session: dict[str, Any], model: str) -> None:
+    async def _set_model(self, session: dict[str, Any], model_ids: tuple[str, ...]) -> None:
         for option in session.get("configOptions") or []:
             if not isinstance(option, dict) or option.get("category") != "model":
                 continue
-            if any(
-                isinstance(item, dict) and item.get("value") == model
-                for item in option.get("options", [])
-            ):
+            if option.get("currentValue") in model_ids:
+                return
+            values = set()
+            for item in option.get("options") or []:
+                if not isinstance(item, dict):
+                    continue
+                if isinstance(item.get("value"), str):
+                    values.add(item["value"])
+                for grouped in item.get("options") or []:
+                    if isinstance(grouped, dict) and isinstance(grouped.get("value"), str):
+                        values.add(grouped["value"])
+            selected = next((model_id for model_id in model_ids if model_id in values), None)
+            if selected:
                 await self._request(
                     "session/set_config_option",
                     {
                         "sessionId": self._session_id,
                         "configId": option["id"],
-                        "value": model,
+                        "value": selected,
                     },
                 )
                 return
         legacy = session.get("models") or {}
-        if any(
-            isinstance(item, dict) and item.get("modelId") == model
+        if legacy.get("currentModelId") in model_ids:
+            return
+        available = {
+            item["modelId"]
             for item in legacy.get("availableModels", [])
-        ):
+            if isinstance(item, dict) and isinstance(item.get("modelId"), str)
+        }
+        selected = next((model_id for model_id in model_ids if model_id in available), None)
+        if selected:
             await self._request(
-                "session/set_model", {"sessionId": self._session_id, "modelId": model}
+                "session/set_model", {"sessionId": self._session_id, "modelId": selected}
             )
             return
-        raise ConfigurationError("Agent 未声明所选模型，请使用工作节点上的原生默认模型")
+        raise ConfigurationError("Agent 未声明所选模型，请检查模型 ID、凭据和 CLI 版本")
