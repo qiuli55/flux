@@ -9,8 +9,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -140,18 +141,34 @@ class ProposalRepository:
             return list(await session.scalars(statement))
 
     async def set_status(
-        self, change_id: str | uuid.UUID, status: VirtualChangeStatus
+        self,
+        change_id: str | uuid.UUID,
+        status: VirtualChangeStatus,
+        *,
+        rejection_reason: str | None = None,
+        expected_status: VirtualChangeStatus | None = None,
     ) -> VirtualChange:
         key = self._as_uuid(change_id)
+        values: dict[str, object] = {"status": status.value}
+        if status is VirtualChangeStatus.REJECTED:
+            values["rejection_reason"] = rejection_reason
+        statement = update(VirtualChange).where(VirtualChange.id == key)
+        if expected_status is not None:
+            statement = statement.where(VirtualChange.status == expected_status.value)
         async with self._session_factory() as session:
-            change = await session.get(VirtualChange, key)
-            if change is None:
+            current = await session.scalar(statement.values(**values).returning(VirtualChange))
+            if current is not None:
+                await self._commit(session)
+                return current
+            actual = await session.get(VirtualChange, key)
+            if actual is None:
                 raise NotFoundError(
                     f"虚拟改动 {change_id} 不存在", details={"change_id": str(change_id)}
                 )
-            change.status = status.value
-            await self._commit(session)
-            return change
+            raise ConflictError(
+                f"提案 {change_id} 当前状态为 {actual.status}，无法更新为 {status.value}",
+                details={"change_id": str(change_id), "status": actual.status},
+            )
 
     async def set_expires_at(
         self, change_id: str | uuid.UUID, expires_at: datetime | None
@@ -198,6 +215,7 @@ class ProposalRepository:
         status: VirtualChangeStatus,
         backup_path: str | None = None,
         apply_error: str | None = None,
+        verification: dict[str, Any] | None = None,
     ) -> VirtualChange:
         """记录一次 Apply 的结果（成功写 backup_path，失败写 apply_error）。
 
@@ -214,6 +232,7 @@ class ProposalRepository:
             change.status = status.value
             change.backup_path = backup_path
             change.apply_error = apply_error
+            change.verification = verification
             await self._commit(session)
             return change
 
@@ -238,21 +257,9 @@ class ProposalRepository:
         两个并发 Apply 都读到 accepted 时，先写库的那个赢；后到的在这里被拒，
         不会出现"同一提案被两批同时落盘"。抢占失败的错误是冲突语义（409）。
         """
-        key = self._as_uuid(change_id)
-        async with self._session_factory() as session:
-            change = await session.get(VirtualChange, key)
-            if change is None:
-                raise NotFoundError(
-                    f"虚拟改动 {change_id} 不存在", details={"change_id": str(change_id)}
-                )
-            if change.status != VirtualChangeStatus.ACCEPTED.value:
-                raise ConflictError(
-                    f"提案 {change_id} 当前状态为 {change.status}，不能开始 Apply",
-                    details={"change_id": str(change_id), "status": change.status},
-                )
-            change.status = VirtualChangeStatus.APPLYING.value
-            await self._commit(session)
-            return change
+        return await self.set_status(
+            change_id, VirtualChangeStatus.APPLYING, expected_status=VirtualChangeStatus.ACCEPTED
+        )
 
     async def _commit(self, session: AsyncSession) -> None:
         try:

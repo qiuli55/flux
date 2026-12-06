@@ -156,6 +156,9 @@ def test_recovery_restores_written_modify_change_and_reopens_it(
     change = _change(apply_container, str(proposal.id))
     assert change.status == VirtualChangeStatus.ACCEPTED.value
     assert change.backup_path and Path(change.backup_path).is_file()
+    assert change.verification is not None
+    assert change.verification["status"] == "interrupted"
+    assert change.verification["rollback"] == "restored"
     assert any(name == Events.APPLY_RECOVERED for name, _ in apply_container.bus.history)
 
 
@@ -322,6 +325,8 @@ def test_preflight_failure_keeps_change_accepted_and_marks_batch_failed(
     change = _change(apply_container, str(proposal.id))
     assert change.status == VirtualChangeStatus.ACCEPTED.value
     assert change.apply_error is None
+    assert change.verification is not None
+    assert change.verification["status"] == "blocked"
     batches = asyncio.run(apply_container.batch_repo.list_recent())
     assert batches[0].status == "failed"
     assert "预检未通过" in (batches[0].error or "")

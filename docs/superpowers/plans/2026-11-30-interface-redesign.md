@@ -32,7 +32,7 @@ These items remain open; the checked implementation tasks do not mean cross-plat
 
 - [ ] Build/install Windows NSIS and Linux AppImage on their target systems; run the real interface smoke on Linux.
 - [ ] Compile and exercise Avalonia with a .NET SDK; verify every retained native-only screen before any migration/removal decision.
-- [ ] Resolve the existing Windows Human Terminal ConPTY backend gap as an explicitly scoped backend/platform follow-up; do not simulate or hide it.
+- [x] Resolve the existing Windows Human Terminal ConPTY backend gap (ConPTY + Job Object in `backend/flux/core/terminal/conpty.py` / `windows_pty.py`; Windows tests and a real-window check in `interface-smoke.mjs`). Privilege/PTY semantics were implemented, not simulated or hidden.
 - [ ] Restore missing original showcase `src/data/mock.ts` / `src/data/review.ts`, then build/render its independent routes.
 - [ ] Complete cloud/model-backed and full review/Git/rollback business regression in a suitable isolated acceptance environment.
 

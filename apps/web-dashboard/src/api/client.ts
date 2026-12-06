@@ -216,6 +216,7 @@ export const api = {
     keyId?: string | null,
     permissionMode?: PermissionMode,
     thinkingLevel?: ThinkingLevel,
+    taskId?: string | null,
   ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
@@ -225,6 +226,7 @@ export const api = {
       ...(keyId ? { key_id: keyId } : {}),
       ...(permissionMode ? { permission_mode: permissionMode } : {}),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
+      ...(taskId ? { task_id: taskId } : {}),
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
   /** 思考档位能力（后端是唯一权威：是否支持、可用档位、不支持的中文原因）。 */
@@ -336,6 +338,10 @@ export const api = {
   },
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
+  continueTask: (taskId: string, content: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content }),
+  switchTaskAgent: (taskId: string, agentId: string) =>
+    getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
   startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>
     getData<TaskStartOutcome>(
       "POST",

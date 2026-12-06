@@ -10,9 +10,9 @@ const KIND_LABEL: Record<string, string> = {
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "待审",
-  accepted: "已接受",
+  accepted: "已批准 · 未落盘",
   applying: "应用中",
-  applied: "已应用",
+  applied: "已落盘",
   rejected: "已拒绝",
   failed: "失败",
   expired: "已失效",
@@ -34,13 +34,24 @@ export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ?? kind;
 }
 
+function verificationLabel(change: FluxChange): string | undefined {
+  switch (change.verification?.status) {
+    case "passed": return "测试通过";
+    case "failed": return change.verification.timed_out ? "测试超时" : "测试失败";
+    case "skipped": return "未运行项目测试";
+    case "interrupted": return "落盘中断 · 无测试结果";
+    case "blocked": return "预检未通过 · 未写入磁盘";
+  }
+}
+
 export class ChangeNode extends vscode.TreeItem {
   constructor(public readonly change: FluxChange) {
     super(baseName(change.file_path), vscode.TreeItemCollapsibleState.None);
     const status = change.status ?? "pending";
     const stats = `${kindLabel(change.kind)} · +${change.added_lines ?? 0} −${change.removed_lines ?? 0}`;
     const dir = dirName(change.file_path);
-    this.description = [dir, stats, STATUS_LABEL[status] ?? status].filter(Boolean).join(" · ");
+    const verification = change.verification;
+    this.description = [dir, stats, STATUS_LABEL[status] ?? status, verificationLabel(change)].filter(Boolean).join(" · ");
     this.contextValue = `fluxChange.${status}`;
     this.iconPath = new vscode.ThemeIcon(iconFor(status), new vscode.ThemeColor(STATUS_COLOR[status] ?? "flux.muted"));
     const tooltip = new vscode.MarkdownString(
@@ -57,6 +68,15 @@ export class ChangeNode extends vscode.TreeItem {
         .join("\n\n")
     );
     tooltip.isTrusted = false;
+    if (change.rejection_reason) tooltip.appendMarkdown("\n\n").appendText(`退回原因：${change.rejection_reason}`);
+    if (verification) {
+      const rollback = verification.rollback === "restored" ? "工作区已恢复至落盘前" : verification.rollback === "incomplete" ? "回滚未完成" : undefined;
+      for (const line of [verificationLabel(change), rollback, verification.note]) {
+        if (line) tooltip.appendMarkdown("\n\n").appendText(line);
+      }
+      if (verification.command) tooltip.appendMarkdown("\n\n").appendCodeblock(verification.command);
+      if (verification.output) tooltip.appendMarkdown("\n\n").appendCodeblock(verification.output);
+    }
     this.tooltip = tooltip;
     this.command = {
       command: "flux.openChangeDiff",
@@ -95,7 +115,7 @@ function iconFor(status: string): string {
   }
 }
 
-const SORT_ORDER = ["pending", "accepted", "applied", "rolled_back"];
+const SORT_ORDER = ["pending", "accepted", "applying", "failed", "applied", "rolled_back", "rejected"];
 
 export class ChangesProvider extends StatefulProvider<ChangeNode> {
   constructor(private readonly client: () => FluxClient, private readonly projectId: () => string) {
@@ -106,7 +126,7 @@ export class ChangesProvider extends StatefulProvider<ChangeNode> {
     const client = this.client();
     const projectId = this.projectId() || undefined;
     const results = await Promise.allSettled(
-      ["pending", "accepted", "applied", "rolled_back"].map((status) => client.changes(status, projectId))
+      SORT_ORDER.map((status) => client.changes(status, projectId))
     );
     const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed.length === results.length) {
@@ -158,7 +178,7 @@ export class ChangeContentProvider implements vscode.TextDocumentContentProvider
   }
 }
 
-export async function openChangeDiff(client: () => FluxClient, changeId: string): Promise<void> {
+export async function openChangeDiff(client: () => FluxClient, changeId: string, viewColumn?: vscode.ViewColumn): Promise<void> {
   const change = await client().change(changeId);
   const name = baseName(change.file_path);
   const before = vscode.Uri.parse(
@@ -171,6 +191,7 @@ export async function openChangeDiff(client: () => FluxClient, changeId: string)
     "vscode.diff",
     before,
     after,
-    `${name} · ${kindLabel(change.kind)} (${STATUS_LABEL[change.status ?? "pending"] ?? change.status})`
+    `${name} · ${kindLabel(change.kind)} (${STATUS_LABEL[change.status ?? "pending"] ?? change.status})`,
+    viewColumn === undefined ? undefined : { viewColumn },
   );
 }

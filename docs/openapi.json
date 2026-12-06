@@ -1523,6 +1523,18 @@
             ],
             "title": "Session Id"
           },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
           "thinking_level": {
             "default": "none",
             "enum": [
@@ -14858,7 +14870,7 @@
         ]
       },
       "post": {
-        "description": "Create an interactive user shell backed by a real Unix PTY.",
+        "description": "Create an interactive user shell on a real OS pseudo-terminal (pty / ConPTY).",
         "operationId": "create_human_session_api_v1_terminal_pty_sessions_post",
         "responses": {
           "200": {

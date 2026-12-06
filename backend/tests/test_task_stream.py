@@ -67,6 +67,26 @@ def test_hub_keeps_sequences_independent_per_task() -> None:
     assert asyncio.run(scenario()) == (1, 1)
 
 
+def test_relay_sends_workspace_changes_only_to_the_linked_task() -> None:
+    async def scenario() -> None:
+        hub = TaskStreamHub()
+        bus = EventBus()
+        TaskStreamRelay(hub).attach(bus)
+        for status in ("pending", "applied"):
+            await bus.publish(Events.WORKSPACE_CHANGED, {
+                "task_id": "t1", "change_id": "c1", "file_path": "example.txt", "to": status,
+            })
+        await bus.publish(Events.WORKSPACE_CHANGED, {"task_id": None, "change_id": "c2", "to": "pending"})
+
+        assert [(event.type, event.data) for event in hub.poll("t1")] == [
+            ("workspace_changed", {"change_id": "c1", "status": "pending"}),
+            ("workspace_changed", {"change_id": "c1", "status": "applied"}),
+        ]
+        assert hub.poll("t2") == []
+
+    asyncio.run(scenario())
+
+
 def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
     """运行事件按 run → 对话映射转发；Run 终态后解除绑定。"""
 

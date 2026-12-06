@@ -10,10 +10,11 @@
  * 设计稿里没有后端支撑的面板（Terminal/Problems/Tests）落地为三个真实面板：
  * AI 任务流（任务消息）· 变更（待审/已落盘）· Git（真实工作区状态）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
 import { ApiError, api } from "../api/client";
+import { streamTaskEvents } from "../api/taskEvents";
 import type {
   AgentHandle,
   Change,
@@ -33,16 +34,24 @@ import type {
   TerminalEvent,
 } from "../api/types";
 import { openCommandPalette, setIdeIntentHandler, type IdeIntent } from "../app/commands";
+import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { parseUnifiedDiff } from "../app/diff";
+import { isReviewableChange, PROPOSAL_STATUS, verificationLabel } from "../app/proposalReview";
 import { openTerminalWindow } from "../app/terminalWindow";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { MonacoCodeArea } from "../components/ide/MonacoCodeArea";
+import { NativeIdeButton } from "../components/ide/NativeIdeButton";
+import { EmbeddedIdeSurface } from "../components/ide/EmbeddedIdeSurface";
+import { ProposalVerification } from "../components/ide/ProposalVerification";
 import { Modal } from "../shell/Overlay";
+import { Icon } from "../shell/Icon";
 import type { LspStatus } from "../components/ide/lspClient";
 import { clockOf } from "../components/solo/SoloChat";
-import { ROLE_LABELS, STATE_LABELS } from "../data/team";
 import { buildCompletionMessages, type AiCompletionInput } from "../utils/completion";
+
+const HumanTerminalPanel = lazy(() => import("../components/terminal/HumanTerminalPanel")
+  .then((module) => ({ default: module.HumanTerminalPanel })));
 
 /** 后端允许的最大展开层数（MAX_TREE_DEPTH） */
 const MAX_DEPTH = 4;
@@ -114,8 +123,14 @@ function readAgentWidth(): number {
   return Number.isFinite(stored) && stored >= AGENT_W_MIN && stored <= AGENT_W_MAX ? stored : 348;
 }
 
-type RailPanel = "files" | "search" | "git" | "debug" | "ext";
-type BottomTab = "flow" | "changes" | "problems" | "git";
+type RailPanel = "files" | "search" | "git" | "changes" | "debug" | "ext";
+type BottomTab = "terminal" | "problems" | "flow" | "changes";
+const IDE_TOOLS = [
+  { panel: "files", icon: "files", label: "资源管理器" },
+  { panel: "search", icon: "search", label: "搜索" },
+  { panel: "git", icon: "git", label: "源代码管理" },
+  { panel: "changes", icon: "diff", label: "变更审核" },
+] as const;
 /** 移动端（≤860px）侧栏抽屉：文件与 Agent 二选一，其余面板走底部面板 */
 type MobilePanel = "none" | "files" | "agent";
 /** 编辑器里的特殊 Tab（不是文件路径） */
@@ -296,12 +311,8 @@ function gitLetter(file: GitFileStatus): string {
 
 /** 变更状态 → 中文标签与徽标类 */
 function changeBadge(change: Change): { label: string; cls: string } {
-  if (change.status === "pending") return { label: "待审核", cls: "b-run" };
-  if (change.status === "applied") return { label: "已落盘", cls: "b-ok" };
-  if (change.status === "accepted") return { label: "已批准", cls: "b-ok" };
-  if (change.status === "rolled_back") return { label: "已回滚", cls: "" };
-  if (change.status === "failed") return { label: "落盘失败", cls: "" };
-  return { label: "已拒绝", cls: "" };
+  const cls = change.status === "applied" ? "b-ok" : isReviewableChange(change) || change.status === "applying" ? "b-run" : "";
+  return { label: PROPOSAL_STATUS[change.status], cls };
 }
 
 /** 变更语义（P1-1）→ git 风格的字母与中文说明 */
@@ -406,25 +417,20 @@ function failureSummary(log: string): string {
   return lines[0] ?? "未知原因";
 }
 
-/** 落盘失败横幅：默认一行结论，点「展开完整日志」才铺开 pytest 原始输出 */
-function FailedBanner({ log }: { log: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="diff-banner is-failed">
-      <div className="db-row">
-        <span className="t-err">落盘失败：{failureSummary(log)}</span>
-        <button type="button" className="link" onClick={() => setOpen((prev) => !prev)}>
-          {open ? "收起日志" : "展开完整日志"}
-        </button>
-      </div>
-      {open ? <pre className="apply-log">{log}</pre> : null}
-    </div>
-  );
-}
-
-export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
+export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
+  active?: boolean;
+  onBackToSolo: () => void;
+  onOpenSettings: () => void;
+}) {
+  const desktopWorkspace = useDesktopWorkspace();
+  const desktopMode = Boolean(desktopWorkspace);
+  const initializeProject = desktopWorkspace?.initializeProject;
+  const sharedTaskId = desktopWorkspace?.taskId;
+  const taskBound = desktopMode && Boolean(sharedTaskId);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const [localProjectId, setProjectId] = useState<string | null>(null);
+  const projectId = desktopWorkspace ? desktopWorkspace.projectId : localProjectId;
+  const agentScope = sharedTaskId ? `task:${sharedTaskId}` : projectId;
   const [projectOpen, setProjectOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickOpenQuery, setQuickOpenQuery] = useState("");
@@ -442,10 +448,11 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   const [agentError, setAgentError] = useState<string | null>(null);
   const [dsh, setDsh] = useState<DshStatus | null>(null);
   const agentSessionRef = useRef<string>("");
+  const currentAgentScope = useRef(agentScope);
   const agentScrollRef = useRef<HTMLDivElement | null>(null);
   const [focusMode, setFocusMode] = useState(false);
 
-  const isMobile = useMediaQuery(MOBILE_QUERY);
+  const isMobile = useMediaQuery(desktopMode ? "(max-width: 1000px)" : MOBILE_QUERY);
   /** ≤1280px 时右栏按固定紧凑宽度，忽略用户自定义宽度（避免把编辑器挤没） */
   const narrowIde = useMediaQuery("(max-width: 1280px)");
   /** 移动端侧栏抽屉：桌面下恒为 none（不生效） */
@@ -480,6 +487,8 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     }
   });
   const [activeTab, setActiveTab] = useState<string | null>(CHANGES_TAB);
+  const [changesTabOpen, setChangesTabOpen] = useState(true);
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
   /** 编辑器视图：split = 整文件（AI 新增绿 / 删除红）；unified = 只看改动片段的旧新对比 */
   const [codeView, setCodeView] = useState<"split" | "unified">("split");
   const [files, setFiles] = useState<Record<string, FileContent>>({});
@@ -487,8 +496,21 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [fileBusy, setFileBusy] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const editorProject = useRef(projectId);
+  const projectEditors = useRef(new Map<string | null, {
+    openTabs: string[];
+    activeTab: string | null;
+    files: Record<string, FileContent>;
+    edits: Record<string, string>;
+    expanded: Set<string>;
+  }>());
+  const treeRequest = useRef(0);
 
   const [changes, setChanges] = useState<Change[]>([]);
+  const [focusedChangeId, setFocusedChangeId] = useState<string | null>(null);
+  const [focusedChange, setFocusedChange] = useState<Change | null>(null);
+  const [changeLoading, setChangeLoading] = useState(false);
+  const [changeError, setChangeError] = useState<string | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState(false);
 
@@ -506,22 +528,41 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
   const [agents, setAgents] = useState<AgentHandle[]>([]);
   const [task, setTask] = useState<Task | null>(null);
+  const taskRequest = useRef(0);
   const [taskMessages, setTaskMessages] = useState<TaskMessage[]>([]);
   const [terminalProblems, setTerminalProblems] = useState<Problem[]>([]);
   const [terminalProblemsLoading, setTerminalProblemsLoading] = useState(false);
   const [terminalProblemsError, setTerminalProblemsError] = useState<string | null>(null);
 
-  const [bottomTab, setBottomTab] = useState<BottomTab>("flow");
-  const [bottomOpen, setBottomOpen] = useState(true);
+  const [bottomTab, setBottomTab] = useState<BottomTab>(() => (desktopMode ? "terminal" : "flow"));
+  const [bottomOpen, setBottomOpen] = useState(!desktopMode);
   const [bottomHeight, setBottomHeight] = useState(200);
+  const [terminalVisited, setTerminalVisited] = useState(false);
 
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewError, setReviewError] = useState<{ id: string; message: string } | null>(null);
 
   // 崩溃恢复挂起项（P0-1）：崩溃后被外部改动的内容不自动覆盖，挂在这里等用户决策
   const [recoveryItems, setRecoveryItems] = useState<RecoveryItem[]>([]);
   const [recoveryOpenId, setRecoveryOpenId] = useState<string | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!desktopMode || editorProject.current === projectId) return;
+    projectEditors.current.set(editorProject.current, { openTabs, activeTab, files, edits, expanded });
+    editorProject.current = projectId;
+    const restored = projectEditors.current.get(projectId);
+    setOpenTabs(restored?.openTabs ?? []);
+    setActiveTab(restored ? restored.activeTab : CHANGES_TAB);
+    setFiles(restored?.files ?? {});
+    setEdits(restored?.edits ?? {});
+    setExpanded(restored?.expanded ?? new Set());
+    setEntries([]);
+    setFileError(null);
+    setFocusedChangeId(null);
+  }, [desktopMode, projectId, openTabs, activeTab, files, edits, expanded]);
 
   /* ---------- 加载 ---------- */
 
@@ -529,30 +570,35 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     try {
       const list = await api.listProjects();
       setProjects(list);
-      setProjectId((current) => current ?? list[0]?.id ?? null);
+      if (initializeProject && list[0]) initializeProject(list[0].id);
+      else setProjectId((current) => current ?? list[0]?.id ?? null);
     } catch (error) {
       toast(errorMessage(error), "error");
     }
-  }, []);
+  }, [initializeProject]);
 
   const loadTree = useCallback(async (id: string | null) => {
+    const request = ++treeRequest.current;
     if (!id) {
       setEntries([]);
       setTreeRoot("");
+      setTreeLoading(false);
       return;
     }
     setTreeLoading(true);
     try {
       const page = await api.listFiles(id, { depth: MAX_DEPTH });
+      if (request !== treeRequest.current) return;
       setEntries(page.entries);
       setTreeRoot(page.root);
       setTreeTruncated(page.truncated);
       setTreeError(null);
     } catch (error) {
+      if (request !== treeRequest.current) return;
       setEntries([]);
       setTreeError(errorMessage(error));
     } finally {
-      setTreeLoading(false);
+      if (request === treeRequest.current) setTreeLoading(false);
     }
   }, []);
 
@@ -606,23 +652,27 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     }
   }, []);
 
-  const loadTask = useCallback(async (id: string | null) => {
+  const loadTask = useCallback(async (id: string | null, quiet = false) => {
+    const request = ++taskRequest.current;
     try {
-      const list = await api.listTasks(id ? { projectId: id, limit: 1 } : { limit: 1 });
-      const latest = list[0] ?? null;
+      const latest = desktopMode
+        ? (sharedTaskId ? await api.getTask(sharedTaskId) : null)
+        : (await api.listTasks(id ? { projectId: id, limit: 1 } : { limit: 1 }))[0] ?? null;
+      if (request !== taskRequest.current) return;
       setTask(latest);
       if (!latest) {
         setTaskMessages([]);
         return;
       }
       const page = await api.listTaskMessages(latest.id, { limit: 50 });
-      setTaskMessages(page.items);
+      if (request === taskRequest.current) setTaskMessages(page.items);
     } catch (error) {
+      if (request !== taskRequest.current || quiet) return;
       setTask(null);
       setTaskMessages([]);
       toast(errorMessage(error), "error");
     }
-  }, []);
+  }, [desktopMode, sharedTaskId]);
 
   const loadTerminalProblems = useCallback(async () => {
     if (!treeRoot) {
@@ -733,8 +783,53 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
   useEffect(() => {
     void loadTree(projectId);
+  }, [projectId, loadTree]);
+
+  useEffect(() => {
+    if (!active && desktopMode) return;
+    setTaskMessages([]);
     void loadTask(projectId);
-  }, [projectId, loadTree, loadTask]);
+  }, [active, desktopMode, projectId, loadTask]);
+
+  useEffect(() => {
+    if (!active || !desktopMode) return;
+    void loadChanges();
+    const refresh = () => {
+      void loadChanges();
+      void loadTask(projectId);
+      void loadGit();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, desktopMode, loadChanges, loadGit, loadTask, projectId]);
+
+  useEffect(() => {
+    if (!active || !sharedTaskId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let refreshTimer: number | undefined;
+    let reconnectTimer: number | undefined;
+    const refresh = () => {
+      if (signal.aborted || refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        void api.listChanges().then((next) => { if (!signal.aborted) setChanges(next); }).catch(() => undefined);
+        void loadTask(projectId, true);
+      }, 200);
+    };
+    const connect = () => {
+      refresh();
+      void streamTaskEvents(sharedTaskId, signal, (type) => {
+        if (type !== "assistant_delta" && type !== "run_event") refresh();
+      }).catch(() => undefined).finally(() => {
+        if (signal.aborted) return;
+        refresh();
+        reconnectTimer = window.setTimeout(connect, 4000);
+      });
+    };
+    connect();
+    return () => { controller.abort(); window.clearTimeout(refreshTimer); window.clearTimeout(reconnectTimer); };
+  }, [active, sharedTaskId, loadTask, projectId]);
 
   useEffect(() => {
     const refreshExplorer = () => {
@@ -748,12 +843,23 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
       void loadGit();
     };
     window.addEventListener("flux:explorer-refresh", refreshExplorer);
-    return () => window.removeEventListener("flux:explorer-refresh", refreshExplorer);
-  }, [projectId, loadTree, loadGit]);
+    const unsubscribe = desktop?.onWorkspaceChanged?.(() => {
+      projectEditors.current.clear();
+      setEdits({});
+      setFocusedChangeId(null);
+      refreshExplorer();
+      void loadChanges();
+    });
+    return () => {
+      window.removeEventListener("flux:explorer-refresh", refreshExplorer);
+      unsubscribe?.();
+    };
+  }, [desktop, projectId, loadTree, loadGit, loadChanges]);
 
   /* ---------- 视图状态（与设计稿同一套 body 类） ---------- */
 
   useEffect(() => {
+    if (!active) return;
     const body = document.body;
     body.classList.toggle("files-collapsed", filesCollapsed);
     body.classList.toggle("agent-closed", agentClosed);
@@ -771,7 +877,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         "m-agent-open",
       );
     };
-  }, [filesCollapsed, agentClosed, bottomOpen, focusMode, isMobile, mPanel]);
+  }, [active, filesCollapsed, agentClosed, bottomOpen, focusMode, isMobile, mPanel]);
 
   // 从移动端宽度回到桌面时收起抽屉，避免残留状态
   useEffect(() => {
@@ -785,22 +891,50 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   }, [focusMode]);
 
   const toggleFiles = useCallback(() => {
+    if (isMobile) {
+      setRailPanel("files");
+      setFilesCollapsed(false);
+      setMPanel((panel) => panel === "files" ? "none" : "files");
+      return;
+    }
     const next = !filesCollapsed;
     setFilesCollapsed(next);
     toast(next ? "已折叠文件资源管理器（⌘B 恢复）" : "已展开文件资源管理器");
-  }, [filesCollapsed]);
+  }, [filesCollapsed, isMobile]);
 
   const toggleBottom = useCallback(() => {
     const next = !bottomOpen;
+    if (next && bottomTab === "terminal") setTerminalVisited(true);
     setBottomOpen(next);
     toast(next ? "已展开底部面板" : "已收起底部面板（⌘J 恢复）");
-  }, [bottomOpen]);
+  }, [bottomOpen, bottomTab]);
 
   const toggleAgent = useCallback(() => {
+    if (isMobile) {
+      setAgentClosed(false);
+      setMPanel((panel) => panel === "agent" ? "none" : "agent");
+      return;
+    }
     const next = !agentClosed;
     setAgentClosed(next);
     toast(next ? "已收起 Agent 面板" : "已展开 Agent 面板");
-  }, [agentClosed]);
+  }, [agentClosed, isMobile]);
+
+  const syncIdeLayout = desktopWorkspace?.syncIdeLayout;
+  const bindIdeActions = desktopWorkspace?.bindIdeActions;
+  useEffect(() => {
+    if (!syncIdeLayout) return;
+    syncIdeLayout({
+      leftOpen: !focusMode && (isMobile ? mPanel === "files" : !filesCollapsed),
+      bottomOpen: !focusMode && bottomOpen,
+      agentOpen: !focusMode && (isMobile ? mPanel === "agent" : !agentClosed),
+    });
+  }, [syncIdeLayout, focusMode, isMobile, mPanel, filesCollapsed, bottomOpen, agentClosed]);
+  useEffect(() => {
+    if (!bindIdeActions || !active) return;
+    bindIdeActions({ toggleLeft: toggleFiles, toggleBottom, toggleAgent });
+    return () => bindIdeActions(null);
+  }, [bindIdeActions, active, toggleFiles, toggleBottom, toggleAgent]);
 
   /* ---------- 文件与标签 ---------- */
 
@@ -850,21 +984,20 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   const closeTab = useCallback(
     (key: string) => {
       if (key === CHANGES_TAB) {
+        setChangesTabOpen(false);
         setActiveTab((current) => (current === CHANGES_TAB ? (openTabs[0] ?? null) : current));
-        toast("已关闭「Changes」标签（⌘K 里可再次打开变更提案 Diff）");
         return;
       }
       const index = openTabs.indexOf(key);
       const next = openTabs.filter((item) => item !== key);
       setOpenTabs(next);
-      if (activeTab === key) setActiveTab(next[index] ?? next[index - 1] ?? null);
-      toast(`已关闭 ${key.split("/").pop() ?? key}`);
+      if (activeTab === key) setActiveTab(next[index] ?? next[index - 1] ?? (changesTabOpen ? CHANGES_TAB : null));
     },
-    [openTabs, activeTab],
+    [openTabs, activeTab, changesTabOpen],
   );
 
   const closeActiveTab = useCallback(() => {
-    if (!activeTab || activeTab === CHANGES_TAB) return;
+    if (!activeTab) return;
     closeTab(activeTab);
   }, [activeTab, closeTab]);
 
@@ -927,20 +1060,24 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
   /* ---------- 变更操作 ---------- */
 
+  const workspaceChanges = useMemo(
+    () => desktopMode && projectId ? changes.filter((change) => !change.project_id || change.project_id === projectId) : changes,
+    [desktopMode, projectId, changes],
+  );
   const changeByPath = useMemo(() => {
     const map = new Map<string, Change>();
-    for (const change of changes) {
+    for (const change of workspaceChanges) {
       const current = map.get(change.file_path);
       if (!current || (current.status !== "pending" && change.status === "pending")) {
         map.set(change.file_path, change);
       }
     }
     return map;
-  }, [changes]);
+  }, [workspaceChanges]);
 
-  const pendingChanges = useMemo(() => changes.filter((change) => change.status === "pending"), [changes]);
-  const appliedChanges = useMemo(() => changes.filter((change) => change.status === "applied"), [changes]);
-  const failedChanges = useMemo(() => changes.filter((change) => change.status === "failed"), [changes]);
+  const pendingChanges = useMemo(() => workspaceChanges.filter(isReviewableChange), [workspaceChanges]);
+  const appliedChanges = useMemo(() => workspaceChanges.filter((change) => change.status === "applied"), [workspaceChanges]);
+  const failedChanges = useMemo(() => workspaceChanges.filter((change) => change.status === "failed"), [workspaceChanges]);
 
   const problems = useMemo<Problem[]>(() => {
     const items: Problem[] = [...terminalProblems];
@@ -969,32 +1106,50 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     return items;
   }, [failedChanges, recoveryItems, terminalProblems]);
   const reviewChange = useMemo(
-    () => changes.find((change) => change.id === reviewId) ?? null,
-    [changes, reviewId],
+    () => changes.find((change) => change.id === reviewId) ?? (focusedChange?.id === reviewId ? focusedChange : null),
+    [changes, focusedChange, reviewId],
   );
   const openChanges = useMemo(
-    () => [...pendingChanges, ...failedChanges, ...changes.filter((c) => c.status !== "pending" && c.status !== "failed")],
-    [changes, pendingChanges, failedChanges],
+    () => [...pendingChanges, ...failedChanges, ...workspaceChanges.filter((c) => c.status !== "pending" && c.status !== "failed")],
+    [workspaceChanges, pendingChanges, failedChanges],
   );
+  const knownChange = changes.find((change) => change.id === focusedChangeId);
+  const exactChange = knownChange ?? (focusedChange?.id === focusedChangeId ? focusedChange : null);
+  const editorChanges = focusedChangeId ? (exactChange ? [exactChange] : []) : openChanges;
+
+  useEffect(() => {
+    if (!focusedChangeId || knownChange) return;
+    let activeRequest = true;
+    setChangeLoading(true);
+    setChangeError(null);
+    void api.getChange(focusedChangeId)
+      .then((change) => { if (activeRequest) setFocusedChange(change); })
+      .catch((error) => { if (activeRequest) setChangeError(errorMessage(error)); })
+      .finally(() => { if (activeRequest) setChangeLoading(false); });
+    return () => { activeRequest = false; };
+  }, [focusedChangeId, knownChange]);
 
   const runChangeAction = useCallback(
-    async (change: Change, action: "apply" | "reject") => {
+    async (change: Change, action: "apply" | "reject", reason: string | null = null) => {
       setActionBusyId(change.id);
+      setReviewError(null);
       try {
         if (action === "apply") {
-          await api.apply([change.id]);
-          toast(`已批准并落盘 ${change.file_path} · 已运行项目测试`);
+          const [applied] = await api.apply([change.id]);
+          toast(`已落盘 ${change.file_path}${applied?.verification ? ` · ${verificationLabel(applied)}` : ""}`);
         } else {
-          await api.reject([change.id], null);
-          toast(`已拒绝 ${change.file_path} · 提案退回`);
+          await api.reject([change.id], reason);
+          toast(`已退回 ${change.file_path}`);
         }
+        setReviewId(null);
       } catch (error) {
-        toast(errorMessage(error), "error");
+        const message = errorMessage(error);
+        setReviewError({ id: change.id, message });
+        if (error instanceof ApiError && error.code === "apply_failed") setReviewId(null);
       }
-      setActionBusyId(null);
-      setReviewId(null);
       await loadChanges();
       await loadGit();
+      setActionBusyId(null);
       if (action === "apply") {
         // 落盘后文件内容变了，编辑器缓存里的旧内容要丢掉
         setFiles((prev) => {
@@ -1006,6 +1161,11 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     },
     [loadChanges, loadGit],
   );
+
+  const openReview = (change: Change) => {
+    setReviewNote("");
+    setReviewId(change.id);
+  };
 
   /* ---------- P1-2 回滚（单条 / 最近一次 Apply） ---------- */
 
@@ -1154,6 +1314,10 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     () => (gitStatus?.files ?? []).filter((file) => file.staged),
     [gitStatus],
   );
+  const unstagedFiles = useMemo(
+    () => (gitStatus?.files ?? []).filter((file) => !file.staged || file.worktree_status.trim() !== ""),
+    [gitStatus],
+  );
 
   const stageGitPaths = useCallback(
     async (paths: string[], stage: boolean) => {
@@ -1191,16 +1355,33 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
   const showBottom = useCallback(
     (tab: BottomTab) => {
+      if (tab === "terminal") setTerminalVisited(true);
       setBottomOpen(true);
       setBottomTab(tab);
     },
     [],
   );
 
+  const openRail = (panel: RailPanel) => {
+    const alreadyOpen = railPanel === panel && (isMobile ? mPanel === "files" : !filesCollapsed);
+    setRailPanel(panel);
+    setFilesCollapsed(alreadyOpen && !isMobile);
+    if (isMobile) setMPanel(alreadyOpen ? "none" : "files");
+  };
+  const openChange = (changeId: string) => {
+    setFocusedChangeId(changeId);
+    setChangesTabOpen(true);
+    setActiveTab(CHANGES_TAB);
+    if (isMobile) setMPanel("none");
+  };
+
   const intentRef = useRef<(intent: IdeIntent) => void>(() => undefined);
   intentRef.current = (intent) => {
     if (intent === "focus") toggleFocus();
-    else if (intent === "files") {
+    else if (intent === "quick-open") {
+      setQuickOpen(true);
+      setQuickOpenQuery("");
+    } else if (intent === "files") {
       // 移动端没有独立图标栏，面板按钮统一改走抽屉
       if (isMobile) {
         setRailPanel("files");
@@ -1218,23 +1399,38 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     else if (intent === "git") {
       setRailPanel("git");
       setFilesCollapsed(false);
-      if (isMobile) setMPanel("none");
-      showBottom("git");
+      if (isMobile) setMPanel("files");
+      void loadGit();
     } else if (intent === "changes") {
+      setFocusedChangeId(null);
+      setChangesTabOpen(true);
       setActiveTab(CHANGES_TAB);
     } else if (intent === "problems") {
       showBottom("problems");
+    } else if (intent === "terminal") {
+      showBottom("terminal");
+    } else if (typeof intent === "object" && intent.kind === "open-change") {
+      openChange(intent.changeId);
     } else if (typeof intent === "object" && intent.kind === "open-file") {
       openFile(intent.path);
     }
   };
 
   useEffect(() => {
+    if (!active) return;
     setIdeIntentHandler((intent) => intentRef.current(intent));
     return () => setIdeIntentHandler(null);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
+    if (!active) return;
+    const openTerminal = () => showBottom("terminal");
+    window.addEventListener("flux:open-human-terminal", openTerminal);
+    return () => window.removeEventListener("flux:open-human-terminal", openTerminal);
+  }, [active, showBottom]);
+
+  useEffect(() => {
+    if (!active) return;
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
@@ -1246,6 +1442,12 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
       if (mod && key === "j") {
         event.preventDefault();
         toggleBottom();
+        return;
+      }
+      if (mod && event.code === "Backquote") {
+        event.preventDefault();
+        if (bottomOpen && bottomTab === "terminal") setBottomOpen(false);
+        else showBottom("terminal");
         return;
       }
       if (mod && event.key === "\\") {
@@ -1267,11 +1469,12 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
       if (event.key === "Escape") {
         if (reviewId) setReviewId(null);
         else if (projectOpen) setProjectOpen(false);
+        else if (mPanel !== "none") setMPanel("none");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [closeActiveTab, toggleFiles, toggleBottom, toggleFocus, reviewId, projectOpen]);
+  }, [active, bottomOpen, bottomTab, closeActiveTab, mPanel, showBottom, toggleFiles, toggleBottom, toggleFocus, reviewId, projectOpen]);
 
   /* ---------- 底部面板拖动调高 ---------- */
 
@@ -1311,18 +1514,26 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
   /* 切换项目：读回该项目的对话与上次会话 id（会话 id 复用即同一会话） */
   useEffect(() => {
-    setAgentTurns(readAgentChat(projectId));
-    agentSessionRef.current = window.localStorage.getItem(agentSessionKey(projectId)) ?? "";
+    currentAgentScope.current = agentScope;
+    const storedTurns = readAgentChat(agentScope);
+    const activeRun = storedTurns.slice().reverse().find((turn) => turn.status === "running" && turn.runId)?.runId ?? null;
+    setAgentTurns(storedTurns);
+    agentSessionRef.current = window.localStorage.getItem(agentSessionKey(agentScope)) ?? "";
     setAgentDraft("");
     setAgentError(null);
-    setAgentBusy(false);
-    setAgentRunId(null);
-  }, [projectId]);
+    setAgentBusy(Boolean(activeRun));
+    setAgentRunId(activeRun);
+  }, [agentScope]);
 
   /* 对话与面板宽度就地留存（只留最近 40 条，避免 localStorage 无限增长） */
   useEffect(() => {
-    window.localStorage.setItem(agentChatKey(projectId), JSON.stringify(agentTurns.slice(-40)));
-  }, [agentTurns, projectId]);
+    if (currentAgentScope.current === agentScope) window.localStorage.setItem(agentChatKey(agentScope), JSON.stringify(agentTurns.slice(-40)));
+  }, [agentTurns]);
+
+  const [taskSending, setTaskSending] = useState(false);
+  const boundTask = taskBound && task?.id === sharedTaskId ? task : null;
+  const taskAgent = boundTask ? agents.find((candidate) => candidate.id === boundTask.agent_id) : null;
+  const agentInputReady = taskBound ? Boolean(boundTask && !taskSending) : dshReady && !agentBusy;
 
   useEffect(() => {
     window.localStorage.setItem(LS_AGENT_WIDTH, String(agentWidth));
@@ -1332,12 +1543,29 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   useEffect(() => {
     const node = agentScrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [agentTurns]);
+  }, [agentTurns, taskMessages]);
 
-  /** 下发一条增量指令：起一次 DSH Run，Agent 的改动以提案进入「变更」面板等审核 */
+  /** 已绑定任务继续原会话，未绑定任务时下发增量 DSH 指令。 */
   const sendAgentInstruction = useCallback(async () => {
     const text = agentDraft.trim();
-    if (!text || agentBusy) return;
+    if (!text || !agentInputReady) return;
+    if (boundTask) {
+      setTaskSending(true);
+      setAgentError(null);
+      try {
+        const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
+        await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
+        if (currentAgentScope.current === agentScope) {
+          setAgentDraft((current) => current === agentDraft ? "" : current);
+          await loadTask(projectId, true);
+        }
+      } catch (error) {
+        if (currentAgentScope.current === agentScope) setAgentError(errorMessage(error));
+      } finally {
+        setTaskSending(false);
+      }
+      return;
+    }
     if (!dshReady) {
       toast("DSH 运行时未启用，无法下发指令");
       return;
@@ -1353,18 +1581,37 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
     setAgentError(null);
     setAgentBusy(true);
     try {
-      const run = await api.startDshRun(text, agentSessionRef.current || undefined);
+      const run = await api.startDshRun(
+        text,
+        agentSessionRef.current || undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        sharedTaskId,
+      );
+      window.localStorage.setItem(agentSessionKey(agentScope), run.session_id);
+      if (currentAgentScope.current !== agentScope) {
+        const turns = readAgentChat(agentScope).map((turn) => (turn.id === replyId ? { ...turn, runId: run.run_id } : turn));
+        window.localStorage.setItem(agentChatKey(agentScope), JSON.stringify(turns.slice(-40)));
+        return;
+      }
       agentSessionRef.current = run.session_id;
-      window.localStorage.setItem(agentSessionKey(projectId), run.session_id);
       setAgentRunId(run.run_id);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, runId: run.run_id } : turn)));
     } catch (error) {
       const message = error instanceof ApiError ? error.message : "指令下发失败";
+      if (currentAgentScope.current !== agentScope) {
+        const turns = readAgentChat(agentScope).map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn));
+        window.localStorage.setItem(agentChatKey(agentScope), JSON.stringify(turns.slice(-40)));
+        return;
+      }
       setAgentError(message);
       setAgentBusy(false);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn)));
     }
-  }, [agentBusy, agentDraft, dshReady, projectId]);
+  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId]);
 
   /** 停止当前 Run（进程树清干净才返回，见后端 interrupt 契约） */
   const stopAgentRun = useCallback(async () => {
@@ -1617,17 +1864,23 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
           <div className="ed-crumbs">
             <span>{rootName}</span>
             <i>›</i>
-            <b>Changes</b>
+            <b>{exactChange?.file_path ?? "变更审核"}</b>
+            {focusedChangeId ? <button type="button" className="link" onClick={() => setFocusedChangeId(null)}>全部变更</button> : null}
+            {exactChange ? <NativeIdeButton changeId={exactChange.id} /> : null}
           </div>
           <div className="ed-body">
-            {openChanges.length === 0 ? (
+            {focusedChangeId && !exactChange ? (
+              <div className="ed-empty" role={changeError ? "alert" : "status"}>
+                {changeError ?? (changeLoading ? "正在读取变更…" : "正在打开变更…")}
+              </div>
+            ) : editorChanges.length === 0 ? (
               <div className="ed-empty">
                 <div>还没有变更提案。</div>
                 <div>在 Solo 里描述需求，或让 Agent 产出改动后，待审 Diff 会出现在这里。</div>
               </div>
             ) : (
               <div>
-                {openChanges.map((change) => {
+                {editorChanges.map((change) => {
                   const badge = changeBadge(change);
                   return (
                     <div key={change.id}>
@@ -1639,51 +1892,47 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                         </span>
                         <span className={`tl-badge ${badge.cls}`}>{badge.label}</span>
                         <div className="diff-actions">
-                          {change.status === "pending" ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => openFile(change.file_path)}
+                          >
+                            打开文件
+                          </button>
+                          {isReviewableChange(change) ? (
                             <>
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-xs"
                                 disabled={actionBusyId === change.id}
-                                onClick={() => void runChangeAction(change, "reject")}
+                                onClick={() => openReview(change)}
                               >
-                                拒绝
+                                退回…
                               </button>
                               <button
                                 type="button"
                                 className="btn btn-primary btn-xs"
                                 disabled={actionBusyId === change.id}
-                                onClick={() => setReviewId(change.id)}
+                                onClick={() => void runChangeAction(change, "apply")}
                               >
-                                审核并落盘
+                                {actionBusyId === change.id ? "落盘中…" : "批准并落盘"}
                               </button>
                             </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => openFile(change.file_path)}
-                              >
-                                打开文件
-                              </button>
-                              {change.status === "applied" ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs"
-                                  disabled={actionBusyId === change.id}
-                                  onClick={() => void runRollback(change)}
-                                >
-                                  回滚
-                                </button>
-                              ) : null}
-                            </>
-                          )}
+                          ) : change.status === "applied" ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              disabled={actionBusyId === change.id}
+                              onClick={() => void runRollback(change)}
+                            >
+                              回滚
+                            </button>
+                          ) : null}
                         </div>
                       </div>
-                      {change.status === "failed" && change.apply_error ? (
-                        <FailedBanner log={change.apply_error} />
-                      ) : null}
+                      {change.reason || change.summary ? <p className="proposal-rationale">{change.reason ?? change.summary}</p> : null}
+                      {reviewError?.id === change.id && change.status !== "failed" ? <p className="proposal-rationale t-err" role="alert">{reviewError.message}</p> : null}
+                      <ProposalVerification change={change} />
                       <div className="diff-view">
                         {parseUnifiedDiff(change.diff).map((row, index) => (
                           <div className={`dl ${row.kind}`} key={`${change.id}-${index}`}>
@@ -1713,7 +1962,14 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
             <div className="ed-empty">
               <div>没有打开的文件。</div>
               <div>从左侧文件树点一个文件，或在命令面板（⌘K）里切换视图与面板。</div>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setActiveTab(CHANGES_TAB)}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setChangesTabOpen(true);
+                  setActiveTab(CHANGES_TAB);
+                }}
+              >
                 查看变更提案 Diff
               </button>
             </div>
@@ -1840,10 +2096,10 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 className="bp-row bp-problem"
                 key={problem.id}
                 onClick={() => {
-                  if (problem.path) {
+                  if (problem.changeId) {
+                    openChange(problem.changeId);
+                  } else if (problem.path) {
                     void openFileAtLine(problem.path, problem.line ?? 1);
-                  } else if (problem.changeId) {
-                    setReviewId(problem.changeId);
                   }
                 }}
               >
@@ -1882,147 +2138,60 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         </div>
       );
     }
-    if (bottomTab === "changes") {
-      return (
-        <div className="bp-rows">
-          {recoveryItems.length > 0 ? (
-            <div className="bp-row rec-banner">
-              <span className="bp-who t-err">需确认</span>
-              <span className="bp-tx">
-                有 {recoveryItems.length} 项改动在崩溃恢复时发现被外部修改过，Flux 没有覆盖，等你决定
-              </span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={() => setRecoveryOpenId(recoveryItems[0]?.change_id ?? null)}
-              >
-                查看详情
-              </button>
-            </div>
-          ) : null}
-          {openChanges.length === 0 ? (
-            <span className="bp-empty">暂无变更提案：Agent 产出改动后会出现在这里，需人工批准才落盘。</span>
-          ) : (
-            openChanges.map((change) => {
-              const badge = changeBadge(change);
-              return (
-                <div className="bp-row" key={change.id}>
-                  <span className="bp-who t-dim">
-                    {kindLetter(change.kind)} · {badge.label}
-                  </span>
-                  <span className="bp-tx">{change.file_path}</span>
-                  <span className="t-ok">
-                    +{change.added_lines} −{change.removed_lines}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => {
-                      if (change.status === "pending") setReviewId(change.id);
-                      else openFile(change.file_path);
-                    }}
-                  >
-                    {change.status === "pending" ? "审核" : "打开"}
-                  </button>
-                  {change.status === "applied" ? (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-xs"
-                      disabled={actionBusyId === change.id}
-                      onClick={() => void runRollback(change)}
-                    >
-                      回滚
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })
-          )}
-        </div>
-      );
-    }
     return (
-      <div>
-        {gitError ? (
-          <span className="t-err">Git 状态读取失败：{gitError}</span>
-        ) : gitStatus ? (
-          <>
-            <div className="bp-rows">
-              <span className="t-dim">
-                分支 {branch ?? "（未关联仓库）"} ·{" "}
-                {gitStatus.detached ? "分离头指针" : gitStatus.clean ? "工作区干净" : `变更 ${gitStatus.files.length} 个文件`}
-              </span>
-              {gitStatus.files.map((file) => (
-                <div className="bp-row" key={`${file.path}-${file.index_status}${file.worktree_status}`}>
-                  <span className="bp-who t-blue">{gitLetter(file)}</span>
-                  <span className="bp-tx">{file.path}</span>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => {
-                      const change = changeByPath.get(file.path);
-                      if (change) setActiveTab(CHANGES_TAB);
-                      else openFile(file.path);
-                    }}
-                  >
-                    {changeByPath.get(file.path) ? "看 Diff" : "打开"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => void stageGitPaths([file.path], !file.staged)}
-                  >
-                    {file.staged ? "取消暂存" : "暂存"}
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="bp-commit">
-              <input
-                value={commitMessage}
-                placeholder={
-                  committablePaths.length > 0
-                    ? "提交信息（默认取最新一条已落盘变更的摘要，可修改）"
-                    : stagedFiles.length > 0
-                      ? "提交信息"
-                      : "暂无待提交内容：已落盘变更都提交过了"
-                }
-                disabled={committablePaths.length === 0 && stagedFiles.length === 0}
-                onChange={(event) => {
-                  setCommitMessage(event.target.value);
-                  setCommitTouched(true);
-                  window.localStorage.setItem(LS_COMMIT_TOUCHED, "1");
-                }}
-              />
-              {committablePaths.length > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={commitBusy || !commitMessage.trim()}
-                  onClick={() => void handleCommit()}
-                >
-                  {commitBusy ? "提交中…" : `提交已落盘的 ${committablePaths.length} 项`}
-                </button>
-              ) : null}
-              {stagedFiles.length > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={commitBusy || !commitMessage.trim()}
-                  onClick={() => void handleCommitStaged()}
-                >
-                  {commitBusy ? "提交中…" : `提交暂存区的 ${stagedFiles.length} 项`}
-                </button>
-              ) : null}
-              {lastCommit ? (
-                <span className="t-dim">
-                  上次提交 {lastCommit.short_sha} · {lastCommit.files.length} 个文件
-                </span>
-              ) : null}
-            </div>
-          </>
+      <div className="bp-rows">
+        {recoveryItems.length > 0 ? (
+          <div className="bp-row rec-banner">
+            <span className="bp-who t-err">需确认</span>
+            <span className="bp-tx">
+              有 {recoveryItems.length} 项改动在崩溃恢复时发现被外部修改过，Flux 没有覆盖，等你决定
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setRecoveryOpenId(recoveryItems[0]?.change_id ?? null)}
+            >
+              查看详情
+            </button>
+          </div>
+        ) : null}
+        {openChanges.length === 0 ? (
+          <span className="bp-empty">暂无变更提案：Agent 产出改动后会出现在这里，需人工批准才落盘。</span>
         ) : (
-          <span className="bp-empty">正在读取 Git 状态…</span>
+          openChanges.map((change) => {
+            const badge = changeBadge(change);
+            return (
+              <div className="bp-row" key={change.id}>
+                <span className="bp-who t-dim">
+                  {kindLetter(change.kind)} · {badge.label}
+                </span>
+                <span className="bp-tx">{change.file_path}</span>
+                <span className="t-ok">
+                  +{change.added_lines} −{change.removed_lines}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => {
+                    if (isReviewableChange(change)) openReview(change);
+                    else openChange(change.id);
+                  }}
+                >
+                  {isReviewableChange(change) ? "审核" : "查看 Diff"}
+                </button>
+                {change.status === "applied" ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    disabled={actionBusyId === change.id}
+                    onClick={() => void runRollback(change)}
+                  >
+                    回滚
+                  </button>
+                ) : null}
+              </div>
+            );
+          })
         )}
       </div>
     );
@@ -2031,8 +2200,8 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
   /* ---------- 渲染：页面 ---------- */
 
   return (
-    <div className="view view-ide" data-project-id={projectId ?? ""} data-workspace-root={treeRoot}>
-      <header className="ide-top">
+    <div className={`view view-ide${desktopMode ? " is-desktop-workspace" : ""}${isMobile ? " is-narrow-workspace" : ""}`} data-project-id={projectId ?? ""} data-workspace-root={treeRoot}>
+      {!desktopMode ? <header className="ide-top">
         <div className="it-left">
           <button type="button" className="icon-btn" title="返回 Solo" onClick={onBackToSolo}>
             <svg viewBox="0 0 24 24" className="logo-mark">
@@ -2092,28 +2261,9 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
             type="button"
             className="icon-btn"
             title="底部面板 (⌘J)"
-            onClick={() => showBottom(bottomTab)}
+            onClick={toggleBottom}
           >
             <span className="ic-tx">&gt;_</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn m-hide"
-            title="Agent Terminal · 实时观察与接管 AI 命令"
-            onClick={openTerminalWindow}
-          >
-            <span className="ic-tx">▮_</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn m-hide"
-            title="分屏"
-            onClick={() => toast("分屏尚未接入：当前为单编辑器视图")}
-          >
-            <svg viewBox="0 0 20 20" className="ic">
-              <rect x="3" y="4" width="14" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
-              <path d="M10 4v12" stroke="currentColor" strokeWidth="1.4" />
-            </svg>
           </button>
           {runningTask ? (
             <span className="pill pill-run m-hide">
@@ -2126,25 +2276,8 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
           <button
             type="button"
             className="icon-btn m-hide"
-            title="通知"
-            onClick={() => toast(`当前有 ${pendingChanges.length} 项待人工审核`)}
-          >
-            <svg viewBox="0 0 20 20" className="ic">
-              <path
-                d="M10 3a4.5 4.5 0 0 0-4.5 4.5v3L4 13h12l-1.5-2.5v-3A4.5 4.5 0 0 0 10 3Z"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinejoin="round"
-              />
-              <path d="M8.5 15.5a1.6 1.6 0 0 0 3 0" fill="none" stroke="currentColor" strokeWidth="1.4" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="icon-btn m-hide"
             title="设置"
-            onClick={() => toast("设置尚未开放：模型与密钥在服务端 .env 配置")}
+            onClick={onOpenSettings}
           >
             <svg viewBox="0 0 20 20" className="ic">
               <circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
@@ -2158,9 +2291,37 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
           </button>
           <span className="avatar m-hide" aria-label="本地实例">F</span>
         </div>
-      </header>
+      </header> : null}
 
       <div className="ide-body">
+        {active && desktopWorkspace?.embeddedEnabled ? (
+          <EmbeddedIdeSurface projectId={projectId} taskId={sharedTaskId ?? null} changeId={activeTab === CHANGES_TAB ? focusedChangeId : null} />
+        ) : null}
+        {desktopMode ? (
+          <nav className="ide-activity" aria-label="IDE 工具">
+            {IDE_TOOLS.map(({ panel, icon, label }) => {
+              const badgeCount =
+                panel === "git"
+                  ? (gitStatus?.files.length ?? 0)
+                  : panel === "changes"
+                    ? pendingChanges.length
+                    : 0;
+              return (
+                <button
+                  key={panel}
+                  type="button"
+                  aria-label={label}
+                  aria-pressed={railPanel === panel && (isMobile ? mPanel === "files" : !filesCollapsed)}
+                  onClick={() => openRail(panel)}
+                >
+                  <Icon name={icon} />
+                  {badgeCount > 0 ? <em className="ide-activity-badge">{badgeCount > 99 ? "99+" : badgeCount}</em> : null}
+                  <span aria-hidden="true">{label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        ) : null}
         {/* 移动端抽屉遮罩：点空白处收起文件/Agent 抽屉 */}
         <div
           className={`m-scrim${isMobile && mPanel !== "none" ? " is-open" : ""}`}
@@ -2169,23 +2330,85 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         />
         <aside className="ide-files">
           <div className="fl-head">
-            <b>文件资源管理器</b>
-            <button
-              type="button"
-              className="icon-btn sm"
-              title="刷新文件树"
-              onClick={() => void loadTree(projectId)}
-            >
-              ⟳
-            </button>
-            <button
-              type="button"
-              className="icon-btn sm m-only"
-              title="关闭抽屉"
-              onClick={() => setMPanel("none")}
-            >
-              ×
-            </button>
+            <b>{IDE_TOOLS.find((tool) => tool.panel === railPanel)?.label ?? "资源管理器"}</b>
+            <div className="fl-head-actions">
+              {railPanel === "files" ? (
+                <>
+                  {desktop?.isDesktop ? (
+                    <>
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        title="新建文件"
+                        aria-label="新建文件"
+                        onClick={() => window.dispatchEvent(new CustomEvent("flux:explorer-create", { detail: "file" }))}
+                      >
+                        <Icon name="fileplus" />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        title="新建文件夹"
+                        aria-label="新建文件夹"
+                        onClick={() => window.dispatchEvent(new CustomEvent("flux:explorer-create", { detail: "directory" }))}
+                      >
+                        <Icon name="folderplus" />
+                      </button>
+                    </>
+                  ) : null}
+                  {expanded.size > 0 ? (
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      title="全部折叠"
+                      aria-label="全部折叠"
+                      onClick={() => setExpanded(new Set())}
+                    >
+                      <Icon name="collapse" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    title="刷新文件树"
+                    aria-label="刷新文件树"
+                    onClick={() => void loadTree(projectId)}
+                  >
+                    <Icon name="refresh" />
+                  </button>
+                </>
+              ) : null}
+              {railPanel === "git" ? (
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  title="刷新 Git 状态"
+                  aria-label="刷新 Git 状态"
+                  onClick={() => void loadGit()}
+                >
+                  <Icon name="refresh" />
+                </button>
+              ) : null}
+              {railPanel === "changes" ? (
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  title="刷新变更提案"
+                  aria-label="刷新变更提案"
+                  onClick={() => void loadChanges()}
+                >
+                  <Icon name="refresh" />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="icon-btn sm m-only"
+                title="关闭抽屉"
+                onClick={() => setMPanel("none")}
+              >
+                ×
+              </button>
+            </div>
           </div>
 
           {railPanel === "files" ? (
@@ -2272,37 +2495,174 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
               )}
             </div>
           ) : null}
-{railPanel === "git" ? (
-            <div className="fl-panel">
-              <div className="fl-git-head">
-                变更 ({gitStatus?.files.length ?? 0}) · {branch ?? "未关联仓库"}
+          {railPanel === "git" ? (
+            <div className="fl-panel fl-git-panel">
+              <div className="fl-git-branch">
+                <Icon name="branch" />
+                <b>{branch ?? "未关联 Git 仓库"}</b>
+                {gitStatus ? (
+                  <span className="fl-git-pill">
+                    {gitStatus.detached ? "分离 HEAD" : gitStatus.clean ? "干净" : `${gitStatus.files.length} 改动`}
+                  </span>
+                ) : null}
               </div>
-              {gitStatus && gitStatus.files.length > 0 ? (
-                <ul className="git-changes">
-                  {gitStatus.files.map((file) => (
-                    <li
-                      key={`${file.path}-${file.index_status}${file.worktree_status}`}
-                      className="gc"
-                      onClick={() => {
-                        if (changeByPath.get(file.path)) setActiveTab(CHANGES_TAB);
-                        else openFile(file.path);
-                        toast(`已打开 ${file.path}${changeByPath.get(file.path) ? " 的变更 Diff" : ""}`);
+
+              {gitError ? (
+                <div className="fl-empty">{gitError}</div>
+              ) : gitStatus ? (
+                <>
+                  <div className="fl-git-commit">
+                    <textarea
+                      rows={2}
+                      value={commitMessage}
+                      placeholder={
+                        committablePaths.length > 0
+                          ? "输入提交说明（默认基于最新落盘变更生成）…"
+                          : stagedFiles.length > 0
+                            ? "输入提交说明…"
+                            : "暂存文件或落盘提案后可提交"
+                      }
+                      disabled={committablePaths.length === 0 && stagedFiles.length === 0}
+                      onChange={(event) => {
+                        setCommitMessage(event.target.value);
+                        setCommitTouched(true);
+                        window.localStorage.setItem(LS_COMMIT_TOUCHED, "1");
                       }}
-                    >
-                      <FileIcon kind={fileKind(file.path)} />
-                      <span className="gc-name">{file.path}</span>
-                      <span className="gc-badge">{gitLetter(file)}</span>
-                    </li>
-                  ))}
-                </ul>
+                      onKeyDown={(event) => {
+                        if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                          event.preventDefault();
+                          if (stagedFiles.length > 0) void handleCommitStaged();
+                          else if (committablePaths.length > 0) void handleCommit();
+                        }
+                      }}
+                    />
+                    <div className="fl-git-commit-actions">
+                      {stagedFiles.length > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={commitBusy || !commitMessage.trim()}
+                          onClick={() => void handleCommitStaged()}
+                        >
+                          {commitBusy ? "提交中…" : `提交暂存区 (${stagedFiles.length})`}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-xs"
+                          disabled={commitBusy || committablePaths.length === 0 || !commitMessage.trim()}
+                          onClick={() => void handleCommit()}
+                        >
+                          {commitBusy
+                            ? "提交中…"
+                            : committablePaths.length > 0
+                              ? `提交已落盘 (${committablePaths.length})`
+                              : "提交"}
+                        </button>
+                      )}
+                    </div>
+                    {lastCommit ? (
+                      <div className="fl-git-last">
+                        已提交 <code>{lastCommit.short_sha}</code> · {lastCommit.files.length} 个文件
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {stagedFiles.length > 0 ? (
+                    <div className="fl-git-section">
+                      <div className="fl-git-sec-head">
+                        <span>暂存的更改 ({stagedFiles.length})</span>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => void stageGitPaths(stagedFiles.map((file) => file.path), false)}
+                        >
+                          全部取消
+                        </button>
+                      </div>
+                      <ul className="git-changes">
+                        {stagedFiles.map((file) => (
+                          <li key={`staged-${file.path}`} className="gc">
+                            <button
+                              type="button"
+                              className="gc-open"
+                              onClick={() => {
+                                const change = changeByPath.get(file.path);
+                                if (change) openChange(change.id);
+                                else openFile(file.path);
+                              }}
+                              title={file.path}
+                            >
+                              <FileIcon kind={fileKind(file.path)} />
+                              <span className="gc-name">{file.path}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="gc-act"
+                              title="取消暂存"
+                              aria-label={`取消暂存 ${file.path}`}
+                              onClick={() => void stageGitPaths([file.path], false)}
+                            >
+                              −
+                            </button>
+                            <span className="gc-badge is-staged">{file.index_status.trim() || "M"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  <div className="fl-git-section">
+                    <div className="fl-git-sec-head">
+                      <span>更改 ({unstagedFiles.length})</span>
+                      {unstagedFiles.length > 0 ? (
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => void stageGitPaths(unstagedFiles.map((file) => file.path), true)}
+                        >
+                          全部暂存
+                        </button>
+                      ) : null}
+                    </div>
+                    {unstagedFiles.length > 0 ? (
+                      <ul className="git-changes">
+                        {unstagedFiles.map((file) => (
+                          <li key={`unstaged-${file.path}`} className="gc">
+                            <button
+                              type="button"
+                              className="gc-open"
+                              onClick={() => {
+                                const change = changeByPath.get(file.path);
+                                if (change) openChange(change.id);
+                                else openFile(file.path);
+                              }}
+                              title={file.path}
+                            >
+                              <FileIcon kind={fileKind(file.path)} />
+                              <span className="gc-name">{file.path}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="gc-act"
+                              title="暂存此文件"
+                              aria-label={`暂存 ${file.path}`}
+                              onClick={() => void stageGitPaths([file.path], true)}
+                            >
+                              +
+                            </button>
+                            <span className="gc-badge">{gitLetter(file)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : stagedFiles.length === 0 ? (
+                      <div className="fl-empty">工作区干净：没有未提交的改动。</div>
+                    ) : null}
+                  </div>
+                </>
               ) : (
-                <div className="fl-empty">
-                  {gitStatus?.clean ? "工作区干净：没有未提交的改动。" : "还没有读取到改动。"}
-                </div>
+                <div className="fl-empty">正在读取 Git 状态…</div>
               )}
-              <div className="fl-empty">
-                待审提案 {pendingChanges.length} 项 · 已落盘 {appliedChanges.length} 项；点文件即进入编辑器 Tab。
-              </div>
             </div>
           ) : null}
 
@@ -2314,6 +2674,22 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
             </div>
           ) : null}
 
+          {railPanel === "changes" ? (
+            <div className="fl-panel ide-review-list">
+              {openChanges.length === 0 ? <div className="fl-empty">还没有变更提案。</div> : openChanges.map((change) => (
+                <button
+                  key={change.id}
+                  type="button"
+                  aria-current={focusedChangeId === change.id ? "true" : undefined}
+                  onClick={() => openChange(change.id)}
+                >
+                  <Icon name="diff" />
+                  <span title={change.file_path}>{change.file_path}</span>
+                  <small>{changeBadge(change).label}</small>
+                </button>
+              ))}
+            </div>
+          ) : null}
           {railPanel === "ext" ? (
             <div className="fl-panel">
               <div className="fl-empty">
@@ -2325,45 +2701,48 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
         <main className="ide-center">
           <div className="ed-tabs">
-            {openTabs.map((path) => (
-              <button
-                type="button"
-                key={path}
-                className={`ed-tab${activeTab === path ? " is-active" : ""}`}
-                onClick={() => setActiveTab(path)}
-              >
-                <FileIcon kind={fileKind(path)} />
-                {path.split("/").pop() ?? path}
-                <span
-                  className="tab-x"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    closeTab(path);
-                  }}
+            <div className="ed-tabs-strip">
+              {openTabs.map((path) => (
+                <button
+                  type="button"
+                  key={path}
+                  className={`ed-tab${activeTab === path ? " is-active" : ""}`}
+                  onClick={() => setActiveTab(path)}
                 >
-                  ×
-                </span>
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`ed-tab${activeTab === CHANGES_TAB ? " is-active" : ""}`}
-              onClick={() => setActiveTab(CHANGES_TAB)}
-            >
-              <FileIcon kind="diff" />
-              Changes
-              <span className="tab-count">{openChanges.length}</span>
-              <span
-                className="tab-x"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeTab(CHANGES_TAB);
-                }}
-              >
-                ×
-              </span>
-            </button>
-            <span className="ed-tabs-gap" />
+                  <FileIcon kind={fileKind(path)} />
+                  {path.split("/").pop() ?? path}
+                  <span
+                    className="tab-x"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      closeTab(path);
+                    }}
+                  >
+                    ×
+                  </span>
+                </button>
+              ))}
+              {changesTabOpen ? (
+                <button
+                  type="button"
+                  className={`ed-tab${activeTab === CHANGES_TAB ? " is-active" : ""}`}
+                  onClick={() => setActiveTab(CHANGES_TAB)}
+                >
+                  <FileIcon kind="diff" />
+                  变更审核
+                  <span className="tab-count">{openChanges.length}</span>
+                  <span
+                    className="tab-x"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      closeTab(CHANGES_TAB);
+                    }}
+                  >
+                    ×
+                  </span>
+                </button>
+              ) : null}
+            </div>
             {activeChange ? (
               <div className="ed-viewseg">
                 <button
@@ -2384,95 +2763,146 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 </button>
               </div>
             ) : null}
-            <button
-              type="button"
-              className="icon-btn sm"
-              title="已打开的文件"
-              onClick={() => toast(`已打开 ${openTabs.length} 个文件标签 · 点标签上的 × 关闭`)}
-            >
-              …
-            </button>
+            <div className="flx-pop-anchor">
+              <button
+                type="button"
+                className="icon-btn sm"
+                title="标签页操作"
+                aria-label="标签页操作"
+                aria-expanded={tabMenuOpen}
+                onClick={() => setTabMenuOpen((prev) => !prev)}
+              >
+                …
+              </button>
+              {tabMenuOpen ? (
+                <>
+                  <button
+                    type="button"
+                    className="flx-pop-backdrop"
+                    aria-label="关闭标签菜单"
+                    onClick={() => setTabMenuOpen(false)}
+                  />
+                  <div className="flx-pop-menu ed-tab-menu" role="menu">
+                    {!changesTabOpen ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setTabMenuOpen(false);
+                          setChangesTabOpen(true);
+                          setActiveTab(CHANGES_TAB);
+                        }}
+                      >
+                        打开变更审核标签
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={openTabs.length === 0}
+                      onClick={() => {
+                        setTabMenuOpen(false);
+                        const keep = activeTab && activeTab !== CHANGES_TAB ? [activeTab] : [];
+                        setOpenTabs(keep);
+                      }}
+                    >
+                      关闭其他文件标签
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={openTabs.length === 0 && !changesTabOpen}
+                      onClick={() => {
+                        setTabMenuOpen(false);
+                        setOpenTabs([]);
+                        setChangesTabOpen(false);
+                        setActiveTab(null);
+                      }}
+                    >
+                      关闭全部标签
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </div>
           </div>
           {renderEditor()}
-          <div className="ide-bottom" style={{ height: bottomHeight }}>
+          <div className={`ide-bottom${bottomTab === "terminal" ? " has-human-terminal" : ""}`} style={{ height: bottomHeight }}>
             <div className="bp-resizer" title="拖动调整高度" onMouseDown={onResizerDown} />
             <div className="bp-head">
-              <button
-                type="button"
-                className={`bp-tab${bottomTab === "flow" ? " is-active" : ""}`}
-                onClick={() => {
-                  setBottomTab("flow");
-                  setBottomOpen(true);
-                }}
-              >
-                AI 任务流<em>{taskMessages.length}</em>
-              </button>
-              <button
-                type="button"
-                className={`bp-tab${bottomTab === "changes" ? " is-active" : ""}`}
-                onClick={() => {
-                  setBottomTab("changes");
-                  setBottomOpen(true);
-                }}
-              >
-                变更提案<em>{openChanges.length}</em>
+              <button type="button" className={`bp-tab human-terminal-trigger${bottomOpen && bottomTab === "terminal" ? " is-active" : ""}`}
+                aria-pressed={bottomOpen && bottomTab === "terminal"} onClick={() => showBottom("terminal")}>
+                终端
               </button>
               <button
                 type="button"
                 className={`bp-tab${bottomTab === "problems" ? " is-active" : ""}`}
-                onClick={() => {
-                  setBottomTab("problems");
-                  setBottomOpen(true);
-                }}
+                onClick={() => showBottom("problems")}
               >
                 问题<em>{problems.length}</em>
               </button>
               <button
                 type="button"
-                className={`bp-tab${bottomTab === "git" ? " is-active" : ""}`}
-                onClick={() => {
-                  setBottomTab("git");
-                  setBottomOpen(true);
-                }}
+                className={`bp-tab${bottomTab === "flow" ? " is-active" : ""}`}
+                onClick={() => showBottom("flow")}
               >
-                Git<em>{gitStatus?.files.length ?? 0}</em>
+                {desktopMode ? "输出" : "AI 任务流"}<em>{taskMessages.length}</em>
+              </button>
+              <button
+                type="button"
+                className={`bp-tab${bottomTab === "changes" ? " is-active" : ""}`}
+                onClick={() => showBottom("changes")}
+              >
+                变更提案<em>{openChanges.length}</em>
               </button>
               <span className="bp-gap" />
-              <span className="bp-shell">
-                待审 {pendingChanges.length} · 失败 {failedChanges.length}
-              </span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                disabled={rollbackBusy}
-                title="把最近一次落盘（Apply 批）整体回滚到落盘前内容；Flux 不自动产生 git 提交"
-                onClick={() => void rollbackLast()}
-              >
-                {rollbackBusy ? "回滚中…" : "回滚上一次"}
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="刷新"
-                onClick={() => {
-                  if (bottomTab === "git") void loadGit();
-                  else if (bottomTab === "changes") {
-                    void loadChanges();
-                    void loadRecovery();
-                  } else if (bottomTab === "problems") {
-                    void loadChanges();
-                    void loadRecovery();
-                    void loadTerminalProblems();
-                  } else void loadTask(projectId);
-                }}
-              >
-                ⟳
-              </button>
-              <button type="button" className="icon-btn sm" id="bpClose" title="收起面板 (⌘J)" onClick={toggleBottom}>
+              {bottomTab === "terminal" && bottomOpen ? (
+                <button type="button" className="btn btn-ghost btn-xs" onClick={openTerminalWindow}>Agent 终端</button>
+              ) : null}
+              {bottomTab === "changes" && bottomOpen && appliedChanges.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  disabled={rollbackBusy}
+                  title="把最近一次落盘（Apply 批）整体回滚到落盘前内容；Flux 不自动产生 git 提交"
+                  onClick={() => void rollbackLast()}
+                >
+                  {rollbackBusy ? "回滚中…" : "回滚上一次"}
+                </button>
+              ) : null}
+              {bottomOpen && bottomTab !== "terminal" ? (
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  title="刷新当前面板"
+                  onClick={() => {
+                    if (bottomTab === "changes") {
+                      void loadChanges();
+                      void loadRecovery();
+                    } else if (bottomTab === "problems") {
+                      void loadChanges();
+                      void loadRecovery();
+                      void loadTerminalProblems();
+                    } else {
+                      void loadTask(projectId);
+                    }
+                  }}
+                >
+                  ⟳
+                </button>
+              ) : null}
+              {bottomOpen ? <button type="button" className="icon-btn sm" id="bpClose" aria-label="收起底部面板" title="收起底部面板" onClick={toggleBottom}>
                 ×
-              </button>
+              </button> : null}
             </div>
-            <div className="bp-body">{renderBottom()}</div>
+            <div className="bp-body">
+              {bottomTab !== "terminal" ? renderBottom() : null}
+              {terminalVisited ? (
+                <Suspense fallback={bottomTab === "terminal" ? <div className="bp-empty" role="status">正在打开终端…</div> : null}>
+                  <HumanTerminalPanel active={active && bottomOpen && bottomTab === "terminal" && !focusMode} />
+                </Suspense>
+              ) : null}
+            </div>
           </div>
         </main>
 
@@ -2488,17 +2918,17 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         >
           <div className="ag-head">
             <b>
-              <span className="ag-ic">AI</span>Agent
+              <span className="ag-ic">AI</span>{desktopMode ? "Flux AI" : "Agent"}
             </b>
-            <span className={`pill sm${agentBusy ? " pill-run" : ""}`}>
-              {agentBusy ? <><i className="dot" />执行中</> : <>{dshReady ? "就绪" : "DSH 未启用"}</>}
+            <span className={`pill sm${agentBusy || (taskBound && runningTask) ? " pill-run" : ""}`}>
+              {taskBound ? (taskAgent?.spec.name ?? "任务对话") : agentBusy ? <><i className="dot" />执行中</> : dshReady ? "就绪" : "DSH 未启用"}
             </span>
             <span className="ag-head-gap" />
             <button
               type="button"
               className="icon-btn sm"
-              title="刷新运行时状态"
-              onClick={() => { void api.dshStatus().then(setDsh).catch(() => setDsh(null)); }}
+              title={taskBound ? "刷新任务对话" : "刷新运行时状态"}
+              onClick={() => { if (taskBound) void loadTask(projectId); else void api.dshStatus().then(setDsh).catch(() => setDsh(null)); }}
             >
               ⟳
             </button>
@@ -2516,7 +2946,24 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
             </button>
           </div>
 
+          {desktopMode && task ? (
+            <div className="ide-agent-task">
+              <span title={task.description}>{task.bot_name || task.description}</span>
+              <button type="button" className="link" onClick={onBackToSolo}>在 Solo 打开任务</button>
+            </div>
+          ) : null}
           <div className="ag-chat" ref={agentScrollRef}>
+            {taskBound ? (
+              <>
+                <div className="ag-chat-head"><span>任务对话</span></div>
+                {taskMessages.length === 0 ? <div className="ag-note">暂无任务消息。</div> : taskMessages.map((message) => (
+                  <div key={message.id} className={`ag-turn is-${message.role === "user" ? "user" : "agent"}`}>
+                    <div className="ag-turn-meta">{message.role === "user" ? "你" : message.role === "assistant" ? "Agent" : "Flux"}</div>
+                    <div className="ag-bubble">{message.content}</div>
+                  </div>
+                ))}
+              </>
+            ) : <>
             <div className="ag-chat-head">
               <span>增量改码</span>
               <span className="ag-chat-sub">{dsh?.enabled ? `${dsh.provider}/${dsh.model}` : "DSH 运行时未启用"}</span>
@@ -2543,6 +2990,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 </div>
               ))
             )}
+            </>}
           </div>
 
           {agentError ? <div className="ag-error">{agentError}</div> : null}
@@ -2552,8 +3000,8 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
               aria-label="Agent 指令"
               className="ag-input"
               value={agentDraft}
-              placeholder={dshReady ? "描述这一小步要改什么…（Enter 发送 / Shift+Enter 换行）" : "DSH 运行时未启用，无法下发指令"}
-              disabled={!dshReady || agentBusy}
+              placeholder={taskBound ? "给当前任务补充说明…" : dshReady ? "描述这一小步要改什么…（Enter 发送 / Shift+Enter 换行）" : "DSH 运行时未启用，无法下发指令"}
+              disabled={!agentInputReady}
               onChange={(event) => setAgentDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -2566,13 +3014,13 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
               <span className="ag-compose-hint">
                 {task ? `当前任务 ${task.id.slice(0, 8)}` : "未绑定任务 · DSH 直接在全局工作区改码"}
               </span>
-              {agentBusy && agentRunId ? (
+              {!taskBound && agentBusy && agentRunId ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => void stopAgentRun()}>停止</button>
               ) : null}
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={!dshReady || agentBusy || !agentDraft.trim()}
+                disabled={!agentInputReady || !agentDraft.trim()}
                 onClick={() => void sendAgentInstruction()}
               >
                 发送
@@ -2581,7 +3029,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
           </div>
 
           <details className="ag-context">
-            <summary>任务上下文 · 计划 {planSteps.length} 步 · 变更 {taskChanges.length} 项 · Agent {agents.length} 个</summary>
+            <summary>任务上下文 · 计划 {planSteps.length} 步 · 变更 {taskChanges.length} 项</summary>
           <div className="ag-scroll">
             {task ? (
               <>
@@ -2593,10 +3041,10 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                       <i>{lastModel ? `${lastModel.provider} · 任务助手` : "任务助手"}</i>
                     </div>
                   </div>
-                  <span className="ag-state">{runningTask ? "执行中" : task.status === "completed" ? "已完成" : "待命"}</span>
+                  <span className="ag-state">{runningTask ? "执行中" : task.status === "completed" ? "Agent 已结束" : "待命"}</span>
                 </div>
                 <div className="ag-status">
-                  {task.status === "completed" ? "任务已完成" : runningTask ? "正在按执行计划推进" : "等待下一步指令"}：
+                  {task.status === "completed" ? "本轮执行已结束" : runningTask ? "正在按执行计划推进" : "等待下一步指令"}：
                   {task.description.split("\n")[0]}
                 </div>
                 <div className="ag-task">
@@ -2636,10 +3084,11 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                           key={change.id}
                           className="is-clickable"
                           onClick={() => {
-                            if (change.status === "pending") setReviewId(change.id);
+                            if (desktopMode) openChange(change.id);
+                            else if (isReviewableChange(change)) openReview(change);
                             else openFile(change.file_path);
                           }}
-                          title={change.status === "pending" ? "打开审核 Diff" : "打开文件"}
+                          title={isReviewableChange(change) ? "打开审核 Diff" : "打开文件"}
                         >
                           <span className="tool-ic">✎</span>
                           <span className="tool-name">{change.file_path.split("/").pop()}</span>
@@ -2648,21 +3097,6 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                         </li>
                       );
                     })}
-                  </ul>
-                )}
-                <div className="ag-sec-head">Agent 团队（{agents.length} 个）</div>
-                {agents.length === 0 ? (
-                  <div className="ag-note">尚未装配 Agent：在 Solo 右栏「Agent 团队」里一键装配内置角色。</div>
-                ) : (
-                  <ul className="ag-tools">
-                    {agents.map((agent) => (
-                      <li key={agent.id}>
-                        <span className="tool-ic">◆</span>
-                        <span className="tool-name">{agent.spec.name}</span>
-                        <span className="tool-path">{ROLE_LABELS[agent.spec.role] ?? agent.spec.role}</span>
-                        <span className="tool-time">{STATE_LABELS[agent.state] ?? agent.state}</span>
-                      </li>
-                    ))}
                   </ul>
                 )}
               </>
@@ -2688,45 +3122,72 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
 
       <footer className="ide-status">
         <div className="st-left">
+          {!desktopMode ? (
+            <button
+              type="button"
+              className="st-item st-link"
+              title="切换项目"
+              onClick={() => setProjectOpen(true)}
+            >
+              {projects.find((project) => project.id === projectId)?.name ?? "未登记项目"} <i>▾</i>
+            </button>
+          ) : null}
           <button
             type="button"
             className="st-item st-link"
-            title="切换项目"
-            onClick={() => setProjectOpen(true)}
+            title="打开源代码管理面板"
+            onClick={() => {
+              setRailPanel("git");
+              setFilesCollapsed(false);
+              if (isMobile) setMPanel("files");
+              void loadGit();
+            }}
           >
-            {projects.find((project) => project.id === projectId)?.name ?? "未登记项目"} <i>▾</i>
+            <span className="br-ic" />
+            {branch ?? "未关联仓库"}
+            {gitStatus && !gitStatus.clean ? ` (${gitStatus.files.length})` : ""}
           </button>
           <button
             type="button"
-            className="st-item"
-            onClick={() =>
-              toast(
-                gitStatus
-                  ? `分支 ${branch ?? "未关联仓库"} · ${gitStatus.clean ? "工作区干净" : `变更 ${gitStatus.files.length} 个文件`}`
-                  : "Git 状态不可用",
-              )
-            }
+            className="st-item st-link"
+            title="查看问题面板"
+            onClick={() => showBottom("problems")}
           >
-            <span className="br-ic" />
-            {branch ?? "未关联仓库"} <i>▾</i>
+            问题 {problems.length}
           </button>
-          <span className="st-item">变更 {gitStatus?.files.length ?? 0}</span>
-          <span className="st-item">待审 {pendingChanges.length}</span>
-          <span className="st-item">失败 {failedChanges.length}</span>
+          <button
+            type="button"
+            className="st-item st-link"
+            title="查看变更审核"
+            onClick={() => {
+              setChangesTabOpen(true);
+              setActiveTab(CHANGES_TAB);
+            }}
+          >
+            待审 {pendingChanges.length}
+          </button>
+          {failedChanges.length > 0 ? <span className="st-item t-err">失败 {failedChanges.length}</span> : null}
         </div>
         <div className="st-right">
-          <span className="st-item">UTF-8</span>
-          <span className="st-item">{activeFile?.content.includes("\r\n") ? "CRLF" : "LF"}</span>
           {activeTab && activeTab !== CHANGES_TAB ? (
-            <span
-              className={`st-item st-lsp is-${lspState.status}`}
-              title={lspState.message ?? LSP_LABEL[lspState.status]}
-            >
-              <i className="dot" />
-              {LSP_LABEL[lspState.status]}
-            </span>
+            <>
+              <span className="st-item">UTF-8</span>
+              <span className="st-item">{activeFile?.content.includes("\r\n") ? "CRLF" : "LF"}</span>
+              <span
+                className={`st-item st-lsp is-${lspState.status}`}
+                title={lspState.message ?? LSP_LABEL[lspState.status]}
+              >
+                <i className="dot" />
+                {LSP_LABEL[lspState.status]}
+              </span>
+              <span className="st-item">{langLabel(activeTab)}</span>
+            </>
+          ) : (
+            <span className="st-item">变更审核视图</span>
+          )}
+          {desktopMode && dsh?.enabled ? (
+            <span className="st-item">{dsh.provider} / {dsh.model}</span>
           ) : null}
-          <span className="st-item">{activeTab && activeTab !== CHANGES_TAB ? langLabel(activeTab) : "Changes Diff"}</span>
           {runningTask ? (
             <span className="st-item st-run">
               <i className="dot" />
@@ -2735,14 +3196,6 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
           ) : (
             <span className="st-item">Agent 待命</span>
           )}
-          <button
-            type="button"
-            className="st-item st-link"
-            title="打开命令面板（⌘K）"
-            onClick={openCommandPalette}
-          >
-            ⌘K 命令面板
-          </button>
         </div>
       </footer>
 
@@ -2754,13 +3207,15 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         退出专注模式 <kbd>⌘\</kbd>
       </button>
 
-      {reviewChange ? (
-        <Modal open large title="变更提案审核" onClose={() => setReviewId(null)}>
+      {active && reviewChange ? (
+        <Modal open large title="变更提案审核" onClose={() => { if (!reviewBusy) setReviewId(null); }}>
             <div className="rv-sub">
               {reviewChange.file_path} · +{reviewChange.added_lines} −{reviewChange.removed_lines} ——{" "}
               {reviewChange.reason?.trim() || reviewChange.summary?.trim() || reviewChange.agent_source || "Agent 提案"}
-              ，批准后才会写入工作区并运行项目测试
+              。写入工作区后会使用已配置的项目测试命令验证。
             </div>
+            <ProposalVerification change={reviewChange} />
+            {reviewError?.id === reviewChange.id ? <p className="proposal-rationale t-err" role="alert">{reviewError.message}</p> : null}
             <div className="rv-diff">
               <div className="diff-view">
                 {parseUnifiedDiff(reviewChange.diff).map((row, index) => (
@@ -2772,22 +3227,26 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                 ))}
               </div>
             </div>
+            <label className="proposal-review-note">
+              退回说明（可选）
+              <textarea value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} maxLength={1000} rows={2} placeholder="例如：这处配置改动超出了任务范围" />
+            </label>
             <div className="rv-foot">
               <button
                 type="button"
                 className="btn btn-ghost"
-                disabled={reviewBusy}
+                disabled={reviewBusy || !isReviewableChange(reviewChange)}
                 onClick={() => {
                   setReviewBusy(true);
-                  void runChangeAction(reviewChange, "reject").finally(() => setReviewBusy(false));
+                  void runChangeAction(reviewChange, "reject", reviewNote.trim() || null).finally(() => setReviewBusy(false));
                 }}
               >
-                拒绝
+                退回提案
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={reviewBusy}
+                disabled={reviewBusy || !isReviewableChange(reviewChange)}
                 onClick={() => {
                   setReviewBusy(true);
                   void runChangeAction(reviewChange, "apply").finally(() => setReviewBusy(false));
@@ -2799,7 +3258,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         </Modal>
       ) : null}
 
-      {recoveryItem ? (
+      {active && recoveryItem ? (
         <Modal open large title="崩溃恢复 · 需要你确认" onClose={() => setRecoveryOpenId(null)}>
             <div className="rv-sub">
               {recoveryItem.file_path} —— {recoveryItem.note}
@@ -2847,7 +3306,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
         </Modal>
       ) : null}
 
-      {quickOpen ? (
+      {active && quickOpen ? (
         <Modal open large title="快速打开文件" onClose={() => setQuickOpen(false)}>
             <div className="quick-open-input">
               <span>⌕</span>
@@ -2885,7 +3344,7 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
             </div>
         </Modal>
       ) : null}
-      {projectOpen ? (
+      {active && projectOpen ? (
         <Modal open large title="切换项目" onClose={() => setProjectOpen(false)}>
             <div className="rv-sub">
               工作区根目录由服务端 FLUX_WORKSPACE_ROOT 决定；切换项目只会换掉任务与项目上下文
@@ -2900,7 +3359,8 @@ export function IdePage({ onBackToSolo }: { onBackToSolo: () => void }) {
                       key={project.id}
                       className={project.id === projectId ? "is-active" : ""}
                       onClick={() => {
-                        setProjectId(project.id);
+                        if (desktopWorkspace) desktopWorkspace.selectProject(project.id);
+                        else setProjectId(project.id);
                         setProjectOpen(false);
                         toast(`已切换到项目「${project.name}」`);
                       }}

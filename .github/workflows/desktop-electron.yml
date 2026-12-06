@@ -15,12 +15,16 @@ jobs:
         include:
           - os: windows-latest
             arch: x64
+            ide: win32-x64
           - os: ubuntu-22.04
             arch: x64
+            ide: linux-x64
           - os: macos-15-intel
             arch: x64
+            ide: darwin-x64
           - os: macos-latest
             arch: arm64
+            ide: darwin-arm64
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -33,6 +37,7 @@ jobs:
           cache-dependency-path: |
             apps/desktop/package-lock.json
             apps/web-dashboard/package-lock.json
+            apps/vscode-extension/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -49,8 +54,21 @@ jobs:
           npm --prefix apps/web-dashboard test
       - name: Freeze backend
         run: python scripts/build_desktop_backend.py
+      - name: Stage Code - OSS and Flux workspace extension
+        shell: bash
+        run: bash scripts/build_flux_ide_web.sh ${{ matrix.ide }}
       - name: Build installer
         run: npm --prefix apps/desktop run package -- --${{ matrix.arch }} --publish never
+      - name: Run Linux packaged workbench and PTY smoke
+        if: runner.os == 'Linux'
+        shell: bash
+        run: FLUX_SMOKE_EXECUTABLE="$PWD/apps/desktop/release/linux-unpacked/flux" xvfb-run -a node apps/desktop/test/embedded-ide-smoke.mjs
+      - name: Run Windows packaged workbench and PTY smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
+          node apps/desktop/test/embedded-ide-smoke.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: Flux-${{ runner.os }}-${{ matrix.arch }}

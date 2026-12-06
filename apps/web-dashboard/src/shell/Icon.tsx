@@ -66,6 +66,14 @@ const PATHS: Record<string, string[]> = {
   folder: ["M4 6h5l2 2h9v10H4z"],
   file: ["M6 3h7l5 5v13H6z", "M13 3v5h5"],
   arrowright: ["M5 12h14", "M13 6l6 6-6 6"],
+  panelleft: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M9 3v18"],
+  panelbottom: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M3 15h18"],
+  panelright: ["M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", "M15 3v18"],
+  fileplus: ["M6 3h7l5 5v13H6z", "M13 3v5h5", "M12 11v6M9 14h6"],
+  folderplus: ["M4 6h5l2 2h9v10H4z", "M12 10v6M9 13h6"],
+  collapse: ["M8 9l4-4 4 4", "M16 15l-4 4-4-4", "M4 12h16"],
+  stop: ["M7 7h10v10H7z"],
+  menu: ["M4 7h16M4 12h16M4 17h16"],
 };
 
 export interface IconProps extends SVGProps<SVGSVGElement> {

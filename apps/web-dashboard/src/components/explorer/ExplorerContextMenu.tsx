@@ -134,11 +134,31 @@ export function ExplorerContextMenu() {
     document.addEventListener("keydown", openWithKeyboard);
     window.addEventListener("pointerdown", close);
     window.addEventListener("scroll", close, true);
+    const onCreateFromHeader = (event: Event) => {
+      const kind = (event as CustomEvent<"file" | "directory">).detail;
+      if (kind !== "file" && kind !== "directory") return;
+      const pid = readProject();
+      if (!pid) {
+        toast("当前没有可用的 Workspace Project", "error");
+        return;
+      }
+      setProjectId(pid);
+      setAction({
+        kind,
+        target: { path: "", kind: "root", x: 0, y: 0 },
+        projectId: pid,
+      });
+      setName("");
+      setError(null);
+      setTarget(null);
+    };
+    window.addEventListener("flux:explorer-create", onCreateFromHeader);
     return () => {
       document.removeEventListener("contextmenu", onContextMenu);
       document.removeEventListener("keydown", openWithKeyboard);
       window.removeEventListener("pointerdown", close);
       window.removeEventListener("scroll", close, true);
+      window.removeEventListener("flux:explorer-create", onCreateFromHeader);
     };
   }, []);
 

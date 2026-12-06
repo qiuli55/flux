@@ -12,3 +12,9 @@ export interface DesktopPreferences {
   workspaceRoot?: string;
   bounds?: { width: number; height: number; x?: number; y?: number; maximized?: boolean };
 }
+
+export interface NativeIdeRequest {
+  projectId?: string;
+  taskId?: string;
+  changeId?: string;
+}

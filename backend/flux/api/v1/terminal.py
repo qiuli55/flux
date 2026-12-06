@@ -130,7 +130,7 @@ async def stop_session(
 async def create_human_session(
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """Create an interactive user shell backed by a real Unix PTY."""
+    """Create an interactive user shell on a real OS pseudo-terminal (pty / ConPTY)."""
     session = await container.human_pty.create_session()
     return ok(session.to_dict())
 

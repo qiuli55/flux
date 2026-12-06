@@ -100,6 +100,7 @@ export function Spinner({ className = "" }: { className?: string }): JSX.Element
 export const CHANGE_STATUS_LABELS: Record<ChangeStatus, string> = {
   pending: "待审阅",
   accepted: "已批准",
+  applying: "正在落盘",
   rejected: "已拒绝",
   applied: "已落盘",
   failed: "落盘失败",
@@ -111,6 +112,7 @@ export const CHANGE_STATUS_LABELS: Record<ChangeStatus, string> = {
 const CHANGE_STATUS_META: Record<ChangeStatus, { label: string; className: string }> = {
   pending: { label: CHANGE_STATUS_LABELS.pending, className: "text-warn border-warn/40 bg-warn/10" },
   accepted: { label: CHANGE_STATUS_LABELS.accepted, className: "text-info border-info/40 bg-info/10" },
+  applying: { label: CHANGE_STATUS_LABELS.applying, className: "text-info border-info/40 bg-info/10" },
   rejected: { label: CHANGE_STATUS_LABELS.rejected, className: "text-faint border-line bg-surface-2" },
   applied: { label: CHANGE_STATUS_LABELS.applied, className: "text-add border-add/40 bg-add/10" },
   failed: { label: CHANGE_STATUS_LABELS.failed, className: "text-danger border-danger/40 bg-danger/10" },

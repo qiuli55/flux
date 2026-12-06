@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -68,10 +67,10 @@ function terminalTheme() {
     brightBlue: color("info"), brightMagenta: color("accent"), brightCyan: color("info"), brightWhite: color("text") };
 }
 
-export function HumanTerminalPanel() {
+export function HumanTerminalPanel({ active }: { active: boolean }) {
   const prefs = usePrefs();
-  const [host, setHost] = useState<HTMLElement | null>(null);
-  const [active, setActive] = useState(false);
+  const initializationInFlight = useRef(false);
+  const [initializing, setInitializing] = useState(false);
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +85,7 @@ export function HumanTerminalPanel() {
   const [searchIndex, setSearchIndex] = useState(-1);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; sessionId: string; hasSelection: boolean } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const hostsRef = useRef<Record<string, HTMLDivElement | null>>({});
   const runtimesRef = useRef<Record<string, TerminalRuntime>>({});
   useEffect(() => {
@@ -382,7 +382,7 @@ export function HumanTerminalPanel() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!active) return;
+      if (!active || !panelRef.current?.contains(document.activeElement)) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") { event.preventDefault(); openSearch(); return; }
       if (!searchOpen) return;
       if (event.key === "Escape") { event.preventDefault(); closeSearch(); }
@@ -393,42 +393,28 @@ export function HumanTerminalPanel() {
   }, [active, closeSearch, openSearch, runSearch, searchOpen]);
 
   useEffect(() => {
-    const findHost = () => setHost(document.querySelector<HTMLElement>(".ide-bottom .bp-body"));
-    findHost();
-    const observer = new MutationObserver(findHost);
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const openFromExplorer = () => setActive(true);
-    window.addEventListener("flux:open-human-terminal", openFromExplorer);
-    return () => window.removeEventListener("flux:open-human-terminal", openFromExplorer);
-  }, []);
-  useEffect(() => {
-    if (!host) return;
-    const header = host.parentElement?.querySelector<HTMLElement>(".bp-head");
-    if (!header) return;
-    const button = document.createElement("button");
-    const open = () => { setActive(true); button.classList.add("is-active"); };
-    const closeFromSibling = () => { setActive(false); button.classList.remove("is-active"); setSearchOpen(false); setContextMenu(null); };
-    button.type = "button"; button.className = "bp-tab human-terminal-trigger"; button.textContent = "终端"; button.addEventListener("click", open);
-    const siblingTabs = Array.from(header.querySelectorAll<HTMLElement>(".bp-tab:not(.human-terminal-trigger)"));
-    siblingTabs.forEach((tab) => tab.addEventListener("click", closeFromSibling));
-    header.insertBefore(button, header.querySelector(".bp-gap"));
-    return () => { button.removeEventListener("click", open); siblingTabs.forEach((tab) => tab.removeEventListener("click", closeFromSibling)); button.remove(); };
-  }, [host]);
-
-  useEffect(() => {
-    if (!host) return;
-    host.parentElement?.classList.toggle("has-human-terminal", active);
-    return () => host.parentElement?.classList.remove("has-human-terminal");
-  }, [host, active]);
-
-  useEffect(() => {
-    if (!host || !active) return;
-    void refreshSessions().then((list) => { if (!list.length) void createSession(); }).catch((caught) => setError(errorText(caught)));
-  }, [host, active, refreshSessions, createSession]);
+    if (!active) {
+      setSearchOpen(false);
+      setContextMenu(null);
+      return;
+    }
+    if (initializationInFlight.current) return;
+    initializationInFlight.current = true;
+    setInitializing(true);
+    setError(null);
+    void refreshSessions()
+      .then(async (list) => {
+        if (list.length) return;
+        const created = await createHumanSession();
+        setSessions([created]);
+        setSessionId(created.id);
+      })
+      .catch((caught) => setError(errorText(caught)))
+      .finally(() => {
+        initializationInFlight.current = false;
+        setInitializing(false);
+      });
+  }, [active, refreshSessions]);
 
   useEffect(() => {
     if (splitDirection && splitSessions.length < 2) {
@@ -455,7 +441,7 @@ export function HumanTerminalPanel() {
       observedIds.push(id);
     });
     const activeRuntime = sessionId ? runtimesRef.current[sessionId] : undefined;
-    activeRuntime?.terminal.focus();
+    if (!document.querySelector('[role="dialog"]')) activeRuntime?.terminal.focus();
     return () => observedIds.forEach((id) => runtimesRef.current[id]?.resizeObserver?.disconnect());
   }, [active, sessionId, userSessions, visibleSessionIds, ensureRuntime, connectRuntime]);
 
@@ -480,9 +466,8 @@ export function HumanTerminalPanel() {
 
   useEffect(() => () => { Object.keys(runtimesRef.current).forEach(destroyRuntime); }, [destroyRuntime]);
 
-  if (!host) return null;
-  return createPortal(
-    <div className={`human-terminal${active ? " is-active" : ""}`}>
+  return (
+    <div className={`human-terminal${active ? " is-active" : ""}`} ref={panelRef}>
       <div className="ht-toolbar">
         <div className="ht-tabs" role="tablist" aria-label="终端会话">
           {userSessions.map((session, index) => (
@@ -490,7 +475,7 @@ export function HumanTerminalPanel() {
               <span className={`ht-dot${connectionState[session.id] === "connected" ? " is-live" : ""}`} />{labelFor(session, index)}
             </button>
           ))}
-          <button type="button" className="ht-add" onClick={() => void createSession()} aria-label="新建终端">＋</button>
+          <button type="button" className="ht-add" disabled={initializing} onClick={() => void createSession()} aria-label="新建终端">＋</button>
         </div>
         <div className="ht-actions">
           <span className="ht-cwd" title={currentSession?.workspace_root}>{currentSession?.workspace_root ?? ""}</span>
@@ -566,7 +551,6 @@ export function HumanTerminalPanel() {
         <span>{currentSession?.workspace_root ?? ""}</span>
         <span>{splitDirection ? splitSessions.length + " 个终端分屏" : "PTY · WebSocket"}</span>
       </div>
-    </div>,
-    host,
+    </div>
   );
 }

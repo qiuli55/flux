@@ -46,6 +46,8 @@ async def start_run(
     mode = ensure_permission_mode_supported(
         RUNTIME_DSH, payload.permission_mode.value, action="running"
     )
+    if payload.task_id is not None:
+        await container.task_repo.get(payload.task_id)
     model, key_id = await container.key_vault.resolve_selection(
         runtime=RUNTIME_DSH, model=payload.model or "", key_id=payload.key_id
     )
@@ -61,6 +63,7 @@ async def start_run(
     run = await container.dsh.start_run(
         payload.instruction,
         session_id=payload.session_id,
+        task_id=payload.task_id,
         agent_id=payload.agent_id,
         model=model,
         channel=channel,
