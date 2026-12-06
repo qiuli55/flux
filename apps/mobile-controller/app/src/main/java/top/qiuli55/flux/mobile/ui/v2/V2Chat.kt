@@ -131,6 +131,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.TaskContextUsage
 import top.qiuli55.flux.mobile.data.TaskRunSummary
@@ -152,10 +153,7 @@ data class V2ChatState(
     /** 对话权限模式：plan = 只读 + 计划文档；normal = 高风险命令才问；full = 跳过逐步审批。 */
     val permissionMode: String = "normal",
     val permissionModes: List<String> = emptyList(),
-    /** 从上一段对话接手时的前情摘要；非空时新对话以摘要卡开篇。 */
-    val pendingSummary: String? = null,
-    /** 摘要来源任务 id，随新对话首条消息一起带给后端（仅溯源）。 */
-    val summaryFrom: String? = null,
+    val handoff: TaskHandoff? = null,
     /** 助理对话：首页列表不显示，标题栏提供「助理进度」入口。 */
     val isAssistant: Boolean = false,
 )
@@ -445,9 +443,9 @@ internal fun V2ChatScreen(
         (stream.cancelled && interruptedRun == null) ||
         stream.connection == StreamConnection.RECONNECTING ||
         stream.connection == StreamConnection.FAILED
-    val showNewChatHero = chat.pendingSummary.isNullOrBlank() && history.isEmpty() && chat.conversationId == null
+    val showNewChatHero = chat.handoff == null && history.isEmpty() && chat.conversationId == null
     val showPendingChanges = pendingChangeCount > 0 && onOpenChanges != null
-    val bottomIndex = (if (!chat.pendingSummary.isNullOrBlank() || showNewChatHero) 1 else 0) +
+    val bottomIndex = (if (chat.handoff != null || showNewChatHero) 1 else 0) +
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
         (if (showStreamTurn || sending) 1 else 0) +
@@ -700,9 +698,8 @@ internal fun V2ChatScreen(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!chat.pendingSummary.isNullOrBlank()) {
-                    // 新对话开篇：只带上一段对话的摘要，不搬旧消息
-                    item { SummaryCard(chat.pendingSummary, "刚刚", note = "从上一段对话接手") }
+                if (chat.handoff != null) {
+                    item(key = "context-handoff-preview") { HandoffPreviewCard(chat.handoff.preview) }
                 } else if (showNewChatHero) {
                     // 新对话空态：居中提示可以做什么（设计稿 07）
                     item(key = "new-chat-hero") {
@@ -1598,7 +1595,7 @@ private fun ContextPromptCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PromptAction("继续聊", primary = false, enabled = !busy, onClick = onContinue)
             PromptAction(
-                if (busy) "正在生成摘要…" else "新建并带摘要",
+                if (busy) "正在准备交接…" else "新建并带上下文",
                 primary = true,
                 enabled = !busy,
                 onClick = onNewChat,
@@ -1722,7 +1719,7 @@ private fun HandoffCard(message: V2Message) {
 }
 
 @Composable
-private fun SummaryCard(text: String, time: String, note: String = "来自上一段对话") {
+private fun HandoffPreviewCard(text: String) {
     var expanded by remember(text) { mutableStateOf(false) }
     Column(
         Modifier
@@ -1741,7 +1738,7 @@ private fun SummaryCard(text: String, time: String, note: String = "来自上一
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Label("前情摘要", 10f, V2Colors.cyan800, weight = FontWeight.Medium, mono = true)
+            Label("交接上下文", 10f, V2Colors.cyan800, weight = FontWeight.Medium, mono = true)
             Spacer(Modifier.weight(1f))
             Label(if (expanded) "收起" else "展开", 9f, V2Colors.cyan700)
         }
@@ -1752,8 +1749,6 @@ private fun SummaryCard(text: String, time: String, note: String = "来自上一
             V2Colors.ink(.58f),
             maxLines = if (expanded) Int.MAX_VALUE else 3,
         )
-        Spacer(Modifier.height(4.dp))
-        Label("$note · $time", 8.5f, V2Colors.ink(.26f))
     }
 }
 
@@ -1814,11 +1809,6 @@ private fun MessageRow(
     if (message.kind == "decision" && message.approvalCard != null) {
         // 待审批卡固定在输入框上方（ApprovalDock）；列表里只保留已有结论的历史行
         ApprovalResultRow(message.approvalCard, message.time)
-        return
-    }
-    if (message.kind == "summary") {
-        // 上一段对话的前情摘要：默认收成 3 行，点开看全
-        SummaryCard(message.text, message.time)
         return
     }
     if (message.kind == "handoff") {

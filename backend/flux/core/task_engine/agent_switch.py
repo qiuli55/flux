@@ -13,13 +13,11 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from flux.core.agent_runtime.runtimes.base import CLI_RUNTIMES, DEFAULT_RUNTIME
-from flux.core.context.handoff import build_handoff
+from flux.core.context.assembler import VERSION, render
 from flux.core.context.projection import redact_projection
-from flux.core.task_engine.conversation_trace import build_dialogue_trace
 from flux.core.task_engine.repository import MessageDraft
 from flux.enums import AgentInstallStatus, TaskMessageRole, TaskStatus
 from flux.errors import ConflictError, NotFoundError
@@ -30,17 +28,6 @@ if TYPE_CHECKING:
     from flux.container import Container
 
 logger = get_logger(__name__)
-
-#: 交接卡正文上限（下一轮会作为对话轨迹的一部分进指令，不能无限长）
-HANDOFF_CARD_CHARS = 2400
-#: 任务描述在交接卡里的截断长度
-HANDOFF_TASK_CHARS = 300
-#: 九段式交接文档的截断长度（事实脊柱优先，目录行可省）
-HANDOFF_DOC_CHARS = 1400
-#: 交接卡里带多少条最近对话
-HANDOFF_TRACE_MESSAGES = 6
-#: 交接卡里最近对话的字符预算
-HANDOFF_TRACE_CHARS = 900
 
 _ACTIVE_STATUSES = frozenset({TaskStatus.RUNNING.value, TaskStatus.WAITING_FOR_USER_DECISION.value})
 
@@ -198,13 +185,8 @@ class AgentSwitchService:
         message = None
         # 还没跑过任何一轮（新建对话刚选完 Agent）：没有可交接的事实，不落空卡片
         if run_id:
-            card = await self._handoff_card(
-                task,
-                previous_name=previous_name,
-                target=target,
-                run_id=run_id,
-                status=status,
-            )
+            package = await container.context_assembler.build(task.id, purpose="agent_switch")
+            card = render(package)
             message = (
                 await container.task_repo.add_messages(
                     task.id,
@@ -214,6 +196,8 @@ class AgentSwitchService:
                             kind="handoff",
                             content=card,
                             payload={
+                                "schema_version": VERSION,
+                                "source_revision": package["source_revision"],
                                 "from_agent_id": str(previous_id) if previous_id else None,
                                 "from_agent": previous_name,
                                 "to_agent_id": str(target.agent_id),
@@ -256,93 +240,6 @@ class AgentSwitchService:
             return str(agent_id)
         return str(getattr(getattr(agent, "spec", None), "name", None) or agent_id)
 
-    async def _handoff_card(
-        self,
-        task: Task,
-        *,
-        previous_name: str,
-        target: AgentTarget,
-        run_id: str | None,
-        status: str,
-    ) -> str:
-        """拼一张给接手 Agent 看的交接卡；任何一段取不到都降级，绝不因此切换失败。"""
-        lines = [
-            f"## Agent 交接卡 · {previous_name} → {target.name}",
-            f"- 交接时间：{datetime.now(timezone.utc).isoformat()}",
-            f"- 任务：{_clip(task.description or '', HANDOFF_TASK_CHARS)}",
-            f"- 上一轮结果：{status or '未知'}",
-        ]
-        if run_id:
-            lines.append(f"- 上一轮 Run：{run_id}")
-
-        memory = await self._latest_memory(task.id)
-        if memory:
-            lines += ["", "## 上一轮工作记忆（接手先读，事实以此为准）", _strip_heading(memory)]
-
-        trace = await self._recent_trace(task.id)
-        if trace:
-            lines += ["", trace]
-
-        document = await self._handoff_document(run_id)
-        if document:
-            lines += [
-                "",
-                "## 上一轮事实脊柱（来自执行日志，核对依据）",
-                document[:HANDOFF_DOC_CHARS],
-            ]
-
-        lines += [
-            "",
-            "## 交接约定",
-            "- 从下一步接着做，不要重做已完成的步骤；动手前先核对上面的事实与最终答复。",
-            "- 交接卡由平台自动生成，只描述上一轮；用户的最新消息才是本轮的唯一指令。",
-        ]
-        card = "\n".join(lines)
-        if len(card) > HANDOFF_CARD_CHARS:
-            card = card[: HANDOFF_CARD_CHARS - 1] + "…"
-        return card
-
-    async def _latest_memory(self, task_id: uuid.UUID) -> str:
-        repo = getattr(self._container, "task_memory", None)
-        if repo is None:
-            return ""
-        try:
-            card = await repo.latest(task_id)
-        except Exception:  # noqa: BLE001 - 交接卡降级，不阻塞切换
-            logger.warning("读取工作记忆卡失败 task=%s", task_id, exc_info=True)
-            return ""
-        return card.content.strip() if card is not None else ""
-
-    async def _recent_trace(self, task_id: uuid.UUID) -> str:
-        try:
-            messages, _ = await self._container.task_repo.list_messages(task_id, limit=40)
-        except Exception:  # noqa: BLE001 - 交接卡降级，不阻塞切换
-            logger.warning("读取对话轨迹失败 task=%s", task_id, exc_info=True)
-            return ""
-        return build_dialogue_trace(
-            messages,
-            budget_chars=HANDOFF_TRACE_CHARS,
-            max_messages=HANDOFF_TRACE_MESSAGES,
-        )
-
-    async def _handoff_document(self, run_id: str | None) -> str:
-        """上一轮有 step 日志时附九段式文档；没有就跳过（不编造）。"""
-        repo = getattr(self._container, "context_steps", None)
-        if repo is None or not run_id:
-            return ""
-        try:
-            steps = await repo.list_by_run(run_id, limit=200)
-        except Exception:  # noqa: BLE001 - 交接卡降级，不阻塞切换
-            logger.warning("读取交接 step 失败 run=%s", run_id, exc_info=True)
-            return ""
-        if not steps:
-            return ""
-        try:
-            return build_handoff(run_id, list(steps))
-        except Exception:  # noqa: BLE001 - 文档生成失败不影响切换
-            logger.warning("生成九段式交接文档失败 run=%s", run_id, exc_info=True)
-            return ""
-
     async def _publish(self, task: Task, event: str, payload: dict[str, Any]) -> None:
         stream = getattr(self._container, "task_stream", None)
         if stream is None:
@@ -354,19 +251,4 @@ class AgentSwitchService:
             logger.warning("推送 %s 事件失败 task=%s", event, task.id, exc_info=True)
 
 
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    if len(text) <= limit:
-        return text
-    return text[: max(1, limit - 1)] + "…"
-
-
-def _strip_heading(card: str) -> str:
-    """去掉记忆卡自带的一级标题，避免交接卡里出现两个同名小节。"""
-    lines = card.splitlines()
-    if lines and lines[0].startswith("## "):
-        lines = lines[1:]
-    return "\n".join(lines).strip()
-
-
-__all__ = ["AgentSwitchService", "AgentTarget", "HANDOFF_CARD_CHARS", "SwitchResult"]
+__all__ = ["AgentSwitchService", "AgentTarget", "SwitchResult"]

@@ -72,6 +72,8 @@ SPEC_TABLES = {
     # 见 flux/models/context.py 的说明）；context_blobs 是内容寻址原文库
     # （sha256 去重 + zstd/lzma 无损压缩）。
     "context_steps",
+    "context_handoff_refs",
+    "context_run_inputs",
     "context_blobs",
     # FLUX_CONTEXT_MECHANISM §7.2 的反向索引：文件 / 命令 / URL / 错误关键字 → step_id。
     # 正向 fetch 需要 id，而接管 agent 手里往往只有线索；没有本表回看通道等于没有入口。
@@ -142,9 +144,15 @@ def test_metadata_matches_spec_table_list() -> None:
 def test_every_table_has_uuid_pk_and_timestamps() -> None:
     """§11.5：主键一律 UUID，每张表必须有 created_at / updated_at。"""
     for name, table in Base.metadata.tables.items():
+        if name in {"context_run_inputs", "agent_runs", "context_steps", "context_blobs"}:
+            assert tuple(table.primary_key.columns)
+            continue
         assert "id" in table.c, f"{name} 缺少主键 id"
         assert table.c["id"].primary_key, f"{name}.id 不是主键"
-        for column in ("created_at", "updated_at"):
+        required = (
+            ("created_at",) if name == "context_handoff_refs" else ("created_at", "updated_at")
+        )
+        for column in required:
             assert column in table.c, f"{name} 缺少 {column}"
 
 

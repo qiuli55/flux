@@ -77,10 +77,10 @@ class TaskCreateRequest(BaseModel):
     # 任务级模型选择：model + key_id。key_id 留空 = 原生模型；两者都留空 = Agent 默认。
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
-    # 「上下文快满 → 新建对话带摘要」：旧对话的前情摘要随新任务一起落库，
-    # 既进入助手历史，也拼进 Agent 执行指令；summary_from 仅用于溯源旧对话。
-    summary: str | None = Field(default=None, max_length=8000)
-    summary_from: str | None = Field(default=None, max_length=64)
+    # v2 continuation uses an opaque, server-issued reference. Legacy inputs raise an upgrade error.
+    source_ref: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=8000, deprecated=True, exclude=True)
+    summary_from: str | None = Field(default=None, max_length=64, deprecated=True, exclude=True)
     # 随首条消息一起发来的附件（先 POST /uploads 换 id，再在发送时带上）
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
     # 对话来源（2026-11-03）：助理页建的任务传 assistant，首页普通对话保持默认 chat。
@@ -104,6 +104,7 @@ class TaskMessageCreateRequest(BaseModel):
 
     content: str = Field(default="", max_length=8000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    failed_change_id: str | None = Field(default=None, max_length=64)
     request_id: uuid.UUID | None = None
 
 

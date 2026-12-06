@@ -1299,6 +1299,267 @@
         "title": "ConnectorExecuteRequest",
         "type": "object"
       },
+      "ContextBudget": {
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "omitted": {
+            "title": "Omitted",
+            "type": "integer"
+          },
+          "required": {
+            "title": "Required",
+            "type": "integer"
+          },
+          "unit": {
+            "const": "characters",
+            "title": "Unit",
+            "type": "string"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unit",
+          "limit",
+          "used",
+          "required",
+          "omitted"
+        ],
+        "title": "ContextBudget",
+        "type": "object"
+      },
+      "ContextExperienceRequest": {
+        "properties": {
+          "content": {
+            "maxLength": 1800,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Refs",
+            "type": "array"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces"
+          }
+        },
+        "required": [
+          "content",
+          "refs"
+        ],
+        "title": "ContextExperienceRequest",
+        "type": "object"
+      },
+      "ContextHandoff": {
+        "properties": {
+          "package": {
+            "$ref": "#/components/schemas/ContextPackage"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_ref": {
+            "title": "Source Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "source_ref",
+          "package",
+          "preview"
+        ],
+        "title": "ContextHandoff",
+        "type": "object"
+      },
+      "ContextHandoffResponse": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ContextHandoff"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "code",
+          "message",
+          "data",
+          "metadata"
+        ],
+        "title": "ContextHandoffResponse",
+        "type": "object"
+      },
+      "ContextPackage": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/ContextBudget"
+          },
+          "confirmed_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Confirmed Decisions",
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "open_questions": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Open Questions",
+            "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Refs",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_revision": {
+            "title": "Source Revision",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "unverified_claims": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Unverified Claims",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "project_id",
+          "task_id",
+          "purpose",
+          "source_revision",
+          "confirmed_decisions",
+          "evidence",
+          "unverified_claims",
+          "open_questions",
+          "refs",
+          "budget"
+        ],
+        "title": "ContextPackage",
+        "type": "object"
+      },
+      "ContextRecord": {
+        "properties": {
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ContextSource"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "source",
+          "ref",
+          "value"
+        ],
+        "title": "ContextRecord",
+        "type": "object"
+      },
+      "ContextSource": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "version"
+        ],
+        "title": "ContextSource",
+        "type": "object"
+      },
       "DecisionChooseRequest": {
         "description": "用户对挂起的决策点做选择：choose 需要给出 option，reject 表示全部候选都不接受。",
         "properties": {
@@ -2634,6 +2895,18 @@
             ],
             "title": "Project Id"
           },
+          "source_ref": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
           "start": {
             "default": true,
             "title": "Start",
@@ -2649,6 +2922,7 @@
                 "type": "null"
               }
             ],
+            "deprecated": true,
             "title": "Summary"
           },
           "summary_from": {
@@ -2661,6 +2935,7 @@
                 "type": "null"
               }
             ],
+            "deprecated": true,
             "title": "Summary From"
           },
           "thinking_level": {
@@ -2697,6 +2972,18 @@
             "maxLength": 8000,
             "title": "Content",
             "type": "string"
+          },
+          "failed_change_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Change Id"
           },
           "request_id": {
             "anyOf": [
@@ -13818,7 +14105,7 @@
     },
     "/api/v1/tasks/{task_id}/context": {
       "get": {
-        "description": "对话上下文占用（「上下文快满」提醒的唯一口径）。\n\n度量的不是模型标称窗口，而是执行 Agent 下一轮实际会收到的内容：\n与 `TaskRunService.start()` 同源装配的执行指令（约束 / 任务 / 工作记忆 /\n压缩后的对话轨迹 / 计划）。历史已压缩在指令里，这里不再把原始消息重复计入，\n否则对话一长就永远停在 100%。条数只作为解释信息返回。",
+        "description": "Inspect the same package rendered for the next execution.",
         "operationId": "get_task_context_api_v1_tasks__task_id__context_get",
         "parameters": [
           {
@@ -13861,6 +14148,123 @@
           }
         ],
         "summary": "Get Task Context",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/context/evidence": {
+      "get": {
+        "operationId": "get_task_context_evidence_api_v1_tasks__task_id__context_evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "title": "Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Task Context Evidence Api V1 Tasks  Task Id  Context Evidence Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Task Context Evidence",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/context/experience": {
+      "post": {
+        "operationId": "confirm_experience_api_v1_tasks__task_id__context_experience_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextExperienceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Confirm Experience Api V1 Tasks  Task Id  Context Experience Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm Experience",
         "tags": [
           "tasks"
         ]
@@ -14168,7 +14572,7 @@
     },
     "/api/v1/tasks/{task_id}/handoff": {
       "post": {
-        "description": "把一段对话压成前情摘要，供客户端带进新对话。\n\n只生成摘要、不建任务：新对话由客户端在用户发出第一条消息时创建\n（`POST /tasks` 的 summary / summary_from 字段），避免留下一段\n没有用户意图的孤儿对话。",
+        "description": "Create an opaque source reference. Rebuild and authorize at the point of use.",
         "operationId": "create_task_handoff_api_v1_tasks__task_id__handoff_post",
         "parameters": [
           {
@@ -14186,9 +14590,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Task Handoff Api V1 Tasks  Task Id  Handoff Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ContextHandoffResponse"
                 }
               }
             },

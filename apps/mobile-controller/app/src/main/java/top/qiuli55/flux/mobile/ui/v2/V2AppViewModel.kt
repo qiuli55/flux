@@ -489,8 +489,7 @@ class V2AppViewModel : FluxViewModel() {
         permissionMode: String = "normal",
         model: String = "",
         keyId: String? = null,
-        summary: String? = null,
-        summaryFrom: String? = null,
+        sourceRef: String? = null,
         attachmentIds: List<String> = emptyList(),
         origin: String = "chat",
         /** 建任务失败：调用方用它在本地回滚乐观气泡，并保留草稿让用户直接重试。 */
@@ -517,8 +516,7 @@ class V2AppViewModel : FluxViewModel() {
                     permissionMode,
                     model.takeIf { it.isNotBlank() },
                     keyId?.takeIf { it.isNotBlank() },
-                    summary = summary?.takeIf { it.isNotBlank() },
-                    summaryFrom = summaryFrom?.takeIf { it.isNotBlank() },
+                    sourceRef = sourceRef,
                     attachmentIds = attachmentIds,
                     origin = origin,
                 )

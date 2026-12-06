@@ -73,10 +73,18 @@ def test_relay_sends_workspace_changes_only_to_the_linked_task() -> None:
         bus = EventBus()
         TaskStreamRelay(hub).attach(bus)
         for status in ("pending", "applied"):
-            await bus.publish(Events.WORKSPACE_CHANGED, {
-                "task_id": "t1", "change_id": "c1", "file_path": "example.txt", "to": status,
-            })
-        await bus.publish(Events.WORKSPACE_CHANGED, {"task_id": None, "change_id": "c2", "to": "pending"})
+            await bus.publish(
+                Events.WORKSPACE_CHANGED,
+                {
+                    "task_id": "t1",
+                    "change_id": "c1",
+                    "file_path": "example.txt",
+                    "to": status,
+                },
+            )
+        await bus.publish(
+            Events.WORKSPACE_CHANGED, {"task_id": None, "change_id": "c2", "to": "pending"}
+        )
 
         assert [(event.type, event.data) for event in hub.poll("t1")] == [
             ("workspace_changed", {"change_id": "c1", "status": "pending"}),

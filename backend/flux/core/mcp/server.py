@@ -58,13 +58,8 @@ SERVER_NAME = "flux"
 
 #: initialize 时下发的使用说明（不占工具的 description，讲的是"先做什么"）
 SERVER_INSTRUCTIONS = (
-    "Flux 是工程平台，不替你执行也不替你落盘。开工先调 context.boot（带上 task_id）："
-    "一次拿齐运行时身份与能力、项目事实与约束、跨会话长期记忆（Environment 平台规则 / "
-    "User 偏好 / Project 沉淀），省掉三次往返；需要刷新某一份时再单独调 flux_context / "
-    "context.get / memory.recall（均只读），并用 workspace.read 核对文件当前内容；"
-    "用户在本轮表达了稳定的偏好、习惯或禁忌时，用 memory.remember 记一条"
-    "（每轮最多 3 条，不记项目细节、路径与密钥，已记过的不要重复写）；"
-    "改动一律经 proposal.create 提交进人审队列，真实落盘由人审通过后经 "
+    "Flux 在执行输入中提供任务上下文。使用 context.get 刷新事实，"
+    "使用 context.fetch 读取任务授权范围内的原始证据。"
     "Apply Engine 执行。页面 / UI / 视觉设计任务必须用 design.* 工具在设计工作室产出"
     "（禁止用手写 HTML、截图或静态图替代），完成后调 design.share 把卡片发进对话；"
     "改已有设计优先用 design.patch 按节点 id 精确改样式、design.layout 做对齐/分布/堆叠，"

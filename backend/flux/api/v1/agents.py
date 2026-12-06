@@ -146,6 +146,8 @@ async def issue_agent_token(
     P3-16：路径里的 `agent_id` 必须是 Agent Registry 的 canonical UUID
     （先 `POST /agents` 建档拿到的那个 id）——名字只是 display_name，不能用来签令牌。
     """
+    if payload.label.strip().startswith("flux-context:"):
+        raise BadRequestError("该令牌标签保留给 Flux 运行时")
     token, raw = await container.agent_tokens.issue(
         agent_id=agent_id, scopes=payload.scopes, label=payload.label
     )

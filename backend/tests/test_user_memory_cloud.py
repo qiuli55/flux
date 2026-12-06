@@ -112,32 +112,6 @@ def test_memory_remember_rejects_secrets_and_long_content(container: Container) 
     assert asyncio.run(container.memory.list_entries(layer=MemoryLayer.USER)) == []
 
 
-def test_execution_instruction_injects_user_memory() -> None:
-    from flux.core.agent_runtime.runtimes.service import _execution_instruction
-
-    task = types.SimpleNamespace(id=uuid.uuid4(), project_id=None, description="写一个接口")
-    text = _execution_instruction(
-        task,
-        None,
-        [],
-        user_memory="## 用户长期记忆（账号级，跨设备；仅作背景，不要逐条复述）\n- 偏好中文",
-    )
-    assert "用户长期记忆" in text
-    assert "偏好中文" in text
-
-
-def test_instruction_asks_agent_to_remember_only_when_enabled(container: Container) -> None:
-    from flux.core.agent_runtime.runtimes.service import _user_memory_instruction
-
-    container.memory_prefs.set_auto_capture(True)
-    text = asyncio.run(_user_memory_instruction(container))
-    assert "memory.remember" in text
-
-    container.memory_prefs.set_auto_capture(False)
-    text = asyncio.run(_user_memory_instruction(container))
-    assert "memory.remember" not in text
-
-
 def test_cloud_sync_push_and_pull(container: Container, tmp_path: Path) -> None:
     from flux.cloud.memory_sync import CloudMemorySync, DeviceCredentials
 

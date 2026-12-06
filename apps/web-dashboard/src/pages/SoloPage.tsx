@@ -29,7 +29,7 @@ import type {
 import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
-import { isReviewableChange, PROPOSAL_STATUS, repairInstruction } from "../app/proposalReview";
+import { isReviewableChange, PROPOSAL_STATUS } from "../app/proposalReview";
 import type { View } from "../app/router";
 import { parseUnifiedDiff } from "../app/diff";
 import { setSoloIntentHandler } from "../app/soloIntent";
@@ -47,6 +47,7 @@ import { Drawer, Modal } from "../shell/Overlay";
 import { usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
+import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -489,12 +490,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
   // 深链 ?task=<id>：文件库「回到那次对话」与自动化运行历史都走这里。
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
   const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+
+  useEffect(() => setHandoffTaskId(null), [taskId, active]);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createBotSeed, setCreateBotSeed] = useState("");
@@ -1026,7 +1030,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
     setSending(true);
     try {
-      const outcome = await api.continueTask(task.id, repairInstruction(task, change, draft.trim()));
+      const outcome = await api.continueTask(task.id, draft.trim(), change.id);
       setTasks((previous) => previous.map((item) => item.id === task.id ? outcome.task : item));
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -2157,6 +2161,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                       if (change) openChangeInIde(change);
                       else { queueIdeIntent("changes"); onOpenWorkspace(); }
                     }}>变更审核</button>
+                    {task.status !== "running" ? (
+                      <button type="button" onClick={(event) => {
+                        event.currentTarget.closest("details")?.removeAttribute("open");
+                        setHandoffTaskId(task.id);
+                      }}>新建并带上下文</button>
+                    ) : null}
                   </div>
                 </details>
               ) : null}
@@ -2729,6 +2739,25 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
       </Drawer>
+      {active && task && handoffTaskId === task.id ? (
+        <HandoffDialog
+          task={task}
+          onClose={() => setHandoffTaskId(null)}
+          onCreated={(created) => {
+            setHandoffTaskId(null);
+            setDraft("");
+            setMessages([]);
+            setHasMore(false);
+            setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+            openTaskScreen(created);
+            if (deepTaskId) {
+              const next = new URLSearchParams(searchParams);
+              next.delete("task");
+              setSearchParams(next, { replace: true });
+            }
+          }}
+        />
+      ) : null}
       {active && taskDetail === "plan" ? (
         <Modal open title="执行计划" onClose={() => setTaskDetail(null)}>
           <ol className="solo-task-detail-list">{flow.map((step) => <li key={step.name}><strong>{step.name}</strong> {step.note}</li>)}</ol>

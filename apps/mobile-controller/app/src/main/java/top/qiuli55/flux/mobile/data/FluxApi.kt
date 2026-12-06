@@ -90,9 +90,8 @@ class FluxApi(
         permissionMode: String = "normal",
         model: String? = null,
         keyId: String? = null,
-        /** 从旧对话接手时的前情摘要；非空时后端会落成一条 kind=summary 的消息。 */
-        summary: String? = null,
-        summaryFrom: String? = null,
+        /** 来源引用由服务端签发。预览仅显示在客户端。 */
+        sourceRef: String? = null,
         /** 先上传、再随首条消息一起交给后端的附件 id（最多 5 个）。 */
         attachmentIds: List<String> = emptyList(),
         /** 对话来源：首页普通对话传 chat（默认），助理页传 assistant。 */
@@ -105,9 +104,9 @@ class FluxApi(
             put("permission_mode", permissionMode)
             if (!model.isNullOrBlank()) put("model", model)
             if (!keyId.isNullOrBlank()) put("key_id", keyId)
-            if (!summary.isNullOrBlank()) {
-                put("summary", summary.trim())
-                if (!summaryFrom.isNullOrBlank()) put("summary_from", summaryFrom)
+            if (!sourceRef.isNullOrBlank()) {
+                put("source_ref", sourceRef)
+                put("start", false)
             }
             put("origin", origin)
             putAttachmentIds(attachmentIds)
@@ -121,9 +120,19 @@ class FluxApi(
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")
 
-    /** 把这段对话压成前情摘要；新建对话时带上它，旧消息一条不搬。 */
-    suspend fun createHandoffSummary(taskId: String): HandoffSummary =
-        post("api/v1/tasks/$taskId/handoff", buildJsonObject {})
+    suspend fun createTaskHandoff(taskId: String): TaskHandoff {
+        val handoff: TaskHandoff = post("api/v1/tasks/$taskId/handoff", buildJsonObject {})
+        val context = handoff.contextPackage
+        if (handoff.schemaVersion != 2) {
+            throw FluxApiException("context_upgrade_required", "请将当前设备的 Flux 更新到支持上下文交接的版本")
+        }
+        if (context?.schemaVersion != 2 || context.taskId != taskId ||
+            context.sourceRevision.isBlank() || handoff.sourceRef.isBlank() || handoff.preview.isBlank()
+        ) {
+            throw FluxApiException("invalid_context_handoff", "服务端返回的交接记录不完整，请重试")
+        }
+        return handoff
+    }
 
     suspend fun listMessages(taskId: String, limit: Int = 60): List<TaskMessage> =
         get("api/v1/tasks/$taskId/messages?limit=$limit")

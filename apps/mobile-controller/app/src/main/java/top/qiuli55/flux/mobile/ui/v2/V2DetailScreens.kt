@@ -79,7 +79,7 @@ import top.qiuli55.flux.mobile.data.DesignPreview
 import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.ConfirmationItem
 import top.qiuli55.flux.mobile.data.Decision
-import top.qiuli55.flux.mobile.data.HandoffSummary
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskMessage
@@ -523,8 +523,8 @@ fun V2TaskChatScreen(
     showBack: Boolean = true,
     onBack: () -> Unit,
     onRequestDelete: () -> Unit,
-    /** 上下文快满时选择「新建并带摘要」：把旧对话摘要交给外层去开一段新对话。 */
-    onHandoffReady: (HandoffSummary) -> Unit = {},
+    /** 将服务端签发的交接和预览交给新对话草稿。 */
+    onHandoffReady: (TaskHandoff) -> Unit = {},
     /** 设计稿卡片点开：外层切到原生画布。 */
     onOpenDesign: (String) -> Unit = {},
     /** 已发布的页面 / 文档卡片点开：外层切到产物详情。 */
@@ -735,7 +735,7 @@ fun V2TaskChatScreen(
             onContinueContext = { vm.continueInCurrentChat() },
             onStartNewWithSummary = {
                 // 失败只会在当前页提示，不会把用户踢出这段对话
-                vm.createHandoff { summary -> onHandoffReady(summary) }
+                vm.createHandoff(onHandoffReady)
             },
             handoffBusy = state.handoffBusy,
             onOpenUrl = onOpenUrl,
@@ -793,6 +793,7 @@ fun V2TaskChatScreen(
 }
 
 private fun TaskMessage.toV2Message(): V2Message? {
+    if (kind == "summary") return null
     // 「已开始执行」气泡已经下线：旧对话里残留的同 kind 消息不再展示
     if (kind == "run_started") return null
     // 密钥保存回执只用来把对应卡片切成「已存储」，本身不占一条气泡
@@ -852,15 +853,16 @@ private fun TaskMessage.toV2Message(): V2Message? {
     }
     // Agent 交接卡：平台在切换生效时自动落库，标题展示「原 Agent → 新 Agent」
     if (kind == "handoff") {
-        val root = payload as? JsonObject
+        val root = payload as? JsonObject ?: return null
+        if (root.stringField("schema_version") != "2") return null
         return V2Message(
             mapped,
             text,
             clockLabel(createdAt),
             createdAtEpoch = parseEpochSeconds(createdAt),
             kind = kind,
-            handoffFrom = root?.stringField("from_agent").orEmpty(),
-            handoffTo = root?.stringField("to_agent").orEmpty(),
+            handoffFrom = root.stringField("from_agent").orEmpty(),
+            handoffTo = root.stringField("to_agent").orEmpty(),
         )
     }
     // 附件消息的 content 可能是空的：先按 payload.files 转成文件 chip，不要被空文本过滤掉。

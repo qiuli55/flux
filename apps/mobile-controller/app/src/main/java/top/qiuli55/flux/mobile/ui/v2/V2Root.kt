@@ -64,7 +64,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
-import top.qiuli55.flux.mobile.data.HandoffSummary
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
@@ -427,9 +427,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             current.permissionMode,
             current.model,
             current.modelKeyId,
-            // 从旧对话接手：摘要随首条消息落库，新对话只带摘要、不搬旧消息
-            summary = current.pendingSummary,
-            summaryFrom = current.summaryFrom,
+            sourceRef = current.handoff?.sourceRef,
             attachmentIds = if (current.isAssistant) emptyList() else attachmentIds,
             origin = if (current.isAssistant) "assistant" else "chat",
             onFailed = { message ->
@@ -453,8 +451,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             chat = current.copy(
                 conversationId = taskId,
                 title = text.take(40).ifBlank { "附件对话" },
-                pendingSummary = null,
-                summaryFrom = null,
+                handoff = null,
             )
             chatMessages.clear()
             chatOrigin = V2Route.Home
@@ -462,12 +459,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         }
     }
 
-    /**
-     * 上下文快满 → 新建并带摘要：沿用当前任务的项目 / Agent / 模型，
-     * 只把摘要带进新对话。任务本身要等用户发出第一条消息才落成，
-     * 避免在列表里留下一段没有用户意图的孤儿对话。
-     */
-    fun startHandoffChat(fromTaskId: String, summary: HandoffSummary) {
+    /** 草稿只展示预览，发出首条消息时再提交授权引用。 */
+    fun startHandoffChat(fromTaskId: String, handoff: TaskHandoff) {
         val source = app.tasks.firstOrNull { it.id == fromTaskId }
         val chatDevice = if (device == ALL_DEVICES) {
             V2Registry.devices.firstOrNull()?.name ?: "本机"
@@ -483,19 +476,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             modelKeyId = source?.apiKeyId?.takeIf { it.isNotBlank() },
             // 接手一段对话时沿用它的权限模式，避免用户刚切到 Plan 又悄悄回到正常模式
             permissionMode = source?.permissionMode ?: "normal",
-            pendingSummary = summary.summary,
-            summaryFrom = fromTaskId,
+            decisionMode = source?.decisionMode ?: "auto",
+            handoff = handoff,
         )
         chatMessages.clear()
         draftAttachments.clear()
         draftAttachmentError = null
-        chatMessages.add(
-            V2Message(
-                V2MessageRole.SYSTEM,
-                "已带上上一段对话的摘要，接着说你想做的事",
-                nowMinute(),
-            ),
-        )
         chatOrigin = V2Route.TaskChat(fromTaskId)
         route = V2Route.Chat
     }
@@ -1037,8 +1023,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                 deleteConversationError = null
                                 deleteConversationId = current.taskId
                             },
-                            onHandoffReady = { summary ->
-                                startHandoffChat(current.taskId, summary)
+                            onHandoffReady = { handoff ->
+                                if (route == current) startHandoffChat(current.taskId, handoff)
                             },
                             onOpenDesign = { openDesignFromChat(it) },
                             onOpenArtifact = { openArtifactFromChat(it) },

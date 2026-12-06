@@ -35,7 +35,7 @@ import type {
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
-  TaskReplyOutcome, TaskStartOutcome,
+  TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -265,6 +265,9 @@ export const api = {
     /** 新建对话的思考档位；仅在该 runtime + 模型支持时传 */
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
+    model?: string | null;
+    key_id?: string | null;
+    source_ref?: string;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
     avatar_shape?: string;
@@ -273,6 +276,20 @@ export const api = {
     start?: boolean;
   }) => getData<Task>("POST", "/tasks", body),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
+  async createTaskHandoff(taskId: string): Promise<TaskHandoff> {
+    const handoff = await getData<TaskHandoff>("POST", `/tasks/${encodeURIComponent(taskId)}/handoff`, {});
+    if (handoff?.schema_version !== 2) {
+      throw new ApiError("请将当前设备的 Flux 更新到支持上下文交接的版本", "context_upgrade_required", 200);
+    }
+    const context = handoff.package;
+    if (context?.schema_version !== 2 || context.task_id !== taskId
+      || typeof context.source_revision !== "string" || !context.source_revision.trim()
+      || typeof handoff.source_ref !== "string" || !handoff.source_ref.trim()
+      || typeof handoff.preview !== "string" || !handoff.preview.trim()) {
+      throw new ApiError("服务端返回的交接记录不完整，请重试", "invalid_context_handoff", 200);
+    }
+    return handoff;
+  },
   /** 执行 Agent 附加能力（R5）：按 Agent 独立存储；缺行后端返回默认值。 */
   listAgentCapabilities: () => getData<AgentCapability[]>("GET", "/agent-capabilities"),
   getAgentCapability: (agent: string) =>
@@ -338,8 +355,8 @@ export const api = {
   },
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
-  continueTask: (taskId: string, content: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content }),
+  continueTask: (taskId: string, content: string, failedChangeId?: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
   startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>

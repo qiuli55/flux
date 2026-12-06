@@ -1187,11 +1187,7 @@ class CliRuntime:
             # 没有 terminal.execute / file.write 能力位。
             scopes=scopes_for_mode(mode),
             # 池化进程的令牌是任务级（活多久有效多久），独占进程仍是每轮一次性
-            label=(
-                f"{self.runtime_id} task {task_id}（Flux 任务级令牌 / {mode}）"
-                if task_id
-                else f"{self.runtime_id} run {run_id}（Flux 一次性令牌 / {mode}）"
-            ),
+            label=(f"flux-context:task:{task_id}" if task_id else f"flux-context:run:{run_id}"),
         )
         return str(token.id), raw
 

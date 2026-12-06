@@ -242,24 +242,6 @@ async def remove_member(
     )
 
 
-@router.get("/{group_id}/memory")
-async def get_group_memory(
-    group_id: str,
-    container: Container = Depends(get_container),
-) -> dict[str, object]:
-    """查看分层记忆：本群共享记忆 + 团队共享记忆（只读，由编排器维护）。"""
-    group_uuid = _group_id(group_id)
-    await container.group_repo.get(group_uuid)
-    group_memory = await container.group_repo.get_memory(group_uuid, scope="group")
-    team_memory = await container.group_repo.get_memory(None, scope="team")
-    return ok(
-        {
-            "group": group_memory.to_dict() if group_memory is not None else None,
-            "team": team_memory.to_dict() if team_memory is not None else None,
-        }
-    )
-
-
 @router.get("/{group_id}/messages")
 async def list_messages(
     group_id: str,

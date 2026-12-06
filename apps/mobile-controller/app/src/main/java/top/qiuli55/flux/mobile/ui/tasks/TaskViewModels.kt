@@ -25,7 +25,7 @@ import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
-import top.qiuli55.flux.mobile.data.HandoffSummary
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.RunTrace
 import top.qiuli55.flux.mobile.data.Task
@@ -466,30 +466,20 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         _state.value = _state.value.copy(contextDismissedLevel = level)
     }
 
-    /**
-     * 生成前情摘要，交给页面去新建对话。
-     *
-     * 失败只提示、不切换页面：当前对话还在，用户不该因为摘要生成失败被踢出去。
-     */
-    fun createHandoff(onReady: (HandoffSummary) -> Unit) {
+    /** 在源对话中获取交接引用。失败时保留当前页面。 */
+    fun createHandoff(onReady: (TaskHandoff) -> Unit) {
         if (_state.value.handoffBusy) return
         viewModelScope.launch {
             _state.value = _state.value.copy(handoffBusy = true, error = null, notice = null)
             try {
-                val summary = api().createHandoffSummary(taskId)
-                if (summary.summary.isBlank()) {
-                    _state.value = _state.value.copy(handoffBusy = false, notice = "摘要生成为空，请稍后重试")
-                    return@launch
-                }
-                _state.value = _state.value.copy(handoffBusy = false)
-                onReady(summary)
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(handoffBusy = false, notice = e.message)
+                val handoff = api().createTaskHandoff(taskId)
+                onReady(handoff)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    handoffBusy = false,
-                    notice = e.message ?: "摘要生成失败",
-                )
+                _state.value = _state.value.copy(notice = e.message ?: "暂时无法准备交接，请重试")
+            } finally {
+                _state.value = _state.value.copy(handoffBusy = false)
             }
         }
     }

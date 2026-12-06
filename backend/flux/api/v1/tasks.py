@@ -34,6 +34,8 @@ from flux.core.agent_runtime.thinking import (
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
 from flux.core.automations.service import permission_cannot_exceed
+from flux.core.context.assembler import VERSION as CONTEXT_VERSION
+from flux.core.context.assembler import render
 from flux.core.context.budget import history_message_limit
 from flux.core.context.projection import (
     incomplete_secret_start,
@@ -92,6 +94,7 @@ from flux.schemas.api import (
     TaskStartRequest,
     ThinkingLevelRequest,
 )
+from flux.schemas.context_delivery import ContextExperienceRequest, ContextHandoffResponse
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -103,7 +106,6 @@ _FINAL_STATUSES = {TaskStatus.COMPLETED.value, TaskStatus.CANCELLED.value, TaskS
 _HISTORY_LIMIT = history_message_limit()
 
 #: 生成交接摘要时最多回看的历史消息条数（更早的由摘要器按字符预算丢弃并标注）
-_HANDOFF_MESSAGE_LIMIT = 120
 
 
 def _now_iso() -> str:
@@ -295,6 +297,22 @@ async def create_task(
 ) -> dict[str, object]:
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
     coordinator = payload.origin == TaskOrigin.ASSISTANT
+    if any(payload.__dict__.get(key) is not None for key in ("summary", "summary_from")):
+        raise BadRequestError("请升级 Flux 客户端，交接需要新版来源引用")
+    source_id = None
+    if payload.source_ref:
+        require_assistant_owner(request, container.settings)
+        if coordinator:
+            raise BadRequestError("来源引用仅用于普通任务对话")
+        source_id = await container.context_assembler.resolve(
+            _parse_uuid(payload.source_ref, field="source_ref")
+        )
+        source = await container.task_repo.get(source_id)
+        if source.origin == TaskOrigin.ASSISTANT.value or (
+            project_id is not None and project_id != source.project_id
+        ):
+            raise NotFoundError("该项目不能继承此来源")
+        project_id = source.project_id
     if coordinator:
         require_assistant_owner(request, container.settings)
         # Older clients sent the default execution Agent even for these conversations.
@@ -354,37 +372,13 @@ async def create_task(
         avatar_shape=avatar_shape,
         avatar_color=avatar_color,
         agent_capabilities=agent_capabilities,
+        context_source_id=source_id,
     )
-    # 从旧对话接手：摘要落成一条 kind=summary 的助手消息。它同时进入助手历史
-    # 与 Agent 执行指令（TaskRunService._latest_summary），新对话因此不是"从零开始"，
-    # 但也不会拷贝任何旧消息。
-    summary = (payload.summary or "").strip()
-    if summary:
-        source_id = (
-            _parse_uuid(payload.summary_from, field="summary_from")
-            if payload.summary_from
-            else None
-        )
-        await container.task_repo.add_messages(
-            task.id,
-            [
-                MessageDraft(
-                    role=TaskMessageRole.ASSISTANT.value,
-                    kind="summary",
-                    content=summary,
-                    payload={"from_task_id": str(source_id) if source_id else None},
-                )
-            ],
-        )
-        logger.info(
-            "新对话带入前情摘要 task=%s from=%s 字数=%d",
-            task.id,
-            source_id or "未提供",
-            len(summary),
-        )
     await _record_attachments(container, task.id, files)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
-    if payload.start:
+    if payload.start and source_id:
+        task = (await container.task_run_service.start(task)).task
+    elif payload.start:
         container.scheduler.submit(
             str(task.id),
             task.description,
@@ -592,66 +586,69 @@ async def get_run_trace(
 async def get_task_context(
     task_id: str, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """对话上下文占用（「上下文快满」提醒的唯一口径）。
-
-    度量的不是模型标称窗口，而是执行 Agent 下一轮实际会收到的内容：
-    与 `TaskRunService.start()` 同源装配的执行指令（约束 / 任务 / 工作记忆 /
-    压缩后的对话轨迹 / 计划）。历史已压缩在指令里，这里不再把原始消息重复计入，
-    否则对话一长就永远停在 100%。条数只作为解释信息返回。
-    """
+    """Inspect the same package rendered for the next execution."""
     task_uuid = _task_id(task_id)
+    require_assistant_owner(request, container.settings)
     task = await container.task_repo.get(task_uuid)
-    _require_task_reader(task, request, container)
-    # 与真实开跑共用一套装配，避免「占用条」与「Agent 实际收到」两套口径
-    instruction = await container.task_run_service.preview_instruction(task)
+    package, instruction = await container.task_run_service.context_instruction(task)
     limit = context_message_limit()
     _, total = await container.task_repo.context_snapshot(
         task_uuid, limit=limit, kinds=CONTEXT_MESSAGE_KINDS
     )
     usage = measure_context([], message_count=total, limit=limit, extra_chars=len(instruction))
-    return ok(usage.to_dict())
+    return ok({**usage.to_dict(), "package": package})
 
 
-@router.post("/{task_id}/handoff")
+@router.post("/{task_id}/handoff", response_model=ContextHandoffResponse)
 async def create_task_handoff(
     task_id: str, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """把一段对话压成前情摘要，供客户端带进新对话。
+    """Create an opaque source reference. Rebuild and authorize at the point of use."""
+    require_assistant_owner(request, container.settings)
+    task = await container.task_repo.get(_task_id(task_id))
+    if task.origin == TaskOrigin.ASSISTANT.value:
+        raise NotFoundError("该任务无法作为交接来源")
+    package = await container.context_assembler.build(task.id, purpose="handoff")
+    ref = await container.context_assembler.issue(task.id, package["source_revision"])
+    return ok(
+        {
+            "schema_version": CONTEXT_VERSION,
+            "source_ref": str(ref),
+            "package": package,
+            "preview": render(package),
+        }
+    )
 
-    只生成摘要、不建任务：新对话由客户端在用户发出第一条消息时创建
-    （`POST /tasks` 的 summary / summary_from 字段），避免留下一段
-    没有用户意图的孤儿对话。
-    """
-    task_uuid = _task_id(task_id)
-    task = await container.task_repo.get(task_uuid)
-    _require_task_reader(task, request, container)
-    if task.status == TaskStatus.RUNNING.value:
-        raise ConflictError(
-            "这段对话正在执行，结束后再新建带摘要的对话",
-            details={"task_id": task_id, "status": task.status},
+
+@router.get("/{task_id}/context/evidence")
+async def get_task_context_evidence(
+    task_id: str, ref: str, request: Request, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    require_assistant_owner(request, container.settings)
+    return ok(
+        await container.context_assembler.evidence(
+            _task_id(task_id), ref, store=container.content_store
         )
-    messages, _ = await container.task_repo.list_messages(task_uuid, limit=_HANDOFF_MESSAGE_LIMIT)
-    # 交接摘要会把消息原文交给模型并回传；进入摘要前先按配置清单打码，
-    # 避免 task_messages 里的密钥以明文形式穿过 handoff（也不让截断边界漏片段）。
-    pairs = [
-        (message.role, redact_text(container, message.content))
-        for message in messages
-        if message.kind in CONTEXT_MESSAGE_KINDS and message.content.strip()
-    ]
-    summary = await container.conversation_summarizer.summarize(
-        description=redact_text(container, task.description or ""), messages=pairs
     )
-    logger.info(
-        "生成对话交接摘要 task=%s 来源消息=%d 截断=%s",
-        task_uuid,
-        summary.source_messages,
-        summary.truncated,
+
+
+@router.post("/{task_id}/context/experience")
+async def confirm_experience(
+    task_id: str,
+    payload: ContextExperienceRequest,
+    request: Request,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    require_assistant_owner(request, container.settings)
+    return ok(
+        await container.context_assembler.save_experience(
+            _task_id(task_id),
+            payload.content,
+            payload.refs,
+            actor="user",
+            replaces=payload.replaces,
+        )
     )
-    data = summary.to_dict()
-    # 模型可能原样复述输入：返回前再对摘要做一次统一打码（模型输出也走同一口径）。
-    data["summary"] = redact_text(container, str(data.get("summary") or ""))
-    data["from_task_id"] = str(task_uuid)
-    return ok(data)
 
 
 @router.post("/{task_id}/messages")
@@ -751,9 +748,7 @@ async def _reply_to_task(
     )
 
     history, _ = await container.task_repo.list_messages(task_uuid, limit=_HISTORY_LIMIT)
-    context = (
-        await container.brain.context(task.project_id) if task.project_id is not None else None
-    )
+    context = render(await container.context_assembler.build(task.id)) if not coordinator else None
     # 新一轮开始：上一轮的增量状态已由它自己的 flush 清空，这里新建本轮的打码器。
     stream_redactor = _StreamingDeltaRedactor(container)
     await container.task_stream.publish(task_uuid, "assistant_start", {})
@@ -1099,6 +1094,7 @@ async def poll_task_events(
 async def continue_task(
     task_id: str,
     payload: TaskMessageCreateRequest,
+    request: Request,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。
@@ -1106,11 +1102,21 @@ async def continue_task(
     与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，
     让同一个对话接着执行（历史消息、项目关联与标题都保留）。
     """
+    require_assistant_owner(request, container.settings)
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
     if task.origin == TaskOrigin.ASSISTANT.value:
         raise BadRequestError("请在助理创建的独立任务中开始执行")
-    content = payload.content.strip()
+    failed_change_id = (
+        _parse_uuid(payload.failed_change_id, field="failed_change_id")
+        if payload.failed_change_id
+        else None
+    )
+    if failed_change_id:
+        await container.context_assembler.build(
+            task_uuid, purpose="failure_repair", failed_change_id=failed_change_id
+        )
+    content = payload.content.strip() or ("继续修复失败提案" if failed_change_id else "")
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
@@ -1135,7 +1141,9 @@ async def continue_task(
     await _record_attachments(container, task_uuid, files)
     followup = content or _attachments_brief(files)
     try:
-        result = await container.task_run_service.start(task, followup=followup)
+        result = await container.task_run_service.start(
+            task, followup=followup, failed_change_id=failed_change_id
+        )
     except Exception:
         # 起不来时退回原终态：用户消息保留，修好 runtime 后可以直接重试，
         # 不留下一个没有 Run 支撑的 running 僵尸。
@@ -1380,6 +1388,7 @@ async def switch_task_model(
 async def start_task(
     task_id: str,
     payload: TaskStartRequest,
+    request: Request,
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """开始执行（P0-05）：把确认过的需求交给该 Agent 的 runtime 起一次 Run，任务进入 running。
@@ -1389,6 +1398,7 @@ async def start_task(
     对外响应与消息落库行为保持不变。runtime 不可用（DSH 未启用 / CLI 未接入）时不返回
     "假装开始执行"的 200。
     """
+    require_assistant_owner(request, container.settings)
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
     if task.origin == TaskOrigin.ASSISTANT.value:

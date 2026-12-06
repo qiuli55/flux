@@ -75,7 +75,7 @@ def _memory(client: TestClient, project_id: str) -> dict:
 # --- 摘要与项目进度 ---
 
 
-def test_closed_thread_writes_digest_and_progress(client: TestClient) -> None:
+def test_closed_thread_keeps_digest_without_generating_context_notes(client: TestClient) -> None:
     project_id = _create_project(client)
     trigger = _ingest(client, project_id)
     ticket_id = _plan(client, trigger["id"])["tickets"][0]["id"]
@@ -105,13 +105,7 @@ def test_closed_thread_writes_digest_and_progress(client: TestClient) -> None:
 
     # 摘要已渲染进 Brain 的 progress 分区
     progress = _memory(client, project_id)["progress"]
-    assert len(progress) == 1
-    assert "项目进度" in progress[0]["content"]
-    assert "登录页改版已取消" in progress[0]["content"]
-
-    context = client.get(f"{API}/projects/{project_id}/memory/context").json()["data"]["text"]
-    assert "Project Progress" in context
-    assert "登录页改版已取消" in context
+    assert progress == []
 
 
 def test_open_thread_has_no_digest(client: TestClient) -> None:

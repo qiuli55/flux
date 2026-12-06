@@ -34,8 +34,6 @@ from flux.core.mcp.context_packager import (
     package_context,
 )
 from flux.core.mcp.tools.base import ToolContext
-from flux.core.mcp.tools.read_tools import context_steps
-from flux.core.task_engine.dsh_bridge import SEDIMENT_ERROR_CHARS
 from flux.core.task_engine.repository import MessageDraft, TaskRepository
 from flux.core.task_engine.work_memory import MEMORY_ERROR_CHARS, build_memory_card
 from flux.db.session import create_engine, create_session_factory
@@ -43,8 +41,6 @@ from flux.enums import (
     BrainSection,
     Capability,
     DshRunStatus,
-    StepKind,
-    StepStatus,
     TaskStatus,
     VirtualChangeStatus,
 )
@@ -138,34 +134,6 @@ async def test_terminal_approval_display_and_log_redact_configured_literal(
 
 
 # --- MCP：context_steps 摘要 ---
-
-
-async def test_context_steps_summary_redacts_configured_literal(
-    literal_settings: Settings, db_schema: None
-) -> None:
-    """历史 step 的 result_head 回给 Agent 前，也要按配置清单兜底打码。"""
-    container = Container(literal_settings)
-    try:
-        run_id = uuid.uuid4().hex
-        await container.context_steps.append(
-            run_id=run_id,
-            turn_id=f"turn-{run_id}",
-            kind=StepKind.COMMAND,
-            status=StepStatus.OK,
-            tool="bash",
-            result_head=f"echo {LITERAL}",
-        )
-        ctx = ToolContext(
-            container=container,
-            identity=_identity(run_id=run_id),
-            tool_name="context.steps",
-        )
-        result = await context_steps(ctx, {})
-        summary = result["steps"][0]["summary"]
-        assert LITERAL not in summary
-        assert PLACEHOLDER in summary
-    finally:
-        await container.dispose()
 
 
 # --- Context 打包：最近 Run 错误 ---
@@ -302,70 +270,6 @@ def test_memory_card_redacts_configured_literal_in_confirmation_and_finish_reaso
 
     legacy = build_memory_card(task=task, run=run, status="failed")
     assert LITERAL in legacy
-
-
-async def test_task_bridge_literals_reach_sediment_and_memory_card(
-    literal_settings: Settings, db_schema: None
-) -> None:
-    """Container 装配的 TaskRunBridge 要带清单：Brain 沉淀与工作记忆卡都不能留明文。"""
-    container = Container(literal_settings)
-    try:
-        project = await container.brain.create_project(name="字面量沉淀")
-        task = await container.task_repo.create(
-            task_id=uuid.uuid4(),
-            description="修复登录",
-            priority=0,
-            project_id=project.id,
-            agent_id=None,
-        )
-        await container.task_repo.set_confirmation(
-            task.id,
-            {
-                "actor": "user",
-                "items": [{"label": f"预算 {LITERAL}", "value": f"每月 {LITERAL}"}],
-            },
-        )
-        task = await container.task_repo.get(task.id)
-        run_id = "run-literal-1"
-        await container.run_repo.create(
-            run_id=run_id,
-            session_id="s",
-            instruction="修复登录",
-            status=DshRunStatus.RUNNING,
-            task_id=task.id,
-        )
-        await container.run_repo.set_status(
-            run_id,
-            DshRunStatus.FAILED,
-            error=f"Run 失败：{LITERAL}",
-            finish_reason=f"error {LITERAL}",
-            finished=True,
-        )
-
-        await container.task_runs._sediment(
-            task,
-            status=TaskStatus.FAILED,
-            run_id=run_id,
-            body={"error": f"沉淀错误：{LITERAL}", "finish_reason": f"error {LITERAL}"},
-        )
-        notes = (await container.brain.sections(project.id))[BrainSection.AGENT_NOTES.value]
-        assert len(notes) == 1
-        note = str(notes[0]["content"])
-        assert LITERAL not in note and PLACEHOLDER in note
-        assert "结束原因" in note
-
-        await container.task_runs._write_memory_card(
-            task, run_id, status=TaskStatus.FAILED, body={}
-        )
-        card = await container.task_memory.latest(task.id)
-        assert card is not None
-        assert LITERAL not in card.content
-        assert PLACEHOLDER in card.content
-        # 记忆卡装配路径也要覆盖确认项与结束原因，避免只测到失败原因
-        assert "已确认需求" in card.content
-        assert "结束原因" in card.content
-    finally:
-        await container.dispose()
 
 
 # --- 推流：Container 端到端装配 ---
@@ -705,30 +609,6 @@ def test_memory_card_redacts_goal_and_final_response() -> None:
     )
     assert LITERAL not in card
     assert PLACEHOLDER in card
-
-
-async def test_dsh_sediment_redacts_literal_crossing_truncation_boundary(
-    literal_settings: Settings, db_schema: None
-) -> None:
-    """DSH 沉淀的任务描述与错误都要先打码再截断。"""
-    container = Container(literal_settings)
-    try:
-        task = await container.task_repo.create(
-            task_id=uuid.uuid4(),
-            description=f"任务 {LITERAL}",
-            priority=0,
-            project_id=None,
-            agent_id=None,
-        )
-        error, fragment = _split_window_error(SEDIMENT_ERROR_CHARS)
-        text = await container.task_runs._sediment_text(  # noqa: SLF001
-            task, status=TaskStatus.FAILED, run_id="run-boundary", body={"error": error}
-        )
-        assert LITERAL not in text
-        assert fragment not in text
-        assert PLACEHOLDER in text
-    finally:
-        await container.dispose()
 
 
 async def test_context_packager_run_error_crossing_truncation_boundary(
@@ -1727,34 +1607,6 @@ async def test_dsh_finish_storage_drops_incomplete_secret_prefix(
         assert "启动失败" in dump
     finally:
         await container.dispose()
-
-
-def test_task_summary_storage_drops_incomplete_secret_prefix(
-    literal_settings: Settings, db_schema: None
-) -> None:
-    """建任务带入的前情摘要（assistant 消息）直接读库也无未完成前缀。"""
-    app = create_app(literal_settings)
-    with TestClient(app) as client:
-        container: Container = client.app.state.container  # type: ignore[attr-defined]
-        response = client.post(
-            "/api/v1/tasks",
-            json={
-                "description": "摘要前缀用例",
-                "summary": f"上一轮前情 {INCOMPLETE_PREFIX}",
-                "start": False,
-            },
-        )
-        assert response.status_code == 200, response.text
-        task_id = uuid.UUID(response.json()["data"]["id"])
-
-        messages, _ = asyncio.run(container.task_repo.list_messages(task_id))
-        summary_rows = [m for m in messages if m.kind == "summary"]
-        assert summary_rows
-        dump = json.dumps(summary_rows[-1].to_dict(), ensure_ascii=False)
-        assert LITERAL not in dump
-        assert INCOMPLETE_PREFIX not in dump
-        assert INCOMPLETE_FRAGMENT not in dump
-        assert "上一轮前情" in summary_rows[-1].content
 
 
 async def test_group_bot_reply_storage_drops_incomplete_secret_prefix(

@@ -19,6 +19,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True
     )
     description: Mapped[str] = mapped_column(Text)
+    context_source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     # 取值见 flux.enums.TaskStatus
     status: Mapped[str] = mapped_column(String(32), index=True, default="pending")
     # 累计成本；未配置供应商计价时为 None（不臆造价格，主规格 §15.4）

@@ -1,7 +1,7 @@
 """对话上下文的云端备份。
 
 隐私输入卡片里填的内容只进本地密钥库、不进对话；除此之外的对话上下文
-（用户/助手的文本、摘要、交接，以及安全输入卡片本身——卡片只有标题与说明）这里负责
+（用户/助手的可见文本，以及只有标题与说明的安全输入卡片）这里负责
 增量推到账号云，换设备登录同一账号后也能回看。
 
 与套餐用量归集同一范式：设备令牌鉴权、批量推送、失败只记日志，不影响本地对话。
@@ -42,7 +42,8 @@ _PUSH_BATCH = 200
 MAX_CONTENT_CHARS = 20000
 #: 可上传的消息类型。`secure_input_result` 不在内：回执里带 key_id / key_hint，
 #: 属于隐私输入的落地痕迹，只留在本机；`secure_input` 卡片本身不含明文，可以传。
-CONTEXT_UPLOAD_KINDS: tuple[str, ...] = ("text", "summary", "handoff", "secure_input")
+#: 摘要和交接包属于本地派生数据，不进入账号云队列。
+CONTEXT_UPLOAD_KINDS: tuple[str, ...] = ("text", "secure_input")
 
 #: 明确的密钥形状：只在"看起来就是凭据"时跳传，避免误伤正常的技术讨论
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (

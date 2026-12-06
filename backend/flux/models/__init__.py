@@ -15,6 +15,7 @@ from flux.models.automation import Automation, AutomationRun
 from flux.models.base import Base
 from flux.models.connector import ConnectorConfig, ConnectorLog
 from flux.models.context import ContextBlob, ContextStep, ContextStepToken
+from flux.models.context_delivery import ContextHandoffRef, ContextRunInput
 from flux.models.file_library import FileLibraryEntry
 from flux.models.group import (
     ChatGroup,
@@ -79,6 +80,8 @@ __all__ = [
     "ConnectorLog",
     "FileLibraryEntry",
     "ContextBlob",
+    "ContextHandoffRef",
+    "ContextRunInput",
     "ContextStep",
     "ContextStepToken",
     "ImportedCapability",

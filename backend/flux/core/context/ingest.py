@@ -47,7 +47,7 @@ TASK_RUN_PREFIX = "task:"
 #: 附件清单与安全输入回执是系统消息，不重复灌进上下文。
 _USER_MESSAGE_KINDS = frozenset({"text", "confirmation", "decision_result"})
 #: 助手侧可见正文（最终答复、前情摘要、交接、安全输入卡片文案）。
-_ASSISTANT_MESSAGE_KINDS = frozenset({"text", "summary", "handoff", "secure_input"})
+_ASSISTANT_MESSAGE_KINDS = frozenset({"text", "secure_input"})
 #: run_finished 的兜底文案：模型没产出文字时的状态说明，不是最终答复，摄入只会制造噪声。
 _RUN_FINISHED_FALLBACK_PREFIX = "Agent 本轮没有生成文字回复"
 

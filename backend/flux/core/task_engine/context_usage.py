@@ -28,8 +28,6 @@ from flux.core.context.budget import (
 #: 助手历史、上下文度量、摘要注入必须共用这一份清单，否则三处口径会漂移。
 CONTEXT_MESSAGE_KINDS: tuple[str, ...] = (
     "text",
-    "summary",
-    "handoff",
     "secure_input",
     "secure_input_result",
 )
