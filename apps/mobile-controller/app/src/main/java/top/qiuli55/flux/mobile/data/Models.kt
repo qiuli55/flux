@@ -295,6 +295,7 @@ data class Change(
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("expired_reason") val expiredReason: String? = null,
     @SerialName("recovery_resolution") val recoveryResolution: String? = null,
+    val verification: ChangeVerification? = null,
 ) {
     val kindLabel: String
         get() = when (kind) {
@@ -304,6 +305,20 @@ data class Change(
             else -> kind
         }
 }
+
+/** 文件变更接口的验证结果；早期后端可能不提供。 */
+@Serializable
+data class ChangeVerification(
+    @SerialName("batch_id") val batchId: String? = null,
+    val status: String? = null,
+    val command: String? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("timed_out") val timedOut: Boolean? = null,
+    val output: String? = null,
+    @SerialName("output_truncated") val outputTruncated: Boolean = false,
+    val rollback: String? = null,
+    val note: String? = null,
+)
 
 /** 已上传的聊天附件：id 用于发送消息时回传；服务端不再返回服务器路径。 */
 @Serializable

@@ -155,13 +155,22 @@ class FluxApi(
         taskId: String,
         content: String,
         attachmentIds: List<String> = emptyList(),
-    ): TaskReplyOutcome = post(
-        "api/v1/tasks/$taskId/continue",
-        buildJsonObject {
-            put("content", content)
-            putAttachmentIds(attachmentIds)
-        },
-    )
+        failedChangeId: String? = null,
+    ): TaskReplyOutcome = try {
+        post(
+            "api/v1/tasks/$taskId/continue",
+            buildJsonObject {
+                put("content", content)
+                putAttachmentIds(attachmentIds)
+                if (failedChangeId != null) put("failed_change_id", failedChangeId)
+            },
+        )
+    } catch (error: FluxApiException) {
+        if (failedChangeId != null && error.code == "validation_error" && error.message == "消息内容不能为空") {
+            throw FluxApiException("repair_upgrade_required", "请更新当前工作节点的 Flux 后端，再从这张卡片续修")
+        }
+        throw error
+    }
 
     /** 安全输入卡片：把密钥交给本机密钥库；明文只在这一个请求里出现，响应只回掩码。 */
     suspend fun submitSecureInput(

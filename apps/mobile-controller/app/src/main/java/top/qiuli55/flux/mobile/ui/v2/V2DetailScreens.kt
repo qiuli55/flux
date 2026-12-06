@@ -667,6 +667,9 @@ fun V2TaskChatScreen(
     // 上下文占用：同一等级点过「继续聊」就不再打扰，涨到 full 会再提醒一次。
     val usage = state.contextUsage.takeUnless { chat.isAssistant }
     val contextPromptVisible = shouldPromptContext(usage, state.contextDismissedLevel)
+    val proposalCards = remember(task, state.changes) {
+        task?.let { proposalResultCards(it, state.changes) }.orEmpty()
+    }
 
     Box(Modifier.fillMaxSize()) {
         V2ChatScreen(
@@ -705,6 +708,7 @@ fun V2TaskChatScreen(
             stream = state.stream,
             onRetryStream = { vm.retryStream() },
             runSummaries = runSummaries,
+            currentRunId = task?.runId,
             onOpenRunTrace = { vm.openRunTrace(it) },
             locked = locked,
             showDelete = true,
@@ -771,6 +775,9 @@ fun V2TaskChatScreen(
             pendingChangeAdded = state.changes.filter { it.status == "pending" }.sumOf { it.addedLines },
             pendingChangeRemoved = state.changes.filter { it.status == "pending" }.sumOf { it.removedLines },
             onOpenChanges = onOpenChanges,
+            proposalCards = proposalCards,
+            onRepairProposal = if (task?.isFinished == true && !chat.isAssistant) vm::repairProposal else null,
+            repairingProposal = state.busyAction == "repair-proposal",
         )
         // 执行详情弹层：概览 → 思考过程 → 命令与输出（与内容平级叠放，避免拿不到高度）
         val traceRunId = state.traceRunId

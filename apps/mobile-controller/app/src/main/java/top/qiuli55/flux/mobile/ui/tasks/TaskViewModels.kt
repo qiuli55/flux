@@ -297,6 +297,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     private var streamSource: EventSource? = null
     private var streamRetryJob: Job? = null
     private var streamPollJob: Job? = null
+    private var workspaceRefreshJob: Job? = null
     private var streamEnabled = false
     /** 上次建立流时是否走云中转：重试要沿用同一传输方式，不能把轮询切成 SSE。 */
     private var streamRelay = false
@@ -732,6 +733,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         streamRetryJob = null
         streamPollJob?.cancel()
         streamPollJob = null
+        workspaceRefreshJob?.cancel()
+        workspaceRefreshJob = null
         streamSource?.cancel()
         streamSource = null
         applyStreamSnapshot(streamReducer.stopStream())
@@ -795,7 +798,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 )
             }
 
-            StreamApply.IGNORED -> Unit
+            StreamApply.IGNORED -> if (event.type == "workspace_changed") {
+                // SSE 只提供变更状态提示；卡片的详情始终从经过验证的工作区接口读取。
+                workspaceRefreshJob?.cancel()
+                workspaceRefreshJob = viewModelScope.launch {
+                    delay(150)
+                    refresh()
+                }
+            }
 
             StreamApply.COMMITTED -> {
                 streamDirty = false
@@ -909,6 +919,30 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             } catch (e: Exception) {
                 _state.value = _state.value.copy(sending = false, draft = content, error = e.message ?: "发送失败")
             }
+        }
+    }
+
+    /** 用已回滚的失败证据续跑原任务，同时保留输入框和待发附件。 */
+    fun repairProposal(changeId: String) {
+        val current = _state.value
+        val task = current.task ?: return
+        if (!task.isFinished || task.origin == "assistant" || current.stream.liveActive) return
+        if (current.changes.none {
+                it.id == changeId && it.taskId == taskId &&
+                    it.projectId == task.projectId &&
+                    it.status == "failed" && it.verification?.rollback == "restored"
+            }
+        ) return
+
+        runAction("repair-proposal") { api ->
+            cancelledByUser = false
+            applyStreamSnapshot(streamReducer.resetActivity())
+            val outcome = api.continueTask(taskId, "", failedChangeId = changeId)
+            _state.value = _state.value.copy(
+                task = outcome.task,
+                messages = (_state.value.messages + outcome.messages).distinctBy { it.id },
+            )
+            if (!streamEnabled) startStream()
         }
     }
 

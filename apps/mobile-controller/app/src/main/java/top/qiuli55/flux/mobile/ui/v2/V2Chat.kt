@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -165,7 +166,7 @@ internal object V2ChatTags {
 }
 
 @Composable
-fun V2ChatScreen(
+internal fun V2ChatScreen(
     chat: V2ChatState,
     messages: List<V2Message>,
     extraTop: androidx.compose.ui.unit.Dp,
@@ -195,6 +196,7 @@ fun V2ChatScreen(
     onRetryStream: () -> Unit = {},
     /** run_id → 该轮的耗时与概览：历史答案气泡上方的「任务耗时」入口用。 */
     runSummaries: Map<String, TaskRunSummary> = emptyMap(),
+    currentRunId: String? = null,
     /** 打开某一轮的执行详情（概览 / 思考过程 / 命令输出）。 */
     onOpenRunTrace: (String) -> Unit = {},
     /** 对话尚未加载出来：暂时不允许发送。 */
@@ -269,6 +271,9 @@ fun V2ChatScreen(
     pendingChangeRemoved: Int = 0,
     /** 打开文件改动页（待审核卡片的「去审核」）。 */
     onOpenChanges: (() -> Unit)? = null,
+    proposalCards: List<ProposalResultCardData> = emptyList(),
+    onRepairProposal: ((String) -> Unit)? = null,
+    repairingProposal: Boolean = false,
     /** 消息列表状态：测试可注入；生产环境用内部 remember 的默认值。 */
     listState: LazyListState = rememberLazyListState(),
     initialMessage: String? = null,
@@ -412,10 +417,14 @@ fun V2ChatScreen(
     val savedReply = persistedReply?.let { it.copy(text = turn.legacyAnswer(it.text)) }
     val displayedMessages = history.filterNot { it.first === persistedReply }
     val firstMessage = history.firstOrNull()?.first
-    val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId }]
+    val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId.ifBlank { currentRunId.orEmpty() } }]
+    val interruptedRun = traceRun?.takeIf { run ->
+        run.wasInterrupted && !stream.liveActive && displayedMessages.none { (message, _) ->
+            message.role == V2MessageRole.AGENT && message.runId == run.runId
+        }
+    }
     val liveAnswer = turn.answer
-    val failedOrStopped = stream.cancelled || stream.terminalError != null ||
-        traceRun?.status == "failed" || traceRun?.status == "cancelled"
+    val failedOrStopped = stream.cancelled || stream.terminalError != null || traceRun?.wasInterrupted == true
     val process = if (failedOrStopped && savedReply != null && liveAnswer != null &&
         !streamAnswerMatchesPersisted(liveAnswer.text, savedReply.text)
     ) stream else turn.process
@@ -433,7 +442,7 @@ fun V2ChatScreen(
         stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank()
     }
     val showStreamStatus = stream.terminalError != null ||
-        stream.cancelled ||
+        (stream.cancelled && interruptedRun == null) ||
         stream.connection == StreamConnection.RECONNECTING ||
         stream.connection == StreamConnection.FAILED
     val showNewChatHero = chat.pendingSummary.isNullOrBlank() && history.isEmpty() && chat.conversationId == null
@@ -445,8 +454,9 @@ fun V2ChatScreen(
         timeline.size +
         (if (process.errorLines.isNotEmpty()) 1 else 0) +
         (if (replyText != null) 1 else 0) +
-        (if (showStreamFooter) 1 else 0) +
+        (if (showStreamFooter || interruptedRun != null) 1 else 0) +
         (if (showPendingChanges) 1 else 0) +
+        proposalCards.size +
         (if (showStreamStatus) 1 else 0) - 1
 
     // 手指拖动 = 用户想自己看：立即停止跟随。程序化 scrollToItem 不会产生 DragInteraction，
@@ -771,7 +781,7 @@ fun V2ChatScreen(
                             }
                         }
                     }
-                    if (showStreamFooter) {
+                    if (showStreamFooter && interruptedRun == null) {
                         item(key = "stream-footer") {
                             StreamRunFooter(
                                 stream = stream,
@@ -791,6 +801,17 @@ fun V2ChatScreen(
                         }
                     }
                 }
+                if (interruptedRun != null) {
+                    item(key = "interrupted-run-${interruptedRun.runId}") {
+                        InterruptedRunCard(
+                            run = interruptedRun,
+                            onOpenTrace = { onOpenRunTrace(interruptedRun.runId) },
+                            onCopy = replyText?.takeIf { it.isNotBlank() }?.let { text ->
+                                { copyChatText(context, text) }
+                            },
+                        )
+                    }
+                }
                 val openChanges = onOpenChanges
                 if (pendingChangeCount > 0 && openChanges != null) {
                     item(key = "pending-changes") {
@@ -801,6 +822,20 @@ fun V2ChatScreen(
                             onClick = openChanges,
                         )
                     }
+                }
+                items(proposalCards, key = { card -> "proposal-result-${card.id}" }) { card ->
+                    val repairId = card.repairId
+                    ProposalResultCard(
+                        card = card,
+                        onOpenChanges = openChanges,
+                        onRepair = if (repairId != null && onRepairProposal != null) {
+                            { onRepairProposal(repairId) }
+                        } else {
+                            null
+                        },
+                        repairEnabled = !taskRunning && !sendBlocked && !sending,
+                        repairing = repairingProposal && repairId != null,
+                    )
                 }
                 if (showStreamStatus) {
                     // 行内状态：重连中 / 终态错误 + 重试 / 已停止。不遮挡内容、不弹窗。
@@ -2225,19 +2260,13 @@ private fun ArtifactCardMessage(card: V2ArtifactCard, time: String, onClick: () 
  */
 @Composable
 private fun RunDurationRow(run: TaskRunSummary, onClick: () -> Unit) {
-    val failed = run.status == "failed"
-    val cancelled = run.status == "cancelled"
-    val tone = when {
-        failed -> V2Colors.rose
-        cancelled -> V2Colors.amber700
-        else -> V2Colors.ink(.58f)
+    if (run.wasInterrupted) {
+        InterruptedRunCard(run, onOpenTrace = onClick)
+        Spacer(Modifier.height(10.dp))
+        return
     }
+    val tone = V2Colors.ink(.58f)
     val steps = run.commands + run.filesRead + run.filesChanged
-    val suffix = when {
-        failed -> " · 失败"
-        cancelled -> " · 已取消"
-        else -> ""
-    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
         Row(
             Modifier
@@ -2257,9 +2286,9 @@ private fun RunDurationRow(run: TaskRunSummary, onClick: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Label(
                 if (steps > 0) {
-                    "执行过程 · $steps 项 · ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · $steps 项 · ${formatRunDuration(run.durationMs)}"
                 } else {
-                    "执行过程 · ${formatRunDuration(run.durationMs)}$suffix"
+                    "执行过程 · ${formatRunDuration(run.durationMs)}"
                 },
                 12f,
                 tone,
