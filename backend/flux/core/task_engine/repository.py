@@ -123,6 +123,7 @@ class TaskRepository:
         agent_capabilities: dict[str, Any] | None = None,
         workspace_root: str | None = None,
         automation_id: uuid.UUID | None = None,
+        context_source_id: uuid.UUID | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -157,6 +158,7 @@ class TaskRepository:
                 agent_capabilities=agent_capabilities,
                 workspace_root=workspace_root,
                 automation_id=automation_id,
+                context_source_id=context_source_id,
             )
             session.add(task)
             await self._commit(session)

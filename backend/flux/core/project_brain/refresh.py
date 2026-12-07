@@ -60,7 +60,6 @@ class BrainRefresher:
 
     def attach(self) -> None:
         self._bus.subscribe(Events.WORKSPACE_CHANGED, self.on_change)
-        self._bus.subscribe(Events.WORKSPACE_APPLIED, self.on_applied)
 
     async def on_change(self, event: str, payload: dict[str, Any]) -> None:
         """事件入口：只处理"已落盘"，其余原样放过；异常一律吞在日志里。"""

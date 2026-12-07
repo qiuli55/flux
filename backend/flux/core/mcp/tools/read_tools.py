@@ -11,12 +11,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import PurePosixPath
 from typing import Any
 
+from flux.core.context.assembler import render
+from flux.core.context.budget import DEFAULT_BUDGET_CHARS
 from flux.core.context.catalog import catalog_line
 from flux.core.context.redact import redact
-from flux.core.mcp.context_packager import DEFAULT_BUDGET_CHARS, package_context
 from flux.core.mcp.tools.base import (
     ToolContext,
     ToolSpec,
@@ -55,12 +57,17 @@ async def context_get(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any
     budget = params.get("budget")
     if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int)):
         raise ValidationError("参数 budget 必须是整数", details={"param": "budget"})
-    return await package_context(
-        ctx.container,
-        task_id=optional_str(params, "task_id"),
-        project_id=optional_str(params, "project_id"),
-        budget=budget,
+    task_id = await ctx.container.context_assembler.scope_run(
+        ctx.identity.run_id, ctx.identity.agent_id, ctx.identity.context_scope
     )
+    if params.get("task_id") and optional_str(params, "task_id") != str(task_id):
+        raise PermissionDeniedError("不能读取其他任务的上下文")
+    package = await ctx.container.context_assembler.build(
+        task_id, budget=DEFAULT_BUDGET_CHARS if budget is None else budget
+    )
+    if params.get("project_id") and optional_str(params, "project_id") != package["project_id"]:
+        raise PermissionDeniedError("不能读取其他项目的上下文")
+    return {**package, "text": render(package)}
 
 
 #: 单次 fetch 的默认字符预算。远小于打包预算（24_000）：第三档降级只投递 step_id，
@@ -71,10 +78,7 @@ DEFAULT_FETCH_CHARS = 8_000
 CONTEXT_FETCH_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "step_id": {
-            "type": "integer",
-            "description": "目录行里的 #编号，例如 context.fetch(step_id=42)",
-        },
+        "ref": {"type": "string", "description": "context.get 返回的版本化证据引用"},
         "range": {
             "type": "array",
             "items": {"type": "integer", "minimum": 0},
@@ -88,7 +92,7 @@ CONTEXT_FETCH_SCHEMA: dict[str, Any] = {
             "description": f"本次最多返回的字符数，默认 {DEFAULT_FETCH_CHARS}",
         },
     },
-    "required": ["step_id"],
+    "required": ["ref"],
     "additionalProperties": False,
 }
 
@@ -131,46 +135,34 @@ def _parse_range(params: dict[str, Any]) -> tuple[int, int | None]:
 
 
 async def context_fetch(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
-    """按 step_id 取回某一步的原文片段（§6.7 / §7.1 第三档的消费方）。
-
-    这是三档降级里"只给引用"那一档的出口：目录行露出 `#编号`，agent 需要细节时
-    用本工具按 range + budget 分页取回，而不是要求打包器把整段历史塞进投喂。
-    """
-    reject_unknown(params, {"step_id", "range", "budget"})
-    step_id = _required_int(params, "step_id")
+    """Resolve a versioned evidence reference within the active run's task scope."""
+    reject_unknown(params, {"ref", "range", "budget"})
+    ref = require_str(params, "ref")
     start, end = _parse_range(params)
     budget = _optional_int(params, "budget", default=DEFAULT_FETCH_CHARS)
-    if budget < 1:
-        raise ValidationError("参数 budget 必须是正整数", details={"param": "budget"})
-
-    step = await ctx.container.context_steps.get(step_id)
-    if not step.result_sha256:
-        raise NotFoundError(f"step {step_id} 没有可取的原文（未记录结果）")
-    raw = await ctx.container.content_store.get(step.result_sha256)
-    text = raw.decode("utf-8", errors="replace")
-
-    total = len(text)
+    if not 1 <= budget <= DEFAULT_FETCH_CHARS:
+        raise ValidationError("取回字符预算超出范围")
+    assembler = ctx.container.context_assembler
+    task_id = await assembler.scope_run(
+        ctx.identity.run_id, ctx.identity.agent_id, ctx.identity.context_scope
+    )
+    record = await assembler.evidence(task_id, ref, store=ctx.container.content_store)
+    value = record["value"]
+    content = (
+        value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+    )
+    total = len(content)
     start = min(start, total)
-    stop = total if end is None else min(end, total)
-    stop = min(stop, start + budget)
-    chunk = text[start:stop]
-    truncated = stop < total
-    # 回补率观测（§6.7）：真的把原文交回给 agent 才算一次回补，异常路径不计
+    stop = min(total if end is None else end, start + budget, total)
     ctx.container.context_backfill.note_fetched()
     return {
-        "step_id": step.id,
-        "catalog_line": catalog_line(step),
-        "kind": step.kind,
-        "status": step.status,
-        "sha256": step.result_sha256,
-        "size_bytes": step.result_bytes,
+        "source": record["source"],
+        "ref": ref,
+        "content": content[start:stop],
         "total_chars": total,
         "offset": start,
-        "returned_chars": len(chunk),
-        "truncated": truncated,
-        "next_offset": stop if truncated else None,
-        "content": chunk,
-        "facts": step.facts,
+        "truncated": stop < total,
+        "next_offset": stop if stop < total else None,
     }
 
 
@@ -198,12 +190,7 @@ CONTEXT_STEPS_SCHEMA: dict[str, Any] = {
 
 
 async def context_steps(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
-    """列出某个 Run 的 step 目录：工具、状态、时间、摘要（失败步带 `!` 标记）。
-
-    `context_steps` 过去只写不读——Agent 看不到自己刚走过的路，也接不上前一轮 Run；
-    这里补的是"目录入口"，细节仍由 `context.fetch(step_id=...)` 按需取回。
-    只允许看本 Agent 名下的 Run：step 正文可能含工作区内容，不能跨 Agent 读。
-    """
+    """List authorized steps in the current task, including a previous Agent’s run."""
     reject_unknown(params, {"run_id", "limit"})
     run_id = optional_str(params, "run_id") or ctx.identity.run_id
     if not run_id:
@@ -216,19 +203,22 @@ async def context_steps(ctx: ToolContext, params: dict[str, Any]) -> dict[str, A
             f"参数 limit 必须在 1..{MAX_CONTEXT_STEPS} 之间", details={"param": "limit"}
         )
 
-    if run_id != ctx.identity.run_id:
-        run = await ctx.container.run_repo.get(run_id)
-        if run is None:
-            raise NotFoundError(f"Run {run_id} 不存在", details={"run_id": run_id})
-        if run.agent_id != ctx.identity.agent_id:
-            raise PermissionDeniedError(
-                "只能查看本 Agent 名下的 Run 步骤", details={"run_id": run_id}
-            )
+    task_id = await ctx.container.context_assembler.scope_run(
+        ctx.identity.run_id, ctx.identity.agent_id, ctx.identity.context_scope
+    )
+    run = await ctx.container.run_repo.get(run_id)
+    if run is None or run.task_id != task_id:
+        raise NotFoundError("当前任务内找不到该 Run")
 
     steps = await ctx.container.context_steps.list_by_run(run_id, limit=limit)
     rows: list[dict[str, Any]] = []
     for step in steps:
         # 密钥路径的历史 step（策略收紧前落库）不回给 Agent；正文摄入时已脱敏，这里再兜底一次
+        if (step.tool or "").startswith("context.") or step.tool in {
+            "assistant_message",
+            "user_message",
+        }:
+            continue
         if step.target_ref and is_secret_path(step.target_ref):
             continue
         summary = (
@@ -242,6 +232,9 @@ async def context_steps(ctx: ToolContext, params: dict[str, Any]) -> dict[str, A
         rows.append(
             {
                 "step_id": step.id,
+                "ref": ctx.container.context_assembler.step_record(step)["ref"]
+                if step.result_sha256
+                else None,
                 "catalog_line": catalog_line(step),
                 "kind": step.kind,
                 "status": step.status,
@@ -535,15 +528,41 @@ async def workspace_search(ctx: ToolContext, params: dict[str, Any]) -> dict[str
     }
 
 
+async def context_note(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    reject_unknown(params, {"content", "refs"})
+    content = require_str(params, "content")
+    refs = params.get("refs")
+    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+        raise ValidationError("refs 必须包含有效的证据引用")
+    assembler = ctx.container.context_assembler
+    task_id = await assembler.scope_run(
+        ctx.identity.run_id, ctx.identity.agent_id, ctx.identity.context_scope
+    )
+    return await assembler.save_experience(task_id, content, refs, actor=ctx.identity.agent_id)
+
+
 def read_tools() -> tuple[ToolSpec, ...]:
     return (
         ToolSpec(
+            name="context.note",
+            title="提交待验证的项目经验",
+            description="提交带来源的项目判断，须由用户确认后才能作为已确认经验使用。",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "maxLength": 1800},
+                    "refs": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+                },
+                "required": ["content", "refs"],
+                "additionalProperties": False,
+            },
+            capability=Capability.FILE_WRITE,
+            handler=context_note,
+        ),
+        ToolSpec(
             name="context.get",
             title="拉取任务上下文",
-            description=(
-                "按预算拉取 Flux 侧存档的工程上下文（L0 项目 Brain / L1 任务 / L2 近期提案）。"
-                "开工第一步应调用它；内容为快照，动手前用 workspace.read 核对磁盘当前状态。"
-            ),
+            description=("刷新当前运行任务的版本化上下文。返回用户决定、证据、待验证判断和引用。"),
             input_schema=CONTEXT_GET_SCHEMA,
             capability=Capability.FILE_READ,
             handler=context_get,
@@ -551,11 +570,7 @@ def read_tools() -> tuple[ToolSpec, ...]:
         ToolSpec(
             name="context.fetch",
             title="取回某步原文",
-            description=(
-                "按 step_id 取回历史某一步的原文片段（目录行里的 #编号）。"
-                "上下文包里的 dropped_refs / 目录行只给引用，需要细节时用本工具按需取回，"
-                "用 range 与 budget 分页，避免整段拉回。"
-            ),
+            description=("按 context.get 或 context.steps 返回的 ref 取回原始证据。可按字符分页。"),
             input_schema=CONTEXT_FETCH_SCHEMA,
             capability=Capability.FILE_READ,
             handler=context_fetch,

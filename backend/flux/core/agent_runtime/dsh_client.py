@@ -275,7 +275,11 @@ class FluxDshClient:
     # --- MCP 注入（P0-01）---
 
     async def prepare_mcp_patch(
-        self, agent_id: str | None = None, *, run_id: str | None = None
+        self,
+        agent_id: str | None = None,
+        *,
+        run_id: str | None = None,
+        scoped_token: str | None = None,
     ) -> Path | None:
         """确保目标 Agent 有一条可用的 MCP 通道，返回 DSH loader patch 文件路径。
 
@@ -310,7 +314,10 @@ class FluxDshClient:
         if not url.startswith(("http://", "https://")):
             raise ConfigurationError(f"MCP 端点必须是 http(s) URL：{url!r}", details={"url": url})
 
-        if agent_id is None:
+        if scoped_token:
+            token = scoped_token
+            stem = "flux-mcp-run"
+        elif agent_id is None:
             token = await self._ensure_mcp_token()
             stem = "flux-mcp"
         else:
@@ -378,7 +385,7 @@ class FluxDshClient:
         )
         agent_id = handle.id_str  # type: ignore[attr-defined]
         for token in await self._token_service.list(agent_id=agent_id):
-            if token.revoked_at is None:
+            if token.revoked_at is None and not (token.label or "").startswith("flux-context:"):
                 await self._token_service.revoke(token.id)
         _, raw = await self._token_service.issue(
             agent_id=agent_id,
@@ -416,7 +423,7 @@ class FluxDshClient:
                 return cached
 
         for token in await self._token_service.list(agent_id=agent_id):
-            if token.revoked_at is None:
+            if token.revoked_at is None and not (token.label or "").startswith("flux-context:"):
                 await self._token_service.revoke(token.id)
         _, raw = await self._token_service.issue(
             agent_id=agent_id,
@@ -473,32 +480,71 @@ class FluxDshClient:
         self.ensure_ready()
         # run_id 必须在准备 MCP patch 之前定下来：patch 的 X-Flux-Run-Id 头要写上它。
         run_id = run_id or uuid.uuid4().hex
-        patch_path = await self.prepare_mcp_patch(agent_id, run_id=run_id)
-        run = DshRun(
-            run_id=run_id,
-            session_id=session_id or f"flux-{run_id}",
-            instruction=instruction,
-            status=DshRunStatus.PENDING,
-            started_at=datetime.now(timezone.utc),
-            agent_id=agent_id or self._mcp_agent_id,
-            task_id=str(task_id) if task_id is not None else None,
-            model=(model or "").strip() or None,
-            channel=channel,
-            permission_mode=permission_mode,
-            thinking_level=thinking_level,
-            workspace=str(workspace or "").strip(),
-        )
-        self._runs[run.run_id] = run
-        await self._supervisor.create_run(
-            run_id=run.run_id,
-            session_id=run.session_id,
-            instruction=instruction,
-            agent_id=run.agent_id,
-            task_id=task_id,
-            permission_mode=permission_mode,
-        )
-        asyncio.create_task(self._execute(run, patch_path))
+        token_id = None
+        scoped_token = None
+        if task_id is not None and self._settings.dsh_mcp_enabled and self._token_service:
+            if agent_id is None:
+                handle = await self._token_service.ensure_agent(
+                    name=self._settings.dsh_mcp_agent_id, permissions=MCP_TOKEN_SCOPES
+                )
+                agent_id = handle.id_str
+            token, scoped_token = await self._token_service.issue(
+                agent_id=agent_id, scopes=MCP_TOKEN_SCOPES, label=f"flux-context:run:{run_id}"
+            )
+            token_id = str(token.id)
+        try:
+            patch_path = await self.prepare_mcp_patch(
+                agent_id, run_id=run_id, scoped_token=scoped_token
+            )
+
+            run = DshRun(
+                run_id=run_id,
+                session_id=session_id or f"flux-{run_id}",
+                instruction=instruction,
+                status=DshRunStatus.PENDING,
+                started_at=datetime.now(timezone.utc),
+                agent_id=agent_id or self._mcp_agent_id,
+                task_id=str(task_id) if task_id is not None else None,
+                model=(model or "").strip() or None,
+                channel=channel,
+                permission_mode=permission_mode,
+                thinking_level=thinking_level,
+                workspace=str(workspace or "").strip(),
+            )
+            self._runs[run.run_id] = run
+            await self._supervisor.create_run(
+                run_id=run.run_id,
+                session_id=run.session_id,
+                instruction=instruction,
+                agent_id=run.agent_id,
+                task_id=task_id,
+                permission_mode=permission_mode,
+            )
+        except Exception:
+            await self._revoke_context_token(token_id)
+            raise
+        asyncio.create_task(self._execute_scoped(run, patch_path, token_id))
         return run
+
+    async def _revoke_context_token(self, token_id: str | None) -> None:
+        if token_id and self._token_service:
+            try:
+                await self._token_service.revoke(token_id)
+            except Exception:  # noqa: BLE001 - a settled Run cannot authorize context
+                logger.exception("DSH context token revocation failed")
+
+    async def _execute_scoped(
+        self, run: DshRun, patch_path: Path | None, token_id: str | None
+    ) -> None:
+        try:
+            await self._execute(run, patch_path)
+        finally:
+            await self._revoke_context_token(token_id)
+            if token_id and patch_path:
+                try:
+                    patch_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("DSH context patch could not be removed")
 
     async def _execute(self, run: DshRun, patch_path: Path | None = None) -> None:
         """在线程里跑一次 DSH 会话，并把通知转成 Flux 事件。

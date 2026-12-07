@@ -36,6 +36,7 @@ from flux.core.capability_import.repository import ImportedCapabilityRepository
 from flux.core.capability_import.scanners import AgentScanner
 from flux.core.capability_import.service import CapabilityImportService
 from flux.core.code_intelligence.service import CodeIntelligenceService
+from flux.core.context.assembler import ContextAssembler, render
 from flux.core.context.ingest import ContextIngestor
 from flux.core.context.lifecycle import ContextLifecycle
 from flux.core.context.metrics import BackfillObserver
@@ -100,7 +101,6 @@ from flux.core.supervisor import (
 )
 from flux.core.task_engine.agent_switch import AgentSwitchService
 from flux.core.task_engine.assistant import TaskAssistant
-from flux.core.task_engine.conversation_summary import ConversationSummarizer
 from flux.core.task_engine.coordination import AssistantCoordinator
 from flux.core.task_engine.dsh_bridge import AUTO_RETRY_FOLLOWUP, TaskRunBridge
 from flux.core.task_engine.memory_repository import TaskMemoryRepository
@@ -166,7 +166,7 @@ class Container:
     assistant: TaskAssistant = field(init=False)
     assistant_coordinator: AssistantCoordinator = field(init=False)
     #: 对话交接摘要（「上下文快满 → 新建对话带前情」）
-    conversation_summarizer: ConversationSummarizer = field(init=False)
+    context_assembler: ContextAssembler = field(init=False)
     #: 任务对话的实时增量（SSE）：进程内广播，最终消息仍以数据库为准
     task_stream: TaskStreamHub = field(init=False)
     #: 历史群聊（产品已下线）：只保留仓储/编排，供读取旧数据，不再有 HTTP 入口
@@ -286,8 +286,9 @@ class Container:
         # Solo 对话助手：平台侧助手（非 agent），回复内容来自 router 的真实模型调用
         self.assistant = TaskAssistant(self.router)
         self.assistant_coordinator = AssistantCoordinator(self)
-        # 对话交接摘要：新对话带旧对话前情时使用，与助手共用平台模型通道
-        self.conversation_summarizer = ConversationSummarizer(self.router)
+        self.context_assembler = ContextAssembler(
+            self.session_factory, literals=tuple(self.settings.redaction_literal_list)
+        )
         self.task_stream = TaskStreamHub()
         # 历史群聊编排（已下线）：仅为旧数据保留，不再被 API 挂载
         self.group_repo = GroupRepository(self.session_factory)  # type: ignore[attr-defined]
@@ -295,10 +296,10 @@ class Container:
         self.group_repo.set_assistant_sanitizer_source(self.settings)
         self.groups = GroupOrchestrator(
             self.group_repo,
-            self.task_repo,
             self.router,
             key_vault=self.key_vault,
-            summarizer=self.conversation_summarizer,
+            handoff_context=self._group_handoff_context,
+            redaction_literals=self.settings.redaction_literal_list,
         )
         self.scheduler = TaskScheduler()
         self.connectors = ConnectorRegistry(self.bus, self.policy)
@@ -430,12 +431,8 @@ class Container:
         self.task_runs = TaskRunBridge(
             self.task_repo,
             self.run_repo,
-            brain=self.brain,
-            workspace=self.workspace,
             stream=self.task_stream,
             trace=self.run_trace,
-            trace_repo=self.run_trace_repo,
-            memory=self.task_memory,
             literals=self.settings.redaction_literal_list,
         )
         self.task_runs.attach(self.bus)
@@ -575,7 +572,6 @@ class Container:
             self.supervisor_planner,
             self.supervisor_dispatcher,
             outbox=self.supervisor_outbox,
-            brain=self.brain,
             dispatch_timeout_seconds=self.settings.supervisor_dispatch_timeout_seconds,
             run_timeout_seconds=self.settings.supervisor_run_timeout_seconds,
         )
@@ -678,6 +674,9 @@ class Container:
         self.files.workspace_root = value
         self.brain.workspace_root = value
         return value
+
+    async def _group_handoff_context(self, task: Any) -> str:
+        return render(await self.context_assembler.build(task.id, purpose="group_handoff"))
 
     async def _on_mcp_tool_called(self, _event: str, payload: dict[str, object]) -> None:
         """MCP 工具调用成功后刷新对应 Agent 名下 Run 的 last_mcp_activity_at。"""

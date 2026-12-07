@@ -535,6 +535,7 @@ export interface DshModels {
 
 /** 助手回复里落库的结构化负载（模型元信息 / 待补充问题 / 需求确认 / 执行计划） */
 export interface TaskMessagePayload {
+  schema_version?: number;
   model?: {
     provider: string;
     model: string;
@@ -573,6 +574,17 @@ export interface TaskMessage {
 }
 
 /** 一段消息 + 是否还有更早的（分页游标是任务内自增的 seq） */
+export interface TaskHandoff {
+  schema_version: 2;
+  package: {
+    schema_version: 2;
+    task_id: string;
+    source_revision: string;
+  };
+  source_ref: string;
+  preview: string;
+}
+
 export interface TaskMessagePage {
   items: TaskMessage[];
   hasMore: boolean;

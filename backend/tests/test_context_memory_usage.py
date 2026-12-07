@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
-
-from flux.core.agent_runtime.runtimes.service import _execution_instruction
 from flux.core.task_engine.context_usage import (
     LEVEL_FULL,
     LEVEL_WARNING,
@@ -12,16 +9,6 @@ from flux.core.task_engine.context_usage import (
     measure_context,
 )
 from flux.core.task_engine.repository import MessageDraft
-from flux.models.task import Task
-
-
-def _task() -> Task:
-    return Task(
-        id=uuid.uuid4(),
-        description="接着修登录页",
-        project_id=None,
-        agent_id=None,
-    )
 
 
 def _msg(content: str):
@@ -55,14 +42,6 @@ def test_level_follows_instruction_chars_only():
     full = measure_context([], message_count=1000, limit=18, extra_chars=budget + 1)
     assert full.level == LEVEL_FULL
     assert full.percent == 100
-
-
-def test_instruction_preview_matches_length():
-    """`/context` 的 instruction_chars 必须来自同一份执行指令。"""
-    task = _task()
-    instruction = _execution_instruction(task, None, [], followup="先补失败用例")
-    assert len(instruction) > 0
-    assert "## 本轮任务" in instruction
 
 
 def test_context_reports_instruction_even_with_empty_history(client):

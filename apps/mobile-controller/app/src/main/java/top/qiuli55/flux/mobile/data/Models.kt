@@ -295,6 +295,7 @@ data class Change(
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("expired_reason") val expiredReason: String? = null,
     @SerialName("recovery_resolution") val recoveryResolution: String? = null,
+    val verification: ChangeVerification? = null,
 ) {
     val kindLabel: String
         get() = when (kind) {
@@ -304,6 +305,20 @@ data class Change(
             else -> kind
         }
 }
+
+/** 文件变更接口的验证结果；早期后端可能不提供。 */
+@Serializable
+data class ChangeVerification(
+    @SerialName("batch_id") val batchId: String? = null,
+    val status: String? = null,
+    val command: String? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("timed_out") val timedOut: Boolean? = null,
+    val output: String? = null,
+    @SerialName("output_truncated") val outputTruncated: Boolean = false,
+    val rollback: String? = null,
+    val note: String? = null,
+)
 
 /** 已上传的聊天附件：id 用于发送消息时回传；服务端不再返回服务器路径。 */
 @Serializable
@@ -398,15 +413,20 @@ data class TaskContextUsage(
     @SerialName("message_chars") val messageChars: Int = 0,
 )
 
-/** 旧对话的前情摘要：新建对话时随首条消息带给后端。 */
+/** 已授权的交接引用与服务端渲染的只读预览。 */
 @Serializable
-data class HandoffSummary(
-    val summary: String = "",
-    @SerialName("from_task_id") val fromTaskId: String = "",
-    val provider: String = "",
-    val model: String = "",
-    @SerialName("source_messages") val sourceMessages: Int = 0,
-    val truncated: Boolean = false,
+data class TaskHandoff(
+    @SerialName("schema_version") val schemaVersion: Int = 0,
+    @SerialName("package") val contextPackage: HandoffContextPackage? = null,
+    @SerialName("source_ref") val sourceRef: String = "",
+    val preview: String = "",
+)
+
+@Serializable
+data class HandoffContextPackage(
+    @SerialName("schema_version") val schemaVersion: Int = 0,
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("source_revision") val sourceRevision: String = "",
 )
 
 @Serializable

@@ -2,7 +2,7 @@
 
 盯四件事：
 
-1. 只传隐私输入以外的可回看类型：`secure_input_result`（含 key_id / key_hint）不过网；
+1. 只传可回看的原始消息，私密回执和派生摘要或交接不过网；
 2. 已处理的消息打上 `cloud_uploaded_at`，不再重复进队列；
 3. 聊天里手滑贴的密钥命中本地红线，不上传但同样出队；
 4. 云端失败只记账，队列原样保留等下一轮。
@@ -53,6 +53,7 @@ async def _seed(repo: TaskRepository) -> None:
         [
             MessageDraft(role="user", content="帮我把登录页拆一下"),
             MessageDraft(role="assistant", kind="summary", content="已拆成三个组件"),
+            MessageDraft(role="assistant", kind="handoff", content="旧交接材料"),
             MessageDraft(
                 role="assistant",
                 kind="secure_input",
@@ -78,7 +79,7 @@ def test_looks_secret_matches_known_token_shapes() -> None:
     assert not looks_secret("model = gpt-5.1")
 
 
-async def test_push_uploads_context_but_not_secure_result(
+async def test_push_uploads_original_context_only(
     settings: Settings, repo: TaskRepository, tmp_path: Path
 ) -> None:
     await _seed(repo)
@@ -93,9 +94,9 @@ async def test_push_uploads_context_but_not_secure_result(
 
     result = await sync.push()
 
-    assert result == {"ok": True, "pushed": 3, "skipped": 0}
+    assert result == {"ok": True, "pushed": 2, "skipped": 0}
     kinds = [item["kind"] for item in sent[0]["items"]]
-    assert kinds == ["text", "summary", "secure_input"]
+    assert kinds == ["text", "secure_input"]
     assert all(item["task_uid"] for item in sent[0]["items"])
     # 队列排空：再推一次不会再发请求
     sent.clear()
@@ -145,8 +146,8 @@ async def test_cloud_failure_keeps_queue(
 
     assert result["ok"] is False
     assert "500" in str(result["error"])
-    # 失败不丢消息：下一轮还会重试这 3 条可上传消息
-    assert len(await repo.pending_context_messages(CONTEXT_UPLOAD_KINDS)) == 3
+    # 失败不丢消息：下一轮只重试两条可上传消息
+    assert len(await repo.pending_context_messages(CONTEXT_UPLOAD_KINDS)) == 2
 
 
 async def test_disabled_without_credentials(

@@ -374,49 +374,6 @@ def test_workspace_read_refuses_to_escape_the_root(mcp_client: TestClient, works
         assert result["isError"] is True, path
 
 
-def test_context_get_packages_task_and_brain(mcp_client: TestClient) -> None:
-    project = mcp_client.post(
-        "/api/v1/projects", json={"name": "待办服务", "repository": "/opt/flux/mcp-demo-task"}
-    ).json()["data"]
-    mcp_client.post(
-        f"/api/v1/projects/{project['id']}/memory",
-        json={"section": "coding_rules", "content": "测试命令固定为 python3 -m pytest"},
-    )
-    task = mcp_client.post(
-        "/api/v1/tasks",
-        json={
-            "description": "修掉 store.list 与 store.remove 的两处缺陷",
-            "project_id": project["id"],
-        },
-    ).json()["data"]
-
-    token = issue_token(mcp_client, scopes=[Capability.FILE_READ])
-    data = payload(call(mcp_client, token, "context.get", {"task_id": task["id"]}))
-
-    assert data["task_id"] == task["id"] and data["project_id"] == project["id"]
-    assert "修掉 store.list" in data["content"]
-    assert "python3 -m pytest" in data["content"]
-    assert data["used"] <= data["budget"]
-    assert [entry["kind"] for entry in data["entries"]] == ["task", "brain"]
-    assert data["dropped_count"] == 0
-
-
-def test_context_get_degrades_to_reference_when_budget_is_tight(mcp_client: TestClient) -> None:
-    mcp_client.post("/api/v1/projects", json={"name": "预算紧张的项目", "repository": None}).json()[
-        "data"
-    ]
-    token = issue_token(mcp_client, scopes=[Capability.FILE_READ])
-    data = payload(call(mcp_client, token, "context.get", {"budget": 32}))
-    assert data["used"] <= 32
-
-
-def test_context_get_rejects_bad_uuid(mcp_client: TestClient) -> None:
-    token = issue_token(mcp_client, scopes=[Capability.FILE_READ])
-    result = call(mcp_client, token, "context.get", {"task_id": "12345"})
-    assert result["isError"] is True
-    assert "必须是合法 UUID" in result["content"][0]["text"]
-
-
 # --- 5. 写入工具：proposal.create ---
 
 
@@ -808,41 +765,6 @@ def test_agent_report_models_keeps_runtime_models_separate(mcp_client: TestClien
     assert row["reported_models"] == ["grok-4", "grok-3"]
 
 
-def test_context_boot_returns_runtime_context_and_memory_in_one_call(
-    mcp_client: TestClient,
-) -> None:
-    """开工只调一次：runtime / context / memory 三份内容一次拿齐，且与单项工具同源。"""
-    project = mcp_client.post(
-        "/api/v1/projects", json={"name": "开工聚合项目", "repository": None}
-    ).json()["data"]
-    mcp_client.post(
-        f"/api/v1/projects/{project['id']}/memory",
-        json={"section": "coding_rules", "content": "提交信息用中文"},
-    )
-    task = mcp_client.post(
-        "/api/v1/tasks",
-        json={"description": "补一个开工入口", "project_id": project["id"]},
-    ).json()["data"]
-
-    token = issue_token(mcp_client, scopes=[Capability.FILE_READ])
-    data = payload(call(mcp_client, token, "context.boot", {"task_id": task["id"]}))
-
-    # runtime = flux_context：握手回执 + 任务视图
-    assert data["runtime"]["protocol"] == {"name": "flux-agent", "version": "1"}
-    assert data["runtime"]["task"]["id"] == task["id"]
-    assert data["runtime"]["entry"] == list(RUNTIME_ENTRY)
-    # context = context.get：按任务打包项目事实
-    assert data["context"]["task_id"] == task["id"]
-    assert data["context"]["project_id"] == project["id"]
-    # memory = memory.recall：Project 层随任务推导
-    assert data["memory"]["project_id"] == project["id"]
-    assert [layer["layer"] for layer in data["memory"]["layers"]][-1] == "project"
-
-    # 单份刷新仍走旧工具，内容口径一致
-    single = payload(call(mcp_client, token, "context.get", {"task_id": task["id"]}))
-    assert single["content"] == data["context"]["content"]
-
-
 def test_context_boot_rejects_bad_budget(mcp_client: TestClient) -> None:
     token = issue_token(mcp_client)
     result = call(mcp_client, token, "context.boot", {"budget": "many"})
@@ -1032,60 +954,3 @@ async def test_failed_tool_call_is_ingested_as_a_failed_step(apply_container) ->
     # 错误码与消息进了 result_head（原文另存 CAS），下一轮可直接据此定位
     assert "not_found" in (steps[0].result_head or "")
     assert "missing.py" in (steps[0].result_head or "")
-
-
-async def test_context_steps_lists_the_current_run_and_refuses_foreign_runs(
-    apply_container,
-) -> None:
-    """step 目录入口：本 Run 可读、他人 Run 拒读；失败步带 ! 标记且摘要已脱敏。"""
-    agent_id = str(uuid.uuid4())
-    run_id = uuid.uuid4().hex
-    await _seed_run(apply_container, run_id=run_id, agent_id=agent_id)
-    identity = AgentIdentity(
-        agent_id=agent_id,
-        token_id="t",
-        scopes=frozenset({Capability.FILE_READ}),
-        run_id=run_id,
-    )
-    server = McpServer(apply_container)
-    await server.handle(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "workspace.read", "arguments": {"path": "missing.py"}},
-        },
-        identity,
-    )
-
-    listed = await server.handle(
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "context.steps", "arguments": {"limit": 10}},
-        },
-        identity,
-    )
-    data = json.loads(listed["result"]["content"][0]["text"])
-    assert data["run_id"] == run_id and data["count"] == 1
-    assert data["steps"][0]["status"] == StepStatus.FAIL.value
-    assert data["steps"][0]["catalog_line"].startswith("!")
-
-    foreign = AgentIdentity(
-        agent_id=str(uuid.uuid4()),
-        token_id="t2",
-        scopes=frozenset({Capability.FILE_READ}),
-        run_id=None,
-    )
-    denied = await server.handle(
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "context.steps", "arguments": {"run_id": run_id}},
-        },
-        foreign,
-    )
-    assert denied["result"]["isError"] is True
-    assert "本 Agent" in denied["result"]["content"][0]["text"]

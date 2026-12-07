@@ -86,7 +86,9 @@ def test_dsh_run_api_chain(settings: Settings, tmp_path, db_schema: None) -> Non
             f"{PREFIX}/dsh/runs", json={"instruction": "写一个测试", "task_id": str(uuid.uuid4())}
         )
         assert missing.status_code == 404
-        task = client.post(f"{PREFIX}/tasks", json={"description": "IDE 对话所属任务", "start": False})
+        task = client.post(
+            f"{PREFIX}/tasks", json={"description": "IDE 对话所属任务", "start": False}
+        )
         assert task.status_code in (200, 201)
         task_id = task.json()["data"]["id"]
         created = client.post(

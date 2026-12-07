@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import uuid
 
+from fastapi import APIRouter, Depends, Request
+
+from flux.api.auth import require_assistant_owner
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
@@ -41,13 +44,23 @@ async def list_models(container: Container = Depends(get_container)) -> dict[str
 
 @router.post("/runs")
 async def start_run(
-    payload: DshRunCreateRequest, container: Container = Depends(get_container)
+    payload: DshRunCreateRequest, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
     mode = ensure_permission_mode_supported(
         RUNTIME_DSH, payload.permission_mode.value, action="running"
     )
+    run_id = None
+    instruction = payload.instruction
     if payload.task_id is not None:
-        await container.task_repo.get(payload.task_id)
+        require_assistant_owner(request, container.settings)
+        task = await container.task_repo.get(payload.task_id)
+        package, instruction = await container.task_run_service.context_instruction(
+            task,
+            followup=instruction,
+            mode=mode,
+        )
+        run_id = uuid.uuid4().hex
+        await container.context_assembler.persist(run_id, task.id, package, instruction)
     model, key_id = await container.key_vault.resolve_selection(
         runtime=RUNTIME_DSH, model=payload.model or "", key_id=payload.key_id
     )
@@ -61,7 +74,8 @@ async def start_run(
         else None
     )
     run = await container.dsh.start_run(
-        payload.instruction,
+        instruction,
+        run_id=run_id,
         session_id=payload.session_id,
         task_id=payload.task_id,
         agent_id=payload.agent_id,

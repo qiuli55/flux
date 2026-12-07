@@ -25,7 +25,7 @@ import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
-import top.qiuli55.flux.mobile.data.HandoffSummary
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.RunTrace
 import top.qiuli55.flux.mobile.data.Task
@@ -297,6 +297,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     private var streamSource: EventSource? = null
     private var streamRetryJob: Job? = null
     private var streamPollJob: Job? = null
+    private var workspaceRefreshJob: Job? = null
     private var streamEnabled = false
     /** 上次建立流时是否走云中转：重试要沿用同一传输方式，不能把轮询切成 SSE。 */
     private var streamRelay = false
@@ -465,30 +466,20 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         _state.value = _state.value.copy(contextDismissedLevel = level)
     }
 
-    /**
-     * 生成前情摘要，交给页面去新建对话。
-     *
-     * 失败只提示、不切换页面：当前对话还在，用户不该因为摘要生成失败被踢出去。
-     */
-    fun createHandoff(onReady: (HandoffSummary) -> Unit) {
+    /** 在源对话中获取交接引用。失败时保留当前页面。 */
+    fun createHandoff(onReady: (TaskHandoff) -> Unit) {
         if (_state.value.handoffBusy) return
         viewModelScope.launch {
             _state.value = _state.value.copy(handoffBusy = true, error = null, notice = null)
             try {
-                val summary = api().createHandoffSummary(taskId)
-                if (summary.summary.isBlank()) {
-                    _state.value = _state.value.copy(handoffBusy = false, notice = "摘要生成为空，请稍后重试")
-                    return@launch
-                }
-                _state.value = _state.value.copy(handoffBusy = false)
-                onReady(summary)
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(handoffBusy = false, notice = e.message)
+                val handoff = api().createTaskHandoff(taskId)
+                onReady(handoff)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    handoffBusy = false,
-                    notice = e.message ?: "摘要生成失败",
-                )
+                _state.value = _state.value.copy(notice = e.message ?: "暂时无法准备交接，请重试")
+            } finally {
+                _state.value = _state.value.copy(handoffBusy = false)
             }
         }
     }
@@ -732,6 +723,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         streamRetryJob = null
         streamPollJob?.cancel()
         streamPollJob = null
+        workspaceRefreshJob?.cancel()
+        workspaceRefreshJob = null
         streamSource?.cancel()
         streamSource = null
         applyStreamSnapshot(streamReducer.stopStream())
@@ -795,7 +788,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 )
             }
 
-            StreamApply.IGNORED -> Unit
+            StreamApply.IGNORED -> if (event.type == "workspace_changed") {
+                // SSE 只提供变更状态提示；卡片的详情始终从经过验证的工作区接口读取。
+                workspaceRefreshJob?.cancel()
+                workspaceRefreshJob = viewModelScope.launch {
+                    delay(150)
+                    refresh()
+                }
+            }
 
             StreamApply.COMMITTED -> {
                 streamDirty = false
@@ -909,6 +909,30 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             } catch (e: Exception) {
                 _state.value = _state.value.copy(sending = false, draft = content, error = e.message ?: "发送失败")
             }
+        }
+    }
+
+    /** 用已回滚的失败证据续跑原任务，同时保留输入框和待发附件。 */
+    fun repairProposal(changeId: String) {
+        val current = _state.value
+        val task = current.task ?: return
+        if (!task.isFinished || task.origin == "assistant" || current.stream.liveActive) return
+        if (current.changes.none {
+                it.id == changeId && it.taskId == taskId &&
+                    it.projectId == task.projectId &&
+                    it.status == "failed" && it.verification?.rollback == "restored"
+            }
+        ) return
+
+        runAction("repair-proposal") { api ->
+            cancelledByUser = false
+            applyStreamSnapshot(streamReducer.resetActivity())
+            val outcome = api.continueTask(taskId, "", failedChangeId = changeId)
+            _state.value = _state.value.copy(
+                task = outcome.task,
+                messages = (_state.value.messages + outcome.messages).distinctBy { it.id },
+            )
+            if (!streamEnabled) startStream()
         }
     }
 

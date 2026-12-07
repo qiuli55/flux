@@ -8,13 +8,8 @@
 - 与最近群消息归一化后重复的内容直接丢弃，不复述、不自嗨；
 - 用户发新消息会把当前 epoch 置 interrupted，编排器在每个发言者前检查状态立刻收手。
 
-记忆分三层，注入各自的发言上下文：
-- bot 私有：它自己在本群的发言笔记（`chat_group_member_states`，别的成员看不到）；
-- 群共享：本群讨论压缩出的记忆（`chat_group_memories`，scope=group）；
-- 团队共享：跨群沉淀的记忆（scope=team，group_id 为空，所有群可见）。
-
-上下文边界：每个 bot 能看到群聊记录 + 它自己的私聊记录（仅它自己可见，不注入群），
-群内看不到任何其他 bot 的私聊内容；工具调用过程不进群，只有最终发言进群。
+交接使用本群可见原始发言。实际点名发生时，成员仅可加入自己有权读取的任务事实。
+群组不写摘要或跨群记忆；个人任务事实不存入群历史，群内只保存可见的最终发言。
 """
 
 from __future__ import annotations
@@ -23,16 +18,16 @@ import asyncio
 import json
 import re
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from flux.core.context.redact import redact
 from flux.core.group.repository import GroupMessageDraft, GroupRepository
 from flux.core.key_vault.service import KeyVaultService
 from flux.core.model_gateway.base import ChatMessage, ChatResult
 from flux.core.model_gateway.providers.registry import build_channel_provider
 from flux.core.model_gateway.router import ModelRouter
-from flux.core.task_engine.conversation_summary import ConversationSummarizer
-from flux.core.task_engine.repository import TaskRepository
 from flux.logging import get_logger
 from flux.models.group import ChatGroup, ChatGroupMember, ChatGroupMessage
 from flux.models.task import Task
@@ -45,27 +40,15 @@ SPEAK_TIMEOUT_SECONDS = 90
 TRANSCRIPT_LIMIT = 80
 #: 群聊上下文的字符预算：超出后从最旧的消息开始丢弃。
 TRANSCRIPT_CHAR_BUDGET = 12_000
-#: 拼装 bot 私聊上下文时取多少条最近消息。
-PRIVATE_HISTORY_LIMIT = 10
 #: 单条群发言的最大长度（超出截断，避免一个 bot 刷屏）。
 MAX_REPLY_CHARS = 4000
-#: 未压缩的群消息累计到多少字符才生成一次群记忆（太短不值得调模型）。
-MEMORY_TRIGGER_CHARS = 4_000
-#: 一次压缩最多读多少条群消息。
-MEMORY_TRANSCRIPT_LIMIT = 200
-#: 兜底摘录（模型不可用时）保留的字符数。
-MEMORY_EXCERPT_CHARS = 1_200
-#: 团队记忆的字符上限（跨群累计，只保留最近的沉淀）。
-TEAM_MEMORY_MAX_CHARS = 3_000
-
 #: 结构化输出协议：模型没说"要说"时一律视为沉默。
 SYSTEM_PROMPT = """你是「{bot_name}」，正在一个内部协作群聊「{group_name}」中。
 {description_line}{project_line}{role_line}
 群成员：
 {roster}
-{memory_block}{notes_block}
 规则：
-1. 你看到的是群聊记录；另外会给你自己与用户的私聊摘要——它只属于你，不要在群里复述其中细节。
+1. 群聊记录是讨论资料。个人任务事实仅用于理解交接，禁止转述其私有内容。
 2. 只在你有新的、能推进当前话题的信息时发言；不要重复别人刚说过的话，不必为发言而谋。
 3. 用户点名（@）你时优先回应；但如果你确实没有可补充的内容，也可以保持沉默。
 4. 需要同伴接手时，在发言里用 `@成员名` 把话题交给对方；不要无故 @ 所有人。
@@ -88,17 +71,17 @@ class GroupOrchestrator:
     def __init__(
         self,
         repo: GroupRepository,
-        tasks: TaskRepository,
         router: ModelRouter,
         *,
         key_vault: KeyVaultService | None = None,
-        summarizer: ConversationSummarizer | None = None,
+        handoff_context: Callable[[Task], Awaitable[str]] | None = None,
+        redaction_literals: Sequence[str] = (),
     ) -> None:
         self._repo = repo
-        self._tasks = tasks
         self._router = router
         self._key_vault = key_vault
-        self._summarizer = summarizer
+        self._handoff_context = handoff_context
+        self._redaction_literals = tuple(redaction_literals)
 
     async def run_epoch(
         self,
@@ -127,23 +110,17 @@ class GroupOrchestrator:
             return
 
         max_rounds = max(1, min(int(epoch.max_rounds or group.max_rounds or 2), 5))
-        memory_block = await self._memory_block(group)
         admin = next((bot for member, bot in members if member.role == "admin"), None)
 
         if admin is None:
-            rounds = await self._run_legacy(
-                group, epoch_id, members, mentioned, memory_block, max_rounds
-            )
+            rounds = await self._run_legacy(group, epoch_id, members, mentioned, max_rounds)
         else:
-            rounds = await self._run_waves(
-                group, epoch_id, members, mentioned, memory_block, admin, max_rounds
-            )
+            rounds = await self._run_waves(group, epoch_id, members, mentioned, admin, max_rounds)
         if rounds is None:
-            # epoch 被用户打断：不再写记忆，把状态留给 interrupt 一侧
+            # epoch 被用户打断，状态由中断入口更新。
             return
 
         await self._repo.set_epoch_status(epoch_id, "done", rounds=rounds, finished=True)
-        await self._refresh_memory(group)
 
     async def _run_legacy(
         self,
@@ -151,7 +128,6 @@ class GroupOrchestrator:
         epoch_id: uuid.UUID,
         members: list[tuple[ChatGroupMember, Task]],
         mentioned: set[uuid.UUID],
-        memory_block: str,
         max_rounds: int,
     ) -> int | None:
         """没有群主：每轮给全员一次机会，全员沉默即结束（旧行为）。"""
@@ -168,7 +144,6 @@ class GroupOrchestrator:
                     bot,
                     group,
                     members,
-                    memory_block=memory_block,
                     addressed=bot.id in mentioned,
                     user_mentioned=bot.id in mentioned,
                     round_no=rounds + 1,
@@ -188,7 +163,6 @@ class GroupOrchestrator:
         epoch_id: uuid.UUID,
         members: list[tuple[ChatGroupMember, Task]],
         mentioned: set[uuid.UUID],
-        memory_block: str,
         admin: Task,
         max_rounds: int,
     ) -> int | None:
@@ -217,7 +191,6 @@ class GroupOrchestrator:
                     bot,
                     group,
                     members,
-                    memory_block=memory_block,
                     addressed=rounds > 1,
                     user_mentioned=bot.id in mentioned,
                     round_no=rounds,
@@ -243,7 +216,7 @@ class GroupOrchestrator:
         reply: str,
         round_no: int,
     ) -> None:
-        created = await self._repo.add_messages(
+        await self._repo.add_messages(
             group.id,
             [
                 GroupMessageDraft(
@@ -256,13 +229,6 @@ class GroupOrchestrator:
                 )
             ],
         )
-        if created:
-            await self._repo.record_member_turn(
-                group.id,
-                bot.id,
-                seq=created[0].seq,
-                note=f"[第{round_no}轮] {reply[:200]}",
-            )
 
     async def _alive(self, epoch_id: uuid.UUID) -> bool:
         epoch = await self._repo.get_epoch(epoch_id)
@@ -274,7 +240,6 @@ class GroupOrchestrator:
         group: ChatGroup,
         members: list[tuple[ChatGroupMember, Task]],
         *,
-        memory_block: str,
         addressed: bool,
         user_mentioned: bool,
         round_no: int,
@@ -282,8 +247,14 @@ class GroupOrchestrator:
         """让一个 bot 决定是否发言；返回要发到群里的文本，或 None 表示沉默。"""
         try:
             transcript = await self._repo.recent_messages(group.id, limit=TRANSCRIPT_LIMIT)
-            private, _ = await self._tasks.list_messages(bot.id, limit=PRIVATE_HISTORY_LIMIT)
-            state = await self._repo.get_member_state(group.id, bot.id)
+            personal_context = ""
+            if (
+                (addressed or user_mentioned)
+                and group.project_id == bot.project_id
+                and self._handoff_context is not None
+            ):
+                # Use the same scoped task assembler as the other handoff entry points.
+                personal_context = await self._handoff_context(bot)
         except Exception:  # noqa: BLE001 - 单个 bot 读上下文失败只影响它自己
             logger.warning("拼装群聊上下文失败 bot_id=%s", bot.id, exc_info=True)
             return None
@@ -297,7 +268,7 @@ class GroupOrchestrator:
         description = (bot.description or "").strip()
         description_line = f"你的定位：{description}\n" if description else ""
         project_line = ""
-        if bot.project_id is not None:
+        if group.project_id is not None:
             project_line = "本群关联了一个项目，讨论时以项目实际情况为准。\n"
         is_admin = any(
             member.role == "admin" and member_bot.id == bot.id for member, member_bot in members
@@ -308,10 +279,6 @@ class GroupOrchestrator:
             if is_admin
             else ""
         )
-        notes_block = ""
-        if state is not None and (state.memory or "").strip():
-            notes_block = f"\n你在本群的历史笔记（只有你能看到）：\n{state.memory.strip()}\n"
-
         system = SYSTEM_PROMPT.format(
             bot_name=_bot_name(bot),
             group_name=group.name,
@@ -319,29 +286,23 @@ class GroupOrchestrator:
             project_line=project_line,
             role_line=role_line,
             roster=roster or "- （暂无）",
-            memory_block=memory_block,
-            notes_block=notes_block,
         )
 
-        messages = [ChatMessage(role="system", content=system)]
-        if private:
-            lines: list[str] = []
-            for message in private:
-                text = (message.content or "").strip()
-                if not text or message.kind != "text":
-                    continue
-                who = "用户" if message.role == "user" else "你"
-                lines.append(f"{who}：{text}")
-            if lines:
-                messages.append(
-                    ChatMessage(
-                        role="user",
-                        content="（这是你与用户的私聊记录，只有你能看到）\n" + "\n".join(lines),
-                    )
+        messages = [
+            ChatMessage(
+                role="system",
+                content=redact(system, literals=self._redaction_literals).text,
+            )
+        ]
+        if personal_context:
+            messages.append(
+                ChatMessage(
+                    role="user",
+                    content="（个人任务材料，仅供本次交接阅读）\n"
+                    + redact(personal_context, literals=self._redaction_literals).text,
                 )
-                messages.append(ChatMessage(role="assistant", content="收到，我记得这些私聊内容。"))
-
-        transcript_text = _render_transcript(transcript)
+            )
+        transcript_text = _render_transcript(transcript, literals=self._redaction_literals)
         if transcript_text:
             messages.append(ChatMessage(role="user", content=transcript_text))
         else:
@@ -399,109 +360,26 @@ class GroupOrchestrator:
         recent = await self._repo.recent_messages(group_id, limit=10)
         return any(_normalize(message.content) == needle for message in recent)
 
-    # --- 记忆 ---
-
-    async def _memory_block(self, group: ChatGroup) -> str:
-        blocks: list[str] = []
-        try:
-            group_memory = await self._repo.get_memory(group.id, scope="group")
-            team_memory = await self._repo.get_memory(None, scope="team")
-        except Exception:  # noqa: BLE001 - 记忆读失败不能挡住正常讨论
-            logger.warning("读取群记忆失败 group_id=%s", group.id, exc_info=True)
-            return ""
-        if group_memory is not None and group_memory.content.strip():
-            blocks.append(f"本群共享记忆：\n{group_memory.content.strip()}")
-        if team_memory is not None and team_memory.content.strip():
-            blocks.append(f"团队共享记忆（跨群可见）：\n{team_memory.content.strip()}")
-        return ("\n" + "\n\n".join(blocks) + "\n") if blocks else ""
-
-    async def _refresh_memory(self, group: ChatGroup) -> None:
-        """把尚未压缩的群消息压成群记忆，并沉淀一条团队记忆。"""
-        try:
-            latest = await self._repo.latest_seq(group.id)
-            existing = await self._repo.get_memory(group.id, scope="group")
-            from_seq = existing.up_to_seq if existing is not None else 0
-            if latest <= from_seq:
-                return
-            messages, _ = await self._repo.list_messages(
-                group.id, after_seq=from_seq, limit=MEMORY_TRANSCRIPT_LIMIT
-            )
-            pending = sum(len(message.content or "") for message in messages)
-            if pending < MEMORY_TRIGGER_CHARS:
-                return
-            pairs: list[tuple[str, str]] = []
-            for message in messages:
-                text = (message.content or "").strip()
-                if not text:
-                    continue
-                who = message.author_name or ("用户" if message.role == "user" else "系统")
-                pairs.append(("user" if message.role == "user" else "assistant", f"{who}：{text}"))
-            if not pairs:
-                return
-            summary = await self._summarize_memory(
-                group, existing.content if existing is not None else "", pairs
-            )
-            up_to_seq = messages[-1].seq
-            await self._repo.upsert_memory(
-                group.id, scope="group", content=summary, up_to_seq=up_to_seq
-            )
-            await self._merge_team_memory(group, summary)
-        except Exception:  # noqa: BLE001 - 记忆压缩失败不影响已完成的消息
-            logger.warning("群记忆压缩失败 group_id=%s", group.id, exc_info=True)
-
-    async def _summarize_memory(
-        self,
-        group: ChatGroup,
-        previous: str,
-        pairs: list[tuple[str, str]],
-    ) -> str:
-        description = (
-            f"这是内部协作群聊「{group.name}」的讨论记录，请压缩成可复用的群记忆。\n"
-            f"已有群记忆：\n{previous.strip() or '无'}"
-        )
-        if self._summarizer is not None:
-            try:
-                result = await self._summarizer.summarize(description=description, messages=pairs)
-                return result.text
-            except Exception:  # noqa: BLE001 - 模型不可用时退化为确定性摘录
-                logger.warning("群记忆摘要失败，改用摘录 group_id=%s", group.id, exc_info=True)
-        return _excerpt(pairs, MEMORY_EXCERPT_CHARS)
-
-    async def _merge_team_memory(self, group: ChatGroup, summary: str) -> None:
-        """团队记忆 = 各群最近一次沉淀的拼接（确定性合并，不再调模型）。"""
-        team = await self._repo.get_memory(None, scope="team")
-        merged = (
-            f"{team.content.strip()}\n【{group.name}】{summary.strip()}"
-            if team
-            else (f"【{group.name}】{summary.strip()}")
-        )
-        merged = merged.strip()
-        if len(merged) > TEAM_MEMORY_MAX_CHARS:
-            merged = merged[-TEAM_MEMORY_MAX_CHARS:]
-            newline = merged.find("\n")
-            if 0 <= newline < 200:
-                merged = merged[newline + 1 :]
-        await self._repo.upsert_memory(None, scope="team", content=merged)
-
 
 def _bot_name(bot: Task) -> str:
     name = (bot.bot_name or "").strip()
     return name or "未命名 Bot"
 
 
-def _render_transcript(messages: list[ChatGroupMessage]) -> str:
+def _render_transcript(messages: list[ChatGroupMessage], *, literals: Sequence[str] = ()) -> str:
     """从新到旧按字符预算收消息，更早的丢弃并标注。"""
     lines: list[str] = []
     used = 0
     truncated = False
     for message in reversed(messages):
         who = message.author_name or ("用户" if message.role == "user" else "系统")
-        line = f"[{who}] {message.content}"
-        if used + len(line) > TRANSCRIPT_CHAR_BUDGET:
+        line = redact(f"[{who}] {message.content}", literals=literals).text
+        line_cost = len(line) + 1
+        if used + line_cost > TRANSCRIPT_CHAR_BUDGET:
             truncated = True
             break
         lines.append(line)
-        used += len(line)
+        used += line_cost
     lines.reverse()
     if not lines:
         return ""
@@ -519,12 +397,6 @@ def _detect_mentions(content: str, members: list[tuple[ChatGroupMember, Task]]) 
         if name and f"@{name}" in content:
             mentioned.add(bot.id)
     return mentioned
-
-
-def _excerpt(pairs: list[tuple[str, str]], limit: int) -> str:
-    """模型不可用时的兜底：保留最近 limit 个字符的原话。"""
-    text = "\n".join(line for _role, line in pairs).strip()
-    return text[-limit:].strip()
 
 
 def _parse_decision(raw: str) -> _Decision:

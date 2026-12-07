@@ -183,9 +183,12 @@ def test_apply_failure_records_test_output(apply_settings, db_schema: None, work
         "import sys\nprint('E   assert 1 == 2 TRACE_PRIVATE_123')\nsys.exit(1)\n",
         encoding="utf-8",
     )
-    settings = apply_settings.model_copy(update={
-        "test_command": python_script(failing), "redaction_literals": "TRACE_PRIVATE_123",
-    })
+    settings = apply_settings.model_copy(
+        update={
+            "test_command": python_script(failing),
+            "redaction_literals": "TRACE_PRIVATE_123",
+        }
+    )
     container = _extra_container(settings)
     proposal = _propose(container)
 
@@ -291,7 +294,9 @@ def test_apply_many_failure_marks_all_failed_and_restores_files(
     "initial_status", [VirtualChangeStatus.PENDING, VirtualChangeStatus.ACCEPTED]
 )
 def test_concurrent_approvals_apply_the_same_proposal_once(
-    apply_container, workspace_root, initial_status,
+    apply_container,
+    workspace_root,
+    initial_status,
 ) -> None:
     target = workspace_root / "a.py"
     target.write_text(ORIGINAL, encoding="utf-8")
@@ -318,7 +323,8 @@ def test_concurrent_approvals_apply_the_same_proposal_once(
 
 
 def test_stale_approval_cannot_overwrite_a_claimed_proposal(
-    apply_container, workspace_root,
+    apply_container,
+    workspace_root,
 ) -> None:
     (workspace_root / "a.py").write_text(ORIGINAL, encoding="utf-8")
     proposal = _propose(apply_container, file_path="a.py")
@@ -328,7 +334,8 @@ def test_stale_approval_cannot_overwrite_a_claimed_proposal(
         await apply_container.proposal_repo.claim_applying(proposal.id)
         with pytest.raises(ConflictError):
             await apply_container.proposal_repo.set_status(
-                proposal.id, VirtualChangeStatus.ACCEPTED,
+                proposal.id,
+                VirtualChangeStatus.ACCEPTED,
                 expected_status=VirtualChangeStatus.PENDING,
             )
         assert (await apply_container.workspace.get(proposal.id)).status == "applying"

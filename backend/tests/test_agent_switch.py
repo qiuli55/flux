@@ -107,8 +107,10 @@ def test_queued_switch_applies_after_run_finishes(client: TestClient) -> None:
     handoffs = [m for m in _messages(client, task["id"]) if m["kind"] == "handoff"]
     assert len(handoffs) == 1
     card = handoffs[0]
-    assert "Agent 交接卡" in card["content"]
-    assert "builder" in card["content"] and "reviewer" in card["content"]
+    assert "任务上下文 v2" in card["content"]
+    assert card["payload"]["schema_version"] == 2
+    assert card["payload"]["from_agent"] == "builder"
+    assert card["payload"]["to_agent"] == "reviewer"
     assert card["payload"]["from_agent_id"] == agent_a
     assert card["payload"]["to_agent_id"] == agent_b
 

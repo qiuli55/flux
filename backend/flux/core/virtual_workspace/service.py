@@ -455,9 +455,14 @@ class VirtualWorkspaceService:
             except (ConflictError, ValidationError) as exc:
                 # 预检未通过（文件被用户改过 / 路径非法 / 未配置工作区根目录）：还没碰盘，
                 # 回退 applying 让提案留在 accepted 等人工重新决策（apply_error 保持空）
-                await self._release_applying(claimed, verification={
-                    "batch_id": batch_id, "status": "blocked", "note": _clip(str(exc), 1000),
-                })
+                await self._release_applying(
+                    claimed,
+                    verification={
+                        "batch_id": batch_id,
+                        "status": "blocked",
+                        "note": _clip(str(exc), 1000),
+                    },
+                )
                 await self._finish_batch(
                     batch_id, ApplyBatchStatus.FAILED, error=f"预检未通过，未落盘：{exc}"
                 )
@@ -490,7 +495,8 @@ class VirtualWorkspaceService:
             applied: list[VirtualChange] = []
             test = outcomes[0].test if outcomes else None
             verification = _verification(
-                batch_id, test.to_dict() if test is not None else None,
+                batch_id,
+                test.to_dict() if test is not None else None,
                 literals=self._redaction_literals,
             )
             for change, outcome in zip(claimed, outcomes, strict=True):
@@ -524,8 +530,10 @@ class VirtualWorkspaceService:
                 released = await self._repo.set_status(change.id, VirtualChangeStatus.ACCEPTED)
             else:
                 released = await self._repo.set_apply_result(
-                    change.id, status=VirtualChangeStatus.ACCEPTED,
-                    backup_path=change.backup_path, verification=verification,
+                    change.id,
+                    status=VirtualChangeStatus.ACCEPTED,
+                    backup_path=change.backup_path,
+                    verification=verification,
                 )
             await self._publish(
                 released, previous=VirtualChangeStatus.APPLYING, extra={"released": True}
@@ -1084,7 +1092,9 @@ class VirtualWorkspaceService:
         self._assert_transition(change, target)
         note = (extra or {}).get("reason")
         updated = await self._repo.set_status(
-            change.id, target, expected_status=current,
+            change.id,
+            target,
+            expected_status=current,
             rejection_reason=note if isinstance(note, str) else None,
         )
         await self._publish(updated, previous=current, extra=extra)
@@ -1108,7 +1118,9 @@ class VirtualWorkspaceService:
         for change in changes:
             current = VirtualChangeStatus(change.status)
             updated = await self._repo.set_status(
-                change.id, target, expected_status=current,
+                change.id,
+                target,
+                expected_status=current,
                 rejection_reason=note if isinstance(note, str) else None,
             )
             await self._publish(updated, previous=current, extra=extra)
@@ -1295,7 +1307,10 @@ def _failure_reason(exc: Exception, *, literals: Sequence[str] = ()) -> str:
 
 
 def _verification(
-    batch_id: str, test: Mapping[str, object] | None, *, rollback: str | None = None,
+    batch_id: str,
+    test: Mapping[str, object] | None,
+    *,
+    rollback: str | None = None,
     literals: Sequence[str] = (),
 ) -> dict[str, object]:
     if test is None:

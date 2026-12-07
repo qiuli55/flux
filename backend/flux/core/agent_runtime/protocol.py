@@ -59,12 +59,9 @@ RUNTIME_RULES: tuple[str, ...] = (
 
 #: §4.1 契约 entry 真源：Bootstrap 文案与 `flux_context.entry` 共用，防止两处各写各的。
 RUNTIME_ENTRY: tuple[str, ...] = (
-    "Call context.boot first (pass task_id): one call returns runtime identity, project "
-    "context and remembered conventions, replacing separate flux_context / context.get / "
-    "memory.recall calls.",
-    "Refresh one layer only when you need it: flux_context (identity / capabilities / "
-    "handshake), context.get (project facts, read-only), memory.recall (Environment / User / "
-    "Project layers).",
+    "Flux supplies the task context in the run input. Follow the current user decision and "
+    "use context.fetch with a reference to read the relevant record.",
+    "Use context.get to refresh the current task facts or flux_context for capabilities.",
 )
 
 #: 权限模式段（2026-10-25 三模式）：三种 runtime 共用同一份真源。

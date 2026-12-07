@@ -18,17 +18,15 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from flux.core.agent_runtime.run_repository import AgentRunRepository, as_utc, is_terminal, utcnow
 from flux.core.context.projection import redacted_message
-from flux.core.context.redact import redact, redact_then_clip
+from flux.core.context.redact import redact
 from flux.core.event.bus import EventBus, Events
 from flux.core.task_engine.repository import MessageDraft, TaskRepository
-from flux.core.task_engine.work_memory import build_memory_card
-from flux.enums import BrainSection, DshRunStatus, TaskMessageRole, TaskStatus
+from flux.enums import DshRunStatus, TaskMessageRole, TaskStatus
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -60,15 +58,6 @@ _TASK_STATUS_BY_RUN = {
     DshRunStatus.TIMEOUT: TaskStatus.FAILED,
     DshRunStatus.INTERRUPTED: TaskStatus.FAILED,
 }
-
-#: 自动沉淀只写终态里的"有结果"两种：取消不是产出，不该在项目记忆里留一条噪音
-_SEDIMENT_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED})
-#: 沉淀正文上限：Project 层是给下一轮开工看的短记，不是执行日志（明细在提案与 Run 里）
-SEDIMENT_MAX_CHARS = 800
-#: 任务描述在沉淀里的截断长度
-SEDIMENT_TASK_CHARS = 200
-#: 错误在沉淀里的截断长度（只留尾部，栈的最后几行最能定位问题）
-SEDIMENT_ERROR_CHARS = 300
 
 #: 上游瞬时故障的判定词：命中才自动重试，真正的业务失败（鉴权、上下文超限、用户取消）不重试。
 #: 观测到的真实形态：opencode-go 返回 429 后流挂住，Flux 侧最终报 ReadTimeout。
@@ -110,34 +99,19 @@ class TaskRunBridge:
         tasks: TaskRepository,
         runs: AgentRunRepository | None = None,
         *,
-        brain: Any = None,
-        workspace: Any = None,
         stream: Any = None,
         trace: Any = None,
-        trace_repo: Any = None,
-        memory: Any = None,
         literals: Sequence[str] = (),
     ) -> None:
         self._tasks = tasks
-        #: 可控脱敏字面量清单（`FLUX_REDACTION_LITERALS`）：工作记忆卡 / 项目 Brain 沉淀
-        #: 都是长期落库，与上下文摄入 / 终端 / 推流同口径。默认空清单保持旧单测行为。
+        # 用户可读的 Run 结果与执行流使用相同的脱敏清单。
         self._literals = tuple(literals)
-        # 对账要拿 Run 的权威状态；纯事件转发（单测）可以不装配
         self._runs = runs
-        # 任务收尾自动沉淀（上下文闭环）：装配了 Brain 才写 Project 层，
-        # 纯事件转发单测可以只传前两个参数，行为不变。
-        self._brain = brain
-        # 提案统计是"改了什么"的事实来源；没装配时沉淀退化成任务级摘要
-        self._workspace = workspace
         # 任务对话的实时流（可选）：Run 收尾时把结果消息推给正在看对话的客户端
         self._stream = stream
         # 执行轨迹记录器（可选）：收尾时先把思考/命令轨迹落库，
         # 客户端刷新任务详情时「任务耗时 / 概览」立刻可读（不必等 SSE 订阅者处理完）
         self._trace = trace
-        # 轨迹仓储（可选）：工作记忆卡要读本轮 write 类路径与命令统计
-        self._trace_repo = trace_repo
-        # 工作记忆卡仓储（可选）：Run 收尾时平台自动写一张，下一轮开工必带
-        self._memory = memory
         # 自动重试（可选）：上游瞬时故障（429 / ReadTimeout）时由容器注入「再起一轮」的回调；
         # 没装配时退化为原有的失败收尾，行为不变。
         self._retry_handler: Callable[[Any], Awaitable[None]] | None = None
@@ -243,9 +217,6 @@ class TaskRunBridge:
                     )
                 ],
             )
-            await self._write_memory_card(
-                task, run_id, status=status, body={"run_id": run_id, "error": error}
-            )
             # 本轮真的结束了：排队中的 Agent 切换在这里应用（交接卡 + 事件）
             await self._apply_pending_switch(task, run_id, status)
             logger.warning(
@@ -309,11 +280,6 @@ class TaskRunBridge:
                 },
             )
             self._stream.unbind_run(run_id)
-        # 上下文闭环：任务收尾把"这轮做了什么、结果如何"写进项目 Brain 的累积区，
-        # 下一轮（可能是另一个 Agent）开工时 context.get 就能看到，不必从人审队列反推。
-        await self._sediment(task, status=status, run_id=run_id, body=body)
-        # 跨轮记忆：再落一张工作记忆卡，下一轮执行指令必须带上（不依赖用户手动摘要）
-        await self._write_memory_card(task, run_id, status=status, body=body)
         # 无感切换：本轮已真实收尾，排队中的 Agent 切换此刻生效并生成交接卡
         await self._apply_pending_switch(task, run_id, status)
 
@@ -348,51 +314,6 @@ class TaskRunBridge:
             await self._billing.refresh()
         except Exception:
             logger.warning("Run 收尾采集额度快照失败", exc_info=True)
-
-    async def _write_memory_card(
-        self,
-        task: Any,
-        run_id: str,
-        *,
-        status: TaskStatus,
-        body: dict[str, Any],
-    ) -> None:
-        """Run 收尾时写一张工作记忆卡；失败只记日志，不影响任务终态与结果消息。"""
-        if self._memory is None:
-            return
-        try:
-            if await self._memory.exists(task.id, run_id):
-                return
-            run = await self._runs.get(run_id) if self._runs is not None else None
-            trace_rows = (
-                await self._trace_repo.list_for_runs([run_id])
-                if self._trace_repo is not None
-                else []
-            )
-            changes = (
-                await self._workspace.list(task_id=task.id) if self._workspace is not None else []
-            )
-            card = build_memory_card(
-                task=task,
-                run=run,
-                instruction=(run.instruction if run is not None else str(task.description or "")),
-                final_response=str(body.get("final_response") or ""),
-                status=str(status),
-                trace_rows=trace_rows,
-                changes=changes,
-                confirmation=getattr(task, "confirmation", None),
-                literals=self._literals,
-            )
-            await self._memory.add(task.id, run_id, card)
-            logger.info(
-                "已生成工作记忆卡 task=%s run=%s status=%s 字数=%d",
-                task.id,
-                run_id,
-                status,
-                len(card),
-            )
-        except Exception:  # noqa: BLE001 - 记忆卡写失败不能改写任务终态
-            logger.warning("生成工作记忆卡失败 task=%s run=%s", task.id, run_id, exc_info=True)
 
     # --- 上游瞬时故障的自动重试 ---
 
@@ -522,73 +443,6 @@ class TaskRunBridge:
                 },
             )
         self._retry_budget.pop(str(task.id), None)
-
-    async def _sediment(
-        self, task: Any, *, status: TaskStatus, run_id: str, body: dict[str, Any]
-    ) -> None:
-        """任务终态后向 Project Brain 写一条简短沉淀（best-effort，失败不影响收尾）。"""
-        if self._brain is None or task.project_id is None or status not in _SEDIMENT_STATUSES:
-            return
-        try:
-            if await self._already_sedimented(task.project_id, run_id):
-                return
-            text = await self._sediment_text(task, status=status, run_id=run_id, body=body)
-            await self._brain.write(
-                task.project_id,
-                section=BrainSection.AGENT_NOTES,
-                content=text,
-                meta={
-                    "source": "task_settle",
-                    "run_id": run_id,
-                    "task_id": str(task.id),
-                    "status": str(status),
-                },
-            )
-            logger.info(
-                "任务收尾已沉淀到项目 Brain task=%s project=%s run=%s",
-                task.id,
-                task.project_id,
-                run_id,
-            )
-        except Exception:  # noqa: BLE001 - 沉淀失败不能改写任务终态，只记日志
-            logger.warning("任务收尾沉淀失败 task=%s run=%s", task.id, run_id, exc_info=True)
-
-    async def _already_sedimented(self, project_id: Any, run_id: str) -> bool:
-        """同一 Run 只沉淀一次：重复投递的事件不能把同一件事写成两条记忆。"""
-        notes = (await self._brain.sections(project_id)).get(BrainSection.AGENT_NOTES.value, [])
-        return any((entry.get("metadata") or {}).get("run_id") == run_id for entry in notes)
-
-    async def _sediment_text(
-        self, task: Any, *, status: TaskStatus, run_id: str, body: dict[str, Any]
-    ) -> str:
-        """沉淀正文：任务、结果、失败原因、提案统计（改了什么），控制在短记长度内。"""
-        # 任务描述与错误都可能夹带密钥：先对完整原文打码，再按原有语义截断
-        description = redact(
-            " ".join((task.description or "").split()), literals=self._literals
-        ).text
-        lines = [
-            "任务收尾（平台自动沉淀）",
-            f"- 任务：{description[:SEDIMENT_TASK_CHARS]}",
-            f"- 结果：{status}（run={run_id}）",
-        ]
-        finish_reason = body.get("finish_reason")
-        if finish_reason:
-            # 沉淀是下一轮会读的长期记忆：结束原因同样可能夹带密钥 / 配置字面量
-            reason_text = redact(str(finish_reason), literals=self._literals).text
-            lines.append(f"- 结束原因：{reason_text}")
-        error = body.get("error")
-        if error:
-            # 沉淀是长期记忆：错误里可能夹着密钥/令牌，先打码再取尾部
-            error_text = redact_then_clip(str(error), SEDIMENT_ERROR_CHARS, literals=self._literals)
-            lines.append(f"- 错误：{error_text}")
-        if self._workspace is not None:
-            changes = await self._workspace.list(task_id=task.id)
-            if changes:
-                counts = Counter(str(change.status) for change in changes)
-                detail = "、".join(f"{name} {count}" for name, count in counts.items())
-                lines.append(f"- 提案：共 {len(changes)} 条（{detail}）")
-        lines.append("- 细节以人审队列与 Run 记录为准；本条是下一轮开工的短期锚点。")
-        return "\n".join(lines)[:SEDIMENT_MAX_CHARS]
 
 
 def _summary(status: TaskStatus, body: dict[str, Any], *, literals: Sequence[str] = ()) -> str:

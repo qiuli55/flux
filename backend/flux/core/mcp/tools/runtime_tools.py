@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from typing import Any
 
@@ -34,7 +33,7 @@ from flux.core.agent_runtime.protocol import (
     RUNTIME_ENTRY,
     RUNTIME_RULES,
 )
-from flux.core.mcp.context_packager import DEFAULT_BUDGET_CHARS, package_context
+from flux.core.context.budget import DEFAULT_BUDGET_CHARS
 from flux.core.mcp.tools.base import (
     ToolContext,
     ToolSpec,
@@ -42,7 +41,7 @@ from flux.core.mcp.tools.base import (
     reject_unknown,
     require_str,
 )
-from flux.core.mcp.tools.memory_tools import memory_recall
+from flux.core.mcp.tools.read_tools import context_get
 from flux.core.permissions.modes import boundary_for, normalize_mode
 from flux.core.task_engine.repository import TaskRepository
 from flux.enums import Capability, FluxCapability
@@ -163,37 +162,12 @@ CONTEXT_BOOT_SCHEMA: dict[str, Any] = {
 
 
 async def context_boot(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
-    """开工一次拿齐：运行时身份 + 项目上下文 + 三层记忆（三份并行取回）。
-
-    三份数据互不依赖，并行取回后按固定字段名原样透出；任何一份失败都会让整次调用
-    失败（而不是静默返回半份），Agent 可据此退回对应的单项工具分别重试。
-    """
-    reject_unknown(params, {"task_id", "project_id", "budget"})
-    task_id = optional_str(params, "task_id")
-    project_id = optional_str(params, "project_id")
-    # budget 缺省交给打包器按 §6.1 推导，这里只拒绝"传了但不是整数"
-    budget = params.get("budget")
-    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int)):
-        raise ValidationError("参数 budget 必须是整数", details={"param": "budget"})
-
-    # 两个旧工具都用同一份「任务/项目」定位参数；为空的键不传，交给它们各自推导
-    derived = {
-        key: value for key, value in (("task_id", task_id), ("project_id", project_id)) if value
-    }
-    runtime, packaged, memory = await asyncio.gather(
-        flux_context(ctx, derived),
-        package_context(ctx.container, task_id=task_id, project_id=project_id, budget=budget),
-        memory_recall(ctx, derived),
+    """Return the run-scoped context and capability projection."""
+    package = await context_get(ctx, params)
+    runtime = await flux_context(
+        ctx, {"task_id": package["task_id"], "run_id": ctx.identity.run_id}
     )
-    return {
-        "runtime": runtime,
-        "context": packaged,
-        "memory": memory,
-        "note": (
-            "三份上下文已一次取回；需要刷新某一份时再单独调 flux_context / context.get / "
-            "memory.recall。context 是快照，动手前用 workspace.read 核对磁盘当前状态。"
-        ),
-    }
+    return {"runtime": runtime, "context": package}
 
 
 AGENT_CHOOSE_NAME_SCHEMA: dict[str, Any] = {

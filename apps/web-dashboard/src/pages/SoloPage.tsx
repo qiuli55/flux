@@ -29,7 +29,7 @@ import type {
 import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
-import { isReviewableChange, PROPOSAL_STATUS, repairInstruction } from "../app/proposalReview";
+import { isReviewableChange } from "../app/proposalReview";
 import type { View } from "../app/router";
 import { parseUnifiedDiff } from "../app/diff";
 import { setSoloIntentHandler } from "../app/soloIntent";
@@ -42,11 +42,13 @@ import { PermissionModeSelect } from "../components/permission/PermissionModeSel
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
 import { ProposalVerification } from "../components/ide/ProposalVerification";
+import { ChangeMessageCards, MessageCard } from "../components/solo/MessageCards";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
 import { usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
+import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -489,12 +491,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
   // 深链 ?task=<id>：文件库「回到那次对话」与自动化运行历史都走这里。
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
   const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+
+  useEffect(() => setHandoffTaskId(null), [taskId, active]);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createBotSeed, setCreateBotSeed] = useState("");
@@ -1026,7 +1031,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
     setSending(true);
     try {
-      const outcome = await api.continueTask(task.id, repairInstruction(task, change, draft.trim()));
+      const outcome = await api.continueTask(task.id, draft.trim(), change.id);
       setTasks((previous) => previous.map((item) => item.id === task.id ? outcome.task : item));
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -1123,9 +1128,11 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       }
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     }
     void loadTasks();
-  }, [agentAutoApply, refreshRound, loadTasks]);
+  }, [agentAutoApply, refreshRound, loadChanges, loadTasks]);
 
   /** 全保留：本轮还挂着的提案全部落盘 */
   const keepRound = useCallback(async () => {
@@ -1142,10 +1149,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       await loadTasks();
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     } finally {
       setRoundBusy(false);
     }
-  }, [roundChanges, refreshRound, loadTasks]);
+  }, [roundChanges, refreshRound, loadChanges, loadTasks]);
 
   /** 全撤销：还挂着的提案退回；已经落盘的回滚 */
   const undoRound = useCallback(async () => {
@@ -1671,6 +1680,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                   <span className="ar-del">−{change.removed_lines}</span>
                   <span className="ar-state">{ROUND_STATUS_LABELS[change.status] ?? change.status}</span>
                 </div>
+                {change.verification || change.status === "failed" ? <ProposalVerification change={change} /> : null}
                 <div className="diff-view">
                   {parseUnifiedDiff(change.diff).map((row, index) => (
                     <div className={`dl ${row.kind}`} key={`${change.id}-${index}`}>
@@ -2157,6 +2167,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                       if (change) openChangeInIde(change);
                       else { queueIdeIntent("changes"); onOpenWorkspace(); }
                     }}>变更审核</button>
+                    {task.status !== "running" ? (
+                      <button type="button" onClick={(event) => {
+                        event.currentTarget.closest("details")?.removeAttribute("open");
+                        setHandoffTaskId(task.id);
+                      }}>新建并带上下文</button>
+                    ) : null}
                   </div>
                 </details>
               ) : null}
@@ -2391,20 +2407,9 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             ) : null}
 
             {pendingDecision && task?.agent_capabilities?.pop_choices !== false ? (
-              <section className="card decision-card">
-                <div className="block-head">
-                  <span className="bh-ic warn">?</span>
-                  <div>
-                    <b>需要你决定：{pendingDecision.question}</b>
-                    <i>
-                      {pendingDecision.context ||
-                        "Agent 执行中遇到需要你拍板的选择，任务已暂停等你回答"}
-                      {pendingDecision.recommendation
-                        ? ` · AI 建议：${pendingDecision.recommendation}`
-                        : ""}
-                    </i>
-                  </div>
-                </div>
+              <MessageCard title={pendingDecision.question} icon="shield" tone="attention" status="等待决策">
+                {pendingDecision.context && <p>{pendingDecision.context}</p>}
+                {pendingDecision.recommendation && <p>推荐方案 · {pendingDecision.recommendation}</p>}
                 <ul className="pd-opts">
                   {pendingDecision.options.map((option) => (
                     <li key={option.label}>
@@ -2443,7 +2448,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     都不合适，请重新给方案
                   </button>
                 </div>
-              </section>
+              </MessageCard>
             ) : null}
 
             <section className="card block chat-block">
@@ -2482,28 +2487,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                 onQuote={quoteMessage}
               />
             </section>
-            {desktopMode && taskChanges.length > 0 ? (
-              <section className="solo-change-list card" aria-label="当前任务的变更">
-                {[...taskChanges].reverse().map((change) => (
-                  <article className="solo-proposal" key={change.id}>
-                    <div className="solo-proposal-row">
-                      <Icon name="diff" />
-                      <span title={change.file_path}>{change.file_path}</span>
-                      <small>{PROPOSAL_STATUS[change.status]}</small>
-                      <button type="button" className="btn btn-ghost btn-xs"
-                        aria-label={`在 IDE ${isReviewableChange(change) ? "审核" : "查看"} ${change.file_path}`}
-                        onClick={() => openChangeInIde(change)}>
-                        {isReviewableChange(change) ? "在 IDE 审核" : "在 IDE 查看"}
-                      </button>
-                    </div>
-                    <ProposalVerification change={change} />
-                    {taskFinal && latestTaskChangeIds.has(change.id) && change.status === "failed" && change.verification?.rollback === "restored" ? (
-                      <button type="button" className="btn btn-ghost btn-xs" disabled={sending || switchingAgent}
-                        onClick={() => void retryProposal(change)}>带着验证结果继续修复</button>
-                    ) : null}
-                  </article>
-                ))}
-              </section>
+            {desktopMode && taskId && taskChanges.length > 0 ? (
+              <ChangeMessageCards taskId={taskId} changes={taskChanges} latestIds={latestTaskChangeIds}
+                canContinue={taskFinal} busy={sending || switchingAgent}
+                onReview={openChangeInIde} onRepair={change => void retryProposal(change)} />
             ) : null}
           </div>
 
@@ -2729,6 +2716,25 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
       </Drawer>
+      {active && task && handoffTaskId === task.id ? (
+        <HandoffDialog
+          task={task}
+          onClose={() => setHandoffTaskId(null)}
+          onCreated={(created) => {
+            setHandoffTaskId(null);
+            setDraft("");
+            setMessages([]);
+            setHasMore(false);
+            setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+            openTaskScreen(created);
+            if (deepTaskId) {
+              const next = new URLSearchParams(searchParams);
+              next.delete("task");
+              setSearchParams(next, { replace: true });
+            }
+          }}
+        />
+      ) : null}
       {active && taskDetail === "plan" ? (
         <Modal open title="执行计划" onClose={() => setTaskDetail(null)}>
           <ol className="solo-task-detail-list">{flow.map((step) => <li key={step.name}><strong>{step.name}</strong> {step.note}</li>)}</ol>

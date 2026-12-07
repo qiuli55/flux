@@ -35,7 +35,7 @@ import type {
   SupervisorReport, SupervisorSearchHit, SupervisorSettings, SupervisorStopResult,
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
-  TaskReplyOutcome, TaskStartOutcome,
+  TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -104,13 +104,17 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
+async function sendWithRefresh(method: string, path: string, body?: unknown): Promise<Response> {
   let response = await send(method, path, body);
-  // access token 到期（默认 30 分钟）：续期一次再重放，别让用着的人突然被判未登录。
-  if (response.status === 401 && getAuth()) {
-    const renewed = await refreshAuth();
-    if (renewed) response = await send(method, path, body);
+  // access token 到期（默认 30 分钟）：续期一次再重放。
+  if (response.status === 401 && getAuth() && await refreshAuth()) {
+    response = await send(method, path, body);
   }
+  return response;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
+  const response = await sendWithRefresh(method, path, body);
   let envelope: Envelope<T> | null = null;
   try { envelope = (await response.json()) as Envelope<T>; }
   catch { throw new ApiError(`后端返回了无法解析的响应（HTTP ${response.status}）`, "bad_response", response.status); }
@@ -265,6 +269,9 @@ export const api = {
     /** 新建对话的思考档位；仅在该 runtime + 模型支持时传 */
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
+    model?: string | null;
+    key_id?: string | null;
+    source_ref?: string;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
     avatar_shape?: string;
@@ -273,6 +280,20 @@ export const api = {
     start?: boolean;
   }) => getData<Task>("POST", "/tasks", body),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
+  async createTaskHandoff(taskId: string): Promise<TaskHandoff> {
+    const handoff = await getData<TaskHandoff>("POST", `/tasks/${encodeURIComponent(taskId)}/handoff`, {});
+    if (handoff?.schema_version !== 2) {
+      throw new ApiError("请将当前设备的 Flux 更新到支持上下文交接的版本", "context_upgrade_required", 200);
+    }
+    const context = handoff.package;
+    if (context?.schema_version !== 2 || context.task_id !== taskId
+      || typeof context.source_revision !== "string" || !context.source_revision.trim()
+      || typeof handoff.source_ref !== "string" || !handoff.source_ref.trim()
+      || typeof handoff.preview !== "string" || !handoff.preview.trim()) {
+      throw new ApiError("服务端返回的交接记录不完整，请重试", "invalid_context_handoff", 200);
+    }
+    return handoff;
+  },
   /** 执行 Agent 附加能力（R5）：按 Agent 独立存储；缺行后端返回默认值。 */
   listAgentCapabilities: () => getData<AgentCapability[]>("GET", "/agent-capabilities"),
   getAgentCapability: (agent: string) =>
@@ -332,14 +353,33 @@ export const api = {
   },
   /** 创作列表：复用已有 /artifacts（只读投影 + 已发布产物）。 */
   listArtifacts: () => getData<ArtifactItem[]>("GET", "/artifacts"),
+  getArtifactContent: (id: string) =>
+    getData<{ content?: string | null }>("GET", `/artifacts/${encodeURIComponent(id)}`),
+  downloadDeliveredFile: async (id: string, index: number, name: string) => {
+    const response = await sendWithRefresh("GET", `/deliveries/${encodeURIComponent(id)}/files/${index}?download=true`);
+    if (!response.ok) {
+      throw new ApiError(`无法下载交付文件（HTTP ${response.status}）`, "download_failed", response.status);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name.split(/[\\/]/).at(-1) || "flux-delivery";
+    document.body.append(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  },
   async listTaskMessages(taskId: string, options?: { limit?: number; before?: number }): Promise<TaskMessagePage> {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
-  continueTask: (taskId: string, content: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content }),
+  continueTask: (taskId: string, content: string, failedChangeId?: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
   startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>

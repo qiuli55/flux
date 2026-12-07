@@ -110,6 +110,7 @@ class AgentIdentity:
     #: 当前连接上报的自己支持的模型；空元组表示还没上报。
     reported_models: tuple[str, ...] = ()
     run_id: str | None = None
+    context_scope: str = ""
     #: 本次 Run 的权限模式（plan / normal / full），由 MCP 层从 agent_runs 快照读取后附加。
     #: 不在令牌里：DSH 内置 Agent 用长期令牌，能力位是写死的超集，只能按 Run 判定模式。
     permission_mode: str = "normal"
@@ -362,6 +363,9 @@ class AgentTokenService:
                 agent_id=token.agent_id,
                 token_id=str(token.id),
                 scopes=granted,
+                context_scope=(token.label or "").removeprefix("flux-context:")
+                if (token.label or "").startswith("flux-context:")
+                else "",
                 kind=AGENT_KIND_LOCAL,
                 self_name=token.self_name or "",
                 reported_models=tuple(token.reported_models or ()),
@@ -382,6 +386,9 @@ class AgentTokenService:
             token_id=str(token.id),
             # 令牌能力与档案权限取交集：档案被收权，令牌立即可用面同步收窄
             scopes=granted & handle.spec.permissions,
+            context_scope=(token.label or "").removeprefix("flux-context:")
+            if (token.label or "").startswith("flux-context:")
+            else "",
         )
 
     @staticmethod
