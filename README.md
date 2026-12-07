@@ -72,7 +72,7 @@ PYTHONPATH=. python -m flux.core.model_gateway.chatgpt_sign_in primary --model Y
 
 ## 外部 Agent
 
-查看 [官方 SDK 接入](docs/AGENT_SDK.md) 的支持矩阵、模型来源和工作节点配置。旧版 CLI 与 ACP 接入已标为废弃，用于既有节点过渡。
+查看 [官方 SDK 接入](docs/AGENT_SDK.md) 的支持矩阵、OpenCode Go 和密钥库模型配置。旧版 CLI 与 ACP 接入已标为废弃，用于既有节点过渡。
 
 ### 3. 纯前端展示页
 

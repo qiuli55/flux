@@ -205,7 +205,7 @@ class AssistantCoordinator:
             if prefs.task_agent_id and agent.id != prefs.task_agent_id:
                 continue
             runtime = agent.spec.runtime
-            modes = supported_permission_modes(runtime)
+            modes = supported_permission_modes(runtime, sdk_only=container.settings.agent_sdk_only)
             if "normal" in modes:
                 mode = "normal"
             elif "plan" in modes:

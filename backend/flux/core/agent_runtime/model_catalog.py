@@ -222,6 +222,10 @@ def models_for_runtime(settings: Settings, runtime: str | None) -> list[str]:
             return [configured, *(m for m in catalog if m != configured)]
         return catalog
     if name == RUNTIME_OPENCODE:
+        if settings.agent_sdk_only:
+            model = os.environ.get("FLUX_OPENCODE_GO_MODEL", "").strip()
+            has_key = bool(os.environ.get("FLUX_OPENCODE_GO_API_KEY", "").strip())
+            return [model] if model and has_key else []
         # 模型清单由 opencode 全局配置持有；列表首项 = 它的默认模型。
         return _opencode_model_ids(settings.opencode_config_file)
     if name == RUNTIME_CLAUDE_CODE:
@@ -248,7 +252,7 @@ def default_model_for_runtime(settings: Settings, runtime: str | None) -> str:
         catalog = _catalog_slugs(settings.codex_model_catalog)
         return catalog[0] if catalog else ""
     if name == RUNTIME_OPENCODE:
-        models = _opencode_model_ids(settings.opencode_config_file)
+        models = models_for_runtime(settings, name)
         return models[0] if models else ""
     if name == RUNTIME_CLAUDE_CODE:
         return (settings.claude_code_model or "").strip() or _claude_settings_model()
