@@ -223,7 +223,7 @@ export function RichMarkdownView({ content }: { content: string }) {
     let key = 0;
 
     while (i < lines.length) {
-      const line = lines[i];
+      const line = lines[i] ?? "";
       if (!line.trim()) {
         i += 1;
         continue;
@@ -231,11 +231,13 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Fenced code block
       const fence = line.match(/^```([\w-]*)\s*$/);
       if (fence) {
-        const lang = fence[1] || "";
+        const lang = fence[1] ?? "";
         const codeLines: string[] = [];
         i += 1;
-        while (i < lines.length && !lines[i].startsWith("```")) {
-          codeLines.push(lines[i]);
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (cur.startsWith("```")) break;
+          codeLines.push(cur);
           i += 1;
         }
         if (i < lines.length) i += 1;
@@ -245,8 +247,8 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Heading
       const heading = line.match(/^(#{1,4})\s+(.+)$/);
       if (heading) {
-        const level = heading[1].length;
-        const body = renderInline(heading[2], `h-${key}`);
+        const level = (heading[1] ?? "#").length;
+        const body = renderInline(heading[2] ?? "", `h-${key}`);
         if (level === 1) out.push(<h1 key={`h-${key++}`}>{body}</h1>);
         else if (level === 2) out.push(<h2 key={`h-${key++}`}>{body}</h2>);
         else if (level === 3) out.push(<h3 key={`h-${key++}`}>{body}</h3>);
@@ -255,10 +257,11 @@ export function RichMarkdownView({ content }: { content: string }) {
         continue;
       }
       // Markdown table
+      const nextLine = lines[i + 1] ?? "";
       if (
         line.includes("|") &&
         i + 1 < lines.length &&
-        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+        /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(nextLine)
       ) {
         const parseRow = (row: string) =>
           row
@@ -270,8 +273,10 @@ export function RichMarkdownView({ content }: { content: string }) {
         const headers = parseRow(line);
         i += 2;
         const rows: string[][] = [];
-        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-          rows.push(parseRow(lines[i]));
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (!cur.includes("|") || !cur.trim()) break;
+          rows.push(parseRow(cur));
           i += 1;
         }
         out.push(
@@ -301,8 +306,10 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Blockquote
       if (line.startsWith(">")) {
         const quoteLines: string[] = [];
-        while (i < lines.length && lines[i].startsWith(">")) {
-          quoteLines.push(lines[i].replace(/^>\s?/, ""));
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (!cur.startsWith(">")) break;
+          quoteLines.push(cur.replace(/^>\s?/, ""));
           i += 1;
         }
         out.push(
@@ -315,15 +322,17 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Unordered list / checklist
       if (/^\s*[-*]\s+/.test(line)) {
         const items: ReactNode[] = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          const itemText = lines[i].replace(/^\s*[-*]\s+/, "");
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (!/^\s*[-*]\s+/.test(cur)) break;
+          const itemText = cur.replace(/^\s*[-*]\s+/, "");
           const check = itemText.match(/^\[([ xX])\]\s+(.+)$/);
           if (check) {
-            const done = check[1].toLowerCase() === "x";
+            const done = (check[1] ?? "").toLowerCase() === "x";
             items.push(
               <li key={i} style={{ listStyle: "none", marginLeft: -16 }}>
                 <span aria-hidden="true">{done ? "☑ " : "☐ "}</span>
-                {renderInline(check[2], `chk-${key}-${i}`)}
+                {renderInline(check[2] ?? "", `chk-${key}-${i}`)}
               </li>,
             );
           } else {
@@ -337,8 +346,10 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Ordered list
       if (/^\s*\d+\.\s+/.test(line)) {
         const items: ReactNode[] = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          const itemText = lines[i].replace(/^\s*\d+\.\s+/, "");
+        while (i < lines.length) {
+          const cur = lines[i] ?? "";
+          if (!/^\s*\d+\.\s+/.test(cur)) break;
+          const itemText = cur.replace(/^\s*\d+\.\s+/, "");
           items.push(<li key={i}>{renderInline(itemText, `oli-${key}-${i}`)}</li>);
           i += 1;
         }
@@ -348,12 +359,10 @@ export function RichMarkdownView({ content }: { content: string }) {
       // Paragraph
       const para: string[] = [line];
       i += 1;
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !/^(#{1,4}\s+|```|>|\s*[-*]\s+|\s*\d+\.\s+)/.test(lines[i])
-      ) {
-        para.push(lines[i]);
+      while (i < lines.length) {
+        const cur = lines[i] ?? "";
+        if (!cur.trim() || /^(#{1,4}\s+|```|>|\s*[-*]\s+|\s*\d+\.\s+)/.test(cur)) break;
+        para.push(cur);
         i += 1;
       }
       out.push(<p key={`p-${key++}`}>{renderInline(para.join("\n"), `pi-${key}`)}</p>);

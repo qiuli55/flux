@@ -32,7 +32,7 @@ def upgrade() -> None:
         sa.Column("title", sa.String(length=160), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False, server_default="candidate"),
-        sa.Column("promoted", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("promoted", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("source", sa.String(length=64), nullable=False, server_default="agent"),
         sa.Column("evidence_refs", sa.JSON(), nullable=False),
         sa.Column("anchors", sa.JSON(), nullable=False),

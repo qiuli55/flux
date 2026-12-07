@@ -28,7 +28,7 @@ interface ZoneMeta {
   emptyHint: string;
 }
 
-export const CREATION_ZONES: readonly ZoneMeta[] = [
+export const CREATION_ZONES: readonly [ZoneMeta, ZoneMeta, ZoneMeta] = [
   {
     id: "page",
     title: "交互页面",

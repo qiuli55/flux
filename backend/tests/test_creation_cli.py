@@ -87,9 +87,7 @@ def test_creation_zones_and_route(settings: Settings, capsys: pytest.CaptureFixt
     assert design_route["data"]["intent"] == "design"
     assert design_route["data"]["artifact_type"] is None
 
-    code, doc_route = _run_cli(
-        settings, ["creation", "route", "帮我整理一份接口说明文档"], capsys
-    )
+    code, doc_route = _run_cli(settings, ["creation", "route", "帮我整理一份接口说明文档"], capsys)
     assert code == 0
     assert doc_route["data"]["intent"] == "doc"
 

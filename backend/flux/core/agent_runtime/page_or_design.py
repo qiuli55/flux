@@ -120,8 +120,7 @@ class PageOrDesignDecision:
 
 
 CLARIFY_QUESTION = (
-    "你要的是可交互、能点按的网页 / demo，还是设计画布上的视觉稿？"
-    "我按你选的做，不猜。"
+    "你要的是可交互、能点按的网页 / demo，还是设计画布上的视觉稿？我按你选的做，不猜。"
 )
 
 # ---------------------------------------------------------------------------
@@ -640,19 +639,19 @@ def delivery_route_instruction(
     if decision.intent is PageOrDesignIntent.PAGE:
         return (
             "本轮需求命中【交互页面区】（可运行网页 / 3D / WebGL / Canvas / 动画 / "
-            "小工具 / 生成式交互组件）：必须用 `artifact.publish(type=\"page\")` 发布"
+            '小工具 / 生成式交互组件）：必须用 `artifact.publish(type="page")` 发布'
             "完整自包含单文件 HTML 到创作分区「交互页面」，不要改用 `design.*` 出静态设计图。"
         )
     if decision.intent is PageOrDesignIntent.DESIGN:
         return (
             "本轮需求命中【设计稿 / 画布区】（静态视觉稿 / UI 界面布局 / 线框图 / 设计系统）："
             "必须用 `design.*` 工具在设计工作室产出并调用 `design.share` 发进对话，"
-            "不要用 `artifact.publish(type=\"page\")` 手写 HTML 替代静态设计稿。"
+            '不要用 `artifact.publish(type="page")` 手写 HTML 替代静态设计稿。'
         )
     if decision.intent is PageOrDesignIntent.DOC:
         return (
             "本轮需求命中【文档区】（方案 / 报告 / 规格 / 说明 / 笔记）："
-            "必须用 `artifact.publish(type=\"doc\")` 发布 Markdown 文档到创作分区「文档」，"
+            '必须用 `artifact.publish(type="doc")` 发布 Markdown 文档到创作分区「文档」，'
             "不要放进设计画布或包成 HTML 页面。"
         )
     return None
