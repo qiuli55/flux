@@ -1,0 +1,12 @@
+{
+  "name": "flux-opencode-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@opencode/plugin": "2.4.5",
+    "@opencode/schema": "2.4.5",
+    "@opencode/sdk": "2.4.5"
+  }
+}

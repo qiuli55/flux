@@ -82,7 +82,10 @@ class TaskRunService:
         # 方案 B：模式快照无法由该 runtime 可验证执行时，在起 Run 之前就中文拒绝。
         # 任务状态尚未改成 running，不会出现「界面已开始、实际按别的权限跑」。
         ensure_permission_mode_supported(
-            runtime_id, getattr(task, "permission_mode", None), action="running"
+            runtime_id,
+            getattr(task, "permission_mode", None),
+            action="running",
+            sdk_only=runtime_id != DEFAULT_RUNTIME and container.settings.agent_sdk_only,
         )
         await self.require_ready(runtime_id)
         package, instruction = await self.context_instruction(

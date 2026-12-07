@@ -9,7 +9,15 @@ import pytest
 
 from flux.core.agent_runtime.runtimes import sdk
 from flux.core.agent_runtime.runtimes.base import ModelChannel
+from flux.core.permissions.capabilities import supported_permission_modes
 from flux.errors import ConflictError
+
+
+def test_sdk_mode_projects_only_enforceable_permissions():
+    assert supported_permission_modes("opencode", sdk_only=True) == {"plan"}
+    assert not supported_permission_modes("kiro", sdk_only=True)
+    assert "normal" in supported_permission_modes("dsh", sdk_only=True)
+    assert "normal" in supported_permission_modes("opencode")
 
 
 async def test_unavailable_sdk_has_no_cli_fallback(container):

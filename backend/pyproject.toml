@@ -46,6 +46,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["flux*"]
+exclude = ["flux.core.agent_runtime.sdk_workers.opencode.node_modules*"]
+
+[tool.setuptools.package-data]
+"flux.core.agent_runtime.sdk_workers.opencode" = ["worker.mjs", "package.json", "package-lock.json"]
 
 [tool.ruff]
 line-length = 100

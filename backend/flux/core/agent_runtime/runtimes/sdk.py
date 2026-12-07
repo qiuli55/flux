@@ -9,6 +9,7 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -52,9 +53,20 @@ class SdkProvider:
     distribution: str
     version: str
     environment: tuple[str, ...] = ()
+    node_entrypoint: Path | None = None
+
+
+_SDK_WORKERS = Path(__file__).resolve().parent.parent / "sdk_workers"
 
 
 SDK_PROVIDERS = {
+    "opencode": SdkProvider(
+        "opencode",
+        "@opencode/sdk",
+        "2.4.5",
+        ("FLUX_OPENCODE_GO_API_KEY", "FLUX_OPENCODE_GO_MODEL"),
+        _SDK_WORKERS / "opencode" / "worker.mjs",
+    ),
     "codex": SdkProvider("codex", "openai-codex", "0.174.0"),
     "claude-code": SdkProvider("claude_code", "claude-agent-sdk", "0.2.190"),
     "cursor": SdkProvider(
@@ -88,6 +100,24 @@ def require_sdk(runtime_id: str) -> SdkProvider:
         raise ConflictError(
             "此桌面后端未配置独立 SDK 工作进程，请使用 Python 工作节点", code="sdk_unavailable"
         )
+    if provider.node_entrypoint is not None:
+        manifest = (
+            provider.node_entrypoint.parent
+            / "node_modules"
+            / provider.distribution
+            / "package.json"
+        )
+        try:
+            installed = json.loads(manifest.read_text(encoding="utf-8")).get("version")
+        except (OSError, ValueError, AttributeError):
+            installed = None
+        if installed != provider.version or shutil.which("node") is None:
+            raise ConflictError(
+                "OpenCode SDK 需要 Node.js 24+。"
+                f"请在 {provider.node_entrypoint.parent} 安装锁定的依赖",
+                code="sdk_unavailable",
+            )
+        return provider
     if importlib.util.find_spec(f"{WORKER_PACKAGE}.{provider.module}") is None:
         raise ConflictError(f"{runtime_id} 的 SDK 接入尚未启用", code="sdk_unavailable")
     try:
@@ -268,11 +298,13 @@ class SdkRuntime:
             )
             await self._supervisor.mark_starting(run_id)
             env = _working_environment(state, provider, launch.channel)
+            command = (
+                ("node", str(provider.node_entrypoint))
+                if provider.node_entrypoint is not None
+                else (sys.executable, "-m", WORKER_PACKAGE, provider.module)
+            )
             process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                WORKER_PACKAGE,
-                provider.module,
+                *command,
                 cwd=state,
                 env=env,
                 limit=MAX_PACKET,
@@ -353,6 +385,7 @@ class SdkRuntime:
                     channel_secret,
                     env.get("CURSOR_API_KEY"),
                     env.get("FLUX_COPILOT_GITHUB_TOKEN"),
+                    env.get("FLUX_OPENCODE_GO_API_KEY"),
                 ),
             ),
         )

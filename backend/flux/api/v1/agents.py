@@ -37,7 +37,7 @@ def _agent_payload(
     runtime = str(spec.get("runtime") or "")
     spec["models"] = models_for_runtime(container.settings, runtime)
     spec["model"] = default_model_for_runtime(container.settings, runtime)
-    supported = supported_permission_modes(runtime)
+    supported = supported_permission_modes(runtime, sdk_only=container.settings.agent_sdk_only)
     spec["permission_modes"] = [mode for mode in PERMISSION_MODE_ORDER if mode in supported]
     spec["key_models"] = [
         option.to_dict() for option in vault_models_for_runtime(key_entries, runtime)

@@ -338,7 +338,12 @@ async def create_task(
             )
         runtime = str(getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME))
     # 方案 B：初始权限模式也必须由该 runtime 可验证执行，不能先建出来再静默降级。
-    ensure_permission_mode_supported(runtime, payload.permission_mode.value, action="setting")
+    ensure_permission_mode_supported(
+        runtime,
+        payload.permission_mode.value,
+        action="setting",
+        sdk_only=container.settings.agent_sdk_only,
+    )
     model, key_id = await container.key_vault.resolve_selection(
         runtime=runtime, model=payload.model or "", key_id=payload.key_id
     )
@@ -1226,7 +1231,10 @@ async def set_permission_mode(
     # 方案 B：先确认当前执行 Agent 能以可验证方式执行该模式，再落库。
     # 不支持的 engine 直接中文拒绝，不把任务改成一个未声明的较低 / 较高权限。
     ensure_permission_mode_supported(
-        _task_runtime(container, task), payload.mode.value, action="setting"
+        _task_runtime(container, task),
+        payload.mode.value,
+        action="setting",
+        sdk_only=container.settings.agent_sdk_only,
     )
     # R6：自动化跑出来的任务不得把权限升到高于该自动化保存的模式；需要提权时
     # 中文失败，不静默升级，也不暗中改成「免审核」。
