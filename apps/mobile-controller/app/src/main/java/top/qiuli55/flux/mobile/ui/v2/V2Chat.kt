@@ -744,7 +744,11 @@ internal fun V2ChatScreen(
                     AssistantReferences(message, onOpenDelegatedTask, onOpenConversationSource, Modifier.padding(start = 30.dp))
                 }
                 if (showStreamTurn) {
-                    item(key = "stream-author") { ChatAgentHeader(authorName) }
+                    item(key = "stream-author") {
+                        ChatAgentHeader(authorName, savedReply?.let { message ->
+                            { bounds -> openBubbleMenu(message, bounds) }
+                        })
+                    }
                     val contentInset = Modifier.padding(start = 30.dp)
                     streamTimeline(
                         rows = timeline,
@@ -769,7 +773,7 @@ internal fun V2ChatScreen(
                             Box(Modifier.fillMaxWidth().then(contentInset)) {
                                 if (savedReply != null) {
                                     Column {
-                                        AgentAnswerBody(savedReply, onOpenUrl, onSend, openBubbleMenu)
+                                        RichMessageBody(savedReply.text, onOpenUrl = onOpenUrl, onAction = onSend)
                                         AssistantReferences(savedReply, onOpenDelegatedTask, onOpenConversationSource)
                                     }
                                 } else {
@@ -1848,13 +1852,13 @@ private fun MessageRow(
         }
         V2MessageRole.AGENT -> {
             Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
-                ChatAgentHeader(agentName)
+                ChatAgentHeader(agentName) { bounds -> onLongPress(message, bounds) }
                 Spacer(Modifier.height(8.dp))
                 Column(Modifier.fillMaxWidth().padding(start = 30.dp)) {
                     if (run != null) {
                         RunDurationRow(run) { onOpenRunTrace(run.runId) }
                     }
-                    AgentAnswerBody(message, onOpenUrl, onSend, onLongPress)
+                    RichMessageBody(message.text, onOpenUrl = onOpenUrl, onAction = onSend)
                 }
             }
         }
@@ -1881,8 +1885,8 @@ private fun MessageRow(
 }
 
 @Composable
-private fun ChatAgentHeader(agentName: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun ChatAgentHeader(agentName: String, onOpenMenu: ((Rect) -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
                 .size(22.dp)
@@ -1898,7 +1902,21 @@ private fun ChatAgentHeader(agentName: String) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        Label(agentName.ifBlank { "Agent" }, 12f, V2Colors.ink(.58f), maxLines = 1)
+        Label(
+            agentName.ifBlank { "Agent" }, 12f, V2Colors.ink(.58f),
+            modifier = Modifier.weight(1f), maxLines = 1,
+        )
+        if (onOpenMenu != null) {
+            var bounds by remember { mutableStateOf(Rect.Zero) }
+            Box(
+                Modifier.size(44.dp)
+                    .onGloballyPositioned { bounds = it.boundsInRoot() }
+                    .clickable(onClick = { onOpenMenu(bounds) }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.MoreHoriz, "回复操作", Modifier.size(17.dp), tint = V2Colors.ink(.55f))
+            }
+        }
     }
 }
 
@@ -1906,27 +1924,6 @@ private fun copyChatText(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText("消息", text))
     Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-}
-
-@Composable
-private fun AgentAnswerBody(
-    message: V2Message,
-    onOpenUrl: (String) -> Unit,
-    onSend: (String) -> Unit,
-    onLongPress: (V2Message, Rect) -> Unit,
-) {
-    var bubbleBounds by remember { mutableStateOf(Rect.Zero) }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { bubbleBounds = it.boundsInRoot() }
-            .v2CombinedPressable(
-                pressScale = .99f,
-                onLongClick = { onLongPress(message, bubbleBounds) },
-            ) {},
-    ) {
-        RichMessageBody(message.text, onOpenUrl = onOpenUrl, onAction = onSend)
-    }
 }
 
 /**

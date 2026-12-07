@@ -262,6 +262,7 @@ class TaskRunBridge:
                             "run_id": run_id,
                             "status": str(status),
                             "finish_reason": body.get("finish_reason"),
+                            "timeout_kind": body.get("timeout_kind"),
                             "error": body.get("error"),
                         },
                     )
@@ -276,6 +277,8 @@ class TaskRunBridge:
                 {
                     "run_id": run_id,
                     "status": str(status),
+                    "finish_reason": body.get("finish_reason"),
+                    "timeout_kind": body.get("timeout_kind"),
                     "message": redacted_message(self._literals, message),
                 },
             )
@@ -458,6 +461,10 @@ def _summary(status: TaskStatus, body: dict[str, Any], *, literals: Sequence[str
         # 空正文说明模型这轮只做了工具动作/推理，没产出可读文字；别再报「执行完成」糊弄用户
         return "Agent 本轮没有生成文字回复（工具调用与耗时可在「执行过程」查看）。"
     if status is TaskStatus.FAILED:
+        if body.get("finish_reason") == "truncated":
+            response = body.get("final_response")
+            if isinstance(response, str) and response.strip():
+                return redact(response.strip(), literals=literals).text
         error = body.get("error")
         if error:
             return f"Agent 执行失败：{redact(str(error), literals=literals).text}"

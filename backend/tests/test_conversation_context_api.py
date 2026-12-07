@@ -112,6 +112,42 @@ def test_handoff_uses_an_authorized_source_and_never_calls_model(client, monkeyp
     )
 
 
+def test_long_history_allows_continuing_the_original_task(settings, tmp_path, db_schema):
+    with _solo(settings, tmp_path, behavior=default_dsh_behavior) as (client, factory):
+        container = client.app.state.container
+        task = _take(
+            client.post(f"{PREFIX}/tasks", json={"description": "Original task", "start": False})
+        )
+        task_id = task["id"]
+        _start(client, task_id)
+        _wait_status(client, task_id, "completed")
+        long_history = [f"Earlier request {i}. " + "资料" * 45 for i in range(165)]
+        client.portal.call(
+            lambda: container.task_repo.add_messages(
+                uuid.UUID(task_id),
+                [MessageDraft(role="user", content=text) for text in long_history],
+            )
+        )
+        followup = "Continue with the next step"
+        outcome = _take(
+            client.post(f"{PREFIX}/tasks/{task_id}/continue", json={"content": followup})
+        )
+        assert outcome["task"]["id"] == task_id
+        _wait_harnesses(factory, 2)
+        _wait_status(client, task_id, "completed")
+        package = _take(client.get(f"{PREFIX}/tasks/{task_id}/context"))["package"]
+        assert package["budget"]["used"] <= package["budget"]["limit"]
+        assert package["budget"]["omitted"] > 0
+        messages = [item for item in package["evidence"] if item["source"]["type"] == "message"]
+        assert [item["value"] for item in messages[:2]] == [followup, long_history[-1]]
+        original = _take(
+            client.get(
+                f"{PREFIX}/tasks/{task_id}/context/evidence", params={"ref": messages[1]["ref"]}
+            )
+        )
+        assert original["value"] == long_history[-1]
+
+
 def test_real_failure_repair_carries_current_decision_and_exact_proposal(
     settings, tmp_path: Path, db_schema
 ):
