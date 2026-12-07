@@ -297,11 +297,14 @@ def test_project_layer_listing_is_directed_to_the_project_api(container: Contain
 
 
 def test_mcp_surface_exposes_recall_and_remember() -> None:
-    """Agent 面只有受控的两个记忆工具：读取 + 运行中记录用户偏好。"""
+    """Agent 面暴露受控的记忆工具：用户偏好读写 + 结构化项目笔记 / Wiki / Grounded Dreaming。"""
     names = {tool.name for tool in ALL_TOOLS}
     assert {name for name in names if name.startswith("memory.")} == {
         "memory.recall",
         "memory.remember",
+        "memory.note",
+        "memory.wiki",
+        "memory.dream",
     }
 
 

@@ -27,6 +27,8 @@ SPEC_TABLES = {
     "agent_execution_logs",
     "projects",
     "project_memory",
+    # 结构化项目记忆笔记表（主题化 Wiki 索引 + Grounded Dreaming 离线整理）。
+    "project_memory_notes",
     "tasks",
     "virtual_changes",
     "connectors",
