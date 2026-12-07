@@ -262,6 +262,7 @@ class TaskRunBridge:
                             "run_id": run_id,
                             "status": str(status),
                             "finish_reason": body.get("finish_reason"),
+                            "timeout_kind": body.get("timeout_kind"),
                             "error": body.get("error"),
                         },
                     )
@@ -277,6 +278,7 @@ class TaskRunBridge:
                     "run_id": run_id,
                     "status": str(status),
                     "finish_reason": body.get("finish_reason"),
+                    "timeout_kind": body.get("timeout_kind"),
                     "message": redacted_message(self._literals, message),
                 },
             )
