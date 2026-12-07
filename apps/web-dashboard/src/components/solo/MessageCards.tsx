@@ -3,6 +3,18 @@ import { api } from "../../api/client";
 import type { Change, TaskMessage } from "../../api/types";
 import { isReviewableChange } from "../../app/proposalReview";
 import { Icon } from "../../shell/Icon";
+import {
+  ConfirmationWidget,
+  GenerativeWidgetBody,
+  InteractiveHtmlSandbox,
+  PlanWidget,
+  RichMarkdownView,
+  type BarChartItem,
+  type GenerativeWidgetSpec,
+  type KvItem,
+  type MetricItem,
+  type PlanStepItem,
+} from "../generative/GenerativeWidgets";
 import { ProposalVerification } from "../ide/ProposalVerification";
 import "./message-cards.css";
 
@@ -45,8 +57,79 @@ export type MessagePresentation =
   | { type: "decision"; question: string; state: string; outcome: string }
   | { type: "handoff"; from: string; to: string; revision: string }
   | { type: "design"; title: string; description: string; screens: number | null }
-  | { type: "artifact"; id: string; title: string; summary: string; media: string; version: string }
-  | { type: "delivery"; id: string; note: string; files: { index: number; name: string; size: string }[] };
+  | {
+      type: "artifact";
+      id: string;
+      title: string;
+      summary: string;
+      artifactType: "page" | "doc";
+      media: string;
+      version: string;
+    }
+  | { type: "delivery"; id: string; note: string; files: { index: number; name: string; size: string }[] }
+  | { type: "plan"; title: string; steps: PlanStepItem[]; files: string[] }
+  | { type: "confirmation"; title: string; items: KvItem[] }
+  | { type: "widget"; spec: GenerativeWidgetSpec };
+
+function parseWidgetSpec(p: Record<string, unknown>): GenerativeWidgetSpec | null {
+  const widgetType = text(p.widget_type) || text(p.widgetType) || text(p.component);
+  const title = text(p.title) || "生成式组件";
+  if (widgetType === "metrics" && Array.isArray(p.items)) {
+    const items: MetricItem[] = [];
+    for (const raw of p.items) {
+      if (!isObject(raw)) continue;
+      const label = text(raw.label);
+      const value = text(raw.value) || (typeof raw.value === "number" ? String(raw.value) : "");
+      if (!label || !value) continue;
+      const trend = raw.trend === "up" || raw.trend === "down" ? raw.trend : "flat";
+      items.push({ label, value, delta: text(raw.delta) || undefined, trend });
+    }
+    return items.length ? { widgetType: "metrics", title, items } : null;
+  }
+  if (widgetType === "bar_chart" && Array.isArray(p.items)) {
+    const items: BarChartItem[] = [];
+    for (const raw of p.items) {
+      if (!isObject(raw)) continue;
+      const label = text(raw.label);
+      const value = typeof raw.value === "number" && Number.isFinite(raw.value) ? raw.value : null;
+      if (!label || value === null) continue;
+      items.push({ label, value, unit: text(raw.unit) || undefined });
+    }
+    return items.length ? { widgetType: "bar_chart", title, items } : null;
+  }
+  if (widgetType === "table" && Array.isArray(p.columns) && Array.isArray(p.rows)) {
+    const columns = p.columns.map((c) => text(c)).filter(Boolean);
+    const rows = p.rows
+      .filter((r): r is unknown[] => Array.isArray(r))
+      .map((r) => r.map((cell) => (cell === null || cell === undefined ? "" : String(cell))));
+    return columns.length ? { widgetType: "table", title, columns, rows } : null;
+  }
+  if (widgetType === "checklist" && Array.isArray(p.steps)) {
+    const steps: PlanStepItem[] = [];
+    for (const raw of p.steps) {
+      if (typeof raw === "string" && raw.trim()) steps.push({ text: raw.trim() });
+      else if (isObject(raw) && text(raw.text || raw.title)) {
+        steps.push({ text: text(raw.text) || text(raw.title), done: Boolean(raw.done) });
+      }
+    }
+    const files = Array.isArray(p.files) ? p.files.map((f) => text(f)).filter(Boolean) : [];
+    return steps.length ? { widgetType: "checklist", title, steps, files } : null;
+  }
+  if (widgetType === "kv_grid" && Array.isArray(p.items)) {
+    const items: KvItem[] = [];
+    for (const raw of p.items) {
+      if (!isObject(raw)) continue;
+      const label = text(raw.label) || text(raw.key);
+      const value = text(raw.value);
+      if (label && value) items.push({ label, value });
+    }
+    return items.length ? { widgetType: "kv_grid", title, items } : null;
+  }
+  if (widgetType === "html" && text(p.html)) {
+    return { widgetType: "html", title, html: text(p.html) };
+  }
+  return null;
+}
 
 export function presentMessage(message: TaskMessage, taskId: string): MessagePresentation | null {
   if (message.task_id !== taskId || !isObject(message.payload)) return null;
@@ -78,11 +161,50 @@ export function presentMessage(message: TaskMessage, taskId: string): MessagePre
     case "artifact_card": {
       const id = text(p.artifact_id);
       const title = text(p.title);
+      const artifactType = p.type === "page" ? "page" : "doc";
       return resourceId.test(id) && title
-        ? { type: "artifact", id, title, summary: text(p.summary) || text(p.description),
-            media: p.type === "page" ? "页面" : "文档",
-            version: typeof p.version === "number" && Number.isSafeInteger(p.version) && p.version > 0 ? `v${p.version}` : "" }
+        ? {
+            type: "artifact",
+            id,
+            title,
+            summary: text(p.summary) || text(p.description),
+            artifactType,
+            media: artifactType === "page" ? "交互页面" : "文档",
+            version:
+              typeof p.version === "number" && Number.isSafeInteger(p.version) && p.version > 0
+                ? `v${p.version}`
+                : "",
+          }
         : null;
+    }
+    case "plan": {
+      const title = text(p.title) || "实施计划";
+      const rawSteps = Array.isArray(p.steps) ? p.steps : [];
+      const steps: PlanStepItem[] = [];
+      for (const raw of rawSteps) {
+        if (typeof raw === "string" && raw.trim()) steps.push({ text: raw.trim() });
+        else if (isObject(raw) && (text(raw.text) || text(raw.title))) {
+          steps.push({ text: text(raw.text) || text(raw.title), done: Boolean(raw.done) });
+        }
+      }
+      const files = Array.isArray(p.files) ? p.files.map((f) => text(f)).filter(Boolean) : [];
+      return steps.length ? { type: "plan", title, steps, files } : null;
+    }
+    case "confirmation": {
+      const rawItems = Array.isArray(p.items) ? p.items : [];
+      const items: KvItem[] = [];
+      for (const raw of rawItems) {
+        if (!isObject(raw)) continue;
+        const label = text(raw.label) || text(raw.key);
+        const value = text(raw.value);
+        if (label && value) items.push({ label, value });
+      }
+      return items.length ? { type: "confirmation", title: text(p.title) || "执行规格确认", items } : null;
+    }
+    case "widget_card":
+    case "generative_card": {
+      const spec = parseWidgetSpec(p);
+      return spec ? { type: "widget", spec } : null;
     }
     case "file_card": {
       const id = text(p.delivery_id);
@@ -123,13 +245,37 @@ function ArtifactPreview({ card }: { card: Extract<MessagePresentation, { type: 
       setBusy(false);
     }
   }
+  const isPage = card.artifactType === "page";
   return (
-    <MessageCard title={card.title} icon="layers" status={[card.media, card.version].filter(Boolean).join(" · ")}
-      actions={<button type="button" className="btn btn-ghost btn-xs" onClick={() => void open()} disabled={busy}
-        aria-expanded={content !== null}>{busy ? "正在读取…" : content === null ? "查看内容" : "收起内容"}</button>}>
+    <MessageCard
+      title={card.title}
+      icon="layers"
+      tone={isPage ? "attention" : "plain"}
+      status={[card.media, isPage ? "可运行" : "", card.version].filter(Boolean).join(" · ")}
+      actions={
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={() => void open()}
+          disabled={busy}
+          aria-expanded={content !== null}
+        >
+          {busy ? "正在读取…" : content === null ? (isPage ? "运行交互页面" : "查看内容") : "收起内容"}
+        </button>
+      }
+    >
       {card.summary && <p>{card.summary}</p>}
-      {error && <p className="flux-message-card-error" role="alert">{error}</p>}
-      {content !== null && <pre>{content || "暂无正文"}</pre>}
+      {error && (
+        <p className="flux-message-card-error" role="alert">
+          {error}
+        </p>
+      )}
+      {content !== null &&
+        (isPage ? (
+          <InteractiveHtmlSandbox title={card.title} html={content} height={380} />
+        ) : (
+          <RichMarkdownView content={content} />
+        ))}
     </MessageCard>
   );
 }
@@ -174,11 +320,35 @@ function DeliveryCard({ card }: { card: Extract<MessagePresentation, { type: "de
 export function StructuredMessageCard({ card, content }: { card: MessagePresentation; content: string }) {
   switch (card.type) {
     case "design":
-      return <MessageCard title={card.title} icon="layers" status={card.screens === null ? "设计稿" : `设计稿 · ${card.screens} 屏`}>
-        {card.description && <p>{card.description}</p>}
-      </MessageCard>;
+      return (
+        <MessageCard
+          title={card.title}
+          icon="layers"
+          status={card.screens === null ? "设计稿 / 画布" : `设计稿 / 画布 · ${card.screens} 屏`}
+        >
+          {card.description && <p>{card.description}</p>}
+        </MessageCard>
+      );
     case "artifact":
       return <ArtifactPreview key={card.id} card={card} />;
+    case "plan":
+      return (
+        <MessageCard title={card.title} icon="check" status={`计划 · ${card.steps.length} 步`}>
+          <PlanWidget steps={card.steps} files={card.files} />
+        </MessageCard>
+      );
+    case "confirmation":
+      return (
+        <MessageCard title={card.title} icon="shield" tone="attention" status="规格确认">
+          <ConfirmationWidget items={card.items} />
+        </MessageCard>
+      );
+    case "widget":
+      return (
+        <MessageCard title={card.spec.title} icon="layers" tone="attention" status="生成式组件">
+          <GenerativeWidgetBody spec={card.spec} />
+        </MessageCard>
+      );
     case "delivery":
       return <DeliveryCard key={card.id} card={card} />;
     case "decision":

@@ -153,6 +153,8 @@ data class V2Message(
     val approvalCard: V2ApprovalCard? = null,
     /** kind = secure_input 时的安全输入卡片。 */
     val secureInputCard: V2SecureInputCard? = null,
+    /** kind = widget_card / generative_card 时的原生生成式 UI 卡片。 */
+    val widgetCard: V2GenerativeWidgetCard? = null,
     /** run_finished 关联的 Run：有值时答案上方显示「任务耗时」入口。 */
     val runId: String = "",
     /** kind = handoff 时的交接双方（平台自动生成的 Agent 交接卡）。 */

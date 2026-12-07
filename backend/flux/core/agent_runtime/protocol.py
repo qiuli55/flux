@@ -22,10 +22,18 @@ RUNTIME_RULES: tuple[str, ...] = (
     "changes to a throwaway copy and run the project's configured test command; running "
     "terminal.execute instead tests the old on-disk code. Iterate until it passes.",
     "A proposal you have not tested is not a finished change.",
-    "For any page, UI or visual design task, use the design studio tools "
-    "(design.list / design.get / design.create / design.update / design.patch / "
-    "design.layout / design.ai) to produce the design. "
-    "Do not substitute hand-written HTML, screenshots or static images for the design studio.",
+    "Creation zones are strictly separated — never mix them:",
+    "1) Interactive web pages, 3D/WebGL/Three.js/Canvas scenes, animations, mini-games, "
+    "dashboards, interactive demos, or generative UI widgets: write a self-contained HTML "
+    "document and publish it with artifact.publish (type=page) so it lands in the "
+    "'Interactive Page' creation zone. Do NOT route interactive/3D web pages to design.*.",
+    "2) Static visual mockups, UI layouts, wireframes, or design-system boards: use the "
+    "design studio tools (design.list / design.get / design.create / design.update / "
+    "design.patch / design.layout / design.ai) and call design.share so it lands in the "
+    "'Design / Canvas' creation zone. Do not substitute screenshots for a design draft.",
+    "3) Markdown reports, plans, specs, or notes: publish with artifact.publish (type=doc) "
+    "so it lands in the 'Document' creation zone. If the user's request is ambiguous between "
+    "an interactive page and a static design draft, ask once before building.",
     "Icon nodes take an icon name. If the built-in set has nothing that fits, call "
     "design.icon_create to draw the missing icon from SVG-style parts (path / circle / line / "
     "rect / polyline), then reference it by that name in icon nodes — it renders in the canvas, "
@@ -91,9 +99,10 @@ FULL_RULES: tuple[str, ...] = (
     "via systemctl / service / reboot) still require explicit per-use user approval. Ask "
     "yourself twice whether you really need them; if so, explain why and wait for the user. "
     "A previous approval never carries over to the next command.",
-    "For page, UI or visual design tasks, use the design studio tools (design.create / "
-    "design.update / design.ai) and share the result with design.share; revise existing "
-    "designs with design.ai instead of rewriting them.",
+    "Creation zones are strictly separated: publish interactive HTML / 3D / WebGL / "
+    "animation / demo / generative widget pages with artifact.publish (type='page'); "
+    "publish Markdown documents with artifact.publish (type='doc'); use design.* + "
+    "design.share ONLY for static visual design drafts / UI canvas mockups.",
     "Deliver finished files the user should take away with file.deliver (workspace-relative "
     "paths); skip intermediate artifacts and logs.",
     "Publish standalone pages or Markdown documents with artifact.publish so the user gets a "
@@ -108,9 +117,10 @@ UNATTENDED_RULES: tuple[str, ...] = (
     "conservative: avoid destructive operations, never read or copy secrets unless the task "
     "explicitly requires it, never restart the host, and never push to a shared branch "
     "without a clear reason.",
-    "For page, UI or visual design tasks, use the design studio tools (design.create / "
-    "design.update / design.ai) and share the result with design.share; revise existing "
-    "designs with design.ai instead of rewriting them.",
+    "Creation zones are strictly separated: publish interactive HTML / 3D / WebGL / "
+    "animation / demo / generative widget pages with artifact.publish (type='page'); "
+    "publish Markdown documents with artifact.publish (type='doc'); use design.* + "
+    "design.share ONLY for static visual design drafts / UI canvas mockups.",
     "Deliver finished files the user should take away with file.deliver (workspace-relative "
     "paths); skip intermediate artifacts and logs.",
     "Publish standalone pages or Markdown documents with artifact.publish; artifacts are "

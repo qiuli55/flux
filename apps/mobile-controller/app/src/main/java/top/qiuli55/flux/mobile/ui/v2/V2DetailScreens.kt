@@ -822,6 +822,12 @@ private fun TaskMessage.toV2Message(): V2Message? {
             return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, artifactCard = card)
         }
     }
+    // 生成式 UI 组件卡片（指标卡 / 柱状图 / 表格 / 交互清单 / 规格确认网格）
+    if (kind == "widget_card" || kind == "generative_card") {
+        parseGenerativeWidgetCard(payload)?.let { card ->
+            return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, widgetCard = card)
+        }
+    }
     // Plan 模式产出的计划卡：标题 + 步骤 + 涉及文件 + 计划文档路径
     if (kind == "plan_card") {
         parsePlanCard(payload)?.let { card ->

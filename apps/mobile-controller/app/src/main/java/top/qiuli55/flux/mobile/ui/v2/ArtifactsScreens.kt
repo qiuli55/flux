@@ -139,7 +139,10 @@ fun ArtifactsScreen(
     var newOpen by remember { mutableStateOf(false) }
     val visible = state.visible
     val colors = FluxTheme.colors
-    val filters = listOf(FILTER_ALL, FILTER_DOC, FILTER_DESIGN, FILTER_PAGE)
+    val filters = listOf(FILTER_ALL, FILTER_PAGE, FILTER_DESIGN, FILTER_DOC)
+    val pageCount = state.items.count { it.type == FILTER_PAGE }
+    val designCount = state.items.count { it.type == FILTER_DESIGN }
+    val docCount = state.items.count { it.type == FILTER_DOC }
 
     V2PullRefresh(
         modifier = Modifier.fillMaxSize().padding(top = extraTop),
@@ -174,10 +177,18 @@ fun ArtifactsScreen(
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 FluxSegmentedFilter(
-                    items = listOf("全部", "文档", "设计稿 / 画布", "交互页面"),
+                    items = listOf(
+                        "全部",
+                        "交互页面 $pageCount",
+                        "设计稿 $designCount",
+                        "文档 $docCount",
+                    ),
                     selectedIndex = filters.indexOf(state.filter).coerceAtLeast(0),
                     onSelected = { onFilter(filters[it]) },
                 )
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                ZoneResponsibilityBanner(state.filter)
             }
 
             if (state.error != null || state.notice != null) {
@@ -211,6 +222,37 @@ fun ArtifactsScreen(
                         }
                     }
                 }
+                state.filter == FILTER_ALL -> {
+                    val zoneOrder = listOf(
+                        Triple(FILTER_PAGE, "交互页面", "可运行 HTML / 3D / WebGL / 交互组件"),
+                        Triple(FILTER_DESIGN, "设计稿 / 画布", "静态视觉稿与多屏画板"),
+                        Triple(FILTER_DOC, "文档", "Markdown 报告与方案"),
+                    )
+                    zoneOrder.forEach { (zoneType, zoneTitle, zoneDesc) ->
+                        val group = visible.filter { it.type == zoneType }
+                        if (group.isNotEmpty()) {
+                            item(
+                                key = "header:$zoneType",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                ZoneSectionHeader(
+                                    title = "$zoneTitle（${group.size}）",
+                                    subtitle = zoneDesc,
+                                )
+                            }
+                            items(
+                                group,
+                                key = { it.id },
+                                span = { item -> GridItemSpan(if (item.type == FILTER_DOC) maxLineSpan else 1) },
+                            ) { artifact ->
+                                PaperWorkCard(artifact) {
+                                    val designId = artifact.designId
+                                    if (designId != null) onOpenDesign(designId) else onOpenArtifact(artifact.id)
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> items(
                     visible,
                     key = { it.id },
@@ -235,6 +277,46 @@ fun ArtifactsScreen(
                 onOpenDesignStudio()
             },
         )
+    }
+}
+
+@Composable
+private fun ZoneResponsibilityBanner(filter: String) {
+    val (title, body) = when (filter) {
+        FILTER_PAGE -> "交互页面区 · 可运行" to
+            "存放可运行的单文件网页、3D / WebGL / Three.js / Canvas、动画与生成式交互组件（点开直接运行）。"
+        FILTER_DESIGN -> "设计稿 / 画布区 · 静态视觉稿" to
+            "存放 Luma 设计工作室的静态 UI 视觉稿、线框图与多屏画板，不与可运行网页混放。"
+        FILTER_DOC -> "文档区 · Markdown" to
+            "存放技术方案、分析报告、规格说明与复盘笔记，专注长文结构化阅读。"
+        else -> "创作三分区 · 各司其职" to
+            "交互页面（可运行 HTML / 3D）、设计稿 / 画布（静态视觉稿）、文档（Markdown）按区分组展示，互不串区。"
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(V2Colors.ink(.035f))
+            .border(1.dp, V2Colors.ink(.07f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Label(title, 11.5f, V2Colors.ink(.86f), FontWeight.SemiBold)
+        Spacer(Modifier.height(3.dp))
+        Label(body, 10f, V2Colors.ink(.50f), maxLines = 3)
+    }
+}
+
+@Composable
+private fun ZoneSectionHeader(title: String, subtitle: String) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(title, 12.5f, V2Colors.ink(.88f), FontWeight.SemiBold)
+        Spacer(Modifier.width(8.dp))
+        Label(subtitle, 10f, V2Colors.ink(.42f), maxLines = 1)
     }
 }
 
@@ -614,18 +696,28 @@ private fun ArtifactCreateSheet(
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .58f) {
         SheetHeader(
             "新建创作",
-            "选择作品类型并填写标题。",
+            "按分区选择产物类型：交互页面放可运行网页 / 3D；设计稿走设计工作室；文档放 Markdown。",
             onClose = onDismiss,
         )
         Column(Modifier.padding(horizontal = 20.dp).imePadding()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArtifactTypeOption(
-                    "页面", Icons.Outlined.Language, type == "page", Modifier.weight(1f),
+                    "交互页面", Icons.Outlined.Language, type == "page", Modifier.weight(1f),
                 ) { type = "page" }
                 ArtifactTypeOption(
                     "文档", Icons.Outlined.Description, type == "doc", Modifier.weight(1f),
                 ) { type = "doc" }
             }
+            Spacer(Modifier.height(6.dp))
+            Label(
+                if (type == "page") {
+                    "交互页面区：适合可运行 HTML、3D / WebGL / Canvas、交互演示与生成式组件。"
+                } else {
+                    "文档区：适合 Markdown 方案、技术报告、规格说明与复盘笔记。"
+                },
+                10f,
+                V2Colors.ink(.45f),
+            )
             Spacer(Modifier.height(14.dp))
             FluxTextField(
                 value = title,
@@ -635,7 +727,7 @@ private fun ArtifactCreateSheet(
                 enabled = !creating,
             )
             if (error != null) FluxNote(FluxChipTone.Error, "创建失败", error, Modifier.padding(top = 8.dp))
-            FluxTextButton("前往设计工作室", onOpenDesignStudio, enabled = !creating)
+            FluxTextButton("前往设计工作室（新建静态设计稿 / 画布）", onOpenDesignStudio, enabled = !creating)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhostButton("取消", onDismiss, Modifier.weight(1f))
@@ -919,6 +1011,8 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                         setSupportZoom(true)
                         builtInZoomControls = true
                         displayZoomControls = false
+                        mediaPlaybackRequiresUserGesture = false
+                        javaScriptCanOpenWindowsAutomatically = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
                         allowContentAccess = false

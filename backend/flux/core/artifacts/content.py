@@ -42,24 +42,30 @@ ASSET_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 TYPE_DESCRIPTIONS: tuple[dict[str, Any], ...] = (
     {
         "type": "page",
-        "label": "页面",
-        "description": "单文件 HTML 页面；标题优先取正文前 8KB 的 <title>。",
+        "label": "交互页面",
+        "description": (
+            "可运行的单文件 HTML / 3D / WebGL / Canvas / 动画与生成式交互组件；"
+            "标题优先取正文前 8KB 的 <title>，严禁误送至设计工作室。"
+        ),
         "stored": True,
-        "create_via": "POST /api/v1/artifacts",
+        "create_via": "POST /api/v1/artifacts / artifact.publish(type='page')",
     },
     {
         "type": "doc",
         "label": "文档",
-        "description": "Markdown 文档；缺标题时用首个 Markdown 标题回退。",
+        "description": "Markdown 报告、方案、笔记与技术文档；缺标题时用首个 Markdown 标题回退。",
         "stored": True,
-        "create_via": "POST /api/v1/artifacts",
+        "create_via": "POST /api/v1/artifacts / artifact.publish(type='doc')",
     },
     {
         "type": "design",
-        "label": "设计稿",
-        "description": "Luma 设计稿的只读聚合；不改名、不删除、不复制到 artifacts 表。",
+        "label": "设计稿 / 画布",
+        "description": (
+            "Luma 设计工作室的静态视觉稿与 UI 画板只读聚合；"
+            "仅承载视觉排版与设计组件，不与可交互网页混用。"
+        ),
         "stored": False,
-        "create_via": "设计工作室（/api/v1/designs）",
+        "create_via": "设计工作室（/api/v1/designs / design.share）",
     },
 )
 

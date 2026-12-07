@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from flux.core.agent_runtime.page_or_design import delivery_route_instruction
 from flux.core.agent_runtime.runtimes.base import (
     CLI_RUNTIMES,
     DEFAULT_RUNTIME,
@@ -162,6 +163,10 @@ class TaskRunService:
         )
         attachments = await _latest_attachments(container, task.id)
         lines = ["## 执行约束", *_mode_constraints(normalize_mode(mode or task.permission_mode))]
+        route_source = followup or f"{task.title or ''} {task.description or ''}".strip()
+        route_hint = delivery_route_instruction(route_source)
+        if route_hint:
+            lines += ["", "## 交付分区路由（严禁串区）", f"- {route_hint}"]
         if followup:
             lines += [
                 "",
@@ -323,9 +328,11 @@ def _mode_constraints(mode: str) -> list[str]:
             "没有人会在这轮执行中拦下你。",
             "- 越是没有把关，越要保守：不要执行 rm -rf、格式化、重启主机这类破坏性操作；"
             "不要读取或复制密钥内容，除非任务明确要求；不要凭空猜测后直接改生产数据。",
-            "- 设计任务仍必须用 design.* 工具产出，完成后 design.share 发进对话。",
-            "- 单文件页面 / Markdown 文档用 artifact.publish 发布进对话；产物默认私有，"
-            "回复里不要粘贴整段内容或链接。",
+            "- 创作三分区严禁串区：可运行网页 / 3D / WebGL / Canvas / 交互组件用 "
+            "artifact.publish(type=page) 发布（不要改用 design.* 出静态图）；"
+            "静态视觉设计稿 / UI 画板用 design.* + design.share；"
+            "Markdown 文档用 artifact.publish(type=doc)。说不清时先问一句不要猜；"
+            "产物默认私有，回复里不要粘贴整段内容或链接。",
             "- 结束时如实汇报做了哪些有风险的操作、改了哪些文件、还有哪些没验证。",
         ]
     if mode == "full":
@@ -334,9 +341,11 @@ def _mode_constraints(mode: str) -> list[str]:
             "- 受保护对象（.env / *.pem / SSH 私钥等敏感文件，systemctl / service / reboot 等"
             "系统服务操作）仍会逐次请求用户确认；先自问两次是否真的需要，再说明理由申请，"
             "不要假设上一次允许继续有效，也不要尝试绕过闸门。",
-            "- 设计任务仍必须用 design.* 工具产出，完成后 design.share 发进对话。",
-            "- 单文件页面 / Markdown 文档用 artifact.publish 发布进对话；产物默认私有，"
-            "回复里不要粘贴整段内容或链接。",
+            "- 创作三分区严禁串区：可运行网页 / 3D / WebGL / Canvas / 交互组件用 "
+            "artifact.publish(type=page) 发布（不要改用 design.* 出静态图）；"
+            "静态视觉设计稿 / UI 画板用 design.* + design.share；"
+            "Markdown 文档用 artifact.publish(type=doc)。说不清时先问一句不要猜；"
+            "产物默认私有，回复里不要粘贴整段内容或链接。",
             "- 结束时如实汇报改了哪些文件、跑了什么验证、还有哪些风险。",
         ]
     return [
@@ -347,6 +356,9 @@ def _mode_constraints(mode: str) -> list[str]:
         "预演通过后必须再调用 proposal.create 提交同一份 payload，才算交卷。",
         "- 高风险命令（删除、git commit/push、安装依赖、联网、改系统服务）会先请求用户允许；"
         "低风险只读命令自动执行，不要试图绕过审批。",
+        "- 创作三分区严禁串区：可运行网页 / 3D / WebGL / Canvas / 交互组件用 "
+        "artifact.publish(type=page) 发布；静态视觉设计稿 / UI 画板用 design.* + design.share；"
+        "Markdown 文档用 artifact.publish(type=doc)。说不清时先问一句不要猜。",
     ]
 
 

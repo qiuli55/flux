@@ -1800,6 +1800,10 @@ private fun MessageRow(
         }
         return
     }
+    if ((message.kind == "widget_card" || message.kind == "generative_card") && message.widgetCard != null) {
+        GenerativeWidgetCardMessage(message.widgetCard, message.time)
+        return
+    }
     if (message.kind == "plan_card" && message.planCard != null) {
         // Plan 模式产出的实施计划：独立白卡，点标题展开步骤
         PlanCardMessage(message.planCard, message.time)

@@ -2237,8 +2237,11 @@ def design_tools() -> tuple[ToolSpec, ...]:
             name="design.create",
             title="新建设计稿",
             description=(
-                "在设计工作室新建设计稿并写入画板。做页面/UI/视觉设计必须走这个工具，不要用"
-                "自写 HTML、截图或静态图片代替。screens 里每个画板需要 id、name、w、h，"
+                "在设计工作室新建【静态设计稿 / 画布】并写入画板。仅用于静态视觉稿、UI 界面布局、"
+                "线框图、设计系统与多屏画板（此时不要用手写 HTML 或静态图替代）。"
+                "如果用户要的是可运行的网页、3D / WebGL / Three.js / Canvas / 动画 / 小游戏 / "
+                "仪表盘 / 生成式交互组件，不要调本工具，请直接用 artifact.publish(type='page')。"
+                "screens 里每个画板需要 id、name、w、h，"
                 "nodes 是图层数组（text/card/pill/circle/decor 等，坐标与尺寸用数字）。"
                 "图标用 type=icon + icon 名称；内置图标不够时先调 design.icon_create 画一个。"
             ),
