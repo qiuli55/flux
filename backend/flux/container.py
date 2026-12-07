@@ -69,6 +69,8 @@ from flux.core.knowledge import (
 )
 from flux.core.mcp.auth import AgentTokenService
 from flux.core.mcp_connectors import McpConnectorService
+from flux.core.memory.dreaming import DreamingService
+from flux.core.memory.notes import MemoryWikiService, ProjectMemoryNoteRepository
 from flux.core.memory.prefs import MemoryPrefsStore
 from flux.core.memory.repository import MemoryRepository
 from flux.core.memory.service import MemoryService
@@ -146,6 +148,10 @@ class Container:
     brain_refresher: BrainRefresher = field(init=False)
     memory_repo: MemoryRepository = field(init=False)
     memory: MemoryService = field(init=False)
+    #: 结构化项目记忆笔记 / 主题化 Wiki 索引 / Grounded Dreaming 巩固服务
+    memory_notes: ProjectMemoryNoteRepository = field(init=False)
+    memory_wiki: MemoryWikiService = field(init=False)
+    memory_dreamer: DreamingService = field(init=False)
     #: Artifacts 成品（页面 / 文档）落 artifacts 表；设计稿仍由 Luma 代理聚合
     artifacts: ArtifactRepository = field(init=False)
     task_repo: TaskRepository = field(init=False)
@@ -366,6 +372,17 @@ class Container:
         # 写入必须走受控路径（用户 REST / 平台代码），Agent 面只有只读的 memory.recall
         self.memory_repo = MemoryRepository(self.session_factory)  # type: ignore[attr-defined]
         self.memory = MemoryService(self.memory_repo, brain=self.brain)
+        # 结构化项目记忆笔记 / 主题化 Wiki / Grounded Dreaming（Anthropic memory 架构）
+        self.memory_notes = ProjectMemoryNoteRepository(self.session_factory)  # type: ignore[attr-defined]
+        self.memory_wiki = MemoryWikiService(
+            self.memory_notes, workspace_root=self.settings.workspace_root
+        )
+        self.memory_dreamer = DreamingService(
+            self.memory_wiki,
+            workspace=self.workspace,
+            router=self.router,
+            workspace_root=self.settings.workspace_root,
+        )
         self.artifacts = ArtifactRepository(  # type: ignore[attr-defined]
             self.session_factory, self.settings
         )
@@ -442,6 +459,7 @@ class Container:
             tasks=self.task_repo,
             workspace=self.workspace,
             bus=self.bus,
+            dreamer=self.memory_dreamer,
         )
         self.brain_refresher.attach()
         self.dsh.supervisor.add_reconcile_hook(self.task_runs.reconcile_orphan_tasks)
@@ -673,6 +691,8 @@ class Container:
         self.git_client.workspace_root = value
         self.files.workspace_root = value
         self.brain.workspace_root = value
+        self.memory_wiki.workspace_root = value
+        self.memory_dreamer.workspace_root = value
         return value
 
     async def _group_handoff_context(self, task: Any) -> str:

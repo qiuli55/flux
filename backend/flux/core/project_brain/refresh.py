@@ -47,6 +47,7 @@ class BrainRefresher:
         tasks: Any,
         workspace: Any,
         bus: EventBus,
+        dreamer: Any = None,
         interval_seconds: float = DEFAULT_REFRESH_INTERVAL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -54,6 +55,7 @@ class BrainRefresher:
         self._tasks = tasks
         self._workspace = workspace
         self._bus = bus
+        self._dreamer = dreamer
         self._interval = max(interval_seconds, 0.0)
         self._clock = clock
         self._last_scan: dict[str, float] = {}
@@ -95,6 +97,9 @@ class BrainRefresher:
                 content=_apply_note(payload),
                 meta={"source": "apply", "batch_id": batch_id},
             )
+            if self._dreamer is not None:
+                # 确定性零 LLM Dreaming：按最新磁盘文件 sha256 立即标脏受影响记忆锚点
+                await self._dreamer.dream(project_id, use_llm=False)
             logger.info(
                 "Apply 已沉淀到项目 Brain project=%s batch=%s files=%s",
                 project_id,

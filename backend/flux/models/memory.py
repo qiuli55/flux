@@ -9,10 +9,11 @@ User 条目的 key 恒为 NULL——同一唯一约束下多个 NULL 互相不�
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -53,3 +54,59 @@ class MemoryEntry(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+class ProjectMemoryNote(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """项目级结构化记忆笔记（Memory Notes 层，支撑主题化 Wiki 与 Grounded Dreaming）。
+
+    每条笔记绑定所属项目、主题（topic）、类型（working_pattern / pitfall / decision /
+    architecture / convention）、生命周期状态（candidate / verified / stale / superseded /
+    archived）、原始证据引用（evidence_refs）、文件指纹锚点（anchors）以及冲突替代链
+    （supersedes_id），同时记录注入/命中/按需取回计数以驱动晋升与淘汰。
+    """
+
+    __tablename__ = "project_memory_notes"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    topic: Mapped[str] = mapped_column(
+        String(64), index=True, default="general", server_default="general"
+    )
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    content: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        String(16), index=True, default="candidate", server_default="candidate"
+    )
+    promoted: Mapped[bool] = mapped_column(Boolean, index=True, default=False, server_default="0")
+    source: Mapped[str] = mapped_column(String(64), default="agent", server_default="agent")
+    evidence_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    anchors: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True, nullable=True)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    fetch_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    injected_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column("metadata", JSON, default=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "project_id": str(self.project_id),
+            "topic": self.topic,
+            "kind": self.kind,
+            "title": self.title,
+            "content": self.content,
+            "status": self.status,
+            "promoted": bool(self.promoted),
+            "source": self.source,
+            "evidence_refs": list(self.evidence_refs or []),
+            "anchors": list(self.anchors or []),
+            "supersedes_id": str(self.supersedes_id) if self.supersedes_id else None,
+            "hit_count": int(self.hit_count or 0),
+            "fetch_count": int(self.fetch_count or 0),
+            "injected_count": int(self.injected_count or 0),
+            "last_used_at": _iso(self.last_used_at),
+            "metadata": dict(self.meta or {}),
+            "created_at": _iso(self.created_at),
+            "updated_at": _iso(self.updated_at),
+        }

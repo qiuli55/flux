@@ -28,6 +28,7 @@ from flux.core.context.compress import extract, select, verify
 from flux.core.context.metrics import FeedMetrics
 from flux.core.context.redact import redact, redact_then_clip
 from flux.core.context.tiers import Tier, tier_rank
+from flux.enums import BrainSection
 from flux.errors import ValidationError
 from flux.logging import get_logger
 
@@ -55,24 +56,35 @@ PROVENANCE_NOTE = (
     "断言不等于事实，动手前请用 workspace.read / workspace.diff 核对磁盘当前状态。"
 )
 
+#: Project Brain 进入 P0 的核心分区（排除 AGENT_NOTES 流水账，避免状态日志占满常驻预算）
+_CORE_BRAIN_SECTIONS: list[BrainSection] = [
+    section for section in BrainSection if section is not BrainSection.AGENT_NOTES
+]
+#: AGENT_NOTES 降级为 P1/WARM 时最多带多少条近期沉淀
+MAX_BRAIN_NOTES = 8
+
 #: 每类 entry 属于哪个分区（§6.2）：必留区先占预算，可压区才能被编码，可取区只留 ref
 _ZONE_BY_KIND: dict[str, Zone] = {
     "task": Zone.P0,
     "verify": Zone.P0,
     "brain": Zone.P0,
+    "memory_index": Zone.P0,
     "runs": Zone.P1,
     "proposals": Zone.P1,
+    "brain_notes": Zone.P1,
     "steps": Zone.P2,
 }
 
-#: 每类 entry 属于哪一层（§6.5）：任务与 Brain 是当轮事实（热，永不替换）；
-#: 近期 Run 与提案是中段，预算吃紧时先编码；历史 step 是远段，最后才降级为 ref。
+#: 每类 entry 属于哪一层（§6.5）：任务与核心 Brain 是当轮事实（热，永不替换）；
+#: 近期 Run、提案与 Brain 沉淀笔记是中段，预算吃紧时先编码；历史 step 是远段，最后才降级为 ref。
 _TIER_BY_KIND: dict[str, Tier] = {
     "task": Tier.HOT,
     "verify": Tier.HOT,
     "brain": Tier.HOT,
+    "memory_index": Tier.HOT,
     "runs": Tier.WARM,
     "proposals": Tier.WARM,
+    "brain_notes": Tier.WARM,
     "steps": Tier.COLD,
 }
 
@@ -82,7 +94,9 @@ _RETRIEVE_HINTS: dict[str, str] = {
     "task": "context.get(task_id=<id>)",
     "verify": "context.get(task_id=<id>)",
     "brain": "context.get(project_id=<id>)",
-    "runs": "context.get(task_id=<id>) / context.steps(run_id=<run_id>)",
+    "brain_notes": "memory.recall(project_id=<id>)",
+    "memory_index": "memory.wiki(project_id=<id>)",
+    "runs": "context.steps(run_id=<run_id>) / context.search(token=<线索>)",
     "proposals": "context.get(task_id=<id>) / workspace.diff(change_id=<提案 id>)",
     "step": "context.fetch(step_id=<id>)",
 }
@@ -143,7 +157,7 @@ async def package_context(
             entries.append(recent_runs)
 
     if project_uuid is not None:
-        brain_text = await container.brain.context(project_uuid)
+        brain_text = await container.brain.context(project_uuid, sections=_CORE_BRAIN_SECTIONS)
         entries.append(
             _entry(
                 kind="brain",
@@ -152,6 +166,36 @@ async def package_context(
                 ref=f"brain:{project_uuid}",
             )
         )
+        # 结构化项目记忆笔记（顶层硬预算 Wiki 索引）：有活跃笔记时随项目上下文一同下发
+        memory_wiki = getattr(container, "memory_wiki", None)
+        if memory_wiki is not None:
+            index_view = await memory_wiki.render_index(project_uuid)
+            if index_view["content"]:
+                entries.append(
+                    _entry(
+                        kind="memory_index",
+                        title=f"项目记忆索引（{index_view['topic_count']} 个专题）",
+                        text=index_view["content"],
+                        ref=f"memory_index:{project_uuid}",
+                    )
+                )
+        brain_sections = await container.brain.sections(project_uuid)
+        agent_notes = brain_sections.get(BrainSection.AGENT_NOTES.value, [])[-MAX_BRAIN_NOTES:]
+        if agent_notes:
+            note_lines = ["# 近期项目沉淀笔记（P1 可压区）"]
+            for note in agent_notes:
+                body = redact(str(note.get("content") or "").strip(), literals=literals).text
+                if body:
+                    note_lines.append(f"- {body}")
+            if len(note_lines) > 1:
+                entries.append(
+                    _entry(
+                        kind="brain_notes",
+                        title=f"项目沉淀笔记（{len(note_lines) - 1} 条）",
+                        text="\n".join(note_lines),
+                        ref=f"brain_notes:{project_uuid}",
+                    )
+                )
 
     # 验证命令（P0）：这是 Apply 之后平台**真会执行**的那条命令，不是建议。
     # 提前告诉 agent，是为了让它提交提案前先自己跑一遍，而不是交卷后才发现测试挂。

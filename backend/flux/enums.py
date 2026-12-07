@@ -238,6 +238,30 @@ class MemoryLayer(StrEnum):
     ENVIRONMENT = "environment"
 
 
+class MemoryNoteKind(StrEnum):
+    """结构化项目记忆笔记的类型（参考 Anthropic《The components of agent memory》）。
+
+    同时覆盖成功经验（working_pattern）与踩坑教训（pitfall），以及显式决策、架构与规范，
+    避免「只记失败反而拉低收益」或把流水账塞进长期记忆。
+    """
+
+    WORKING_PATTERN = "working_pattern"
+    PITFALL = "pitfall"
+    DECISION = "decision"
+    ARCHITECTURE = "architecture"
+    CONVENTION = "convention"
+
+
+class MemoryNoteStatus(StrEnum):
+    """项目记忆笔记的生命周期状态（支持证据校验、文件指纹标脏与冲突替代链）。"""
+
+    CANDIDATE = "candidate"
+    VERIFIED = "verified"
+    STALE = "stale"
+    SUPERSEDED = "superseded"
+    ARCHIVED = "archived"
+
+
 class AcceptMode(StrEnum):
     """Supervisor 的准入模式（参考 DeepSeek Super-agent 的三档）。
 

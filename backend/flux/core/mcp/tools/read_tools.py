@@ -33,7 +33,7 @@ from flux.core.virtual_workspace.path_guard import (
     ensure_not_secret_path,
     is_secret_path,
 )
-from flux.enums import Capability
+from flux.enums import Capability, ContextTokenKind
 from flux.errors import AIOSError, NotFoundError, PermissionDeniedError, ValidationError
 
 CONTEXT_GET_SCHEMA: dict[str, Any] = {
@@ -249,6 +249,109 @@ async def context_steps(ctx: ToolContext, params: dict[str, Any]) -> dict[str, A
         "count": len(rows),
         "steps": rows,
         "note": "这是目录行；需要某一步的原文时用 context.fetch(step_id=...) 按需取回。",
+    }
+
+
+MAX_CONTEXT_SEARCH = 50
+
+CONTEXT_SEARCH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "token": {
+            "type": "string",
+            "description": (
+                "搜索线索（文件名/路径、命令/工具名、域名/URL 或错误关键字如 AssertionError）"
+            ),
+        },
+        "kind": {
+            "type": "string",
+            "enum": [item.value for item in ContextTokenKind],
+            "description": "线索类别：file / command / url / error（可选，不传则跨类匹配）",
+        },
+        "run_id": {
+            "type": "string",
+            "description": "限定在某个 Run 内搜索；不传则默认当前 Run（X-Flux-Run-Id）",
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_CONTEXT_SEARCH,
+            "description": f"最多返回多少条匹配步骤，默认 20（上限 {MAX_CONTEXT_SEARCH}）",
+        },
+    },
+    "required": ["token"],
+    "additionalProperties": False,
+}
+
+
+async def context_search(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
+    """按线索（文件 / 命令 / URL / 错误关键字）反向检索当前任务授权范围内的 step 目录行。"""
+    reject_unknown(params, {"token", "kind", "run_id", "limit"})
+    token = require_str(params, "token")
+    kind_raw = optional_str(params, "kind")
+    kind: ContextTokenKind | None = None
+    if kind_raw is not None:
+        try:
+            kind = ContextTokenKind(kind_raw)
+        except ValueError as exc:
+            raise ValidationError(
+                f"不支持的 kind：{kind_raw}", details={"param": "kind", "value": kind_raw}
+            ) from exc
+    run_id = optional_str(params, "run_id") or ctx.identity.run_id
+    if not run_id:
+        raise ValidationError(
+            "需要 run_id：当前请求没有绑定 Run（缺 X-Flux-Run-Id）", details={"param": "run_id"}
+        )
+    limit = _optional_int(params, "limit", default=20)
+    if limit < 1 or limit > MAX_CONTEXT_SEARCH:
+        raise ValidationError(
+            f"参数 limit 必须在 1..{MAX_CONTEXT_SEARCH} 之间", details={"param": "limit"}
+        )
+
+    task_id = await ctx.container.context_assembler.scope_run(
+        ctx.identity.run_id, ctx.identity.agent_id, ctx.identity.context_scope
+    )
+    run = await ctx.container.run_repo.get(run_id)
+    if run is None or run.task_id != task_id:
+        raise NotFoundError("当前任务内找不到该 Run")
+
+    step_ids = await ctx.container.context_steps.lookup(
+        token=token, kind=kind, run_id=run_id, limit=limit
+    )
+    rows: list[dict[str, Any]] = []
+    for step_id in step_ids:
+        step = await ctx.container.context_steps.get(step_id)
+        if step.target_ref and is_secret_path(step.target_ref):
+            continue
+        summary = (
+            redact(
+                step.result_head or "",
+                literals=ctx.container.settings.redaction_literal_list,
+            )
+            .text.strip()
+            .replace("\n", " ")
+        )
+        rows.append(
+            {
+                "step_id": step.id,
+                "ref": ctx.container.context_assembler.step_record(step)["ref"]
+                if step.result_sha256
+                else None,
+                "catalog_line": catalog_line(step),
+                "kind": step.kind,
+                "status": step.status,
+                "tool": step.tool,
+                "target_ref": step.target_ref,
+                "summary": summary[:STEP_SUMMARY_CHARS],
+            }
+        )
+    return {
+        "run_id": run_id,
+        "token": token,
+        "kind": kind.value if kind else None,
+        "count": len(rows),
+        "steps": rows,
+        "note": "命中的步骤目录行；需要原文片段时调 context.fetch(ref=...) 按需取回。",
     }
 
 
@@ -579,12 +682,23 @@ def read_tools() -> tuple[ToolSpec, ...]:
             name="context.steps",
             title="列出 Run 的步骤目录",
             description=(
-                "列出本 Run（或本 Agent 的前序 Run）的 step 目录：工具、状态、时间、摘要。"
-                "失败步带 ! 标记。用它回看自己做过什么、接续上一轮；细节再用 context.fetch 取。"
+                "列出本 Run（或同任务前序 Run）的 step 目录：工具、状态、时间、摘要。"
+                "失败步带 ! 标记。用它回看自己或前任 Agent 做过什么；细节再用 context.fetch 取。"
             ),
             input_schema=CONTEXT_STEPS_SCHEMA,
             capability=Capability.FILE_READ,
             handler=context_steps,
+        ),
+        ToolSpec(
+            name="context.search",
+            title="按线索检索历史步骤",
+            description=(
+                "按文件名、命令/工具名、域名或错误关键字（如 AssertionError/FAILED）反向检索"
+                "本 Run 或同任务前序 Run 的 step 目录行，再配合 context.fetch 按需取回原文。"
+            ),
+            input_schema=CONTEXT_SEARCH_SCHEMA,
+            capability=Capability.FILE_READ,
+            handler=context_search,
         ),
         ToolSpec(
             name="workspace.read",

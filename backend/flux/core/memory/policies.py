@@ -51,8 +51,9 @@ ENVIRONMENT_MEMORY_SEED: tuple[tuple[str, str], ...] = (
     ),
     (
         "runtime.memory_write",
-        "记忆写入必须走受控路径：User Memory 仅由用户确认后写入，Agent 不得直写；"
-        "Project Memory 由扫描与工作沉淀产生。",
+        "记忆写入必须走受控路径：User Memory 由用户管理，Agent 仅可通过 memory.remember "
+        "记录低频稳定的长期偏好（受密钥红线与每轮限流约束）；"
+        "Project 经验通过结构化笔记与受控沉淀维护。",
     ),
     (
         "runtime.secrets",
@@ -63,6 +64,6 @@ ENVIRONMENT_MEMORY_SEED: tuple[tuple[str, str], ...] = (
 #: `memory.recall` 固定写进返回包的采信规则（与 context.get 的 note 同一口径）
 RECALL_NOTE = (
     "Memory 是被记住的结论（快照），不替代事实核对；"
-    "写入必经受控路径——User 记忆由用户确认，Agent 不得直写。"
+    "写入必经受控路径与密钥红线检查。"
     "跨 Workspace 仅 User / Environment 两层可见，Project 记忆只在所属项目内出现。"
 )

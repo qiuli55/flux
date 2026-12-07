@@ -89,6 +89,23 @@ AGENT_IDENTITY_INSTRUCTIONS = (
 )
 
 
+#: 跳过成功态自我摄入的只读上下文/记忆查询工具：把刚读出来的整包快照再写回
+#: context_steps 和 CAS 原文库只会造成自指放大与日志噪声（失败态仍照常摄入以利排障）。
+_SKIP_INGEST_TOOLS: frozenset[str] = frozenset(
+    {
+        "context.boot",
+        "context.get",
+        "context.fetch",
+        "context.steps",
+        "context.search",
+        "flux_context",
+        "memory.recall",
+        "memory.wiki",
+        "memory.dream",
+    }
+)
+
+
 class McpServer:
     """JSON-RPC 消息处理器。一个实例可以服务任意多次调用（无会话状态）。"""
 
@@ -263,6 +280,8 @@ class McpServer:
         """
         run_id = identity.run_id
         if run_id is None:
+            return
+        if status is StepStatus.OK and spec.name in _SKIP_INGEST_TOOLS:
             return
         try:
             text = json.dumps(data, ensure_ascii=False, indent=2)
