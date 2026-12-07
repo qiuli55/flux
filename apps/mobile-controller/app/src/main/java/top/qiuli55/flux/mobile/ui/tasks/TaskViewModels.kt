@@ -131,6 +131,7 @@ data class TaskDetailUiState(
     val error: String? = null,
     val notice: String? = null,
     val sending: Boolean = false,
+    val sendError: String? = null,
     val busyAction: String? = null,
     val draft: String = "",
     //: 流式回复 + 执行过程 + 连接状态：由 TaskStreamReducer 归约后的不可变快照。
@@ -153,18 +154,18 @@ data class TaskDetailUiState(
     val uploading: Boolean = false,
 )
 
-/** 用户点 X 关掉会话提示：error / notice 一起清空。 */
+/** 关闭本次提示，继续保留已恢复的草稿。 */
 internal fun TaskDetailUiState.withDismissedNotice(): TaskDetailUiState =
-    copy(notice = null, error = null)
+    copy(notice = null, error = null, sendError = null)
 
 /**
  * 开始新一轮发送：清掉上一轮遗留的状态提示（任务已取消 / 已切换模型 / 已排队切换 Agent 等）。
  *
  * 这些提示不是发送失败；若继续留着，发送成功后 UI 可能把它们误判成本轮失败而不清空草稿。
- * 真正的发送失败由随后写入的 [TaskDetailUiState.error] 表达。
+ * 真正的发送失败由 [TaskDetailUiState.sendError] 表达，后台刷新不会清掉它。
  */
 internal fun TaskDetailUiState.withSendStarted(): TaskDetailUiState =
-    copy(sending = true, error = null, notice = null, draft = "")
+    copy(sending = true, sendError = null, error = null, notice = null, draft = "")
 
 /**
  * 把一次成功的刷新并入当前 UI 状态。
@@ -519,7 +520,12 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 // 部分正文：任务落定后同样要收尾，否则流式气泡会和落库消息同时挂着。
                 val stream = if (settleLive && (snapshot.liveActive || snapshot.stages.isNotEmpty())) {
                     Log.i(FLUX_STREAM_LOG_TAG, "refresh settles live bubble finished=$finished")
-                    streamReducer.settleFinished()
+                    val status = when {
+                        run?.timeoutKind != null -> "timeout"
+                        run?.finishReason == "truncated" -> "interrupted"
+                        else -> run?.status ?: task.status
+                    }
+                    streamReducer.settleFinished(status)
                 } else {
                     snapshot
                 }
@@ -634,6 +640,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 if (!announcedLive) {
                     announcedLive = true
                     applyStreamSnapshot(streamReducer.onOpen())
+                    if (!firstPoll) refresh()
                 }
                 // 缓冲区可能保留着上一轮已结束的事件：先把 seq 推进到队尾，再过滤掉旧内容
                 fetched.lastOrNull()?.let { lastStreamSeq = maxOf(lastStreamSeq, it.seq) }
@@ -666,7 +673,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     onOpen = {
                         viewModelScope.launch {
                             if (generation != streamGeneration) return@launch
+                            val reconnecting = streamReducer.snapshot().reconnectAttempt > 0
                             applyStreamSnapshot(streamReducer.onOpen())
+                            if (reconnecting) refresh()
                             Log.i(FLUX_STREAM_LOG_TAG, "stream connected afterSeq=$lastStreamSeq")
                         }
                     },
@@ -708,7 +717,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             Log.e(FLUX_STREAM_LOG_TAG, "stream gave up after ${snapshot.reconnectAttempt} attempts")
             // 标记为未启用：用户点「重试」或发下一条消息时还能重新建流，不会被 startStream 的幂等直接挡掉
             streamEnabled = false
-            applyStreamSnapshot(streamReducer.onTerminal("实时连接失败，请重试"))
+            applyStreamSnapshot(streamReducer.onTerminal("实时连接失败，请重连查看任务结果"))
+            refresh(quiet = true)
             return
         }
         scheduleStreamReconnect(snapshot.reconnectAttempt)
@@ -809,7 +819,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     private fun handleStreamSideEffect(event: TaskStreamEvent) {
         val current = _state.value
         when (event.type) {
-            "assistant_message", "run_started", "run_status", "run_finished" -> refresh(quiet = true)
+            "assistant_message", "run_started", "run_status" -> refresh(quiet = true)
+            // 结果事件在任务与消息写入后发布，避免之前尚在执行中的刷新覆盖终态。
+            "run_finished" -> refresh()
             "assistant_error" -> {
                 val reason = streamString(event, "error").ifBlank { "回复中断" }
                 Log.w(
@@ -904,10 +916,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 refresh()
                 // 上次连接重试耗尽后流是停的：新一轮消息发出时顺手把实时流重新建起来
                 if (!streamEnabled) startStream()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(sending = false, draft = content, error = e.message)
+                _state.value = _state.value.copy(sending = false, draft = content, sendError = e.message)
             } catch (e: Exception) {
-                _state.value = _state.value.copy(sending = false, draft = content, error = e.message ?: "发送失败")
+                _state.value = _state.value.copy(
+                    sending = false, draft = content, sendError = e.message ?: "发送结果未确认",
+                )
             }
         }
     }

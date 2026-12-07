@@ -716,9 +716,8 @@ fun V2TaskChatScreen(
             canSwitchModel = canSwitchModel,
             pendingAgentId = pendingAgentId,
             pendingAgentLabel = pendingAgentLabel,
-            notice = state.error?.let { it } ?: state.notice,
-            // 清空草稿只看真正的发送失败；「任务已取消」等状态提示不能算失败。
-            sendError = state.error,
+            notice = state.sendError ?: state.error ?: state.notice,
+            sendError = state.sendError,
             // X 关掉会话提示（已切换模型 / 已排队切换 Agent 等）：清掉 error/notice，
             // 后续轮询只更新任务数据，不会把同一条提示写回来。
             onDismissNotice = { vm.dismissNotice() },
@@ -767,8 +766,15 @@ fun V2TaskChatScreen(
             },
             // 标题副标题：任务状态 + 最近一条消息时间（与设计稿一致）
             headerStatus = task?.let { t ->
-                "${t.status.toV2TaskStatus().label} · " +
-                    (messages.lastOrNull()?.time?.takeIf { it.isNotBlank() } ?: clockLabel(t.createdAt))
+                val run = state.run?.takeIf { it.runId == t.runId }
+                when {
+                    state.sending -> "正在发送…"
+                    state.sendError != null -> "本轮发送未确认"
+                    run?.status == "timeout" || run?.timeoutKind != null -> "执行超时"
+                    run?.status == "interrupted" || run?.finishReason == "truncated" -> "执行已中断"
+                    else -> "${t.status.toV2TaskStatus().label} · " +
+                        (messages.lastOrNull()?.time?.takeIf { it.isNotBlank() } ?: clockLabel(t.createdAt))
+                }
             },
             // 待审核卡：只算还没处理的改动，点一下进文件改动页
             pendingChangeCount = state.changes.count { it.status == "pending" },

@@ -780,7 +780,7 @@ internal fun StreamStatusRow(
         val text = when {
             error != null -> "生成中断：$error"
             reconnecting -> "连接中断，正在重连…"
-            failed -> "实时连接已断开"
+            failed -> stream.connectionError ?: "实时连接已断开，正在运行的任务可继续"
             else -> "已停止生成"
         }
         val color = if (error != null || failed) {
@@ -789,7 +789,7 @@ internal fun StreamStatusRow(
             V2Colors.ink(.42f)
         }
         Label(text, 10f, color, mono = error == null && !stream.cancelled, maxLines = 2)
-        if (error != null || failed) {
+        if (failed) {
             Spacer(Modifier.width(8.dp))
             Label(
                 "重试",

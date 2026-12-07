@@ -380,7 +380,7 @@ class StreamReducerTest {
         reducer.apply(text(1, "中途小结"))
         reducer.flush()
         reducer.apply(tool(2, "call-3", "running", detail = "make"))
-        reducer.apply(event(3, "run_finished"))
+        reducer.apply(event(3, "run_finished", "status" to "completed"))
 
         val snapshot = reducer.snapshot()
         assertFalse(snapshot.liveActive)
@@ -397,7 +397,7 @@ class StreamReducerTest {
     fun `late deltas after run terminal are ignored and do not resurrect the bubble`() {
         reducer.apply(text(1, "最终答案"))
         reducer.flush()
-        reducer.apply(event(2, "run_finished"))
+        reducer.apply(event(2, "run_finished", "status" to "completed"))
         assertEquals(StreamApply.IGNORED, reducer.apply(delta(3, "迟到的增量")))
         reducer.flush()
 
@@ -451,7 +451,7 @@ class StreamReducerTest {
         reducer.apply(tool(4, "c1", "completed", output = "web"))
         reducer.apply(text(5, "## 结果\n\n前端已启动。"))
         reducer.flush()
-        reducer.apply(event(6, "run_finished"))
+        reducer.apply(event(6, "run_finished", "status" to "completed"))
 
         val snapshot = reducer.snapshot()
         assertEquals(
@@ -473,7 +473,7 @@ class StreamReducerTest {
 
     @Test
     fun `settle after terminal tolerates late tool events`() {
-        reducer.apply(event(1, "run_finished"))
+        reducer.apply(event(1, "run_finished", "status" to "completed"))
         // 收尾后仍有工具补发：不崩、不重新点亮运行条
         reducer.apply(tool(2, "c1", "completed", output = "late"))
         reducer.settleFinished()
@@ -505,12 +505,34 @@ class StreamReducerTest {
 
         assertEquals("部分内容", snapshot.liveText)
         assertEquals(StreamConnection.FAILED, snapshot.connection)
-        assertEquals("实时连接失败，请重试", snapshot.terminalError)
-        assertEquals(StreamToolStatus.FAILED, snapshot.tools[0].status)
+        assertEquals("实时连接失败，请重试", snapshot.connectionError)
+        assertNull(snapshot.terminalError)
+        assertNull(snapshot.runEndedAtMs)
+        assertEquals(StreamToolStatus.RUNNING, snapshot.tools[0].status)
 
         val retried = reducer.retry()
-        assertNull(retried.terminalError)
+        assertNull(retried.connectionError)
         assertEquals(StreamConnection.CONNECTING, retried.connection)
+        reducer.onOpen()
+        reducer.apply(tool(3, "call-5", "completed"))
+        reducer.apply(text(4, "重连后继续"))
+        assertTrue(reducer.flush().liveText.contains("重连后继续"))
+    }
+
+    @Test
+    fun `run timeout keeps partial text and never completes unfinished tool`() {
+        reducer.apply(delta(1, "部分内容"))
+        reducer.apply(tool(2, "call-timeout", "running"))
+        assertEquals(StreamApply.IGNORED, reducer.apply(event(3, "run_status", "status" to "running")))
+        assertTrue(reducer.snapshot().liveActive)
+        reducer.apply(event(4, "run_status", "status" to "timeout", "finish_reason" to "truncated"))
+        reducer.apply(event(5, "run_finished", "status" to "failed", "finish_reason" to "truncated"))
+        val timeout = reducer.snapshot()
+        assertEquals("部分内容", timeout.liveText)
+        assertEquals("执行超时", timeout.terminalError)
+        assertEquals(StreamToolStatus.FAILED, timeout.tools.single().status)
+        assertFalse(timeout.liveActive)
+        assertFalse(timeout.cancelled)
     }
 
     @Test
@@ -602,7 +624,7 @@ class StreamReducerTest {
 
         now = 31_000L
         reducer.apply(tool(2, "call-8", "completed"))
-        reducer.apply(event(3, "run_finished"))
+        reducer.apply(event(3, "run_finished", "status" to "completed"))
         val snapshot = reducer.snapshot()
         assertEquals(10_000L, snapshot.runStartedAtMs)
         assertEquals(31_000L, snapshot.runEndedAtMs)
