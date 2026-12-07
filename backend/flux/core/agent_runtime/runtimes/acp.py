@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI protocol. See docs/AGENT_SDK.md.
 """Flux client for native ACP stdio agents."""
 
 from __future__ import annotations

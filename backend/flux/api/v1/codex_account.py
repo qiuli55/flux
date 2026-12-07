@@ -15,7 +15,7 @@ from flux.api.response import ok
 from flux.container import Container
 from flux.core.agent_runtime.codex_account import CodexAccountService
 from flux.core.agent_runtime.model_catalog import PROVIDER_CODEX_SUBSCRIPTION
-from flux.errors import NotFoundError
+from flux.errors import ConflictError, NotFoundError
 from flux.schemas.api import SubscriptionProfileCreateRequest
 
 router = APIRouter(prefix="/codex-account", tags=["codex-account"])
@@ -65,6 +65,8 @@ async def start_login(
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """发起设备码登录；返回授权链接与设备码，前端据此引导用户授权。"""
+    if container.settings.agent_sdk_only:
+        raise ConflictError("此节点尚未接入 SDK 订阅登录，请选用支持的密钥库模型", code="sdk_only")
     session = await (await _account(container, profile_id)).start_login()
     return ok(session)
 

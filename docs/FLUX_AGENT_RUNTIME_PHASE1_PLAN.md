@@ -1,5 +1,7 @@
 # Flux Agent Runtime 第一阶段实施方案
 
+> **历史文档**　本文的外部 Agent CLI 与 ACP 接入步骤已废弃。 [当前 SDK 接入](AGENT_SDK.md)
+
 > 本文是 `docs/FLUX_AGENT_RUNTIME_PROTOCOL.md` 的**落地实施方案**。对协议文档采取
 > 「参考而非照搬」：主干沿用其四层信息模型与接入链路，按 Flux 现状做两处调整并锁定边界。
 > 范围对应协议文档 §12，去掉其中「非托管场景引导」一条。

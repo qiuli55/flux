@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI execution. See docs/AGENT_SDK.md.
 """CliRuntime：Flux 主动拉起外部 CLI Agent（P2-1 §6 + P2-2 §7）。
 
 复用既有 `CliAgentAdapter`（`build_run_argv` / `parse_event`）与平台原语

@@ -18,7 +18,7 @@ from flux.core.agent_runtime.installer import (
     LifecycleError,
     LifecycleJob,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, ConflictError, NotFoundError
 from flux.schemas.api import AgentUninstallRequest
 
 router = APIRouter(prefix="/agent-lifecycle", tags=["agent-lifecycle"])
@@ -83,6 +83,8 @@ async def get_job(
 
 
 async def _start(container: Container, agent: str, action: str) -> dict[str, object]:
+    if container.settings.agent_sdk_only:
+        raise ConflictError("此节点使用官方 SDK，请通过节点依赖管理安装 SDK", code="sdk_only")
     try:
         job = await _service(container).start(agent, action)
     except LifecycleError as exc:

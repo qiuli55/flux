@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI protocol. See docs/AGENT_SDK.md.
 """Codex app-server 模式：JSON-RPC over stdio，拿真正的 token 增量。
 
 `codex exec --json` 只在 item 完成时吐整段结果，无法逐 token；但 codex 自己的
