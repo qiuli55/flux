@@ -111,7 +111,7 @@ async def test_acp_runtime_streams_and_resumes_read_only(
         events = await asyncio.wait_for(collect(result), timeout=10)
         assert "".join(evt.data["text"] for evt in events if evt.type == "message") == "Flux works"
         assert (
-            await container.runtime_sessions.get(str(task.id), name, agent.id_str)
+            await container.runtime_sessions.get(str(task.id), f"v2:{name}", agent.id_str)
             == "native-session"
         )
         assert result.handle.popen.poll() is not None
