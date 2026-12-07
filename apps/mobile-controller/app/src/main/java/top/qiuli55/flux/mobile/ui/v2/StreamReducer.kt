@@ -327,7 +327,8 @@ internal class TaskStreamReducer(
             "run_status", "run_finished" -> {
                 // 先 flush（终态前缓冲的最后一段可能还要给「部分输出」用），再落定。
                 // 时间线保持事件顺序：中途正文与最终正文都留在原位，最终正文仍是最后一块。
-                val rawStatus = string(event, "status").trim().lowercase()
+                val rawStatus = if (string(event, "timeout_kind").isNotBlank()) "timeout"
+                    else string(event, "status").trim().lowercase()
                 val truncated = string(event, "finish_reason") == "truncated"
                 val status = when {
                     rawStatus == "timeout" -> StreamToolStatus.FAILED

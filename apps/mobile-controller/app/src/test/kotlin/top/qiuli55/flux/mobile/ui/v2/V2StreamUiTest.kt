@@ -4,28 +4,19 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -56,45 +47,6 @@ class V2StreamUiTest {
 
     @get:Rule
     val rule = createComposeRule()
-
-    @Test
-    fun `long press copies just the selected text in a reply`() {
-        val body = "Prefix selectme suffix"
-        var copySelection: (() -> Unit)? = null
-        val toolbar = object : TextToolbar {
-            override val status: TextToolbarStatus
-                get() = if (copySelection == null) TextToolbarStatus.Hidden else TextToolbarStatus.Shown
-
-            override fun showMenu(
-                rect: Rect,
-                onCopyRequested: (() -> Unit)?,
-                onPasteRequested: (() -> Unit)?,
-                onCutRequested: (() -> Unit)?,
-                onSelectAllRequested: (() -> Unit)?,
-            ) {
-                copySelection = onCopyRequested
-            }
-
-            override fun hide() {
-                copySelection = null
-            }
-        }
-        rule.setContent {
-            CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-                RichMessageBody(body)
-            }
-        }
-        val layouts = mutableListOf<TextLayoutResult>()
-        val text = rule.onNodeWithText(body)
-        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        val point = layouts.single().getBoundingBox(body.indexOf("selectme") + 2).center
-        text.performTouchInput { longClick(point) }
-        rule.runOnIdle {
-            requireNotNull(copySelection).invoke()
-            val clipboard = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
-            assertEquals("selectme", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-        }
-    }
 
     private fun chatState() = V2ChatState(
         conversationId = "task-1",

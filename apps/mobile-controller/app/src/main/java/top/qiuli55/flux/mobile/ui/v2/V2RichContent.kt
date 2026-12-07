@@ -318,7 +318,7 @@ internal fun RichMessageBody(
     progress: Boolean = false,
 ) {
     val blocks = remember(text) { RichContentParser.parse(text) }
-    SelectionContainer {
+    val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             blocks.forEachIndexed { index, block ->
                 val cursor = streaming && index == blocks.lastIndex
@@ -350,6 +350,7 @@ internal fun RichMessageBody(
             }
         }
     }
+    if (progress) content() else SelectionContainer(content = content)
 }
 
 private fun AnnotatedString.withCaret(show: Boolean): AnnotatedString =
