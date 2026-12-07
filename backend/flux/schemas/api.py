@@ -181,6 +181,7 @@ class ApiKeyCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     provider: Literal["deepseek", "openai", "openai_compatible", "anthropic", "gemini"]
     base_url: str = Field(default="", max_length=256)
+    anthropic_base_url: str = Field(default="", max_length=256)
     api_key: str = Field(min_length=1, max_length=4096)
     models: list[str] = Field(default_factory=list)
     #: codex 的 wire_api：空 = 按供应商推导；兼容端点可选 chat / responses
@@ -196,6 +197,7 @@ class ApiKeyUpdateRequest(BaseModel):
         None
     )
     base_url: str | None = Field(default=None, max_length=256)
+    anthropic_base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=4096)
     models: list[str] | None = None
     wire_api: str | None = Field(default=None, max_length=16)

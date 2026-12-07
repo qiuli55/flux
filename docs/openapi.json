@@ -267,6 +267,12 @@
       "ApiKeyCreateRequest": {
         "description": "在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。",
         "properties": {
+          "anthropic_base_url": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Anthropic Base Url",
+            "type": "string"
+          },
           "api_key": {
             "maxLength": 4096,
             "minLength": 1,
@@ -326,6 +332,18 @@
       "ApiKeyUpdateRequest": {
         "description": "修改密钥库条目；未出现的字段保持不变，api_key 留空也表示不改。",
         "properties": {
+          "anthropic_base_url": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anthropic Base Url"
+          },
           "api_key": {
             "anyOf": [
               {

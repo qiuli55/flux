@@ -498,6 +498,7 @@ export interface ApiKeyEntry {
   name: string;
   provider: string;
   base_url: string;
+  anthropic_base_url?: string;
   wire_api: string;
   models: string[];
   key_hint: string;
@@ -510,6 +511,7 @@ export interface ApiKeyCreateRequest {
   name: string;
   provider: "deepseek" | "openai" | "openai_compatible" | "anthropic";
   base_url?: string;
+  anthropic_base_url?: string;
   api_key: string;
   models: string[];
   wire_api?: string;
@@ -520,6 +522,7 @@ export interface ApiKeyUpdateRequest {
   name?: string;
   provider?: "deepseek" | "openai" | "openai_compatible" | "anthropic";
   base_url?: string;
+  anthropic_base_url?: string;
   api_key?: string;
   models?: string[];
   wire_api?: string;

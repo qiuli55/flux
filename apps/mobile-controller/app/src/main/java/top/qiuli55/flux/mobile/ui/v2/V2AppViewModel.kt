@@ -636,6 +636,7 @@ class V2AppViewModel : FluxViewModel() {
         name: String,
         provider: String,
         baseUrl: String,
+        anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
         wireApi: String,
@@ -646,9 +647,28 @@ class V2AppViewModel : FluxViewModel() {
             try {
                 val api = api()
                 val saved = if (keyId.isNullOrBlank()) {
-                    api.createKey(name, provider, baseUrl, apiKey.orEmpty(), models, wireApi, enabled)
+                    api.createKey(
+                        name = name,
+                        provider = provider,
+                        baseUrl = baseUrl,
+                        anthropicBaseUrl = anthropicBaseUrl,
+                        apiKey = apiKey.orEmpty(),
+                        models = models,
+                        wireApi = wireApi,
+                        enabled = enabled,
+                    )
                 } else {
-                    api.updateKey(keyId, name, provider, baseUrl, apiKey, models, wireApi, enabled)
+                    api.updateKey(
+                        keyId = keyId,
+                        name = name,
+                        provider = provider,
+                        baseUrl = baseUrl,
+                        anthropicBaseUrl = anthropicBaseUrl,
+                        apiKey = apiKey,
+                        models = models,
+                        wireApi = wireApi,
+                        enabled = enabled,
+                    )
                 }
                 val keys = _state.value.keys
                 val updated = if (keys.any { it.id == saved.id }) {

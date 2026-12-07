@@ -1304,6 +1304,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     name = draft.name,
                                     provider = draft.provider,
                                     baseUrl = draft.baseUrl,
+                                    anthropicBaseUrl = draft.anthropicBaseUrl,
                                     apiKey = draft.apiKey.takeIf { it.isNotBlank() },
                                     models = draft.models,
                                     wireApi = draft.wireApi,

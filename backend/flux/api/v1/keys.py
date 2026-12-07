@@ -33,6 +33,7 @@ async def create_key(
         name=payload.name,
         provider=payload.provider,
         base_url=payload.base_url,
+        anthropic_base_url=payload.anthropic_base_url,
         api_key=payload.api_key,
         models=payload.models,
         wire_api=payload.wire_api,

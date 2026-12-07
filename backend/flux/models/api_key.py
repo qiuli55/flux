@@ -26,6 +26,8 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     provider: Mapped[str] = mapped_column(String(32), index=True)
     base_url: Mapped[str] = mapped_column(String(256), default="", server_default="")
+    #: AC（Anthropic Compatible）格式端点：供 Claude Code 等仅支持 AC 协议的 Agent 使用
+    anthropic_base_url: Mapped[str] = mapped_column(String(256), default="", server_default="")
     #: codex 的 wire_api；空 = 按 provider 推导
     wire_api: Mapped[str] = mapped_column(String(16), default="", server_default="")
     models: Mapped[list[Any]] = mapped_column(JSON, default=list)
@@ -40,6 +42,7 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "name": self.name,
             "provider": self.provider,
             "base_url": self.base_url,
+            "anthropic_base_url": self.anthropic_base_url,
             "wire_api": self.wire_api,
             "models": list(self.models or []),
             "key_hint": self.key_hint,

@@ -65,10 +65,15 @@ def _settings(request: dict[str, Any]) -> tuple[str, str, str, str, Path]:
     if request.get("permission_mode") != "plan":
         raise ConfigurationError("Claude Agent SDK 当前仅支持只读规划模式")
     channel = request.get("channel")
-    if not isinstance(channel, dict) or channel.get("provider") != "anthropic":
-        raise ConfigurationError("Claude Agent SDK 需要从 Flux 密钥库选择 Anthropic API Key")
+    ac_url = (
+        str(channel.get("anthropic_base_url") or "").strip() if isinstance(channel, dict) else ""
+    )
+    if not isinstance(channel, dict) or (channel.get("provider") != "anthropic" and not ac_url):
+        raise ConfigurationError(
+            "Claude Agent SDK 需要选择 Anthropic 密钥或配置了 AC 格式端点的密钥"
+        )
     api_key = _required_text(channel.get("api_key"), "所选 Anthropic 密钥不可用")
-    endpoint = _required_text(channel.get("base_url"), "所选 Anthropic 接口地址不可用")
+    endpoint = _required_text(ac_url or channel.get("base_url"), "所选 Anthropic 接口地址不可用")
     try:
         parsed = urlsplit(endpoint)
         valid_endpoint = (

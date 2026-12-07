@@ -135,6 +135,7 @@ class ModelChannel:
     provider: str
     base_url: str
     api_key: str
+    anthropic_base_url: str = ""
     wire_api: str = ""
     #: key 库条目的名称，用于 codex provider 块的展示名
     label: str = ""

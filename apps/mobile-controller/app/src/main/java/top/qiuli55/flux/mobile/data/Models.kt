@@ -192,6 +192,7 @@ data class ApiKeyEntry(
     val name: String = "",
     val provider: String = "",
     @SerialName("base_url") val baseUrl: String = "",
+    @SerialName("anthropic_base_url") val anthropicBaseUrl: String = "",
     @SerialName("wire_api") val wireApi: String = "",
     val models: List<String> = emptyList(),
     @SerialName("key_hint") val keyHint: String = "",

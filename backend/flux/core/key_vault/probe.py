@@ -64,11 +64,12 @@ def _build_provider(
     timeout: float,
     client: httpx.AsyncClient,
 ) -> OpenAICompatibleProvider | AnthropicProvider:
-    if channel.provider == "anthropic":
+    ac_url = (channel.anthropic_base_url or "").strip()
+    if channel.provider == "anthropic" or (not (channel.base_url or "").strip() and ac_url):
         return AnthropicProvider(
             model,
             api_key=channel.api_key,
-            base_url=channel.base_url,
+            base_url=ac_url or channel.base_url,
             timeout=timeout,
             max_retries=0,
             client=client,

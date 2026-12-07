@@ -34,7 +34,7 @@ from flux.core.agent_runtime.model_catalog import (
     KeyEntry,
     default_base_url,
     models_for_runtime,
-    supports_provider,
+    supports_key,
 )
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.agent_runtime.runtimes.base import ModelChannel
@@ -220,10 +220,16 @@ class KeyVaultService:
         row = await self.get(key_id)
         if not row.enabled:
             raise BadRequestError(f"密钥 {row.name!r} 已停用", details={"key_id": str(row.id)})
-        if not supports_provider(runtime, row.provider):
+        if not supports_key(
+            runtime,
+            row.provider,
+            base_url=row.base_url,
+            anthropic_base_url=row.anthropic_base_url,
+        ):
             provider_title = PROVIDER_TITLES.get(row.provider, row.provider)
             raise BadRequestError(
-                f"当前 Agent 的 runtime（{runtime or 'dsh'}）不能使用 {provider_title} 协议的密钥",
+                f"当前 Agent 的 runtime（{runtime or 'dsh'}）不能使用 {provider_title} 协议的密钥"
+                "（请检查是否配置了对应的 OpenAI 或 AC 格式端点）",
                 details={"key_id": str(row.id), "provider": row.provider, "runtime": runtime},
             )
         if row.provider in SUBSCRIPTION_RUNTIMES and not self._account_ready(row):
@@ -258,6 +264,7 @@ class KeyVaultService:
         name: str,
         provider: str,
         base_url: str = "",
+        anthropic_base_url: str = "",
         api_key: str = "",
         models: Iterable[str] = (),
         wire_api: str = "",
@@ -265,7 +272,9 @@ class KeyVaultService:
     ) -> ApiKey:
         clean_name = _require_name(name)
         clean_provider = _require_provider(provider)
-        clean_base_url = _normalize_base_url(clean_provider, base_url)
+        clean_base_url, clean_ac_url = _normalize_endpoints(
+            clean_provider, base_url, anthropic_base_url
+        )
         clean_wire_api = _normalize_wire_api(wire_api)
         clean_models = _normalize_models(models)
         secret = _require_api_key(api_key)
@@ -273,6 +282,7 @@ class KeyVaultService:
             name=clean_name,
             provider=clean_provider,
             base_url=clean_base_url,
+            anthropic_base_url=clean_ac_url,
             wire_api=clean_wire_api,
             models=clean_models,
             key_ciphertext=self._seal(secret),
@@ -305,6 +315,7 @@ class KeyVaultService:
         name: object = _UNSET,
         provider: object = _UNSET,
         base_url: object = _UNSET,
+        anthropic_base_url: object = _UNSET,
         api_key: object = _UNSET,
         models: object = _UNSET,
         wire_api: object = _UNSET,
@@ -323,6 +334,8 @@ class KeyVaultService:
                 row.provider = _require_provider(str(provider))
             if base_url is not _UNSET:
                 row.base_url = str(base_url or "").strip()
+            if anthropic_base_url is not _UNSET:
+                row.anthropic_base_url = str(anthropic_base_url or "").strip()
             if wire_api is not _UNSET:
                 row.wire_api = _normalize_wire_api(str(wire_api or ""))
             if models is not _UNSET:
@@ -333,8 +346,10 @@ class KeyVaultService:
                 row.key_hint = _hint(secret)
             if enabled is not _UNSET:
                 row.enabled = bool(enabled)
-            # 兼容端点必须给出 base_url；改完 provider 后统一校验
-            row.base_url = _normalize_base_url(row.provider, row.base_url)
+            # 兼容端点必须至少填写一个（OpenAI 格式或 AC 格式）；改完 provider 后统一校验
+            row.base_url, row.anthropic_base_url = _normalize_endpoints(
+                row.provider, row.base_url, row.anthropic_base_url
+            )
             try:
                 await session.commit()
             except IntegrityError as exc:
@@ -401,17 +416,23 @@ class KeyVaultService:
     async def _channel(self, row: ApiKey, model: str) -> ModelChannel:
         if row.provider in SUBSCRIPTION_RUNTIMES:
             return self._subscription_channel(row, model)
-        base_url = _normalize_base_url(
-            row.provider, row.base_url, require=False
-        ) or default_base_url(self._settings, row.provider)
-        if not base_url:
+        base_url, ac_url = _normalize_endpoints(
+            row.provider, row.base_url, row.anthropic_base_url, require=False
+        )
+        if not base_url and not ac_url:
+            base_url = default_base_url(self._settings, row.provider)
+        elif row.provider == "anthropic" and not ac_url and base_url:
+            # 历史 anthropic 密钥可能把地址填在 base_url 里，自动视为 AC 端点
+            ac_url = base_url
+        if not base_url and not ac_url:
             raise ConfigurationError(
-                f"密钥 {row.name!r} 没有可用的 Base URL",
+                f"密钥 {row.name!r} 没有可用的端点地址（请至少填写 OpenAI 或 AC 格式端点）",
                 details={"key_id": str(row.id), "provider": row.provider},
             )
         return ModelChannel(
             provider=row.provider,
             base_url=base_url,
+            anthropic_base_url=ac_url,
             api_key=self._open(row.key_ciphertext),
             wire_api=row.wire_api,
             label=row.name,
@@ -518,6 +539,7 @@ def _entry_of(row: ApiKey) -> KeyEntry:
         name=row.name,
         provider=row.provider,
         base_url=row.base_url,
+        anthropic_base_url=row.anthropic_base_url or "",
         wire_api=row.wire_api,
         models=tuple(str(item) for item in (row.models or [])),
         key_hint=row.key_hint,
@@ -562,13 +584,28 @@ def _require_api_key(raw: str) -> str:
     return secret
 
 
-def _normalize_base_url(provider: str, raw: str, *, require: bool = True) -> str:
+def _normalize_url(raw: str, *, field: str, label: str) -> str:
     url = (raw or "").strip().rstrip("/")
-    if not url and require and provider == "openai_compatible":
-        raise BadRequestError("OpenAI 兼容端点必须填写 Base URL", details={"field": "base_url"})
     if url and not url.startswith(("http://", "https://")):
-        raise BadRequestError("Base URL 必须是 http(s) 地址", details={"field": "base_url"})
+        raise BadRequestError(f"{label}必须是 http(s) 地址", details={"field": field})
     return url
+
+
+def _normalize_endpoints(
+    provider: str,
+    raw_openai: str,
+    raw_ac: str,
+    *,
+    require: bool = True,
+) -> tuple[str, str]:
+    openai_url = _normalize_url(raw_openai, field="base_url", label="OpenAI 格式端点")
+    ac_url = _normalize_url(raw_ac, field="anthropic_base_url", label="AC 格式端点")
+    if require and provider == "openai_compatible" and not openai_url and not ac_url:
+        raise BadRequestError(
+            "OpenAI 格式端点和 AC 格式端点至少填写一个",
+            details={"field": "base_url"},
+        )
+    return openai_url, ac_url
 
 
 def _normalize_wire_api(raw: str) -> str:

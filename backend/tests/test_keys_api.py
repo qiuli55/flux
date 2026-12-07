@@ -284,3 +284,73 @@ def test_switch_agent_and_model_on_a_finished_task(client: TestClient) -> None:
     moved = client.post(f"{PREFIX}/tasks/{task['id']}/agent", json={"agent_id": agent_id})
     assert moved.status_code == 200, moved.text
     assert moved.json()["data"]["agent_id"] == agent_id
+
+
+def test_dual_endpoints_at_least_one_and_runtime_routing(client: TestClient) -> None:
+    """兼容端点支持 OpenAI 格式与 AC 格式：不必都填，但至少填一个；按 Agent 协议自动路由。"""
+    from flux.core.agent_runtime.model_catalog import (
+        KeyEntry,
+        supports_key,
+        vault_models_for_runtime,
+    )
+
+    # 1) 两个都不填 → 拒绝
+    empty_resp = client.post(
+        f"{PREFIX}/keys",
+        json={
+            "name": "空端点兼容",
+            "provider": "openai_compatible",
+            "base_url": "",
+            "anthropic_base_url": "",
+            "api_key": "sk-dual-11112222",
+            "models": ["claude-sonnet-4-5"],
+        },
+    )
+    assert empty_resp.status_code == 400
+    assert "至少填写一个" in empty_resp.text
+
+    # 2) 只填 AC 格式端点 → 允许；Claude Code / OpenCode 可用，Codex 不可用
+    ac_only = _create_key(
+        client,
+        name="仅 AC 中转",
+        provider="openai_compatible",
+        base_url="",
+        anthropic_base_url="https://ac.example.com",
+        models=["claude-sonnet-4-5"],
+    )
+    assert ac_only["base_url"] == ""
+    assert ac_only["anthropic_base_url"] == "https://ac.example.com"
+    assert supports_key(
+        "claude-code", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+    assert supports_key(
+        "opencode", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+    assert not supports_key(
+        "codex", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+
+    # 3) 同时填 OpenAI 与 AC 端点 → Codex 与 Claude Code 都可用
+    dual = _create_key(
+        client,
+        name="双协议中转",
+        provider="openai_compatible",
+        base_url="https://openai.example.com/v1",
+        anthropic_base_url="https://ac.example.com",
+        models=["claude-sonnet-4-5", "gpt-5"],
+    )
+    assert dual["base_url"] == "https://openai.example.com/v1"
+    assert dual["anthropic_base_url"] == "https://ac.example.com"
+    entry = KeyEntry(
+        id=dual["id"],
+        name=dual["name"],
+        provider=dual["provider"],
+        base_url=dual["base_url"],
+        anthropic_base_url=dual["anthropic_base_url"],
+        wire_api="",
+        models=tuple(dual["models"]),
+        key_hint=dual["key_hint"],
+        enabled=True,
+    )
+    assert len(vault_models_for_runtime([entry], "codex")) == 2
+    assert len(vault_models_for_runtime([entry], "claude-code")) == 2

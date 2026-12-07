@@ -168,6 +168,7 @@ def _state_directory(root: Path, launch: RuntimeLaunch, provider: SdkProvider) -
             for field in (
                 "provider",
                 "base_url",
+                "anthropic_base_url",
                 "key_id",
                 "wire_api",
                 "account_identity",

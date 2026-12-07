@@ -1223,11 +1223,11 @@ class CliRuntime:
                 env["CLAUDE_CONFIG_DIR"] = str(config_home)
                 env["CLAUDE_CODE_OAUTH_TOKEN"] = channel.api_key
             elif channel is not None:
-                if provider != "anthropic":
-                    # Claude Code 走 Anthropic 协议；把它接 OpenAI 兼容端点只会得到
-                    # 一个难懂的 404/401，不如在建 Run 前直接说清楚。
+                ac_url = str(getattr(channel, "anthropic_base_url", "") or "").strip()
+                if provider != "anthropic" and not ac_url:
+                    # Claude Code 走 Anthropic / AC 协议；没有配置 AC 格式端点时直接说清楚。
                     raise ConfigurationError(
-                        "Claude Code 只支持 Anthropic 协议的密钥通道",
+                        "Claude Code 只支持 Anthropic / AC 格式端点的密钥通道",
                         details={
                             "provider": provider,
                             "key_id": getattr(channel, "key_id", ""),
@@ -1239,7 +1239,7 @@ class CliRuntime:
                         details={"key_id": getattr(channel, "key_id", "")},
                     )
                 env["ANTHROPIC_API_KEY"] = str(getattr(channel, "api_key", "") or "")
-                base_url = str(getattr(channel, "base_url", "") or "").strip()
+                base_url = ac_url or str(getattr(channel, "base_url", "") or "").strip()
                 if base_url:
                     env["ANTHROPIC_BASE_URL"] = base_url
                 # 置空后由 prepare 移除：订阅令牌不能盖过本次 Run 的密钥库通道
@@ -2911,14 +2911,18 @@ def _opencode_config(
                 details={"key_id": getattr(channel, "key_id", "")},
             )
         provider_id = _key_provider_id(channel)
-        npm = "@ai-sdk/anthropic" if provider == "anthropic" else "@ai-sdk/openai-compatible"
+        openai_url = str(getattr(channel, "base_url", "") or "").strip()
+        ac_url = str(getattr(channel, "anthropic_base_url", "") or "").strip()
+        use_ac = (provider == "anthropic" and not openai_url) or (not openai_url and bool(ac_url))
+        npm = "@ai-sdk/anthropic" if use_ac else "@ai-sdk/openai-compatible"
+        effective_url = (ac_url or openai_url) if use_ac else openai_url
         payload["provider"] = {
             provider_id: {
                 "npm": npm,
                 "name": str(getattr(channel, "label", "") or "")
                 or PROVIDER_TITLES.get(provider, provider),
                 "options": {
-                    "baseURL": str(getattr(channel, "base_url", "") or ""),
+                    "baseURL": effective_url,
                     "apiKey": str(getattr(channel, "api_key", "") or ""),
                 },
                 "models": {configured_model: {"name": configured_model}},

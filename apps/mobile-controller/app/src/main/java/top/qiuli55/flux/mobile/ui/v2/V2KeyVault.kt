@@ -52,6 +52,7 @@ data class V2KeyDraft(
     val name: String,
     val provider: String,
     val baseUrl: String,
+    val anthropicBaseUrl: String = "",
     val apiKey: String,
     val models: List<String>,
     val wireApi: String,
@@ -83,6 +84,7 @@ fun KeyVaultSheet(
     var name by remember { mutableStateOf("") }
     var provider by remember { mutableStateOf("deepseek") }
     var baseUrl by remember { mutableStateOf("") }
+    var anthropicBaseUrl by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
     var modelsText by remember { mutableStateOf("") }
     var wireApi by remember { mutableStateOf("") }
@@ -100,11 +102,12 @@ fun KeyVaultSheet(
         name = entry?.name.orEmpty()
         provider = entry?.provider?.takeIf { it.isNotBlank() } ?: "deepseek"
         baseUrl = entry?.baseUrl.orEmpty()
+        anthropicBaseUrl = entry?.anthropicBaseUrl.orEmpty()
         apiKey = ""
         modelsText = entry?.models?.joinToString("\n").orEmpty()
         wireApi = entry?.wireApi.orEmpty()
         enabled = entry?.enabled ?: true
-        advanced = baseUrl.isNotBlank()
+        advanced = baseUrl.isNotBlank() || anthropicBaseUrl.isNotBlank()
         revealKey = false
         error = ""
         notice = ""
@@ -126,8 +129,12 @@ fun KeyVaultSheet(
             name.isBlank() -> "请填写名称。"
             editing == null && apiKey.isBlank() -> "请填写 API 密钥。"
             models.isEmpty() -> "至少填写一个模型 ID。"
-            provider == "openai_compatible" && baseUrl.isBlank() -> "请填写兼容服务的 API 地址。"
-            baseUrl.isNotBlank() && !validKeyEndpoint(baseUrl) -> "请填写有效的 HTTP 或 HTTPS API 地址。"
+            provider == "openai_compatible" && baseUrl.isBlank() && anthropicBaseUrl.isBlank() ->
+                "OpenAI 格式端点和 AC 格式端点至少填写一个。"
+            baseUrl.isNotBlank() && !validKeyEndpoint(baseUrl) ->
+                "请填写有效的 HTTP 或 HTTPS OpenAI 格式端点。"
+            anthropicBaseUrl.isNotBlank() && !validKeyEndpoint(anthropicBaseUrl) ->
+                "请填写有效的 HTTP 或 HTTPS AC 格式端点。"
             else -> ""
         }
         if (error.isNotBlank() || saving) return
@@ -139,6 +146,7 @@ fun KeyVaultSheet(
                 name = name.trim(),
                 provider = provider,
                 baseUrl = baseUrl.trim(),
+                anthropicBaseUrl = anthropicBaseUrl.trim(),
                 apiKey = apiKey.trim(),
                 models = models,
                 wireApi = if (provider == "openai_compatible") wireApi else "",
@@ -238,14 +246,26 @@ fun KeyVaultSheet(
                                         Column(Modifier.weight(1f)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Label(entry.name, 15f, V2Colors.ink(.92f), FontWeight.Medium, maxLines = 1)
+                                                if (entry.baseUrl.isNotBlank()) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    KeyPill("OpenAI", V2Colors.ink(.55f))
+                                                }
+                                                if (entry.anthropicBaseUrl.isNotBlank()) {
+                                                    Spacer(Modifier.width(6.dp))
+                                                    KeyPill("AC", V2Colors.emerald)
+                                                }
                                                 if (!entry.enabled) {
                                                     Spacer(Modifier.width(6.dp))
                                                     KeyPill("停用", V2Colors.ink(.42f))
                                                 }
                                             }
                                             Spacer(Modifier.height(3.dp))
+                                            val endpointSummary = listOfNotNull(
+                                                entry.baseUrl.takeIf { it.isNotBlank() }?.let { "OpenAI: $it" },
+                                                entry.anthropicBaseUrl.takeIf { it.isNotBlank() }?.let { "AC: $it" },
+                                            ).joinToString(" · ").ifBlank { "默认地址" }
                                             Label(
-                                                "${entry.providerTitle} · ${entry.baseUrl.ifBlank { "默认地址" }} · ${entry.keyHint}",
+                                                "${entry.providerTitle} · $endpointSummary · ${entry.keyHint}",
                                                 11.5f,
                                                 V2Colors.ink(.40f),
                                                 maxLines = 1,
@@ -324,6 +344,7 @@ fun KeyVaultSheet(
                                     if (!saving && provider != item.value) {
                                         provider = item.value
                                         baseUrl = ""
+                                        anthropicBaseUrl = ""
                                         wireApi = ""
                                         advanced = false
                                     }
@@ -357,10 +378,22 @@ fun KeyVaultSheet(
                     }
                     if (provider == "openai_compatible" || advanced) {
                         KeyField(
-                            "API 地址",
+                            "OpenAI 格式端点（常规 Agent）",
                             baseUrl,
                             { baseUrl = it },
-                            if (provider == "openai_compatible") "https://example.com/v1" else "留空使用供应商默认地址",
+                            if (provider == "openai_compatible") {
+                                "选填，与 AC 端点至少填一个，如 https://example.com/v1"
+                            } else {
+                                "留空使用供应商默认地址"
+                            },
+                            keyboardType = KeyboardType.Uri,
+                            enabled = !saving,
+                        )
+                        KeyField(
+                            "AC 格式端点（Claude / Anthropic）",
+                            anthropicBaseUrl,
+                            { anthropicBaseUrl = it },
+                            "选填，供 Claude Code 等仅支持 AC 格式的 Agent 使用",
                             keyboardType = KeyboardType.Uri,
                             enabled = !saving,
                         )

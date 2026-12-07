@@ -100,6 +100,7 @@ class KeyEntry:
     models: tuple[str, ...]
     key_hint: str
     enabled: bool
+    anthropic_base_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +109,7 @@ class KeyEntry:
             "provider": self.provider,
             "provider_title": PROVIDER_TITLES.get(self.provider, self.provider),
             "base_url": self.base_url,
+            "anthropic_base_url": self.anthropic_base_url,
             "wire_api": self.wire_api,
             "models": list(self.models),
             "key_hint": self.key_hint,
@@ -267,6 +269,39 @@ def supports_provider(runtime: str | None, provider: str) -> bool:
     return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
 
 
+def supports_key(
+    runtime: str | None,
+    provider: str,
+    *,
+    base_url: str = "",
+    anthropic_base_url: str = "",
+) -> bool:
+    """按 runtime + 供应商 + 双端点（OpenAI / AC）判断该密钥是否可用于此 Agent。
+
+    - Claude Code 等仅支持 AC 格式的 Agent：provider=anthropic 或填了 anthropic_base_url 即支持；
+    - Codex 等仅支持 OpenAI 格式的 Agent：兼容端点必须填了 OpenAI 格式 base_url；
+    - 其他多协议 Agent（opencode / copilot）：填了任一可用端点或原生供应商即支持。
+    """
+    name = (runtime or DEFAULT_RUNTIME).strip().lower()
+    if provider in SUBSCRIPTION_RUNTIMES:
+        return SUBSCRIPTION_RUNTIMES[provider] == name
+    has_openai = bool((base_url or "").strip())
+    has_ac = bool((anthropic_base_url or "").strip())
+    if name == RUNTIME_CLAUDE_CODE:
+        return provider == PROVIDER_ANTHROPIC or has_ac
+    if name == RUNTIME_CODEX:
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai
+        if provider == PROVIDER_ANTHROPIC:
+            return has_openai
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
+    if name in (RUNTIME_OPENCODE, "copilot"):
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai or has_ac
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai or has_ac
+    return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
+
+
 def dsh_provider_for(provider: str) -> str:
     """key 库供应商 → dsh 内部 provider 标识；不支持时返回空串。"""
     return _DSH_PROVIDER_BY_KEY_PROVIDER.get(provider, "")
@@ -296,7 +331,12 @@ def vault_models_for_runtime(
     for entry in entries:
         if enabled_only and not entry.enabled:
             continue
-        if not supports_provider(runtime, entry.provider):
+        if not supports_key(
+            runtime,
+            entry.provider,
+            base_url=entry.base_url,
+            anthropic_base_url=entry.anthropic_base_url,
+        ):
             continue
         for model in entry.models:
             options.append(
@@ -324,6 +364,7 @@ __all__ = [
     "default_model_for_runtime",
     "dsh_provider_for",
     "models_for_runtime",
+    "supports_key",
     "supports_provider",
     "vault_models_for_runtime",
 ]

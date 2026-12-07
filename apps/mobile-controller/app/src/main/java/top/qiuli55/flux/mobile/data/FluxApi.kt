@@ -280,6 +280,7 @@ class FluxApi(
         name: String,
         provider: String,
         baseUrl: String,
+        anthropicBaseUrl: String = "",
         apiKey: String,
         models: List<String>,
         wireApi: String,
@@ -290,6 +291,7 @@ class FluxApi(
             put("name", name.trim())
             put("provider", provider)
             put("base_url", baseUrl.trim())
+            put("anthropic_base_url", anthropicBaseUrl.trim())
             put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
             put("wire_api", wireApi)
@@ -303,6 +305,7 @@ class FluxApi(
         name: String,
         provider: String,
         baseUrl: String,
+        anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
         wireApi: String,
@@ -313,6 +316,7 @@ class FluxApi(
             put("name", name.trim())
             put("provider", provider)
             put("base_url", baseUrl.trim())
+            put("anthropic_base_url", anthropicBaseUrl.trim())
             if (!apiKey.isNullOrBlank()) put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
             put("wire_api", wireApi)
