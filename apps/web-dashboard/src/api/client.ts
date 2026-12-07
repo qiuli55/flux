@@ -104,13 +104,17 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
+async function sendWithRefresh(method: string, path: string, body?: unknown): Promise<Response> {
   let response = await send(method, path, body);
-  // access token 到期（默认 30 分钟）：续期一次再重放，别让用着的人突然被判未登录。
-  if (response.status === 401 && getAuth()) {
-    const renewed = await refreshAuth();
-    if (renewed) response = await send(method, path, body);
+  // access token 到期（默认 30 分钟）：续期一次再重放。
+  if (response.status === 401 && getAuth() && await refreshAuth()) {
+    response = await send(method, path, body);
   }
+  return response;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
+  const response = await sendWithRefresh(method, path, body);
   let envelope: Envelope<T> | null = null;
   try { envelope = (await response.json()) as Envelope<T>; }
   catch { throw new ApiError(`后端返回了无法解析的响应（HTTP ${response.status}）`, "bad_response", response.status); }
@@ -349,6 +353,25 @@ export const api = {
   },
   /** 创作列表：复用已有 /artifacts（只读投影 + 已发布产物）。 */
   listArtifacts: () => getData<ArtifactItem[]>("GET", "/artifacts"),
+  getArtifactContent: (id: string) =>
+    getData<{ content?: string | null }>("GET", `/artifacts/${encodeURIComponent(id)}`),
+  downloadDeliveredFile: async (id: string, index: number, name: string) => {
+    const response = await sendWithRefresh("GET", `/deliveries/${encodeURIComponent(id)}/files/${index}?download=true`);
+    if (!response.ok) {
+      throw new ApiError(`无法下载交付文件（HTTP ${response.status}）`, "download_failed", response.status);
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name.split(/[\\/]/).at(-1) || "flux-delivery";
+    document.body.append(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+  },
   async listTaskMessages(taskId: string, options?: { limit?: number; before?: number }): Promise<TaskMessagePage> {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };

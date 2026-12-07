@@ -207,6 +207,8 @@ def _verify_after_upgrade(connection: Connection, *, has_verification: bool) -> 
     assert contents == [
         "user original",
         "runtime evidence",
+        "old summary",
+        "old handoff",
         "versioned handoff event",
         "user original, unexpected kind",
     ]
@@ -215,17 +217,18 @@ def _verify_after_upgrade(connection: Connection, *, has_verification: bool) -> 
         .scalars()
         .all()
     )
-    assert contents == ["keep incomplete source", "keep unknown"]
+    assert contents == ["derived run note", "keep incomplete source", "keep unknown"]
     metadata = sa.MetaData()
     metadata.reflect(connection)
-    for table in (
-        "task_memory_cards",
-        "chat_group_member_states",
-        "chat_group_memories",
-        "task_runtime_sessions",
-    ):
+    for table, count in {
+        "task_memory_cards": 1,
+        "chat_group_member_states": 1,
+        "chat_group_memories": 2,
+        "task_runtime_sessions": 1,
+    }.items():
         assert (
-            connection.scalar(sa.select(sa.func.count()).select_from(metadata.tables[table])) == 0
+            connection.scalar(sa.select(sa.func.count()).select_from(metadata.tables[table]))
+            == count
         )
     tasks = metadata.tables["tasks"]
     confirmation = connection.scalar(sa.select(tasks.c.confirmation))
@@ -240,13 +243,13 @@ def _verify_after_upgrade(connection: Connection, *, has_verification: bool) -> 
         assert connection.scalar(sa.select(change.c.verification))["rollback"] == "restored"
     assert connection.execute(
         sa.text("SELECT id FROM context_steps ORDER BY id")
-    ).scalars().all() == [3, 4, 5]
+    ).scalars().all() == [1, 2, 3, 4, 5]
     assert connection.execute(
         sa.text("SELECT step_id FROM context_step_tokens ORDER BY step_id")
-    ).scalars().all() == [3, 4, 5]
+    ).scalars().all() == [1, 2, 3, 4, 5]
     assert connection.execute(
         sa.text("SELECT sha256 FROM context_blobs ORDER BY sha256")
-    ).scalars().all() == ["b" * 64, "c" * 64, "d" * 64]
+    ).scalars().all() == [marker * 64 for marker in "abcd"]
     assert "context_source_id" in tasks.c
     for table in ("context_handoff_refs", "context_run_inputs"):
         assert table in metadata.tables
@@ -254,7 +257,7 @@ def _verify_after_upgrade(connection: Connection, *, has_verification: bool) -> 
 
 
 @pytest.mark.parametrize("starting_revision", _REVISIONS)
-def test_context_cleanup_preserves_originals_from_either_head(
+def test_context_upgrade_preserves_existing_rows_from_either_head(
     migration_database: tuple[Config, sa.Engine], starting_revision: str
 ) -> None:
     config, engine = migration_database

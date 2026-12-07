@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { TaskMessage } from "../../api/types";
+import { presentMessage, StructuredMessageCard } from "./MessageCards";
 
 const FLUX_AVATAR = (
   <svg viewBox="0 0 24 24">
@@ -263,6 +264,7 @@ export function SoloChat({
               return null;
             }
             const isUser = message.role === "user";
+            const card = taskId ? presentMessage(message, taskId) : null;
             const clarify = message.payload?.clarify ?? [];
             const questions = message.payload?.questions ?? [];
             const confirmation = message.payload?.confirmation ?? [];
@@ -282,7 +284,9 @@ export function SoloChat({
                   <div className="msg-meta">
                     {isUser ? "你" : "Flux"} · {clockOf(message.created_at)}
                   </div>
-                  {isUser ? (
+                  {card ? (
+                    <StructuredMessageCard card={card} content={message.content} />
+                  ) : isUser ? (
                     <div className="bubble">
                       {quote ? <span className="quote-line">{quote}</span> : null}
                       {body}

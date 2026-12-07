@@ -1,0 +1,75 @@
+.flux-message-card {
+  --message-accent: var(--tn-text-3);
+  margin-block: 5px 10px;
+  max-width: 660px;
+  min-width: 0;
+  border: 1px solid var(--tn-line);
+  border-radius: 12px;
+  background: var(--tn-panel);
+  overflow: hidden;
+}
+.flux-message-card[data-tone="attention"] { --message-accent: var(--tn-accent); }
+.flux-message-card[data-tone="failed"] { --message-accent: var(--tn-danger, #a33d39); }
+.flux-message-card[data-tone="passed"] { --message-accent: var(--tn-success, #3c6b51); }
+.flux-message-card-head {
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  background: var(--tn-bg-2);
+  color: var(--tn-text);
+}
+.flux-message-card-head > strong { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.flux-message-card-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  border-radius: 6px;
+  height: 24px;
+  color: var(--message-accent);
+}
+.flux-message-card-icon .fx-icon { width: 16px; height: 16px; }
+.flux-message-card-state {
+  margin-left: auto;
+  text-align: right;
+  color: var(--message-accent);
+  font-size: var(--tn-fs-xs);
+  overflow-wrap: anywhere;
+}
+.flux-message-card-body { padding: 8px 12px; color: var(--tn-text-2); min-width: 0; overflow-wrap: anywhere; }
+.flux-message-card-body > p { margin: 0 0 4px; white-space: pre-wrap; }
+.flux-message-card-body summary,
+.flux-message-older summary { cursor: pointer; width: fit-content; color: var(--tn-text-2); }
+.flux-message-card-body pre {
+  max-height: 18rem;
+  margin: 5px 0 0;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+  background: var(--tn-bg-2);
+  font-family: var(--tn-mono);
+}
+.flux-message-card-error { color: var(--tn-danger, #a33d39); }
+.flux-message-card-actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 5px 12px 10px; }
+.flux-message-file-list { list-style: none; padding: 0; margin: 0; }
+.flux-message-file-list li, .flux-message-file { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.flux-message-file-list li { min-height: 36px; }
+.flux-message-file-list li + li { border-top: 1px solid var(--tn-line); }
+.flux-message-file-list li > span { min-width: 0; }
+.flux-message-file-list small { margin-inline-start: 8px; color: var(--tn-text-3); }
+.flux-message-file-list button, .flux-message-file > span { flex-shrink: 0; }
+.flux-message-file code { min-width: 0; overflow-wrap: anywhere; }
+.flux-message-changes { padding: 0 12px 14px; }
+.flux-message-changes .flux-message-card, .flux-message-older { margin-inline: auto; max-width: 660px; }
+
+.ag-agent-text {
+  padding-block: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--tn-text);
+  font-size: var(--tn-fs-sm);
+  line-height: var(--tn-lh-ui);
+}

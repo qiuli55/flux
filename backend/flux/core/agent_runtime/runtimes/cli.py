@@ -443,10 +443,10 @@ def _pool_dir_digest(key: str) -> str:
 
 def _session_scope(runtime_id: str, channel: Any) -> str:
     if runtime_id not in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE) or channel is None:
-        return runtime_id
+        return f"v2:{runtime_id}"
     source = getattr(channel, "key_id", "")
     identity = getattr(channel, "account_identity", "")
-    return f"{runtime_id}:{_pool_dir_digest(f'{source}:{identity}')}"
+    return f"v2:{_pool_dir_digest(f'{runtime_id}:{source}:{identity}')}"
 
 
 def _pool_acquire(
@@ -1869,7 +1869,7 @@ class CliRuntime:
         if repo is None:
             return ""
         try:
-            return await repo.get(task_id, scope or self.runtime_id, agent_id)
+            return await repo.get(task_id, scope or _session_scope(self.runtime_id, None), agent_id)
         except Exception:  # noqa: BLE001 - 会话绑定不可用时退回每轮新建
             logger.warning(
                 "读取外部会话绑定失败 task=%s agent=%s runtime=%s",
@@ -1898,7 +1898,9 @@ class CliRuntime:
             # 未来接入的存储实现没提供该读取口：按「未知」处理，不阻断执行
             return 0
         try:
-            return int(await reader(task_id, scope or self.runtime_id, agent_id) or 0)
+            return int(
+                await reader(task_id, scope or _session_scope(self.runtime_id, None), agent_id) or 0
+            )
         except Exception:  # noqa: BLE001 - 读不到就不压缩，不影响本轮
             logger.warning(
                 "读取会话上下文规模失败 task=%s agent=%s runtime=%s",
@@ -1927,11 +1929,13 @@ class CliRuntime:
         try:
             if context_tokens is None:
                 # 不报送规模的 runtime（如 opencode）保持原有写入口径
-                await repo.set(task_id, scope or self.runtime_id, session_id, agent_id)
+                await repo.set(
+                    task_id, scope or _session_scope(self.runtime_id, None), session_id, agent_id
+                )
             else:
                 await repo.set(
                     task_id,
-                    scope or self.runtime_id,
+                    scope or _session_scope(self.runtime_id, None),
                     session_id,
                     agent_id,
                     context_tokens=context_tokens,

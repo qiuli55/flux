@@ -25,6 +25,7 @@ import {
 import { PermissionModeSelect } from "../permission/PermissionModeSelect";
 import { ThinkingLevelSelect } from "../thinking/ThinkingLevelSelect";
 import { usePrefs } from "../../shell/prefs";
+import { StructuredMessageCard } from "../solo/MessageCards";
 
 /** 对话里的一条：用户指令，或 Agent 的回执 */
 export interface AgentTurn {
@@ -491,11 +492,18 @@ export function AgentChatPanel({
               <div className="ag-turn-meta">
                 {turn.role === "user" ? "你" : "Agent"}
                 {turn.status === "running" ? " · 执行中…" : null}
-                {turn.status === "failed" ? " · 失败" : null}
-                {turn.status === "stopped" ? " · 已停止" : null}
                 {turn.status === "done" && turn.durationMs ? ` · ${turn.durationMs.toFixed(1)}s` : null}
               </div>
-              <div className="ag-bubble">{turn.text || (turn.status === "running" ? "正在执行…" : "")}</div>
+              {turn.role === "user" ? (
+                <div className="ag-bubble">{turn.text}</div>
+              ) : turn.status === "failed" || turn.status === "stopped" ? (
+                <StructuredMessageCard
+                  card={{ type: "run", status: turn.status === "failed" ? "failed" : "cancelled", runId: turn.runId ?? "" }}
+                  content={turn.text}
+                />
+              ) : (
+                <div className="ag-agent-text">{turn.text || (turn.status === "running" ? "正在执行…" : "")}</div>
+              )}
             </div>
           ))
         )}

@@ -29,7 +29,7 @@ import type {
 import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
-import { isReviewableChange, PROPOSAL_STATUS } from "../app/proposalReview";
+import { isReviewableChange } from "../app/proposalReview";
 import type { View } from "../app/router";
 import { parseUnifiedDiff } from "../app/diff";
 import { setSoloIntentHandler } from "../app/soloIntent";
@@ -42,6 +42,7 @@ import { PermissionModeSelect } from "../components/permission/PermissionModeSel
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
 import { ProposalVerification } from "../components/ide/ProposalVerification";
+import { ChangeMessageCards, MessageCard } from "../components/solo/MessageCards";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
 import { usePrefs } from "../shell/prefs";
@@ -1127,9 +1128,11 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       }
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     }
     void loadTasks();
-  }, [agentAutoApply, refreshRound, loadTasks]);
+  }, [agentAutoApply, refreshRound, loadChanges, loadTasks]);
 
   /** 全保留：本轮还挂着的提案全部落盘 */
   const keepRound = useCallback(async () => {
@@ -1146,10 +1149,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       await loadTasks();
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     } finally {
       setRoundBusy(false);
     }
-  }, [roundChanges, refreshRound, loadTasks]);
+  }, [roundChanges, refreshRound, loadChanges, loadTasks]);
 
   /** 全撤销：还挂着的提案退回；已经落盘的回滚 */
   const undoRound = useCallback(async () => {
@@ -1675,6 +1680,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                   <span className="ar-del">−{change.removed_lines}</span>
                   <span className="ar-state">{ROUND_STATUS_LABELS[change.status] ?? change.status}</span>
                 </div>
+                {change.verification || change.status === "failed" ? <ProposalVerification change={change} /> : null}
                 <div className="diff-view">
                   {parseUnifiedDiff(change.diff).map((row, index) => (
                     <div className={`dl ${row.kind}`} key={`${change.id}-${index}`}>
@@ -2401,20 +2407,9 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             ) : null}
 
             {pendingDecision && task?.agent_capabilities?.pop_choices !== false ? (
-              <section className="card decision-card">
-                <div className="block-head">
-                  <span className="bh-ic warn">?</span>
-                  <div>
-                    <b>需要你决定：{pendingDecision.question}</b>
-                    <i>
-                      {pendingDecision.context ||
-                        "Agent 执行中遇到需要你拍板的选择，任务已暂停等你回答"}
-                      {pendingDecision.recommendation
-                        ? ` · AI 建议：${pendingDecision.recommendation}`
-                        : ""}
-                    </i>
-                  </div>
-                </div>
+              <MessageCard title={pendingDecision.question} icon="shield" tone="attention" status="等待决策">
+                {pendingDecision.context && <p>{pendingDecision.context}</p>}
+                {pendingDecision.recommendation && <p>推荐方案 · {pendingDecision.recommendation}</p>}
                 <ul className="pd-opts">
                   {pendingDecision.options.map((option) => (
                     <li key={option.label}>
@@ -2453,7 +2448,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     都不合适，请重新给方案
                   </button>
                 </div>
-              </section>
+              </MessageCard>
             ) : null}
 
             <section className="card block chat-block">
@@ -2492,28 +2487,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                 onQuote={quoteMessage}
               />
             </section>
-            {desktopMode && taskChanges.length > 0 ? (
-              <section className="solo-change-list card" aria-label="当前任务的变更">
-                {[...taskChanges].reverse().map((change) => (
-                  <article className="solo-proposal" key={change.id}>
-                    <div className="solo-proposal-row">
-                      <Icon name="diff" />
-                      <span title={change.file_path}>{change.file_path}</span>
-                      <small>{PROPOSAL_STATUS[change.status]}</small>
-                      <button type="button" className="btn btn-ghost btn-xs"
-                        aria-label={`在 IDE ${isReviewableChange(change) ? "审核" : "查看"} ${change.file_path}`}
-                        onClick={() => openChangeInIde(change)}>
-                        {isReviewableChange(change) ? "在 IDE 审核" : "在 IDE 查看"}
-                      </button>
-                    </div>
-                    <ProposalVerification change={change} />
-                    {taskFinal && latestTaskChangeIds.has(change.id) && change.status === "failed" && change.verification?.rollback === "restored" ? (
-                      <button type="button" className="btn btn-ghost btn-xs" disabled={sending || switchingAgent}
-                        onClick={() => void retryProposal(change)}>带着验证结果继续修复</button>
-                    ) : null}
-                  </article>
-                ))}
-              </section>
+            {desktopMode && taskId && taskChanges.length > 0 ? (
+              <ChangeMessageCards taskId={taskId} changes={taskChanges} latestIds={latestTaskChangeIds}
+                canContinue={taskFinal} busy={sending || switchingAgent}
+                onReview={openChangeInIde} onRepair={change => void retryProposal(change)} />
             ) : null}
           </div>
 
