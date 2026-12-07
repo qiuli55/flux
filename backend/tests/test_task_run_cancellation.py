@@ -91,6 +91,32 @@ def _task() -> SimpleNamespace:
     )
 
 
+class _ContextAssembler:
+    async def build(self, task_id, **kwargs):  # noqa: ANN001, ANN003, ANN202, ARG002
+        return {
+            "schema_version": "2",
+            "task_id": str(task_id),
+            "project_id": None,
+            "purpose": "execute",
+            "source_revision": "rev-test",
+            "confirmed_decisions": [],
+            "evidence": [],
+            "unverified_claims": [],
+            "open_questions": [],
+            "refs": [],
+            "budget": {
+                "unit": "characters",
+                "limit": 24000,
+                "used": 0,
+                "required": 0,
+                "omitted": 0,
+            },
+        }
+
+    async def persist(self, *args, **kwargs):  # noqa: ANN002, ANN003, ANN202, ARG002
+        return None
+
+
 def _service(container: SimpleNamespace) -> TaskRunService:
     service = TaskRunService(container)  # type: ignore[arg-type]
     service._runtime = lambda runtime_id: _Runtime()  # type: ignore[assignment]  # noqa: SLF001
@@ -107,6 +133,8 @@ async def test_start_cancelled_after_running_is_marked_failed() -> None:
         task_repo=repo,
         task_stream=stream,
         key_vault=_HangingKeyVault(reached),
+        context_assembler=_ContextAssembler(),
+        settings=SimpleNamespace(agent_sdk_only=False, redaction_literal_list=()),
     )
     service = _service(container)
 
@@ -135,6 +163,8 @@ async def test_start_cancelled_before_running_keeps_previous_status() -> None:
         task_repo=repo,
         task_stream=stream,
         key_vault=_HangingKeyVault(asyncio.Event()),
+        context_assembler=_ContextAssembler(),
+        settings=SimpleNamespace(agent_sdk_only=False, redaction_literal_list=()),
     )
     service = _service(container)
 
