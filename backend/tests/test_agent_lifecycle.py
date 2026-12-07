@@ -21,7 +21,13 @@ from flux.config import Settings
 from flux.container import Container
 from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe
 from flux.core.agent_runtime.installation import InstallationRepository, InstallationService
-from flux.core.agent_runtime.installer import AgentLifecycleService, build_recipe, detect_source
+from flux.core.agent_runtime.installer import (
+    SUPPORTED_AGENTS,
+    AgentLifecycleService,
+    LifecycleError,
+    build_recipe,
+    detect_source,
+)
 from flux.enums import AgentInstallStatus
 from flux.main import create_app
 
@@ -125,12 +131,56 @@ def test_install_requires_desktop_header(local_client: TestClient) -> None:
     assert runner.calls == []
 
 
+def test_upgrade_requires_desktop_header(local_client: TestClient) -> None:
+    runner = _Runner()
+    _wire(local_client, runner)
+    response = local_client.post(PREFIX + "/agent-lifecycle/codex/upgrade")
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端升级"
+    assert runner.calls == []
+
+
+def test_uninstall_requires_desktop_header(local_client: TestClient) -> None:
+    runner = _Runner()
+    _wire(local_client, runner)
+    response = local_client.post(
+        PREFIX + "/agent-lifecycle/codex/uninstall",
+        json={"confirm": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端卸载"
+    assert runner.calls == []
+
+
 def test_install_rejected_when_env_is_not_local(client: TestClient) -> None:
     """默认测试 client 是 env=test：即使带了桌面头也不允许执行安装器。"""
     runner = _Runner()
     _wire(client, runner)
     response = client.post(PREFIX + "/agent-lifecycle/codex/install", headers=_desktop(client))
     assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端安装"
+    assert runner.calls == []
+
+
+def test_upgrade_rejected_when_env_is_not_local(client: TestClient) -> None:
+    runner = _Runner()
+    _wire(client, runner)
+    response = client.post(PREFIX + "/agent-lifecycle/codex/upgrade", headers=_desktop(client))
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端升级"
+    assert runner.calls == []
+
+
+def test_uninstall_rejected_when_env_is_not_local(client: TestClient) -> None:
+    runner = _Runner()
+    _wire(client, runner)
+    response = client.post(
+        PREFIX + "/agent-lifecycle/codex/uninstall",
+        headers=_desktop(client),
+        json={"confirm": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "请在桌面端卸载"
     assert runner.calls == []
 
 
@@ -263,6 +313,22 @@ def test_detect_source() -> None:
     assert detect_source(None) == "path"
 
 
+#: 卸载 CLI 绝不能被实现成删除的用户配置 / 登录态目录名。
+_CONFIG_DIR_NAMES = (".claude", ".codex")
+
+
+def _targets_config_directory(part: str) -> bool:
+    """判断 argv 的某一项是否就是 ``~/.claude`` / ``~/.codex`` 这类配置目录本身。
+
+    只认「目录本身」：``~/.codex``、``~/.CODEX``、``/home/me/.codex``、
+    ``C:\\Users\\me\\.codex`` 都算违规；``/home/me/.codex/bin/codex`` 只是删目录里
+    的一个文件，不算。
+    """
+    text = str(part).strip().strip("'\"").replace("\\", "/").rstrip("/")
+    lowered = text.lower()
+    return any(lowered == name or lowered.endswith(f"/{name}") for name in _CONFIG_DIR_NAMES)
+
+
 def test_recipes_follow_official_sources() -> None:
     brew = build_recipe("claude-code", "upgrade", os_name="darwin", source="brew")
     assert brew.argv == ("brew", "upgrade", "claude-code")
@@ -274,3 +340,84 @@ def test_recipes_follow_official_sources() -> None:
     assert opencode.argv == ("opencode", "uninstall", "--force")
     npm = build_recipe("codex", "uninstall", os_name="linux", source="npm")
     assert npm.argv == ("npm", "uninstall", "-g", "@openai/codex")
+
+    # 回归锁：遍历所有 Agent × 平台 × 安装来源的卸载配方（3 × 3 × 5 = 45 组）。
+    # 卸载 CLI 绝不能被实现成删除 ~/.claude / ~/.codex 等用户配置 / 登录态目录；
+    # 目录判断不区分大小写，且只针对「目录本身」，不误伤「只删除目录里的可执行文件」。
+    expected = {
+        (agent, os_name, source)
+        for agent in SUPPORTED_AGENTS
+        for os_name in ("darwin", "linux", "win32")
+        for source in ("brew", "npm", "winget", "standalone", "path")
+    }
+    built: set[tuple[str, str, str]] = set()
+    for agent, os_name, source in sorted(expected):
+        try:
+            recipe = build_recipe(
+                agent,
+                "uninstall",
+                os_name=os_name,
+                source=source,
+                # 中性的可执行文件路径：断言针对配方本身，而不是用户路径。
+                executable_path="/opt/flux-test/bin/agent",
+            )
+        except LifecycleError as exc:
+            raise AssertionError(f"{agent}/{os_name}/{source} 卸载配方构建失败：{exc}") from exc
+        built.add((agent, os_name, source))
+        for part in recipe.argv:
+            assert not _targets_config_directory(part), (
+                f"{agent}/{os_name}/{source} 卸载配方触碰用户配置目录：{part}"
+            )
+    missing = expected - built
+    assert not missing, f"以下卸载组合未生成配方：{sorted(missing)}"
+    assert len(built) == 45
+
+
+def test_standalone_uninstall_only_removes_the_executable_file() -> None:
+    """standalone / path 且无官方卸载命令时，只删扫描到的可执行文件本身。
+
+    真实路径常常位于 ``~/.codex/bin/codex`` / ``~/.claude/local/claude`` 之下：
+    必须删这个文件，绝不能把 ``~/.codex`` / ``~/.claude`` 整个目录当目标。
+    """
+    cases = [
+        (
+            "codex",
+            "linux",
+            "/home/me/.codex/bin/codex",
+            ("rm", "-f", "/home/me/.codex/bin/codex"),
+        ),
+        (
+            "claude-code",
+            "darwin",
+            "/Users/me/.claude/local/claude",
+            ("rm", "-f", "/Users/me/.claude/local/claude"),
+        ),
+        (
+            "codex",
+            "linux",
+            "~/.codex/bin/codex",
+            ("rm", "-f", "~/.codex/bin/codex"),
+        ),
+        (
+            "codex",
+            "win32",
+            r"C:\Users\me\.codex\codex.exe",
+            ("cmd", "/c", "del", "/f", "/q", r"C:\Users\me\.codex\codex.exe"),
+        ),
+    ]
+    for agent, os_name, path, expected in cases:
+        recipe = build_recipe(
+            agent,
+            "uninstall",
+            os_name=os_name,
+            source="standalone",
+            executable_path=path,
+        )
+        assert recipe.argv == expected
+        # 只删文件：没有递归删除，也没有把配置目录本身当作目标。
+        assert not any(part in ("-r", "-rf", "-R", "rmdir") for part in recipe.argv)
+        assert recipe.argv[-1] == path
+        for part in recipe.argv:
+            assert not _targets_config_directory(part), (
+                f"{agent}/{os_name} 卸载把配置目录当成了删除目标：{part}"
+            )

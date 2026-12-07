@@ -263,7 +263,7 @@ const CAPABILITY_FIELDS: {
   {
     field: "builtin_browser",
     label: "操作内置浏览器",
-    desc: "允许 Agent 在桌面端的独立内置浏览器会话中阅读和操作页面；关闭后立即停止。",
+    desc: "仅桌面端可用（Web 上需要电脑）：Agent 在独立的内置浏览器会话中阅读和操作页面；关闭后立即停止并拒绝后续浏览器操作。",
   },
   {
     field: "desktop_control",

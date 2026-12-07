@@ -6,7 +6,7 @@ import asyncio
 import os
 import shlex
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -135,28 +135,29 @@ def db_schema(settings: Settings) -> Iterator[None]:
 
 
 @pytest.fixture()
-def container(settings: Settings, db_schema: None) -> Iterator[Container]:
-    """函数级容器；teardown 显式 dispose，避免 aiosqlite 连接线程活过事件循环。
+async def container(settings: Settings, db_schema: None) -> AsyncIterator[Container]:
+    """函数级容器；teardown 在**同一事件循环**里 dispose。
 
-    不 dispose 时连接会留在池里，最终在某个已关闭的事件循环上被 GC 回收，
-    aiosqlite 的工作线程就会 `call_soon_threadsafe` 到关闭的 loop，冒
-    `PytestUnhandledThreadExceptionWarning: Event loop is closed`。
+    异步夹具由 pytest-asyncio 用该用例的 loop 驱动，收尾（取消后台任务、关闭
+    aiosqlite 连接池）也在同一 loop 上完成。若像以前那样用 ``asyncio.run(...)``，
+    loop 已经关闭，后台任务与连接会被丢给已关闭的 loop，aiosqlite 工作线程再
+    ``call_soon_threadsafe`` 就冒 ``Event loop is closed``。
     """
     instance = Container(settings)
     try:
         yield instance
     finally:
-        asyncio.run(instance.dispose())
+        await instance.dispose()
 
 
 @pytest.fixture()
-def apply_container(apply_settings: Settings, db_schema: None) -> Iterator[Container]:
+async def apply_container(apply_settings: Settings, db_schema: None) -> AsyncIterator[Container]:
     """配好工作区根目录的容器，供真正会落盘的 Apply 用例使用。"""
     instance = Container(apply_settings)
     try:
         yield instance
     finally:
-        asyncio.run(instance.dispose())
+        await instance.dispose()
 
 
 @pytest.fixture()

@@ -8,6 +8,8 @@ Run 快照仍是 `FluxDshClient` 的原物，CLI 路径返回同形快照。
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -106,10 +108,10 @@ class TaskRunService:
         await container.context_assembler.persist(run_id, task_uuid, package, instruction)
         previous_status = task.status
         task = await container.task_repo.set_run_id(task_uuid, run_id)
-        task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
-        # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
-        container.task_stream.bind_run(run_id, str(task_uuid))
         try:
+            task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+            # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
+            container.task_stream.bind_run(run_id, str(task_uuid))
             # 任务级模型通道（密钥库）：没有 key 覆盖时为 None，runtime 用原生配置
             channel = await container.key_vault.channel_for_task(task)
             launch = await runtime.prepare(
@@ -122,6 +124,19 @@ class TaskRunService:
             container.task_stream.unbind_run(run_id)
             await container.task_repo.set_run_id(task_uuid, None)
             task = await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
+            raise
+        except asyncio.CancelledError:
+            # CancelledError 不是 Exception 子类，必须显式收尾，否则任务会一直停在
+            # running。已置 running 的任务按失败记录（不回滚成旧状态）；若取消发生在
+            # running 落库之前，则只撤回 run_id 预登记、保持原状态，绝不把从未启动的
+            # 任务强行改成失败。收尾失败也不能吞掉取消，最后仍重新抛出。
+            container.task_stream.unbind_run(run_id)
+            with contextlib.suppress(Exception):
+                fresh = await container.task_repo.get(task_uuid)
+                if TaskStatus(getattr(fresh, "status", "")) is TaskStatus.RUNNING:
+                    await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
+                else:
+                    await container.task_repo.set_run_id(task_uuid, None)
             raise
 
         await container.task_stream.publish(

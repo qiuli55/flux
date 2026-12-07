@@ -726,24 +726,30 @@ class Container:
             return ModelProvider.LOCAL
 
     async def dispose(self) -> None:
-        # 退出时先停看护循环并清理仍在跑的 Agent 进程树，再释放连接（P2-15 §2.5）
-        await self.human_pty.shutdown()
-        await self.terminal.shutdown()
-        await self.code_intel.shutdown()
-        await self.completion.shutdown()
-        # CLI runtime 的常驻进程（声明 reusable_process 的，如 opencode serve）不在
-        # 单轮结束时停：退出时必须显式清空池，否则进程与任务级令牌都会残留。
-        from flux.core.agent_runtime.runtimes.cli import shutdown_cli_process_pool
+        # 自动化服务自己起后台执行任务：先取消并等待收尾，避免引擎 dispose 后仍有
+        # 任务写库（aiosqlite 工作线程撞上已关闭的事件循环）。aclose 自身抛错 /
+        # 超时也不能跳过后面的进程与连接清理，所以放进 try，清理统一放 finally。
+        try:
+            await self.automations.aclose()
+        finally:
+            # 退出时先停看护循环并清理仍在跑的 Agent 进程树，再释放连接（P2-15 §2.5）
+            await self.human_pty.shutdown()
+            await self.terminal.shutdown()
+            await self.code_intel.shutdown()
+            await self.completion.shutdown()
+            # CLI runtime 的常驻进程（声明 reusable_process 的，如 opencode serve）不在
+            # 单轮结束时停：退出时必须显式清空池，否则进程与任务级令牌都会残留。
+            from flux.core.agent_runtime.runtimes.cli import shutdown_cli_process_pool
 
-        await shutdown_cli_process_pool()
-        # 出站通道持有 httpx 连接池，退出时一并释放
-        for channel in self.supervisor_channels.values():
-            await channel.aclose()
-        # 知识库 embedding 客户端同样持有连接池（未启用时是空操作）
-        await self.knowledge_embedder.aclose()
-        await self.dsh.shutdown()
-        await self.github.aclose()
-        await self.engine.dispose()
+            await shutdown_cli_process_pool()
+            # 出站通道持有 httpx 连接池，退出时一并释放
+            for channel in self.supervisor_channels.values():
+                await channel.aclose()
+            # 知识库 embedding 客户端同样持有连接池（未启用时是空操作）
+            await self.knowledge_embedder.aclose()
+            await self.dsh.shutdown()
+            await self.github.aclose()
+            await self.engine.dispose()
 
 
 def _supervisor_channels(settings: Settings) -> dict[str, SupervisorChannel]:

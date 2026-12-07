@@ -206,6 +206,12 @@ it("persists the five capability switches per agent and explains desktop readine
   expect(screen.getAllByText("实时汇报进度").length).toBeGreaterThan(0);
   expect(screen.getAllByText("弹选择题").length).toBeGreaterThan(0);
   expect(screen.getAllByText("操作内置浏览器").length).toBeGreaterThan(0);
+  // 内置浏览器已接通：说明桌面端可用（Web 上需要电脑）、独立会话、关闭后立即停止/拒绝。
+  expect(
+    screen.getAllByText(
+      /仅桌面端可用（Web 上需要电脑）：Agent 在独立的内置浏览器会话中阅读和操作页面；关闭后立即停止并拒绝后续浏览器操作。/,
+    ).length,
+  ).toBeGreaterThan(0);
   expect(screen.getAllByText("创建定时任务").length).toBeGreaterThan(0);
   expect(screen.getAllByText("仅桌面可用").length).toBeGreaterThan(0);
 
