@@ -358,9 +358,11 @@ class V2ComposerControlsTest {
             )
         }
         rule.onNodeWithText("添加密钥").performClick()
-        rule.onNodeWithText("API 地址").assertDoesNotExist()
+        rule.onNodeWithText("OpenAI 格式端点（常规 Agent）").assertDoesNotExist()
+        rule.onNodeWithText("AC 格式端点（Claude / Anthropic）").assertDoesNotExist()
         rule.onNodeWithText("兼容", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("API 地址").assertIsDisplayed()
+        rule.onNodeWithText("OpenAI 格式端点（常规 Agent）").assertIsDisplayed()
+        rule.onNodeWithText("AC 格式端点（Claude / Anthropic）").assertIsDisplayed()
         rule.onNodeWithText("保存并校验").performClick()
         rule.onNodeWithText("请填写名称。").assertIsDisplayed()
         rule.runOnIdle { assertEquals(false, saved) }
