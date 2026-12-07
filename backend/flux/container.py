@@ -237,7 +237,7 @@ class Container:
         self.engine = create_engine(self.settings.database_url)
         self.session_factory = create_session_factory(self.engine)  # type: ignore[attr-defined]
         #: 内建 CLI Agent Adapter 集合：installation 状态机与 P2-1 的 CLI runtime 共用同一批实例
-        cli_adapters = build_default_adapters()
+        cli_adapters = () if self.settings.agent_sdk_only else build_default_adapters()
         self.task_repo = TaskRepository(self.session_factory)  # type: ignore[attr-defined]
         # 桌面宿主只在本进程内存里登记：本地后端重启后由 Electron 重新心跳。
         self.desktop_hosts = DesktopHostService()

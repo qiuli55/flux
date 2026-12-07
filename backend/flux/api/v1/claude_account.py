@@ -15,7 +15,7 @@ from flux.api.response import ok
 from flux.container import Container
 from flux.core.agent_runtime.claude_account import ClaudeAccountService
 from flux.core.agent_runtime.model_catalog import PROVIDER_CLAUDE_SUBSCRIPTION
-from flux.errors import NotFoundError
+from flux.errors import ConflictError, NotFoundError
 from flux.schemas.api import ClaudeLoginCodeRequest, SubscriptionProfileCreateRequest
 
 router = APIRouter(prefix="/claude-account", tags=["claude-account"])
@@ -65,6 +65,8 @@ async def start_login(
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """发起官方 setup-token 登录；返回可在手机打开的授权链接。"""
+    if container.settings.agent_sdk_only:
+        raise ConflictError("此节点尚未接入 SDK 订阅登录，请选用支持的密钥库模型", code="sdk_only")
     session = await (await _account(container, profile_id)).start_login()
     return ok(session)
 
