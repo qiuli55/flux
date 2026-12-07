@@ -24,6 +24,8 @@ PyYAML==6.0.3
 zstandard>=0.23
 # Windows 无系统 IANA 时区库，自动化调度的 zoneinfo 依赖该包提供时区数据（含 UTC 等）
 tzdata==2026.6
+# Python 3.10 没有标准库 tomllib：runtimes/cli.py 读取 ~/.codex/config.toml 需要它
+tomli>=2.0; python_version < '3.11'
 
 # --- 测试与开发 ---
 pytest==9.1.1

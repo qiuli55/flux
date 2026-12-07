@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from flux.enums import (
     AcceptMode,
@@ -651,8 +651,46 @@ class SubscriptionProfileCreateRequest(BaseModel):
     models: list[str] = Field(default_factory=list, max_length=64)
 
 
+class McpConnectorAuth(BaseModel):
+    """自定义连接器的认证方式（04 第 13.2 节）。
+
+    `secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。
+    `type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。
+    """
+
+    type: Literal["none", "bearer"] = "none"
+    secret: str | None = Field(
+        default=None,
+        max_length=4096,
+        description="Bearer 认证密钥；仅请求字段，响应不回显。",
+    )
+
+
 class McpConnectorCreateRequest(BaseModel):
-    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。"""
+    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点（可选认证）。"""
 
     name: str = Field(min_length=1, max_length=64)
     url: str = Field(min_length=1, max_length=2048)
+    auth: McpConnectorAuth | None = Field(
+        default=None,
+        description="认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。",
+    )
+
+
+class McpConnectorUpdateRequest(BaseModel):
+    """修改自定义连接器（04 第 13.4 节）。
+
+    `expected_version` 必填：与当前 `version` 不一致时返回 409，避免覆盖别人的修改。
+    其余字段可选；未出现的字段沿用旧值。`auth` 缺省表示保留旧认证，
+    `{"type": "none"}` 表示清除已保存的认证密钥。
+    """
+
+    expected_version: StrictInt = Field(
+        ge=1, description="客户端看到的连接器版本；不一致返回 409。"
+    )
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    auth: McpConnectorAuth | None = Field(
+        default=None,
+        description="认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。",
+    )

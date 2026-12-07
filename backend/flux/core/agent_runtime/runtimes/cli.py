@@ -2676,8 +2676,17 @@ def _user_mcp_lines(servers: Mapping[str, Any]) -> list[str]:
     for name, spec in servers.items():
         if name == "flux" or not isinstance(spec, dict):
             continue
+        # 设置页的自定义连接器用规范形态 `headers`；Codex 的字段名是 `http_headers`。
+        # 用户自己的 ~/.codex 配置已经是 `http_headers`，不能被改名。
+        normalized = dict(spec)
+        extra_headers = normalized.pop("headers", None)
+        if isinstance(extra_headers, Mapping) and extra_headers:
+            normalized.setdefault(
+                "http_headers",
+                {str(key): str(value) for key, value in extra_headers.items()},
+            )
         table = f"mcp_servers.{_toml_key(str(name))}"
-        body = _toml_table_lines(table, spec)
+        body = _toml_table_lines(table, normalized)
         if body is None:
             logger.warning("用户 codex MCP 配置含不支持的字段类型，跳过 server=%s", name)
             continue
@@ -2961,11 +2970,15 @@ def _opencode_config(
             continue
         remote_url = str(spec.get("url") or "").strip()
         if remote_url:
-            mcp[str(name)] = {
+            entry: dict[str, Any] = {
                 "type": "remote",
                 "url": remote_url,
                 "enabled": True,
             }
+            extra_headers = spec.get("headers")
+            if isinstance(extra_headers, Mapping) and extra_headers:
+                entry["headers"] = {str(key): str(value) for key, value in extra_headers.items()}
+            mcp[str(name)] = entry
     if mcp:
         payload["mcp"] = mcp
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

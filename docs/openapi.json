@@ -2317,9 +2317,49 @@
         "title": "InstallationConnectRequest",
         "type": "object"
       },
-      "McpConnectorCreateRequest": {
-        "description": "新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。",
+      "McpConnectorAuth": {
+        "description": "自定义连接器的认证方式（04 第 13.2 节）。\n\n`secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。\n`type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。",
         "properties": {
+          "secret": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bearer 认证密钥；仅请求字段，响应不回显。",
+            "title": "Secret"
+          },
+          "type": {
+            "default": "none",
+            "enum": [
+              "none",
+              "bearer"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "title": "McpConnectorAuth",
+        "type": "object"
+      },
+      "McpConnectorCreateRequest": {
+        "description": "新增自定义 MCP 连接器：名称 + Streamable HTTP 端点（可选认证）。",
+        "properties": {
+          "auth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpConnectorAuth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -2338,6 +2378,59 @@
           "url"
         ],
         "title": "McpConnectorCreateRequest",
+        "type": "object"
+      },
+      "McpConnectorUpdateRequest": {
+        "description": "修改自定义连接器（04 第 13.4 节）。\n\n`expected_version` 必填：与当前 `version` 不一致时返回 409，避免覆盖别人的修改。\n其余字段可选；未出现的字段沿用旧值。`auth` 缺省表示保留旧认证，\n`{\"type\": \"none\"}` 表示清除已保存的认证密钥。",
+        "properties": {
+          "auth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpConnectorAuth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。"
+          },
+          "expected_version": {
+            "description": "客户端看到的连接器版本；不一致返回 409。",
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "title": "McpConnectorUpdateRequest",
         "type": "object"
       },
       "MemoryLayer": {
@@ -10890,6 +10983,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "同名连接器"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -10957,6 +11053,70 @@
           }
         ],
         "summary": "Delete Connector",
+        "tags": [
+          "mcp-connectors"
+        ]
+      },
+      "patch": {
+        "description": "修改自定义连接器：用新配置重新探测，通过后原位替换并让 version 加 1。",
+        "operationId": "update_connector_api_v1_mcp_connectors__connector_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connector_id",
+            "required": true,
+            "schema": {
+              "title": "Connector Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConnectorUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Connector Api V1 Mcp Connectors  Connector Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "连接器不存在"
+          },
+          "409": {
+            "description": "版本已变更或同名冲突"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Connector",
         "tags": [
           "mcp-connectors"
         ]
