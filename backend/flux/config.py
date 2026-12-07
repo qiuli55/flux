@@ -6,6 +6,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/flux/config.py -> backend/flux -> backend -> 仓库根
@@ -164,6 +165,8 @@ class Settings(BaseSettings):
     agent_turn_poll_seconds: float = 0.0
     # 是否允许跨 Run 复用常驻进程（仅对声明 reusable_process 的 runtime 生效）
     agent_process_reuse: bool = True
+    # Official SDK-backed external execution. In SDK mode missing capabilities reject execution.
+    agent_sdk_only: bool = False
     # 常驻进程空闲多久后回收（秒）
     agent_process_idle_ttl_seconds: float = 300.0
     # 上下文预算：估算输入超过该 token 数时压缩/重开会话；0 = 不限制
@@ -210,6 +213,9 @@ class Settings(BaseSettings):
     # 拿到一年期 OAuth 令牌，存在这里（0600）；Run 时只以 CLAUDE_CODE_OAUTH_TOKEN
     # 注入子进程环境，不读写用户全局 ~/.claude。
     claude_account_home: str = "~/.flux/claude-account"
+
+    # CLI 实际有权使用的订阅模型 id。留空只展示原生默认，执行前仍核对 ACP 公布的选项。
+    acp_native_models: dict[str, list[str]] = Field(default_factory=dict)
 
     # --- 连接器设置页（自定义 MCP 服务器）---
     # 用户添加的自定义 MCP 连接器（名称 + URL）。只有探测通过（initialize + tools/list）

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from flux.core.agent_runtime.runtimes.base import CLI_RUNTIMES, DEFAULT_RUNTIME
+from flux.core.agent_runtime.runtimes.sdk import require_sdk
 from flux.core.context.assembler import VERSION, render
 from flux.core.context.projection import redact_projection
 from flux.core.task_engine.repository import MessageDraft
@@ -150,7 +151,10 @@ class AgentSwitchService:
         spec = getattr(agent, "spec", None)
         runtime = str(getattr(spec, "runtime", None) or DEFAULT_RUNTIME)
         name = str(getattr(spec, "name", None) or target_id)
-        if runtime in CLI_RUNTIMES:
+        settings = getattr(container, "settings", None)
+        if runtime != DEFAULT_RUNTIME and getattr(settings, "agent_sdk_only", False):
+            require_sdk(runtime)
+        elif runtime in CLI_RUNTIMES:
             row = await container.installations.get(runtime)
             state = row.status if row is not None else None
             if state != AgentInstallStatus.READY.value:

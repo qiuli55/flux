@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI protocol. See docs/AGENT_SDK.md.
 """OpenCode server 模式：直连 HTTP + SSE，拿到真正的 token 增量。
 
 `opencode run --format json` 只在整段回答生成完后才吐一个 text 事件（1.18.29 实测），

@@ -1,5 +1,7 @@
 # Flux 项目状态（详细版）
 
+> **历史文档**　本文保留历史进度，旧外部 Agent CLI 接入状态已废弃。 [当前 SDK 接入](AGENT_SDK.md)
+
 > 快照：2026-11-02。README 只保留一页概览，进度、契约规模、能力清单与已知限制集中在这里。
 > 权威规格是 [Flux_Master_Spec_v0.1.md](Flux_Master_Spec_v0.1.md)；架构方向以
 > [FLUX_TARGET_ARCHITECTURE.md](FLUX_TARGET_ARCHITECTURE.md) 为最高优先级。

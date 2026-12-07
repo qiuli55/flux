@@ -168,10 +168,10 @@ class TaskAgentRequest(BaseModel):
 class TaskModelRequest(BaseModel):
     """切换任务的执行模型：必须是该 Agent runtime 支持的模型。
 
-    `key_id` 非空表示模型来自密钥库；留空 = 原生模型。
+    `key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。
     """
 
-    model: str = Field(min_length=1, max_length=128)
+    model: str = Field(max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
 
 
@@ -179,7 +179,7 @@ class ApiKeyCreateRequest(BaseModel):
     """在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。"""
 
     name: str = Field(min_length=1, max_length=128)
-    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic"]
+    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic", "gemini"]
     base_url: str = Field(default="", max_length=256)
     api_key: str = Field(min_length=1, max_length=4096)
     models: list[str] = Field(default_factory=list)
@@ -192,7 +192,9 @@ class ApiKeyUpdateRequest(BaseModel):
     """修改密钥库条目；未出现的字段保持不变，api_key 留空也表示不改。"""
 
     name: str | None = Field(default=None, max_length=128)
-    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic"] | None = None
+    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic", "gemini"] | None = (
+        None
+    )
     base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=4096)
     models: list[str] | None = None

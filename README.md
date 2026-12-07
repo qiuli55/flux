@@ -1,10 +1,8 @@
 # Flux
 
-**集合 agent 的 AI 软件工程操作系统**：统一上下文、统一工具（agent 面：MCP 优先 + CLI 兜底）、统一 Skill，各只有一份真源，所有 agent 共享。
+Flux 集成多种 AI Agent，在桌面与手机端管理对话、任务、上下文和审核。内置 DSH 通过官方 SDK 执行。外部 Agent 的 SDK 候选按节点启用，当前支持范围见 [官方 SDK 接入](docs/AGENT_SDK.md)。
 
-Flux **本身不做 agent**——没有 loop、不组装 prompt、不替 agent 调模型、不存 agent 对话。它内置一个以 **DeepSeek 为基底**的 agent（DSH + Cordis），与 Codex / Claude Code / OpenCode 等外部 agent 经**同一个 agent 面（MCP 优先 + CLI 兜底）**对等消费能力。核心差异化是 **Virtual Workspace**——AI 的每一次改动都以「提案 → 虚拟 diff → 人工审查 → 应用」的流程落地，**永不直接覆盖你的文件**。
-
-代码中的一等运行时是 `dsh` / `codex` / `opencode` / `claude-code`（见 `backend/flux/core/agent_runtime/runtimes/`）。Claude Code 经 `claude -p` 的 stream-json 双向流接入：正文增量来自 `content_block_delta`，原生工具授权经 `--permission-prompt-tool stdio` 回到 Flux 裁决，Flux 能力仍走同一个 MCP 面与一次性令牌，不为它开专用通道。
+工作区变更通过提案、Diff、审核和应用流程落地。项目可设置验证命令，失败记录和回滚证据会进入原任务。
 
 纸间版的折纸 F 标志与 Android 图标在 [Flux 品牌资源](docs/brand/) 下载。
 ---
@@ -72,19 +70,9 @@ PYTHONPATH=. python -m flux.core.model_gateway.chatgpt_sign_in primary --model Y
 
 工作节点配置了访问令牌时，手机可用该节点的访问令牌连接。如果使用 Flux 账号云登录访问该节点的助理，节点管理员设置 `FLUX_ASSISTANT_CLOUD_OWNER_ID` 为实际使用者的 Flux 用户 ID。
 
-## 外部 ACP Agent
+## 外部 Agent
 
-Flux 可以连接工作节点上已安装的 Cursor CLI、Google Antigravity、Kiro CLI、GitHub Copilot CLI 和 Gemini CLI。用对应官方 CLI 完成授权后，从同一系统用户下运行 `flux agents connect <名称>`。例如 `flux agents connect cursor`。连接成功会登记对应的 Agent 档案，手机重新加载工作节点后即可选择。
-
-| Flux 标识 | 工作节点可执行文件 |
-| --- | --- |
-| `cursor` | `cursor-agent` |
-| `antigravity` | `agy` |
-| `kiro` | `kiro-cli` |
-| `copilot` | `copilot` |
-| `gemini` | `gemini` |
-
-可以通过 `FLUX_<名称大写>_CLI_BINARY` 指定可执行文件路径。该批接入使用 ACP 原生只读模式，支持流式正文和工具状态。CLI 声明支持加载时按会话 ID 续聊。默认模型与账号由各家原生 CLI 管理。需要写文件或运行命令的任务可选择支持相应权限模式的执行 Agent。
+查看 [官方 SDK 接入](docs/AGENT_SDK.md) 的支持矩阵、模型来源和工作节点配置。旧版 CLI 与 ACP 接入已标为废弃，用于既有节点过渡。
 
 ### 3. 纯前端展示页
 

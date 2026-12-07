@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI protocol. See docs/AGENT_SDK.md.
 """Claude Code stream-json 会话：`claude -p` 双向流 + 原生工具审批。
 
 Claude Code 非交互模式（`-p`）在 `--input-format stream-json --output-format

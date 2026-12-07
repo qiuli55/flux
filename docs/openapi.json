@@ -302,7 +302,8 @@
               "deepseek",
               "openai",
               "openai_compatible",
-              "anthropic"
+              "anthropic",
+              "gemini"
             ],
             "title": "Provider",
             "type": "string"
@@ -393,7 +394,8 @@
                   "deepseek",
                   "openai",
                   "openai_compatible",
-                  "anthropic"
+                  "anthropic",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -3002,7 +3004,7 @@
         "type": "object"
       },
       "TaskModelRequest": {
-        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；留空 = 原生模型。",
+        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。",
         "properties": {
           "key_id": {
             "anyOf": [
@@ -3018,7 +3020,6 @@
           },
           "model": {
             "maxLength": 128,
-            "minLength": 1,
             "title": "Model",
             "type": "string"
           }
