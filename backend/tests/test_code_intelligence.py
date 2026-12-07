@@ -210,18 +210,6 @@ def test_gateway_shares_one_server_between_clients(
                 client_a,
                 rpc.make_notification("textDocument/didClose", {"textDocument": {"uri": uri}}),
             )
-            await asyncio.sleep(0.2)
-            entries = [
-                json.loads(line)
-                for line in log_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            assert len([e for e in entries if e.get("method") == "initialize"]) == 1
-            assert len([e for e in entries if e.get("method") == "textDocument/didOpen"]) == 1
-            assert len([e for e in entries if e.get("method") == "textDocument/didChange"]) == 1
-            # 还有一个客户端开着文档，didClose 不能下发
-            assert not [e for e in entries if e.get("method") == "textDocument/didClose"]
-
             # 4. 正常请求走完整链路
             await session.handle_client_message(
                 client_b,
@@ -234,6 +222,18 @@ def test_gateway_shares_one_server_between_clients(
             completion = await second.expect(lambda m: m.get("id") == 9)
             assert completion["result"]["items"][0]["label"] == "alpha"
 
+            # 测试服务器按顺序记日志。收到补全响应时，之前的通知已全部处理。
+            entries = [
+                json.loads(line)
+                for line in log_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            assert len([e for e in entries if e.get("method") == "initialize"]) == 1
+            assert len([e for e in entries if e.get("method") == "textDocument/didOpen"]) == 1
+            assert len([e for e in entries if e.get("method") == "textDocument/didChange"]) == 1
+            # 还有一个客户端开着文档，didClose 不能下发
+            assert not [e for e in entries if e.get("method") == "textDocument/didClose"]
+
             # 5. shutdown 被网关拦下：客户端拿到成功响应，进程还活着
             await session.handle_client_message(client_a, rpc.make_request(11, "shutdown"))
             shutdown = await first.expect(lambda m: m.get("id") == 11)
@@ -245,7 +245,8 @@ def test_gateway_shares_one_server_between_clients(
                 client_b,
                 rpc.make_notification("textDocument/didClose", {"textDocument": {"uri": uri}}),
             )
-            await asyncio.sleep(0.2)
+            await session.handle_client_message(client_b, rpc.make_request(13, "$/testBarrier"))
+            await second.expect(lambda m: m.get("id") == 13)
             entries = [
                 json.loads(line)
                 for line in log_path.read_text(encoding="utf-8").splitlines()

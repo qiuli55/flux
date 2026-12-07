@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -316,36 +318,39 @@ internal fun RichMessageBody(
     progress: Boolean = false,
 ) {
     val blocks = remember(text) { RichContentParser.parse(text) }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        blocks.forEachIndexed { index, block ->
-            val cursor = streaming && index == blocks.lastIndex
-            when (block) {
-                is RichBlock.Paragraph -> {
-                    val body = remember(block.text, cursor, V2Colors.isDark) {
-                        inlineStyled(block.text).withCaret(cursor)
+    val content: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            blocks.forEachIndexed { index, block ->
+                val cursor = streaming && index == blocks.lastIndex
+                when (block) {
+                    is RichBlock.Paragraph -> {
+                        val body = remember(block.text, cursor, V2Colors.isDark) {
+                            inlineStyled(block.text).withCaret(cursor)
+                        }
+                        Text(
+                            text = body,
+                            color = V2Colors.ink(if (progress) .65f else .86f),
+                            fontSize = if (progress) 13.sp else 15.sp,
+                            lineHeight = if (progress) 22.sp else 25.sp,
+                            inlineContent = if (cursor) streamingCaretContent else emptyMap(),
+                        )
                     }
-                    Text(
-                        text = body,
-                        color = V2Colors.ink(if (progress) .65f else .86f),
-                        fontSize = if (progress) 13.sp else 15.sp,
-                        lineHeight = if (progress) 22.sp else 25.sp,
-                        inlineContent = if (cursor) streamingCaretContent else emptyMap(),
-                    )
+                    is RichBlock.Heading -> HeadingBlock(block.level, block.text, progress)
+                    is RichBlock.Bullets -> BulletsBlock(block.items, progress)
+                    is RichBlock.Code -> CodeCard(block.lang, block.code, cursor)
+                    is RichBlock.Table -> TableCard(block.header, block.rows)
+                    is RichBlock.Link -> DisableSelection { LinkCard(block.url, onOpenUrl) }
+                    is RichBlock.Generative -> DisableSelection { GenerativeCard(block.card, onAction) }
                 }
-                is RichBlock.Heading -> HeadingBlock(block.level, block.text, progress)
-                is RichBlock.Bullets -> BulletsBlock(block.items, progress)
-                is RichBlock.Code -> CodeCard(block.lang, block.code, cursor)
-                is RichBlock.Table -> TableCard(block.header, block.rows)
-                is RichBlock.Link -> LinkCard(block.url, onOpenUrl)
-                is RichBlock.Generative -> GenerativeCard(block.card, onAction)
+            }
+            if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph &&
+                blocks.last() !is RichBlock.Code
+            ) {
+                StreamingCaret()
             }
         }
-        if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph &&
-            blocks.last() !is RichBlock.Code
-        ) {
-            StreamingCaret()
-        }
     }
+    if (progress) content() else SelectionContainer(content = content)
 }
 
 private fun AnnotatedString.withCaret(show: Boolean): AnnotatedString =

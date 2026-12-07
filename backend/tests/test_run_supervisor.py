@@ -159,6 +159,42 @@ async def test_hard_timeout_terminates_long_run(tmp_path: Path) -> None:
     await engine.dispose()
 
 
+async def test_timeout_keeps_partial_reply_in_failed_task(tmp_path: Path) -> None:
+    clock = _Clock()
+    settings = _settings(tmp_path, dsh_hard_timeout_seconds=1.0)
+    tasks, runs, engine = await _task_env(tmp_path)
+    try:
+        bus = EventBus()
+        bridge = TaskRunBridge(tasks, runs)
+        bridge.attach(bus)
+        supervisor = RunSupervisor(settings=settings, repository=runs, bus=bus, clock=clock)
+        task_id = await _make_running_task(tasks, "Long task")
+        run_id = "fixture-timeout-with-partial"
+        await supervisor.create_run(
+            run_id=run_id, session_id="same-session", instruction="Run", task_id=task_id
+        )
+        await tasks.set_run_id(task_id, run_id)
+        await supervisor.mark_starting(run_id)
+        await supervisor.mark_running(run_id, pid=None, pgid=None)
+        supervisor.register_partial_output(run_id, lambda: "Already verified the first step.")
+        clock.now += 2
+        await supervisor.heartbeat_once()
+        await supervisor.finish(run_id, DshRunStatus.COMPLETED, final_response="Late result")
+
+        run = await runs.get(run_id)
+        assert run is not None and run.status == DshRunStatus.TIMEOUT.value
+        assert run.session_id == "same-session"
+        assert run.finish_reason == "truncated" and run.timeout_kind == "hard"
+        assert "超时" in (run.error or "")
+        assert (await tasks.get(task_id)).status == TaskStatus.FAILED.value
+        result = await tasks.latest_message(task_id, kind="run_finished")
+        assert result is not None and result.content == "Already verified the first step."
+        assert result.payload["status"] == TaskStatus.FAILED.value
+        assert result.payload["finish_reason"] == "truncated"
+    finally:
+        await engine.dispose()
+
+
 async def test_cancel_cleans_the_whole_process_group(tmp_path: Path) -> None:
     """TC-15D：取消后主进程（进程组组长）确实退出，终态为 CANCELLED。
 
