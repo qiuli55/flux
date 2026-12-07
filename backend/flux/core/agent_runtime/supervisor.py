@@ -460,16 +460,13 @@ class RunSupervisor:
     async def _apply_timeout(self, monitor: _Monitor, kind: str) -> None:
         """超时：先落终态（防止 _execute 的迟到收尾改写结果），再清理进程树。
 
-        只要 runtime 已经产出过正文，就按「截断完成」收尾（COMPLETED +
-        finish_reason=truncated + timeout_kind）：已有产出与会话绑定留给下一轮，
-        不再把整轮作废；完全没产出才记 TIMEOUT。
+        即使已经收到部分正文，本轮也以 TIMEOUT 收尾；部分正文和会话供续聊使用。
         """
         if monitor.terminal:
             return
         reason = _timeout_reason(kind, monitor, self._settings, self._clock, monitor.limits)
         partial = self._collect_partial(monitor)
-        truncated = bool(partial)
-        monitor.status = DshRunStatus.COMPLETED if truncated else DshRunStatus.TIMEOUT
+        monitor.status = DshRunStatus.TIMEOUT
         monitor.terminal = True
         monitor.last_state_mono = self._clock()
         logger.warning(
@@ -483,8 +480,8 @@ class RunSupervisor:
             monitor.run_id,
             monitor.status,
             final_response=partial,
-            finish_reason="truncated" if truncated else None,
-            error=None if truncated else reason,
+            finish_reason="truncated" if partial else None,
+            error=reason,
             timeout_kind=kind,
         )
         monitor.settled.set()

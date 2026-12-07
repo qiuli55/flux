@@ -1537,21 +1537,18 @@ class CliRuntime:
             await self._finalize(launch, DshRunStatus.FAILED, None, result.text, queue)
             return
         if result.truncated:
-            # 超时/中止但已有正文：按「截断完成」收尾（产出与会话绑定都保留）
-            logger.warning(
-                "opencode 本轮截断完成 run=%s reason=%s chars=%d",
-                run_id,
-                result.truncated_reason or "unknown",
-                len(result.text),
+            reason = result.truncated_reason or "本轮输出已截断"
+            logger.warning("opencode 本轮中断 run=%s reason=%s", run_id, reason)
+            await self._finalize(
+                launch,
+                DshRunStatus.INTERRUPTED,
+                None,
+                result.text,
+                queue,
+                truncated_reason=reason,
             )
-        await self._finalize(
-            launch,
-            DshRunStatus.COMPLETED,
-            0,
-            result.text,
-            queue,
-            truncated_reason=result.truncated_reason if result.truncated else "",
-        )
+            return
+        await self._finalize(launch, DshRunStatus.COMPLETED, 0, result.text, queue)
 
     async def _supervise_codex_server(
         self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]
@@ -2176,8 +2173,8 @@ class CliRuntime:
             error = reason or f"{self.runtime_id} CLI 进程以退出码 {exit_code} 结束"
             finish_reason = "upstream_error" if reason else str(exit_code)
         elif truncated_reason:
-            # 超时/被中止但已产出正文：按「截断完成」收尾，产出与会话绑定都保留
             finish_reason = "truncated"
+            error = truncated_reason
         metrics = self._usage.pop(launch.run_id, _RunUsage()).to_dict(
             runtime_id=self.runtime_id, model=launch.model
         )

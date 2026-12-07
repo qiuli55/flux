@@ -289,7 +289,7 @@ class ContextAssembler:
                     TaskMessage.kind == "text",
                     TaskMessage.role == "user",
                 )
-                .order_by(TaskMessage.seq)
+                .order_by(TaskMessage.seq.desc())
             )
         )
         prior_confirmations = await session.scalars(
@@ -302,14 +302,15 @@ class ContextAssembler:
             .order_by(TaskMessage.seq.desc())
             .limit(20)
         )
-        for previous in prior_confirmations:
-            candidates.append((None, self._record("message", previous.id, previous.content)))
-        for msg in messages:
+        for index, msg in enumerate(messages):
             item = ("evidence", self._record("message", msg.id, msg.content))
-            if include_runs:
+            # 长对话里仅本轮原话必留。旧消息仍按原文引用并优先装入较新的记录。
+            if include_runs and index == 0:
                 mandatory.append(item)
             else:
                 candidates.append(item)
+        for previous in prior_confirmations:
+            candidates.append((None, self._record("message", previous.id, previous.content)))
         if not include_runs:
             return
         plan = await session.scalar(
