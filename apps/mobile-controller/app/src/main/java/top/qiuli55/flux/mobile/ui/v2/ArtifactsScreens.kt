@@ -140,9 +140,9 @@ fun ArtifactsScreen(
     val visible = state.visible
     val colors = FluxTheme.colors
     val filters = listOf(FILTER_ALL, FILTER_PAGE, FILTER_DESIGN, FILTER_DOC)
-    val pageCount = state.items.count { it.type == FILTER_PAGE }
-    val designCount = state.items.count { it.type == FILTER_DESIGN }
-    val docCount = state.items.count { it.type == FILTER_DOC }
+    val pageCount = state.countOf(FILTER_PAGE)
+    val designCount = state.countOf(FILTER_DESIGN)
+    val docCount = state.countOf(FILTER_DOC)
 
     V2PullRefresh(
         modifier = Modifier.fillMaxSize().padding(top = extraTop),
