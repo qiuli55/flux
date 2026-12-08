@@ -123,6 +123,10 @@ class FluxApi(
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")
 
+    /** 把目标对话的上下文导出为脱敏 Markdown 附件，转发给当前对话阅读。 */
+    suspend fun forwardTaskUpload(taskId: String): UploadedAttachment =
+        post("api/v1/tasks/$taskId/forward-upload", buildJsonObject {})
+
     suspend fun createTaskHandoff(taskId: String): TaskHandoff {
         val handoff: TaskHandoff = post("api/v1/tasks/$taskId/handoff", buildJsonObject {})
         val context = handoff.contextPackage

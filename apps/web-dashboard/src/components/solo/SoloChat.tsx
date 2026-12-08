@@ -260,7 +260,7 @@ export function SoloChat({
           )}
 
           {messages.map((message) => {
-            if (message.kind === "summary" || (message.kind === "handoff" && message.payload?.schema_version !== 2)) {
+            if (message.kind === "summary" || message.kind === "handoff") {
               return null;
             }
             const isUser = message.role === "user";

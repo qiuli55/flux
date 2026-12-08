@@ -42,6 +42,7 @@ import top.qiuli55.flux.mobile.data.GitHubRepo
 import top.qiuli55.flux.mobile.data.KeyProbeResult
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.Task
+import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.data.UserMemoryEntry
 import top.qiuli55.flux.mobile.ui.FluxViewModel
@@ -608,6 +609,75 @@ class V2AppViewModel : FluxViewModel() {
                     mime = "image/svg+xml",
                     size = svg.size.toLong(),
                 ) { ByteArrayInputStream(svg) }
+                onUploaded(uploaded)
+            } catch (e: Exception) {
+                onError(readable(e))
+            } finally {
+                onFinished()
+            }
+        }
+    }
+
+    /** 创作产物（文档 / 设计稿 / 页面）当新建对话草稿附件。 */
+    fun uploadDraftCreation(
+        artifact: Artifact,
+        onUploaded: (UploadedAttachment) -> Unit,
+        onError: (String) -> Unit,
+        onFinished: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val api = api()
+                val title = artifact.title.ifBlank { artifact.type }
+                val uploaded = when (artifact.type) {
+                    "design" -> {
+                        val designId = artifact.designId
+                            ?: throw FluxApiException("invalid_design", "设计稿 ID 无效")
+                        val svg = api.exportDesignSvg(designId)
+                        api.uploadAttachment(
+                            name = "$title.svg",
+                            mime = "image/svg+xml",
+                            size = svg.size.toLong(),
+                        ) { ByteArrayInputStream(svg) }
+                    }
+                    "page" -> {
+                        val detail = api.getArtifact(artifact.id)
+                        val bytes = (detail.content ?: "").toByteArray(Charsets.UTF_8)
+                        api.uploadAttachment(
+                            name = "$title.html",
+                            mime = "text/html",
+                            size = bytes.size.toLong(),
+                        ) { ByteArrayInputStream(bytes) }
+                    }
+                    else -> {
+                        val detail = api.getArtifact(artifact.id)
+                        val bytes = (detail.content ?: "").toByteArray(Charsets.UTF_8)
+                        api.uploadAttachment(
+                            name = "$title.md",
+                            mime = "text/markdown",
+                            size = bytes.size.toLong(),
+                        ) { ByteArrayInputStream(bytes) }
+                    }
+                }
+                onUploaded(uploaded)
+            } catch (e: Exception) {
+                onError(readable(e))
+            } finally {
+                onFinished()
+            }
+        }
+    }
+
+    /** 转发另一条对话的上下文作为新建对话草稿附件。 */
+    fun uploadDraftForwardedTask(
+        sourceTaskId: String,
+        onUploaded: (UploadedAttachment) -> Unit,
+        onError: (String) -> Unit,
+        onFinished: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val uploaded = api().forwardTaskUpload(sourceTaskId)
                 onUploaded(uploaded)
             } catch (e: Exception) {
                 onError(readable(e))

@@ -68,8 +68,8 @@ PROVIDER_TITLES: dict[str, str] = {
 
 #: 各 runtime 能吃哪些供应商协议的 key。协议层不兼容的一律不展示、不接收。
 _RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
-    # dsh 的模型通道是 DeepSeekHarness（DEEPSEEK_BASE_URL / DEEPSEEK_API_KEY）
-    RUNTIME_DSH: frozenset({PROVIDER_DEEPSEEK}),
+    # dsh 的模型通道是 DeepSeekHarness（OpenAI 兼容协议：DEEPSEEK_BASE_URL / base_url + api_key）
+    RUNTIME_DSH: frozenset({PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE}),
     # codex 的第三方供应商块只讲 OpenAI wire api（responses / chat）
     RUNTIME_CODEX: frozenset({PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE}),
     # opencode 原生支持多家供应商
@@ -287,6 +287,10 @@ def supports_key(
         return SUBSCRIPTION_RUNTIMES[provider] == name
     has_openai = bool((base_url or "").strip())
     has_ac = bool((anthropic_base_url or "").strip())
+    if name == RUNTIME_DSH:
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai
     if name == RUNTIME_CLAUDE_CODE:
         return provider == PROVIDER_ANTHROPIC or has_ac
     if name == RUNTIME_CODEX:

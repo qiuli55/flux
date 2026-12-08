@@ -145,11 +145,8 @@ export function presentMessage(message: TaskMessage, taskId: string): MessagePre
     case "run_finished":
       return p.status === "completed" || p.status === "failed" || p.status === "cancelled"
         ? { type: "run", status: p.status, runId: text(p.run_id) } : null;
-    case "handoff": {
-      const revision = text(p.source_revision);
-      return p.schema_version === 2 && /^[\da-f]{64}$/i.test(revision)
-        ? { type: "handoff", from: text(p.from_agent), to: text(p.to_agent), revision } : null;
-    }
+    case "handoff":
+      return null;
     case "design_card": {
       const id = text(p.design_id);
       const title = text(p.name) || text(p.title);

@@ -77,6 +77,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
@@ -550,6 +551,10 @@ fun V2TaskChatScreen(
     designsLoading: Boolean = false,
     /** 打开设计稿选择面板前刷新一次列表。 */
     onRequestDesigns: () -> Unit = {},
+    creationOptions: List<Artifact>? = null,
+    creationsLoading: Boolean = false,
+    onRequestCreations: () -> Unit = {},
+    forwardTaskOptions: List<Task>? = null,
     /** 助理对话标题栏的「助理进度」入口；null 表示不显示。 */
     onOpenAssistantBoard: (() -> Unit)? = null,
     /** 对话末尾待审核卡：跳到本次任务的文件改动列表。 */
@@ -736,6 +741,12 @@ fun V2TaskChatScreen(
             designsLoading = designsLoading,
             onRequestDesigns = onRequestDesigns,
             onPickDesign = { design -> vm.attachDesign(design.id, design.name) },
+            creationOptions = creationOptions,
+            creationsLoading = creationsLoading,
+            onRequestCreations = onRequestCreations,
+            onPickCreation = { vm.attachCreation(it) },
+            forwardTaskOptions = forwardTaskOptions,
+            onPickForwardTask = { vm.attachForwardedTask(it.id) },
             sending = state.sending,
             sendBlocked = state.busyAction != null,
             stream = state.stream,
@@ -899,20 +910,8 @@ private fun TaskMessage.toV2Message(): V2Message? {
             )
         }
     }
-    // Agent 交接卡：平台在切换生效时自动落库，标题展示「原 Agent → 新 Agent」
-    if (kind == "handoff") {
-        val root = payload as? JsonObject ?: return null
-        if (root.stringField("schema_version") != "2") return null
-        return V2Message(
-            mapped,
-            text,
-            clockLabel(createdAt),
-            createdAtEpoch = parseEpochSeconds(createdAt),
-            kind = kind,
-            handoffFrom = root.stringField("from_agent").orEmpty(),
-            handoffTo = root.stringField("to_agent").orEmpty(),
-        )
-    }
+    // Agent 交接卡仅用于后端上下文交接，不在前端展示
+    if (kind == "handoff") return null
     // 附件消息的 content 可能是空的：先按 payload.files 转成文件 chip，不要被空文本过滤掉。
     if (kind == "attachments") {
         val files = parseAttachmentFiles(payload)

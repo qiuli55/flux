@@ -164,7 +164,7 @@ class TaskRunService:
         )
         attachments = await _latest_attachments(container, task.id)
         lines = ["## 执行约束", *_mode_constraints(normalize_mode(mode or task.permission_mode))]
-        route_source = followup or f"{task.title or ''} {task.description or ''}".strip()
+        route_source = followup or (task.description or "").strip()
         route_hint = delivery_route_instruction(route_source)
         if route_hint:
             lines += ["", "## 交付分区路由（严禁串区）", f"- {route_hint}"]

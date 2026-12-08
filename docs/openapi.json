@@ -15103,6 +15103,56 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/forward-upload": {
+      "post": {
+        "description": "把指定对话的上下文整理为脱敏 Markdown 附件，供当前对话转发给 Agent 阅读。",
+        "operationId": "forward_task_upload_api_v1_tasks__task_id__forward_upload_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Forward Task Upload Api V1 Tasks  Task Id  Forward Upload Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forward Task Upload",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
     "/api/v1/tasks/{task_id}/handoff": {
       "post": {
         "description": "Create an opaque source reference. Rebuild and authorize at the point of use.",

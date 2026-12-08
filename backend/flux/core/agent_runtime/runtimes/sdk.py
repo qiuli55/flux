@@ -203,10 +203,11 @@ def _state_directory(root: Path, launch: RuntimeLaunch, provider: SdkProvider) -
         channel_key,
     ]
     key = hashlib.sha256(json.dumps(route, ensure_ascii=False).encode()).hexdigest()
-    path = root / "sdk-state" / key
+    task_bucket = (launch.task_id or "global").strip() or "global"
+    path = root / "sdk-state" / task_bucket / key
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.parent.mkdir(mode=0o700, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.mkdir(mode=0o700, exist_ok=True)
         if path.is_symlink() or path.parent.is_symlink():
             raise OSError("state is a symlink")

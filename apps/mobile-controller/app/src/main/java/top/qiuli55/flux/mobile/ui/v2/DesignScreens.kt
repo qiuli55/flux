@@ -857,7 +857,6 @@ fun DesignCanvasScreen(
     var pan by remember(document?.id, state.screenIndex) { mutableStateOf(Offset.Zero) }
     var viewSize by remember { mutableStateOf(Size.Zero) }
     var editOpen by remember { mutableStateOf(false) }
-    var aiOpen by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     // 演示预览：干净全屏、可点按钮切屏 / 拖滑杆 / 点开关，不含编辑网格与选中框
@@ -1333,25 +1332,6 @@ fun DesignCanvasScreen(
                                 Spacer(Modifier.width(8.dp))
                                 DockButton("编辑", Icons.Outlined.Tune) { editOpen = true }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            DockButton("AI 改", Icons.Outlined.AutoAwesome, accent = true) {
-                                onSetAiScope("selection")
-                                aiOpen = true
-                            }
-                        }
-                    } else {
-                        // 什么都没选时也能直接对整屏下指令（加卡片、调整体层次等）
-                        Row(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .shadowedDock()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            DockButton("整屏 AI", Icons.Outlined.AutoAwesome, accent = true) {
-                                onSetAiScope("screen")
-                                aiOpen = true
-                            }
                         }
                     }
 
@@ -1420,22 +1400,6 @@ fun DesignCanvasScreen(
                 onSetTextColor = onSetTextColor,
                 onSetRadius = onSetRadius,
                 onSetOpacity = onSetOpacity,
-            )
-        }
-        if (aiOpen && screen != null) {
-            DesignAiSheet(
-                scope = state.aiScope,
-                selectedCount = state.selectedNodes.size,
-                selectedName = state.selectedNode?.let { it.name.ifBlank { it.type } },
-                screenName = screen.name,
-                layerCount = screen.nodes.size,
-                asking = state.asking,
-                reply = state.aiReply,
-                canUndo = state.canUndo,
-                onScope = onSetAiScope,
-                onUndo = onUndo,
-                onDismiss = { aiOpen = false },
-                onAsk = onAskAi,
             )
         }
         if (historyOpen && document != null) {

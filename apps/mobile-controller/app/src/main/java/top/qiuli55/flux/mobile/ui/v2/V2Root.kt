@@ -998,6 +998,36 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             onFinished = { draftUploading = false },
                                         )
                                     },
+                                    creationOptions = artifactsState.artifacts,
+                                    creationsLoading = artifactsState.loading,
+                                    onRequestCreations = { artifactsVm.load(quiet = true) },
+                                    onPickCreation = { artifact ->
+                                        draftAttachmentError = null
+                                        draftUploading = true
+                                        vm.uploadDraftCreation(
+                                            artifact = artifact,
+                                            onUploaded = {
+                                                draftAttachments.add(it)
+                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                            },
+                                            onError = { draftAttachmentError = it },
+                                            onFinished = { draftUploading = false },
+                                        )
+                                    },
+                                    forwardTaskOptions = app.tasks,
+                                    onPickForwardTask = { target ->
+                                        draftAttachmentError = null
+                                        draftUploading = true
+                                        vm.uploadDraftForwardedTask(
+                                            sourceTaskId = target.id,
+                                            onUploaded = {
+                                                draftAttachments.add(it)
+                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                            },
+                                            onError = { draftAttachmentError = it },
+                                            onFinished = { draftUploading = false },
+                                        )
+                                    },
                                     sending = app.busyAction == "create" || draftUploading,
                                     notice = draftAttachmentError ?: app.error,
                                     // 只有建任务/发送失败才保留草稿；附件上传提示不算。
@@ -1090,6 +1120,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             designOptions = designState.designs,
                             designsLoading = designState.loading,
                             onRequestDesigns = { designVm.loadDesigns(quiet = true) },
+                            creationOptions = artifactsState.artifacts,
+                            creationsLoading = artifactsState.loading,
+                            onRequestCreations = { artifactsVm.load(quiet = true) },
+                            forwardTaskOptions = app.tasks,
                             // 助理对话右上角可回到进度看板；普通对话不给这个入口
                             onOpenAssistantBoard = { route = V2Route.Assistant },
                             onOpenAssistantSettings = { openAssistantSettings() },

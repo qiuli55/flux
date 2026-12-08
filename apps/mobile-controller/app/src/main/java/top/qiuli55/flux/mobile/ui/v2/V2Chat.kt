@@ -72,6 +72,9 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -131,6 +134,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import top.qiuli55.flux.mobile.data.Artifact
+import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.TaskContextUsage
@@ -185,6 +190,14 @@ internal fun V2ChatScreen(
     /** 打开设计稿选择面板前刷新一次列表。 */
     onRequestDesigns: () -> Unit = {},
     onPickDesign: (DesignSummary) -> Unit = {},
+    /** 「+」菜单里的「创作」来源（文档 / 设计稿 / 页面）。 */
+    creationOptions: List<Artifact>? = null,
+    creationsLoading: Boolean = false,
+    onRequestCreations: () -> Unit = {},
+    onPickCreation: (Artifact) -> Unit = {},
+    /** 「+」菜单里的「转发对话」来源：选择后把该对话上下文发给当前对话。 */
+    forwardTaskOptions: List<Task>? = null,
+    onPickForwardTask: (Task) -> Unit = {},
     /** 首条消息发出后等待 Agent 回复。 */
     sending: Boolean = false,
     sendBlocked: Boolean = false,
@@ -309,6 +322,8 @@ internal fun V2ChatScreen(
     var headerMenuOpen by remember { mutableStateOf(false) }
     var modeSheetOpen by remember { mutableStateOf(false) }
     var designSheetOpen by remember { mutableStateOf(false) }
+    var creationSheetOpen by remember { mutableStateOf(false) }
+    var forwardSheetOpen by remember { mutableStateOf(false) }
     // 流式跟随：默认贴底；用户一旦拖动消息列表就暂停，直到自己回到底部或点「回到最新」。
     var followingStream by remember(chat.conversationId) { mutableStateOf(true) }
     var unseenWhileAway by remember(chat.conversationId) { mutableStateOf(false) }
@@ -371,7 +386,7 @@ internal fun V2ChatScreen(
         }
     }
     // 本地 Sheet / 菜单打开时，返回先交给它们；只有“裸”对话页才弹丢弃确认。
-    val localOverlayOpen = modeSheetOpen || designSheetOpen || bubbleMenu != null ||
+    val localOverlayOpen = modeSheetOpen || designSheetOpen || creationSheetOpen || forwardSheetOpen || bubbleMenu != null ||
         headerMenuOpen || agentMenuOpen || showModelMenu || contextInfoOpen
     // 预览/测试环境可能没有 Activity 的 dispatcher：有才注册，避免组合期崩溃。
     if (LocalOnBackPressedDispatcherOwner.current != null) {
@@ -1038,11 +1053,23 @@ internal fun V2ChatScreen(
                 AttachmentPickerButton(
                     enabled = canPickFiles,
                     onPicked = onAddAttachments,
-                    onPickDesign = if (designOptions != null) {
-                        {
-                            onRequestDesigns()
-                            designSheetOpen = true
+                    onPickCreation = when {
+                        creationOptions != null -> {
+                            {
+                                onRequestCreations()
+                                creationSheetOpen = true
+                            }
                         }
+                        designOptions != null -> {
+                            {
+                                onRequestDesigns()
+                                designSheetOpen = true
+                            }
+                        }
+                        else -> null
+                    },
+                    onPickForwardTask = if (forwardTaskOptions != null) {
+                        { forwardSheetOpen = true }
                     } else {
                         null
                     },
@@ -1197,6 +1224,31 @@ internal fun V2ChatScreen(
                 onPickDesign(design)
             },
             onDismiss = { designSheetOpen = false },
+        )
+    }
+    val pendingCreations = creationOptions
+    if (creationSheetOpen && pendingCreations != null) {
+        CreationPickSheet(
+            items = pendingCreations,
+            loading = creationsLoading,
+            onPick = { item ->
+                creationSheetOpen = false
+                onPickCreation(item)
+            },
+            onDismiss = { creationSheetOpen = false },
+        )
+    }
+    val pendingForwards = forwardTaskOptions
+    if (forwardSheetOpen && pendingForwards != null) {
+        ForwardTaskPickSheet(
+            tasks = pendingForwards.filter {
+                it.id != chat.conversationId && it.origin != "assistant"
+            },
+            onPick = { target ->
+                forwardSheetOpen = false
+                onPickForwardTask(target)
+            },
+            onDismiss = { forwardSheetOpen = false },
         )
     }
     // 气泡长按菜单：透明遮罩关闭，菜单按气泡位置浮层显示
@@ -1833,8 +1885,7 @@ private fun MessageRow(
         return
     }
     if (message.kind == "handoff") {
-        // 平台生成的 Agent 交接卡：切换生效时出现，新 Agent 就是照这张卡接手的
-        HandoffCard(message)
+        // 切换 Agent 交接卡仅用于后端上下文传递，不在前端展示
         return
     }
     if (message.kind == "attachments") {
@@ -2321,13 +2372,15 @@ internal fun formatRunDuration(durationMs: Long?): String {
 
 // ------------------------------------------------------------------ 附件
 
-/** 共用的「+」按钮：点开选择附件来源（相机 / 图片 / 文件 / 设计稿）。 */
+/** 共用的「+」按钮：点开选择附件来源（相机 / 图片 / 文件 / 创作 / 转发对话）。 */
 @Composable
 internal fun AttachmentPickerButton(
     enabled: Boolean,
     onPicked: (List<Uri>) -> Unit,
-    /** 非空时菜单里出现「设计稿」，由页面弹出设计稿面板。 */
-    onPickDesign: (() -> Unit)? = null,
+    /** 非空时菜单里出现「创作」，由页面弹出创作分区面板（文档 / 设计稿 / 页面）。 */
+    onPickCreation: (() -> Unit)? = null,
+    /** 非空时菜单里出现「转发对话」，由页面弹出对话列表选择转发上下文。 */
+    onPickForwardTask: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -2412,11 +2465,18 @@ internal fun AttachmentPickerButton(
                 menuOpen = false
                 fileLauncher.launch(arrayOf("*/*"))
             }
-            val pickDesign = onPickDesign
-            if (pickDesign != null) {
-                PlusMenuItem(Icons.Outlined.DesignServices, "设计稿") {
+            val pickCreation = onPickCreation
+            if (pickCreation != null) {
+                PlusMenuItem(Icons.Outlined.DesignServices, "创作") {
                     menuOpen = false
-                    pickDesign()
+                    pickCreation()
+                }
+            }
+            val pickForward = onPickForwardTask
+            if (pickForward != null) {
+                PlusMenuItem(Icons.Outlined.Forum, "转发对话") {
+                    menuOpen = false
+                    pickForward()
                 }
             }
         }
@@ -2505,6 +2565,189 @@ private fun DesignPickSheet(
                                 8.5f,
                                 V2Colors.ink(.34f),
                                 mono = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 从创作分区选择文档 / 设计稿 / 页面作为附件发送。 */
+@Composable
+private fun CreationPickSheet(
+    items: List<Artifact>,
+    loading: Boolean,
+    onPick: (Artifact) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var filter by remember { mutableStateOf("all") }
+    val filtered = remember(items, filter) {
+        if (filter == "all") items else items.filter { it.type == filter }
+    }
+    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .76f) {
+        SheetHeader(
+            title = "创作",
+            subtitle = "",
+            onClose = onDismiss,
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "all" to "全部",
+                "doc" to "文档",
+                "design" to "设计稿",
+                "page" to "页面",
+            ).forEach { (key, label) ->
+                val selected = filter == key
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) V2Colors.cyan700.copy(alpha = .14f) else V2Colors.surface(.72f))
+                        .border(
+                            1.dp,
+                            if (selected) V2Colors.cyan700.copy(alpha = .45f) else V2Colors.line,
+                            RoundedCornerShape(999.dp),
+                        )
+                        .clickable { filter = key }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Label(
+                        label,
+                        10.5f,
+                        if (selected) V2Colors.cyan800 else V2Colors.ink(.60f),
+                        FontWeight.Medium,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                loading && items.isEmpty() -> Label(
+                    "加载中…",
+                    10.5f,
+                    V2Colors.ink(.40f),
+                    modifier = Modifier.padding(vertical = 18.dp),
+                )
+                filtered.isEmpty() -> Label(
+                    "暂无内容",
+                    10.5f,
+                    V2Colors.ink(.40f),
+                    modifier = Modifier.padding(vertical = 18.dp),
+                )
+                else -> filtered.forEach { artifact ->
+                    val (icon, typeLabel) = when (artifact.type) {
+                        "design" -> Icons.Outlined.DesignServices to "设计稿"
+                        "page" -> Icons.Outlined.Language to "页面"
+                        else -> Icons.Outlined.Description to "文档"
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(V2Colors.surface(.72f))
+                            .border(1.dp, V2Colors.line, RoundedCornerShape(14.dp))
+                            .clickable { onPick(artifact) }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            icon,
+                            null,
+                            tint = V2Colors.cyan700,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Label(
+                                artifact.title.ifBlank { typeLabel },
+                                11.5f,
+                                V2Colors.ink(.82f),
+                                maxLines = 1,
+                            )
+                            Label(
+                                typeLabel,
+                                8.5f,
+                                V2Colors.ink(.38f),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+/** 选择另一条对话，把它的上下文转发给当前对话阅读。 */
+@Composable
+private fun ForwardTaskPickSheet(
+    tasks: List<Task>,
+    onPick: (Task) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .76f) {
+        SheetHeader(
+            title = "转发对话",
+            subtitle = "",
+            onClose = onDismiss,
+        )
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (tasks.isEmpty()) {
+                Label(
+                    "暂无可转发的对话",
+                    10.5f,
+                    V2Colors.ink(.40f),
+                    modifier = Modifier.padding(vertical = 18.dp),
+                )
+            } else {
+                tasks.forEach { task ->
+                    val title = task.description.trim().lineSequence().firstOrNull()?.take(48)
+                        ?.ifBlank { null } ?: task.id.take(8)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(V2Colors.surface(.72f))
+                            .border(1.dp, V2Colors.line, RoundedCornerShape(14.dp))
+                            .clickable { onPick(task) }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Forum,
+                            null,
+                            tint = V2Colors.cyan700,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Label(
+                                title,
+                                11.5f,
+                                V2Colors.ink(.82f),
+                                maxLines = 1,
                             )
                         }
                     }

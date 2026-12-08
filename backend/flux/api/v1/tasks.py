@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shutil
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -33,7 +35,7 @@ from flux.core.agent_runtime.thinking import (
     normalize_level,
 )
 from flux.core.agent_runtime.trace import summarize_trace
-from flux.core.attachment_store import UploadedFile, resolve_uploads, size_label
+from flux.core.attachment_store import UploadedFile, resolve_uploads, save_upload, size_label
 from flux.core.automations.service import permission_cannot_exceed
 from flux.core.context.assembler import VERSION as CONTEXT_VERSION
 from flux.core.context.assembler import render
@@ -612,6 +614,66 @@ async def get_task_context(
     )
     usage = measure_context([], message_count=total, limit=limit, extra_chars=len(instruction))
     return ok({**usage.to_dict(), "package": package})
+
+
+@router.post("/{task_id}/forward-upload")
+async def forward_task_upload(
+    task_id: str,
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """把指定对话的上下文整理为脱敏 Markdown 附件，供当前对话转发给 Agent 阅读。"""
+    task_uuid = _task_id(task_id)
+    task = await container.task_repo.get(task_uuid)
+    messages, _ = await container.task_repo.list_messages(task_uuid, limit=200)
+    title = (
+        (task.description or "").strip().splitlines()[0][:40] if task.description else task_id[:8]
+    )
+    lines: list[str] = [
+        f"# 转发对话上下文：{title}",
+        "",
+        f"- 原对话 ID：`{task.id}`",
+        f"- 状态：`{task.status}`",
+        "",
+        "## 对话记录",
+        "",
+    ]
+    hidden_kinds = {"run_started", "secure_input_result", "handoff", "summary"}
+    included = 0
+    for msg in messages:
+        if msg.kind in hidden_kinds:
+            continue
+        body = (msg.content or "").strip()
+        if not body:
+            continue
+        speaker = "用户" if msg.role == TaskMessageRole.USER.value else "助手"
+        lines.append(f"### {speaker} (#{msg.seq})")
+        lines.append(body)
+        lines.append("")
+        included += 1
+    if included == 0 and (task.description or "").strip():
+        lines.append("### 用户 (#1)")
+        lines.append(task.description.strip())
+        lines.append("")
+
+    redacted = redact_text(container, "\n".join(lines).strip() + "\n").encode("utf-8")
+
+    async def _chunks() -> AsyncIterator[bytes]:
+        yield redacted
+
+    uploaded = await save_upload(
+        container.settings,
+        name=f"转发对话-{title}.md",
+        mime="text/markdown",
+        chunks=_chunks(),
+    )
+    return ok(
+        {
+            "id": uploaded.id,
+            "name": uploaded.name,
+            "size": uploaded.size,
+            "mime": uploaded.mime,
+        }
+    )
 
 
 @router.post("/{task_id}/handoff", response_model=ContextHandoffResponse)
@@ -1644,10 +1706,53 @@ async def delete_task(
     # 否则调度器之后取到一条已经不存在的任务。
     with contextlib.suppress(NotFoundError):
         container.scheduler.cancel(str(task.id))
+    # 先查出该任务关联的全部 run_id，删库后一并级联清理上下文 step / 脱敏映射 / 验证账本
+    run_ids: list[str] = []
+    if task.run_id:
+        run_ids.append(task.run_id)
+    with contextlib.suppress(Exception):
+        from sqlalchemy import delete as sa_delete
+        from sqlalchemy import select as sa_select
+
+        from flux.models.agent_run import AgentRun
+        from flux.models.context_delivery import ContextHandoffRef, ContextRunInput
+        from flux.models.run_trace import RunTraceItem
+
+        async with container.session_factory() as db:  # type: ignore[attr-defined]
+            db_runs = list(
+                await db.scalars(
+                    select_stmt := sa_select(AgentRun.id).where(AgentRun.task_id == task_uuid)
+                )
+            )
+            del select_stmt
+            for rid in db_runs:
+                if rid and rid not in run_ids:
+                    run_ids.append(rid)
+            await db.execute(sa_delete(RunTraceItem).where(RunTraceItem.task_id == task_uuid))
+            await db.execute(
+                sa_delete(ContextHandoffRef).where(ContextHandoffRef.task_id == task_uuid)
+            )
+            await db.execute(sa_delete(ContextRunInput).where(ContextRunInput.task_id == task_uuid))
+            await db.commit()
+
     messages, runs = await container.task_repo.delete(task_uuid)
-    # 工作记忆卡与会话绑定同样随任务清除：任务没了，旧会话也不能被继承。
+    # 工作记忆卡、会话绑定、知识库索引、上下文 step 日志与 SDK 会话目录全部随任务彻底清除：
+    # 删除对话后新开对话绝不会残留已删除对话的任何上下文。
     cards = await container.task_memory.delete_for_task(task_uuid)
     sessions = await container.runtime_sessions.delete_for_task(task_uuid)
+    with contextlib.suppress(Exception):
+        await container.knowledge_repo.delete_source("conversation", str(task_uuid))
+    with contextlib.suppress(Exception):
+        task_key = f"task:{task_uuid}"
+        await container.context_lifecycle.delete_turn(task_key)
+        await container.context_lifecycle.delete_run(task_key)
+        for rid in run_ids:
+            await container.context_lifecycle.delete_run(rid)
+            await container.context_lifecycle.delete_turn(rid)
+    with contextlib.suppress(Exception):
+        sdk_task_dir = Path(container.settings.dsh_home).expanduser() / "sdk-state" / str(task_uuid)
+        if sdk_task_dir.exists():
+            shutil.rmtree(sdk_task_dir, ignore_errors=True)
     logger.info(
         "删除对话 %s 完成：消息=%d 运行=%d 记忆卡=%d 会话绑定=%d",
         task_id,
