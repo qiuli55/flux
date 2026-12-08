@@ -633,6 +633,38 @@ def _compile_nav(node: dict[str, Any], w: float) -> dict[str, Any]:
 # ------------------------------------------------------------------ 节点
 
 
+def _compile_image(node: dict[str, Any]) -> dict[str, Any] | None:
+    """编译图片素材（src / fit / 裁切焦点），保证画布、预览和导出看到同一张图与同一裁切主体。"""
+    raw_image = node.get("image")
+    src = ""
+    fit = ""
+    pos_x = 0.5
+    pos_y = 0.5
+    if isinstance(raw_image, dict):
+        src = str(raw_image.get("src") or raw_image.get("url") or "").strip()
+        fit = str(raw_image.get("fit") or raw_image.get("objectFit") or "").strip().lower()
+        pos_x = clamp(num(raw_image.get("focusX", raw_image.get("posX")), 0.5), 0.0, 1.0)
+        pos_y = clamp(num(raw_image.get("focusY", raw_image.get("posY")), 0.5), 0.0, 1.0)
+    if not src:
+        src = str(node.get("src") or node.get("imageUrl") or node.get("image_url") or "").strip()
+    if not src:
+        return None
+    if not fit:
+        fit = str(node.get("fit") or node.get("objectFit") or "cover").strip().lower()
+    if fit not in ("cover", "contain", "fill", "none", "scale-down"):
+        fit = "cover"
+    if "focusX" in node or "posX" in node:
+        pos_x = clamp(num(node.get("focusX", node.get("posX")), pos_x), 0.0, 1.0)
+    if "focusY" in node or "posY" in node:
+        pos_y = clamp(num(node.get("focusY", node.get("posY")), pos_y), 0.0, 1.0)
+    return {
+        "src": src,
+        "fit": fit,
+        "posX": round(pos_x, 4),
+        "posY": round(pos_y, 4),
+    }
+
+
 def compile_node(node: Any, *, parent_type: str | None = None) -> dict[str, Any] | None:
     """单个节点 → IR；返回 None 表示该节点不参与渲染。"""
     if not isinstance(node, dict):
@@ -689,6 +721,7 @@ def compile_node(node: Any, *, parent_type: str | None = None) -> dict[str, Any]
         "clip": ntype in CLIP_TYPES,
         "ellipse": ntype in ("circle", "avatar") or (ntype == "decor" and abs(w - h) < 0.01),
         "text": text,
+        "image": _compile_image(node),
         "children": [],
     }
     if ntype == "switch":

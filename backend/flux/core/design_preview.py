@@ -159,11 +159,9 @@ def _cache_path(
     design_id = _ID_SAFE_RE.sub("-", str(design.get("id") or "design")).strip("-") or "design"
     screen_id = _ID_SAFE_RE.sub("-", str(meta.get("id") or "0")).strip("-") or "0"
     version = design.get("version")
-    # 设计稿没有版本号时用渲染内容摘要兜底，避免改稿后永远命中旧图。
-    if version:
-        version_tag = f"v{version}"
-    else:
-        version_tag = f"h{hashlib.sha1(markup.encode('utf-8')).hexdigest()[:10]}"
+    # 始终混入渲染内容摘要：即使同版本号下仅替换了 image.src 或间距，也绝不会命中旧 PNG 缓存。
+    digest = hashlib.sha1(markup.encode("utf-8")).hexdigest()[:10]
+    version_tag = f"v{version}-{digest}" if version else f"h{digest}"
     scale_tag = f"{scale:g}".replace(".", "_")
     return cache_dir / f"{design_id}-{version_tag}-{screen_id}-x{scale_tag}.png"
 

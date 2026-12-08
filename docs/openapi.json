@@ -4998,6 +4998,67 @@
         ]
       }
     },
+    "/api/v1/artifacts/{artifact_id}/chat-upload": {
+      "post": {
+        "description": "把创作作品（文档 / 设计稿 / 页面）按固定版本整理为聊天附件，供 Agent 准确读取。",
+        "operationId": "upload_artifact_for_chat_api_v1_artifacts__artifact_id__chat_upload_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Artifact For Chat Api V1 Artifacts  Artifact Id  Chat Upload Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Artifact For Chat",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
     "/api/v1/artifacts/{artifact_id}/editable": {
       "get": {
         "description": "读取页面里声明的可编辑项；没有声明时 ``fields`` 为空数组（不是错误）。\n\n每个字段带 ``key`` / ``label`` / ``type`` / ``value``；text 另有 ``max_length``，\ncolor 另有 ``options``。``version`` 是当前产物版本，PUT 时作 ``base_version``。\n页面存在嵌套声明时只返回最外层字段，并用 ``nested_ignored`` /\n``nested_ignored_keys`` 明确告诉客户端内层被忽略。",

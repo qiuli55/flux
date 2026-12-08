@@ -526,9 +526,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     }
 
     /**
-     * 创作产物（文档 / 设计稿 / 页面）当附件：按类型导出正文或 SVG 走统一上传通道。
+     * 创作产物（文档 / 设计稿 / 页面）当附件：走服务端固定版本结构化导出，
+     * 让聊天里的 Agent 准确读出文档章节、设计稿画板/图层/间距与页面版本。
      */
-    fun attachCreation(artifact: Artifact) {
+    fun attachCreation(artifact: Artifact, screenId: String? = null) {
         if (_state.value.uploading) return
         if (_state.value.pendingAttachments.size >= UploadedAttachment.MAX_FILES) {
             _state.value = _state.value.copy(error = "一条消息最多带 ${UploadedAttachment.MAX_FILES} 个附件")
@@ -537,38 +538,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         viewModelScope.launch {
             _state.value = _state.value.copy(uploading = true, error = null)
             try {
-                val api = api()
-                val title = artifact.title.ifBlank { artifact.type }
-                val uploaded = when (artifact.type) {
-                    "design" -> {
-                        val designId = artifact.designId
-                            ?: throw FluxApiException("invalid_design", "设计稿 ID 无效")
-                        val svg = api.exportDesignSvg(designId)
-                        api.uploadAttachment(
-                            name = "$title.svg",
-                            mime = "image/svg+xml",
-                            size = svg.size.toLong(),
-                        ) { ByteArrayInputStream(svg) }
-                    }
-                    "page" -> {
-                        val detail = api.getArtifact(artifact.id)
-                        val bytes = (detail.content ?: "").toByteArray(Charsets.UTF_8)
-                        api.uploadAttachment(
-                            name = "$title.html",
-                            mime = "text/html",
-                            size = bytes.size.toLong(),
-                        ) { ByteArrayInputStream(bytes) }
-                    }
-                    else -> {
-                        val detail = api.getArtifact(artifact.id)
-                        val bytes = (detail.content ?: "").toByteArray(Charsets.UTF_8)
-                        api.uploadAttachment(
-                            name = "$title.md",
-                            mime = "text/markdown",
-                            size = bytes.size.toLong(),
-                        ) { ByteArrayInputStream(bytes) }
-                    }
-                }
+                val uploaded = api().uploadArtifactForChat(artifact.id, screenId = screenId)
                 val updatedAttachments = _state.value.pendingAttachments + uploaded
                 _state.value = _state.value.copy(pendingAttachments = updatedAttachments)
                 persistDraftState(_state.value.draft, updatedAttachments)

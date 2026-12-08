@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
 
@@ -26,6 +28,9 @@ from flux.config import Settings
 from flux.container import Container
 from flux.core.artifacts.content import ASSET_MAX_FILE_BYTES, TYPE_DESCRIPTIONS
 from flux.core.artifacts.editable import apply_values, scan_page
+from flux.core.attachment_store import save_upload
+from flux.core.context.projection import redact_text
+from flux.core.design_compile import compile_node
 from flux.core.design_preview import find_chromium
 from flux.core.page_thumbnail import (
     PreviewUnavailable,
@@ -845,3 +850,197 @@ async def delete_artifact_asset(
     asset = await container.artifacts.delete_asset(artifact_id, asset_id)
     usage = await container.artifacts.asset_usage(artifact_id)
     return ok({"id": asset.id.hex, "deleted": True}, metadata={"usage": usage})
+
+
+def _sibling_gaps(nodes: list[dict[str, Any]]) -> list[str]:
+    """计算同级组件（如卡片列表）的精确垂直/水平间距，供聊天里的 Agent 准确读出数值。"""
+    compiled = [c for c in (compile_node(n) for n in nodes) if c is not None]
+    if len(compiled) < 2:
+        return []
+    notes: list[str] = []
+    by_y = sorted(compiled, key=lambda n: (n["y"], n["x"]))
+    v_gaps: list[tuple[str, str, float]] = []
+    for a, b in zip(by_y, by_y[1:], strict=False):
+        # 水平投影有重叠才算垂直相邻
+        overlap_x = min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"])
+        gap = round(b["y"] - (a["y"] + a["h"]), 2)
+        if overlap_x > 0 and 0 <= gap <= 240:
+            v_gaps.append((a["name"] or a["type"], b["name"] or b["type"], gap))
+    if v_gaps:
+        parts = [f"{a} -> {b}: {g:g}px" for a, b, g in v_gaps[:8]]
+        notes.append("垂直间距(gap_y): " + "，".join(parts))
+    by_x = sorted(compiled, key=lambda n: (n["x"], n["y"]))
+    h_gaps: list[tuple[str, str, float]] = []
+    for a, b in zip(by_x, by_x[1:], strict=False):
+        overlap_y = min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"])
+        gap = round(b["x"] - (a["x"] + a["w"]), 2)
+        if overlap_y > 0 and 0 <= gap <= 240:
+            h_gaps.append((a["name"] or a["type"], b["name"] or b["type"], gap))
+    if h_gaps:
+        parts = [f"{a} -> {b}: {g:g}px" for a, b, g in h_gaps[:8]]
+        notes.append("水平间距(gap_x): " + "，".join(parts))
+    return notes
+
+
+def _render_design_node_lines(node: dict[str, Any], depth: int = 0) -> list[str]:
+    compiled = compile_node(node)
+    if compiled is None:
+        return []
+    indent = "  " * depth
+    parts = [
+        f"[{compiled['type']}] {compiled['name'] or compiled['id'] or 'unnamed'}",
+        f"pos=({compiled['x']:g},{compiled['y']:g}) size={compiled['w']:g}x{compiled['h']:g}",
+    ]
+    text_block = compiled.get("text")
+    if isinstance(text_block, dict) and text_block.get("value"):
+        fs = text_block["fontSize"]
+        fw = text_block["fontWeight"]
+        parts.append(f'text="{text_block["value"]}" font={fs:g}px/{fw}')
+    img_block = compiled.get("image")
+    if isinstance(img_block, dict) and img_block.get("src"):
+        src = str(img_block["src"])
+        src_label = src if not src.startswith("data:") else f"data-uri({len(src)}B)"
+        px, py = img_block["posX"], img_block["posY"]
+        parts.append(f"image={src_label} fit={img_block['fit']} focus=({px:g},{py:g})")
+    lines = [f"{indent}- " + " | ".join(parts)]
+    raw_children = node.get("children")
+    if isinstance(raw_children, list) and raw_children:
+        for gap_note in _sibling_gaps(raw_children):
+            lines.append(f"{indent}  - {gap_note}")
+        for child in raw_children:
+            if isinstance(child, dict):
+                lines.extend(_render_design_node_lines(child, depth + 1))
+    return lines
+
+
+def _format_design_for_chat(
+    doc: dict[str, Any], *, artifact_id: str, screen_id: str | None = None
+) -> tuple[str, int]:
+    name = str(doc.get("name") or artifact_id).strip()
+    version = int(doc.get("version") or 1)
+    screens = doc.get("screens") if isinstance(doc.get("screens"), list) else []
+    selected = screens
+    if screen_id:
+        matched = [
+            s for s in screens if isinstance(s, dict) and str(s.get("id") or "") == screen_id
+        ]
+        if matched:
+            selected = matched
+    lines = [
+        f"# 设计稿作品：{name}",
+        "",
+        f"- 作品 ID：`{artifact_id}`",
+        "- 类型：`design`（设计稿 / 画布）",
+        f"- 固定版本：`v{version}`",
+        f"- 画板总数：{len(screens)}",
+        "",
+    ]
+    for idx, screen in enumerate(selected, start=1):
+        if not isinstance(screen, dict):
+            continue
+        sid = str(screen.get("id") or f"screen-{idx}")
+        sname = str(screen.get("name") or f"画板 {idx}")
+        sw = screen.get("w") or 390
+        sh = screen.get("h") or 844
+        bg = screen.get("bg") or doc.get("bg") or "#FFFFFF"
+        lines.append(f"## 画板 #{idx}：{sname} (`{sid}`)")
+        lines.append(f"- 尺寸：{sw} x {sh}，背景：`{bg}`")
+        nodes = screen.get("nodes") if isinstance(screen.get("nodes"), list) else []
+        for gap_note in _sibling_gaps(nodes):
+            lines.append(f"- {gap_note}")
+        lines.append("### 图层结构")
+        for node in nodes:
+            if isinstance(node, dict):
+                lines.extend(_render_design_node_lines(node, 0))
+        lines.append("")
+    return "\n".join(lines).strip() + "\n", version
+
+
+@router.post("/{artifact_id}/chat-upload")
+async def upload_artifact_for_chat(
+    artifact_id: str,
+    payload: dict[str, Any] = Body(default_factory=dict),
+    settings: Settings = Depends(get_settings_dep),
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """把创作作品（文档 / 设计稿 / 页面）按固定版本整理为聊天附件，供 Agent 准确读取。"""
+    screen_id = str(payload.get("screen_id") or "").strip() or None
+    if artifact_id.startswith(DESIGN_PREFIX):
+        design_id = artifact_id.removeprefix(DESIGN_PREFIX)
+        doc = await load_design(settings, design_id)
+        title = str(doc.get("name") or design_id).strip()
+        markdown, version = _format_design_for_chat(
+            doc, artifact_id=artifact_id, screen_id=screen_id
+        )
+        redacted = redact_text(container, markdown).encode("utf-8")
+
+        async def _design_chunks() -> AsyncIterator[bytes]:
+            yield redacted
+
+        uploaded = await save_upload(
+            settings,
+            name=f"{title}-v{version}.md",
+            mime="text/markdown",
+            chunks=_design_chunks(),
+        )
+        return ok(
+            {
+                "id": uploaded.id,
+                "name": uploaded.name,
+                "size": uploaded.size,
+                "mime": uploaded.mime,
+                "artifact_id": artifact_id,
+                "artifact_type": "design",
+                "version": version,
+                "screen_id": screen_id,
+            }
+        )
+
+    artifact = await container.artifacts.get(artifact_id)
+    title = (artifact.title or artifact.type).strip()
+    version = int(artifact.version or 1)
+    raw_content = artifact.content or ""
+    if artifact.type == "page":
+        header = (
+            f"<!-- Flux Artifact: id={artifact.id} type=page title={title} version=v{version} -->\n"
+        )
+        body = redact_text(container, header + raw_content).encode("utf-8")
+        ext, mime = "html", "text/html"
+    else:
+        headings = re.findall(r"^(#{1,3}\s+.+)$", raw_content, flags=re.MULTILINE)
+        toc = (
+            ("\n".join(f"- {h.lstrip('#').strip()}" for h in headings[:20]) + "\n\n")
+            if headings
+            else ""
+        )
+        doc_text = (
+            f"# 文档作品：{title}\n\n"
+            f"- 作品 ID：`{artifact.id}`\n"
+            f"- 固定版本：`v{version}`\n\n"
+            + (f"## 章节目录\n{toc}" if toc else "")
+            + f"## 正文\n\n{raw_content}\n"
+        )
+        body = redact_text(container, doc_text).encode("utf-8")
+        ext, mime = "md", "text/markdown"
+
+    async def _artifact_chunks() -> AsyncIterator[bytes]:
+        yield body
+
+    uploaded = await save_upload(
+        settings,
+        name=f"{title}-v{version}.{ext}",
+        mime=mime,
+        chunks=_artifact_chunks(),
+    )
+    return ok(
+        {
+            "id": uploaded.id,
+            "name": uploaded.name,
+            "size": uploaded.size,
+            "mime": uploaded.mime,
+            "artifact_id": artifact.id,
+            "artifact_type": artifact.type,
+            "version": version,
+            "screen_id": None,
+        }
+    )

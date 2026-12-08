@@ -431,6 +431,14 @@ class FluxApi(
     suspend fun getArtifact(artifactId: String): Artifact =
         get("api/v1/artifacts/${Uri.encode(artifactId)}")
 
+    /** 把创作作品（文档 / 设计稿 / 页面）按固定版本整理为聊天附件，供 Agent 准确读取。 */
+    suspend fun uploadArtifactForChat(artifactId: String, screenId: String? = null): UploadedAttachment {
+        val body = buildJsonObject {
+            if (!screenId.isNullOrBlank()) put("screen_id", screenId)
+        }
+        return post("api/v1/artifacts/${Uri.encode(artifactId)}/chat-upload", body)
+    }
+
     /** 新建页面 / 文档；设计稿仍走设计工作室（POST /designs）。 */
     suspend fun createArtifact(type: String, title: String, content: String = ""): Artifact =
         post(
