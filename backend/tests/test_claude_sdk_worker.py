@@ -36,8 +36,8 @@ async def _ignore(_kind: str, _event: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
-        ({"permission_mode": "full"}, "只读规划"),
-        ({"channel": {"provider": "claude_subscription"}}, "Anthropic API Key"),
+        ({"permission_mode": "invalid_mode"}, "不支持的权限模式"),
+        ({"channel": {"provider": "claude_subscription"}}, "Anthropic 密钥或配置了 AC 格式端点"),
         ({"channel": {"provider": "anthropic", "api_key": ""}}, "所选 Anthropic 密钥不可用"),
         ({"model": ""}, "指定模型"),
         ({"state_dir": "."}, "隔离会话目录"),

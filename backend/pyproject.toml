@@ -34,6 +34,19 @@ dev = [
     "aiosqlite>=0.22",
     "ruff>=0.16",
 ]
+sdk-core = [
+    "claude-agent-sdk==0.2.190",
+    "openai-codex==0.174.0",
+    "openai-codex-cli-bin==0.174.0",
+]
+sdk-all = [
+    "claude-agent-sdk==0.2.190",
+    "openai-codex==0.174.0",
+    "openai-codex-cli-bin==0.174.0",
+    "microsoft-copilot-sdk==2.0.8",
+    "google-antigravity==0.1.24",
+    "cursor-sdk==1.5.5",
+]
 
 [project.scripts]
 # Server CLI（NEXT_PHASE_OPTIMIZATION §9）：装包后可直接 `flux doctor`；

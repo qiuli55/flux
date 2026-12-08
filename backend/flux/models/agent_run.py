@@ -65,6 +65,8 @@ class AgentRun(TimestampMixin, Base):
     )
     #: 最近一次收到的 Agent 事件（供 UI 显示"Agent 在做什么"，不存全量事件流）
     last_event: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: 本轮启动时固化的执行快照（backend / runtime / 账号或密钥 id / 模型 / 协议 / 端点 / 权限）
+    execution_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -94,5 +96,6 @@ class AgentRun(TimestampMixin, Base):
                 self.last_mcp_activity_at.isoformat() if self.last_mcp_activity_at else None
             ),
             "last_event": self.last_event,
+            "execution_snapshot": self.execution_snapshot,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

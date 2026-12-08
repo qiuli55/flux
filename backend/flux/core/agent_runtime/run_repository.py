@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -59,6 +60,7 @@ class AgentRunRepository:
         owner_pid: int | None = None,
         started_at: datetime | None = None,
         permission_mode: str = "normal",
+        execution_snapshot: dict[str, Any] | None = None,
     ) -> AgentRun:
         now = utcnow()
         run = AgentRun(
@@ -73,6 +75,7 @@ class AgentRunRepository:
             started_at=started_at,
             last_state_change_at=now,
             last_heartbeat_at=now,
+            execution_snapshot=execution_snapshot,
         )
         async with self._session_factory() as session:
             session.add(run)

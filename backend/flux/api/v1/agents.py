@@ -18,6 +18,10 @@ from flux.core.agent_runtime.model_catalog import (
     models_for_runtime,
     vault_models_for_runtime,
 )
+from flux.core.agent_runtime.runtimes.routing import (
+    sdk_enabled_for,
+    sdk_runtime_info,
+)
 from flux.core.ide_completion import ActiveAgentSelection
 from flux.core.permissions.capabilities import PERMISSION_MODE_ORDER, supported_permission_modes
 from flux.errors import BadRequestError, NotFoundError
@@ -37,8 +41,11 @@ def _agent_payload(
     runtime = str(spec.get("runtime") or "")
     spec["models"] = models_for_runtime(container.settings, runtime)
     spec["model"] = default_model_for_runtime(container.settings, runtime)
-    supported = supported_permission_modes(runtime, sdk_only=container.settings.agent_sdk_only)
+    supported = supported_permission_modes(
+        runtime, sdk_only=sdk_enabled_for(container.settings, runtime)
+    )
     spec["permission_modes"] = [mode for mode in PERMISSION_MODE_ORDER if mode in supported]
+    spec.update(sdk_runtime_info(container.settings, runtime))
     spec["key_models"] = [
         option.to_dict() for option in vault_models_for_runtime(key_entries, runtime)
     ]

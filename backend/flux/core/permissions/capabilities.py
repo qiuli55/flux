@@ -66,8 +66,11 @@ def supported_permission_modes(runtime_id: str | None, *, sdk_only: bool = False
     """该 runtime 能以可验证方式执行的模式集合；未知 runtime 为空。"""
     runtime = str(runtime_id or DEFAULT_RUNTIME)
     if sdk_only and runtime != RUNTIME_DSH:
+        from flux.core.agent_runtime.runtimes.routing import FULL_CAPABILITY_SDK_RUNTIMES
         from flux.core.agent_runtime.runtimes.sdk import SDK_PROVIDERS
 
+        if runtime in FULL_CAPABILITY_SDK_RUNTIMES:
+            return ALL_PERMISSION_MODES
         return frozenset({PermissionMode.PLAN.value}) if runtime in SDK_PROVIDERS else frozenset()
     return RUNTIME_PERMISSION_MODES.get(runtime, frozenset())
 

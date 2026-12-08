@@ -258,6 +258,10 @@ export interface AgentSpec {
   model?: string;
   /** 密钥库中该 runtime 可用的模型 */
   key_models?: KeyModelOption[];
+  execution_backend?: string;
+  runtime_source?: string;
+  sdk_version?: string;
+  sdk_ready?: boolean;
 }
 
 /** 密钥库中一个可用模型（GET /agents 的 spec.key_models） */

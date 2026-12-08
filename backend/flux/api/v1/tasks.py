@@ -27,6 +27,7 @@ from flux.core.agent_capabilities import permission_rank, pop_choices_enabled
 from flux.core.agent_runtime.manager import AGENT_KIND_EXTERNAL
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
+from flux.core.agent_runtime.runtimes.routing import sdk_enabled_for
 from flux.core.agent_runtime.thinking import (
     ensure_thinking_level_supported,
     normalize_level,
@@ -342,7 +343,7 @@ async def create_task(
         runtime,
         payload.permission_mode.value,
         action="setting",
-        sdk_only=container.settings.agent_sdk_only,
+        sdk_only=sdk_enabled_for(container.settings, runtime),
     )
     model, key_id = await container.key_vault.resolve_selection(
         runtime=runtime, model=payload.model or "", key_id=payload.key_id
@@ -1230,11 +1231,12 @@ async def set_permission_mode(
     task = await container.task_repo.get(task_uuid)
     # 方案 B：先确认当前执行 Agent 能以可验证方式执行该模式，再落库。
     # 不支持的 engine 直接中文拒绝，不把任务改成一个未声明的较低 / 较高权限。
+    task_runtime = _task_runtime(container, task)
     ensure_permission_mode_supported(
-        _task_runtime(container, task),
+        task_runtime,
         payload.mode.value,
         action="setting",
-        sdk_only=container.settings.agent_sdk_only,
+        sdk_only=sdk_enabled_for(container.settings, task_runtime),
     )
     # R6：自动化跑出来的任务不得把权限升到高于该自动化保存的模式；需要提权时
     # 中文失败，不静默升级，也不暗中改成「免审核」。

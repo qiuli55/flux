@@ -18,6 +18,7 @@ from flux.core.agent_runtime.model_catalog import (
     supports_provider,
 )
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
+from flux.core.agent_runtime.runtimes.routing import sdk_enabled_for
 from flux.core.context.projection import redact_assistant_text, redact_text
 from flux.core.model_gateway.base import ModelProviderBase
 from flux.core.model_gateway.providers.chatgpt_plan import (
@@ -205,7 +206,9 @@ class AssistantCoordinator:
             if prefs.task_agent_id and agent.id != prefs.task_agent_id:
                 continue
             runtime = agent.spec.runtime
-            modes = supported_permission_modes(runtime, sdk_only=container.settings.agent_sdk_only)
+            modes = supported_permission_modes(
+                runtime, sdk_only=sdk_enabled_for(container.settings, runtime)
+            )
             if "normal" in modes:
                 mode = "normal"
             elif "plan" in modes:

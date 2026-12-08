@@ -167,6 +167,10 @@ class Settings(BaseSettings):
     agent_process_reuse: bool = True
     # Official SDK-backed external execution. In SDK mode missing capabilities reject execution.
     agent_sdk_only: bool = False
+    # 细粒度 SDK 启用清单（逗号分隔，如 "opencode,codex" 或 "*"）；兼容 agent_sdk_only
+    sdk_enabled_runtimes: str = ""
+    # Node 24+ 可执行路径（供 OpenCode 嵌入式 SDK 使用，避免影响系统默认 Node 版本）
+    node_binary: str = ""
     # 常驻进程空闲多久后回收（秒）
     agent_process_idle_ttl_seconds: float = 300.0
     # 上下文预算：估算输入超过该 token 数时压缩/重开会话；0 = 不限制

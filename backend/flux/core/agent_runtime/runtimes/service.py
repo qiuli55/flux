@@ -23,6 +23,7 @@ from flux.core.agent_runtime.runtimes.base import (
 )
 from flux.core.agent_runtime.runtimes.cli import build_cli_runtime
 from flux.core.agent_runtime.runtimes.dsh_runtime import DshRuntime
+from flux.core.agent_runtime.runtimes.routing import sdk_enabled_for
 from flux.core.agent_runtime.runtimes.sdk import SdkRuntime, require_sdk
 from flux.core.context.assembler import render
 from flux.core.context.redact import redact
@@ -88,7 +89,7 @@ class TaskRunService:
             runtime_id,
             getattr(task, "permission_mode", None),
             action="running",
-            sdk_only=runtime_id != DEFAULT_RUNTIME and container.settings.agent_sdk_only,
+            sdk_only=sdk_enabled_for(container.settings, runtime_id),
         )
         await self.require_ready(runtime_id)
         package, instruction = await self.context_instruction(
@@ -211,7 +212,7 @@ class TaskRunService:
         container = self._container
         if runtime_id == DEFAULT_RUNTIME:
             return DshRuntime(container.dsh, workspace=container.settings.dsh_workspace)
-        if getattr(container.settings, "agent_sdk_only", False):
+        if sdk_enabled_for(container.settings, runtime_id):
             return SdkRuntime(runtime_id, container)
         # DEPRECATED: direct CLI execution during the SDK transition.
         return build_cli_runtime(
@@ -228,7 +229,7 @@ class TaskRunService:
         """CLI runtime 启动前必须已接入（installation = READY），否则 409 并给出上线指引。"""
         if runtime_id == DEFAULT_RUNTIME:
             return
-        if getattr(self._container.settings, "agent_sdk_only", False):
+        if sdk_enabled_for(self._container.settings, runtime_id):
             require_sdk(runtime_id)
             return
         if runtime_id not in CLI_RUNTIMES:

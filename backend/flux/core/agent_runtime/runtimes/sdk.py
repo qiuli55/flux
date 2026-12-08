@@ -34,8 +34,21 @@ from flux.core.agent_runtime.runtimes.base import (
     RuntimeLaunch,
     RuntimeProcess,
 )
+from flux.core.agent_runtime.runtimes.routing import (
+    FULL_CAPABILITY_SDK_RUNTIMES,
+    build_execution_snapshot,
+    resolve_node_binary,
+)
+from flux.core.agent_runtime.runtimes.runtime_support import (
+    custom_mcp_servers,
+    evaluate_sdk_approval,
+    issue_run_mcp_token,
+    revoke_run_mcp_token,
+)
+from flux.core.agent_runtime.thinking import normalize_level
 from flux.core.context.projection import redact_assistant_text, redact_projection, safe_cut
 from flux.core.event.bus import Events
+from flux.core.permissions.capabilities import supported_permission_modes
 from flux.core.permissions.modes import normalize_mode
 from flux.enums import DshRunStatus
 from flux.errors import ConfigurationError, ConflictError
@@ -111,7 +124,8 @@ def require_sdk(runtime_id: str) -> SdkProvider:
             installed = json.loads(manifest.read_text(encoding="utf-8")).get("version")
         except (OSError, ValueError, AttributeError):
             installed = None
-        if installed != provider.version or shutil.which("node") is None:
+        node_bin = os.environ.get("FLUX_NODE_BINARY", "").strip() or shutil.which("node")
+        if installed != provider.version or not node_bin:
             raise ConflictError(
                 "OpenCode SDK 需要 Node.js 24+。"
                 f"请在 {provider.node_entrypoint.parent} 安装锁定的依赖",
@@ -156,28 +170,37 @@ def _working_environment(
 
 
 def _state_directory(root: Path, launch: RuntimeLaunch, provider: SdkProvider) -> Path:
+    """按稳定的身份（key_id / account_identity + 端点）隔离会话目录。
+
+    有意不包含 `api_key` 明文与 `account_revision`：轮换 API Key 或刷新 OAuth 令牌
+    不应丢失同账号会话；而切换账号（account_identity / key_id 变化）必然落入新目录。
+    """
     channel = launch.channel
+    if channel is not None:
+        stable_id = channel.key_id or channel.account_identity
+        ephemeral_id = (
+            ""
+            if stable_id
+            else hashlib.sha256((channel.api_key or "").encode("utf-8")).hexdigest()[:16]
+        )
+        channel_key: list[Any] = [
+            channel.provider,
+            channel.base_url,
+            channel.anthropic_base_url,
+            channel.key_id,
+            channel.wire_api,
+            channel.account_identity,
+            ephemeral_id,
+        ]
+    else:
+        channel_key = [key for key in provider.environment if os.environ.get(key)]
     route = [
         launch.runtime_id,
         launch.task_id,
         launch.agent_id,
         launch.cwd,
         launch.model,
-        [
-            getattr(channel, field)
-            for field in (
-                "provider",
-                "base_url",
-                "anthropic_base_url",
-                "key_id",
-                "wire_api",
-                "account_identity",
-                "account_revision",
-                "api_key",
-            )
-        ]
-        if channel
-        else [os.environ.get(key, "") for key in provider.environment],
+        channel_key,
     ]
     key = hashlib.sha256(json.dumps(route, ensure_ascii=False).encode()).hexdigest()
     path = root / "sdk-state" / key
@@ -233,11 +256,19 @@ class SdkRuntime:
         channel: ModelChannel | None = None,
     ) -> RuntimeLaunch:
         require_sdk(self.runtime_id)
-        if normalize_mode(task.permission_mode) != "plan":
+        mode = normalize_mode(task.permission_mode)
+        allowed_modes = supported_permission_modes(self.runtime_id, sdk_only=True)
+        if mode not in allowed_modes:
             raise ConflictError(
                 "此 SDK 通道已验证的权限模式为只读计划", code="permission_mode_unsupported"
             )
-        if getattr(task, "thinking_level", None) not in (None, "", "none"):
+        raw_thinking = str(getattr(task, "thinking_level", "") or "").strip()
+        thinking_level = normalize_level(raw_thinking) if raw_thinking else ""
+        if (
+            thinking_level
+            and thinking_level != "none"
+            and self.runtime_id not in FULL_CAPABILITY_SDK_RUNTIMES
+        ):
             raise ConflictError("此 SDK 通道暂未接入思考档位切换", code="sdk_thinking_unsupported")
         return RuntimeLaunch(
             runtime_id=self.runtime_id,
@@ -256,7 +287,8 @@ class SdkRuntime:
             agent_id=str(agent.id_str),
             task_id=str(task.id),
             session_id=run_id,
-            permission_mode="plan",
+            permission_mode=mode,
+            thinking_level=thinking_level,
             channel=channel,
             limits=replace(self._settings.agent_limits(self.runtime_id), reusable_process=False),
         )
@@ -272,19 +304,59 @@ class SdkRuntime:
         channel = asdict(launch.channel) if launch.channel else None
         if channel and channel["account_home"]:
             channel["account_home"] = str(channel["account_home"])
-        request = json.dumps(
-            {
+
+        mcp_token_id, mcp_token_raw = await issue_run_mcp_token(
+            self._container,
+            agent_id=launch.agent_id,
+            run_id=launch.run_id,
+            mode=launch.permission_mode,
+        )
+        mcp_payload: dict[str, Any] = {}
+        if mcp_token_raw:
+            mcp_url = str(self._settings.dsh_mcp_url or "").strip()
+            mcp_payload["flux"] = {
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": f"Bearer {mcp_token_raw}",
+                    "X-Flux-Run-Id": launch.run_id,
+                },
+            }
+        custom_mcp = custom_mcp_servers(self._container)
+        if custom_mcp:
+            mcp_payload["custom"] = custom_mcp
+
+        uploads_dir = str(getattr(self._settings, "uploads_dir", "") or "").strip()
+        start_packet = {
+            "type": "start",
+            "data": {
+                "run_id": launch.run_id,
+                "task_id": launch.task_id,
                 "instruction": launch.instruction,
                 "cwd": launch.cwd,
+                "uploads_dir": uploads_dir,
                 "session_id": previous,
                 "state_dir": str(state),
                 "model": launch.model,
                 "permission_mode": launch.permission_mode,
+                "thinking_level": launch.thinking_level or "",
                 "channel": channel,
-            }
-        ).encode()
+                "mcp": mcp_payload,
+            },
+        }
+        request = (json.dumps(start_packet, ensure_ascii=False) + "\n").encode("utf-8")
         if len(request) > MAX_PACKET:
+            await revoke_run_mcp_token(self._container, mcp_token_id)
             raise ConfigurationError("SDK 执行请求过大")
+
+        snapshot = build_execution_snapshot(
+            execution_backend="sdk",
+            runtime_id=self.runtime_id,
+            agent_id=launch.agent_id,
+            model=launch.model,
+            permission_mode=launch.permission_mode,
+            thinking_level=launch.thinking_level or "",
+            channel=launch.channel,
+        )
         run_id = launch.run_id
         process = None
         try:
@@ -296,11 +368,13 @@ class SdkRuntime:
                 task_id=launch.task_id,
                 permission_mode=launch.permission_mode,
                 limits=launch.limits,
+                execution_snapshot=snapshot,
             )
             await self._supervisor.mark_starting(run_id)
             env = _working_environment(state, provider, launch.channel)
+            node_bin = resolve_node_binary(self._settings) or "node"
             command = (
-                ("node", str(provider.node_entrypoint))
+                (node_bin, str(provider.node_entrypoint))
                 if provider.node_entrypoint is not None
                 else (sys.executable, "-m", WORKER_PACKAGE, provider.module)
             )
@@ -311,7 +385,7 @@ class SdkRuntime:
                 limit=MAX_PACKET,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 **popen_kwargs(),
             )
             await self._supervisor.mark_running(run_id, pid=process.pid, pgid=process.pid)
@@ -321,6 +395,7 @@ class SdkRuntime:
         except BaseException as exc:
             if process is not None:
                 await self._stop(process)
+            await revoke_run_mcp_token(self._container, mcp_token_id)
             await self._supervisor.finish(run_id, DshRunStatus.FAILED, error="SDK 工作进程未能启动")
             self._supervisor.release(run_id)
             if isinstance(exc, asyncio.CancelledError):
@@ -329,7 +404,16 @@ class SdkRuntime:
 
         queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue(maxsize=128)
         asyncio.create_task(
-            self._consume(process, launch, request, session_file, queue, env),
+            self._consume(
+                process,
+                launch,
+                request,
+                session_file,
+                queue,
+                env,
+                mcp_token_id=mcp_token_id,
+                mcp_token_raw=mcp_token_raw or "",
+            ),
             name=f"sdk-run-{run_id}",
         )
         return RuntimeProcess(
@@ -375,6 +459,9 @@ class SdkRuntime:
         session_file: Path,
         queue: asyncio.Queue,
         env: dict[str, str],
+        *,
+        mcp_token_id: str | None = None,
+        mcp_token_raw: str = "",
     ) -> None:
         run_id = launch.run_id
         channel_secret = launch.channel.api_key if launch.channel else ""
@@ -384,6 +471,7 @@ class SdkRuntime:
                 None,
                 (
                     channel_secret,
+                    mcp_token_raw,
                     env.get("CURSOR_API_KEY"),
                     env.get("FLUX_COPILOT_GITHUB_TOKEN"),
                     env.get("FLUX_OPENCODE_GO_API_KEY"),
@@ -396,6 +484,68 @@ class SdkRuntime:
         error = "SDK 工作进程在返回结果前关闭"
         status = DshRunStatus.FAILED
         text = ""
+        stdin_lock = asyncio.Lock()
+        approval_tasks: set[asyncio.Task[None]] = set()
+        stderr_chunks: list[bytes] = []
+
+        async def drain_stderr() -> None:
+            if process.stderr is None:
+                return
+            total = 0
+            while data := await process.stderr.read(1024):
+                if total < 4096:
+                    stderr_chunks.append(data)
+                    total += len(data)
+
+        stderr_task = asyncio.create_task(drain_stderr(), name=f"sdk-stderr-{run_id}")
+
+        async def send_stdin(payload: dict[str, Any]) -> None:
+            if process.stdin is None or process.stdin.is_closing():
+                return
+            line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+            async with stdin_lock:
+                if process.stdin.is_closing():
+                    return
+                process.stdin.write(line)
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                    await process.stdin.drain()
+
+        async def handle_approval(data: dict[str, Any]) -> None:
+            req_id = str(data.get("id") or "")
+            if not req_id:
+                return
+            try:
+                allow, reason = await evaluate_sdk_approval(
+                    self._container,
+                    runtime_id=self.runtime_id,
+                    run_id=run_id,
+                    mode=launch.permission_mode,
+                    payload=data,
+                )
+            except Exception:  # noqa: BLE001 - fail-closed
+                allow, reason = False, "审批服务异常，已拒绝"
+            await send_stdin(
+                {
+                    "type": "approval_response",
+                    "data": {"id": req_id, "allow": allow, "reason": reason},
+                }
+            )
+
+        async def record_usage(data: dict[str, Any]) -> None:
+            billing = getattr(self._container, "billing", None)
+            if billing is None:
+                return
+            try:
+                await billing.record_step(
+                    run_id=run_id,
+                    model=launch.model,
+                    runtime_id=self.runtime_id,
+                    input_tokens=int(data.get("input_tokens") or 0),
+                    output_tokens=int(data.get("output_tokens") or 0),
+                    cache_read_tokens=int(data.get("cache_read_tokens") or 0),
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("记录 SDK 用量失败 run=%s", run_id, exc_info=True)
 
         def offer(event: RuntimeEvent | None) -> None:
             if queue.full():
@@ -424,9 +574,9 @@ class SdkRuntime:
         self._supervisor.register_partial_output(run_id, lambda: "".join(chunks))
         try:
             assert process.stdin is not None and process.stdout is not None
-            process.stdin.write(request)
-            await process.stdin.drain()
-            process.stdin.close()
+            async with stdin_lock:
+                process.stdin.write(request)
+                await process.stdin.drain()
             while raw := await process.stdout.readline():
                 if self._supervisor.is_settled(run_id):
                     break
@@ -436,6 +586,15 @@ class SdkRuntime:
                     error = redact_assistant_text(literals, str(data.get("message", ""))) or error
                 elif kind == "result":
                     result = data
+                elif kind == "approval_request":
+                    task = asyncio.create_task(
+                        handle_approval(data if isinstance(data, dict) else {}),
+                        name=f"sdk-approval-{run_id}",
+                    )
+                    approval_tasks.add(task)
+                    task.add_done_callback(approval_tasks.discard)
+                elif kind == "usage" and isinstance(data, dict):
+                    await record_usage(data)
                 elif kind in (EVENT_MESSAGE, EVENT_THINKING):
                     value = data.get("delta") or data.get("text") or ""
                     buffered = pending.get(kind, "") + value
@@ -467,7 +626,26 @@ class SdkRuntime:
         except Exception:
             logger.warning("SDK 事件读取失败 run=%s runtime=%s", run_id, self.runtime_id)
         finally:
+            for task in list(approval_tasks):
+                task.cancel()
+            if process.stdin is not None and not process.stdin.is_closing():
+                with contextlib.suppress(OSError):
+                    process.stdin.close()
             await self._stop(process)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(stderr_task, timeout=1.0)
+            if status != DshRunStatus.COMPLETED and stderr_chunks:
+                stderr_tail = redact_assistant_text(
+                    literals, b"".join(stderr_chunks).decode("utf-8", errors="replace")
+                ).strip()
+                if stderr_tail:
+                    logger.warning(
+                        "SDK worker stderr run=%s runtime=%s: %s",
+                        run_id,
+                        self.runtime_id,
+                        stderr_tail[-500:],
+                    )
+            await revoke_run_mcp_token(self._container, mcp_token_id)
             try:
                 await self._supervisor.finish(
                     run_id,

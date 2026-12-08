@@ -14,7 +14,10 @@ from flux.errors import ConflictError
 
 
 def test_sdk_mode_projects_only_enforceable_permissions():
-    assert supported_permission_modes("opencode", sdk_only=True) == {"plan"}
+    assert {"plan", "normal", "full", "unattended"} <= supported_permission_modes(
+        "opencode", sdk_only=True
+    )
+    assert supported_permission_modes("copilot", sdk_only=True) == {"plan"}
     assert not supported_permission_modes("kiro", sdk_only=True)
     assert "normal" in supported_permission_modes("dsh", sdk_only=True)
     assert "normal" in supported_permission_modes("opencode")
@@ -40,7 +43,8 @@ async def test_sdk_runtime_isolates_credentials_streams_and_preserves_terminal_s
     worker = tmp_path / "worker.py"
     worker.write_text(
         "import json,os,sys\n"
-        "request=json.load(sys.stdin)\n"
+        "raw=json.loads(sys.stdin.readline())\n"
+        "request=raw['data'] if raw.get('type')=='start' else raw\n"
         "assert 'FLUX_CLOUD_SECRET_KEY' not in os.environ\n"
         "assert request['channel']['api_key']=='short_canary'\n"
         "for text in ['答复 short_', 'canary 结束']:\n"

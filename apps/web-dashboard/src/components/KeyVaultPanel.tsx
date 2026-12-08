@@ -420,14 +420,7 @@ export function KeyVaultPanel() {
             </select>
           </Field>
 
-          <Field
-            label="OpenAI 格式端点（常规 Agent 使用）"
-            hint={
-              isCompatible
-                ? "供 Codex / OpenCode 等常规 Agent 使用，例如 https://api.siliconflow.cn/v1；与 AC 格式端点至少填一个"
-                : "留空使用该供应商默认地址；如仅填 AC 端点可留空"
-            }
-          >
+          <Field label="OpenAI 端点">
             <Input
               disabled={saving}
               value={form.base_url}
@@ -441,10 +434,7 @@ export function KeyVaultPanel() {
             />
           </Field>
 
-          <Field
-            label="AC 格式端点（Anthropic / Claude 使用）"
-            hint="供 Claude Code 及其他仅支持 AC（Anthropic）格式的 Agent 使用，例如 https://api.anthropic.com 或中转 AC 地址；与 OpenAI 格式端点不必都填，至少填一个"
-          >
+          <Field label="AC 端点">
             <Input
               disabled={saving}
               value={form.anthropic_base_url}

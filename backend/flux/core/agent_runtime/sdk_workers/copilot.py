@@ -32,8 +32,12 @@ def _model_settings(
             raise ConfigurationError("Copilot SDK 需要工作节点配置 GitHub 授权或选择密钥库模型")
         return model or "auto", {"token": token, "fetch_managed_settings": True}, {}
 
-    provider = _PROVIDERS.get(channel.get("provider"))
-    base_url = channel.get("base_url", "")
+    raw_provider = str(channel.get("provider") or "").strip().lower()
+    openai_url = str(channel.get("base_url") or "").strip()
+    ac_url = str(channel.get("anthropic_base_url") or "").strip()
+    use_ac = (raw_provider == "anthropic" and not openai_url) or (not openai_url and bool(ac_url))
+    provider = "anthropic" if use_ac else _PROVIDERS.get(raw_provider)
+    base_url = (ac_url or openai_url) if use_ac else openai_url
     api_key = channel.get("api_key", "")
     try:
         parsed = urlsplit(base_url)

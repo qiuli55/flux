@@ -378,22 +378,18 @@ fun KeyVaultSheet(
                     }
                     if (provider == "openai_compatible" || advanced) {
                         KeyField(
-                            "OpenAI 格式端点（常规 Agent）",
+                            "OpenAI 端点",
                             baseUrl,
                             { baseUrl = it },
-                            if (provider == "openai_compatible") {
-                                "选填，与 AC 端点至少填一个，如 https://example.com/v1"
-                            } else {
-                                "留空使用供应商默认地址"
-                            },
+                            "https://example.com/v1",
                             keyboardType = KeyboardType.Uri,
                             enabled = !saving,
                         )
                         KeyField(
-                            "AC 格式端点（Claude / Anthropic）",
+                            "AC 端点",
                             anthropicBaseUrl,
                             { anthropicBaseUrl = it },
-                            "选填，供 Claude Code 等仅支持 AC 格式的 Agent 使用",
+                            "https://api.anthropic.com",
                             keyboardType = KeyboardType.Uri,
                             enabled = !saving,
                         )
