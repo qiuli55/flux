@@ -1,5 +1,7 @@
 package top.qiuli55.flux.mobile.ui
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -14,6 +16,7 @@ import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.InMemoryDraftBackend
 import top.qiuli55.flux.mobile.data.Task
+import top.qiuli55.flux.mobile.data.TaskStreamEvent
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.ui.changes.formatChangeOutcome
 import top.qiuli55.flux.mobile.ui.changes.formatChangeStatusChip
@@ -23,6 +26,7 @@ import top.qiuli55.flux.mobile.ui.tasks.withCancelFailed
 import top.qiuli55.flux.mobile.ui.tasks.withCancelStarted
 import top.qiuli55.flux.mobile.ui.tasks.withRefreshResult
 import top.qiuli55.flux.mobile.ui.v2.StreamUiSnapshot
+import top.qiuli55.flux.mobile.ui.v2.TaskStreamReducer
 import top.qiuli55.flux.mobile.ui.v2.findNewerCreationForAttachment
 import top.qiuli55.flux.mobile.ui.v2.findNodeBreadcrumb
 import top.qiuli55.flux.mobile.ui.v2.nearestNeighborGapSummary
@@ -177,5 +181,42 @@ class LostAckReliabilityTest {
         val newer = findNewerCreationForAttachment("杂志首页-v3.md", creations)
         assertEquals("design:mag-1", newer?.id)
         assertNull(findNewerCreationForAttachment("杂志首页-v4.md", creations))
+    }
+
+    @Test
+    fun streamReducerResumesLiveStreamingAfterLeavingToHomeAndReturning() {
+        val reducer = TaskStreamReducer()
+        reducer.startRun()
+        reducer.apply(
+            TaskStreamEvent(
+                seq = 1,
+                type = "assistant_delta",
+                data = buildJsonObject { put("text", "正在分析") },
+            ),
+        )
+        val beforeLeave = reducer.flush()
+        assertTrue(beforeLeave.liveActive)
+        assertEquals("正在分析", beforeLeave.liveText)
+
+        // 切回主页：onDispose 调用 stopStream()，正文保留但 liveActive 暂停
+        val paused = reducer.stopStream()
+        assertFalse(paused.liveActive)
+        assertEquals("正在分析", paused.liveText)
+
+        // 切回对话页：resumeRunning() 立即恢复流式活跃态，后续 delta 无缝续写
+        val resumed = reducer.resumeRunning()
+        assertTrue(resumed.liveActive)
+        assertEquals("正在分析", resumed.liveText)
+
+        reducer.apply(
+            TaskStreamEvent(
+                seq = 2,
+                type = "assistant_delta",
+                data = buildJsonObject { put("text", "日志中…") },
+            ),
+        )
+        val afterDelta = reducer.flush()
+        assertTrue(afterDelta.liveActive)
+        assertEquals("正在分析日志中…", afterDelta.liveText)
     }
 }

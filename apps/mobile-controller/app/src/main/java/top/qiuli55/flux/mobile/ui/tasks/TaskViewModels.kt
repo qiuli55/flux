@@ -645,6 +645,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                         else -> run?.status ?: task.status
                     }
                     streamReducer.settleFinished(status)
+                } else if (!finished && task.status == "running" && !cancelledByUser && !snapshot.liveActive) {
+                    // 从主页切回正在运行中的对话：恢复流式活跃态，确保流式气泡与光标立刻可见
+                    streamReducer.resumeRunning()
                 } else {
                     snapshot
                 }
@@ -710,6 +713,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     fun startStream() {
         if (streamEnabled) return
         streamEnabled = true
+        if (_state.value.task?.status == "running" && !cancelledByUser) {
+            applyStreamSnapshot(streamReducer.resumeRunning())
+        }
         viewModelScope.launch {
             // 账号云中转只做请求-响应，SSE 长连接根本到不了手机：
             // 中转模式（Terminal 页同理）改为轮询增量事件，直连才走长连接。
@@ -728,6 +734,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
      */
     private fun startStreamPolling() {
         if (streamPollJob?.isActive == true) return
+        val hadPriorSeq = lastStreamSeq > 0
         streamPollJob = viewModelScope.launch {
             // 复用同一个 FluxApi：它自带连接池，250ms 快轮询不能每轮都新建客户端
             var client = runCatching { api() }.getOrNull()
@@ -764,11 +771,16 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     applyStreamSnapshot(streamReducer.onOpen())
                     if (!firstPoll) refresh()
                 }
-                // 缓冲区可能保留着上一轮已结束的事件：先把 seq 推进到队尾，再过滤掉旧内容
+                // 仅首次冷进对话（lastStreamSeq==0）时过滤旧终态缓冲；
+                // 从主页切回（hadPriorSeq=true）时所有 afterSeq 之后的事件都是增量，绝不丢弃。
                 fetched.lastOrNull()?.let { lastStreamSeq = maxOf(lastStreamSeq, it.seq) }
-                val events = if (firstPoll) dropStaleStreamEvents(fetched) else fetched
+                val events = if (firstPoll && !hadPriorSeq) dropStaleStreamEvents(fetched) else fetched
                 firstPoll = false
                 events.forEach { applyStreamEvent(it) }
+                if (streamDirty) {
+                    streamDirty = false
+                    applyStreamSnapshot(streamReducer.flush())
+                }
                 if (!streamEnabled) break
                 delay(if (fetched.isEmpty()) STREAM_POLL_IDLE_MS else STREAM_POLL_FAST_MS)
             }

@@ -444,6 +444,19 @@ internal class TaskStreamReducer(
         return state
     }
 
+    /** 切回正在执行中的对话页：若本轮尚未落定，恢复流式活跃态与光标。 */
+    fun resumeRunning(label: String = "正在思考…"): StreamUiSnapshot {
+        if (settled || state.cancelled || state.terminalError != null) return state
+        if (state.liveActive) return state
+        state = touch(
+            state.copy(
+                liveActive = true,
+                liveLabel = if (state.liveText.isBlank() && state.stages.isEmpty()) label else state.liveLabel,
+            ),
+        )
+        return state
+    }
+
     fun onConnecting(): StreamUiSnapshot {
         state = touch(state.copy(connection = StreamConnection.CONNECTING))
         return state
