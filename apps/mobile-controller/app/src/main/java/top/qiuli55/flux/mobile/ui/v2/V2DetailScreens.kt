@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,6 +65,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -75,6 +78,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import top.qiuli55.flux.mobile.data.Change
+import top.qiuli55.flux.mobile.data.DraftScope
+import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.DesignPreview
 import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.ConfirmationItem
@@ -86,6 +91,7 @@ import top.qiuli55.flux.mobile.data.TaskMessage
 import top.qiuli55.flux.mobile.data.TerminalSession
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.ui.changes.ChangeViewModel
+import top.qiuli55.flux.mobile.ui.changes.formatChangeStatusChip
 import top.qiuli55.flux.mobile.ui.tasks.TaskDetailViewModel
 import top.qiuli55.flux.mobile.ui.tasks.canSwitchTaskAgent
 import top.qiuli55.flux.mobile.ui.tasks.canSwitchTaskModel
@@ -320,6 +326,14 @@ fun V2TaskDetailScreen(
     var expanded by remember(taskId) { mutableStateOf(false) }
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
@@ -545,16 +559,35 @@ fun V2TaskChatScreen(
     onOpenAssistantSettings: (() -> Unit)? = null,
     onOpenDelegatedTask: (String) -> Unit = {},
     onOpenConversationSource: (String) -> Unit = {},
+    draftAccountKey: String = "local",
+    draftNodeKey: String = "default",
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
     val task = state.task
     val context = LocalContext.current
+    val draftStore = remember(context) { DraftStore(context) }
+    val draftScope = remember(draftAccountKey, draftNodeKey, taskId) {
+        DraftScope(draftAccountKey, draftNodeKey, taskId)
+    }
+
+    LaunchedEffect(draftScope) {
+        vm.bindDraftScope(draftStore, draftScope)
+    }
 
     LaunchedEffect(taskId) {
         // 「已开始执行」之类的提示只属于任务详情页，进入对话页不该再看到。
         vm.dismissNotice()
         vm.refresh(quiet = true)
+    }
+
+    val chatLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(chatLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        chatLifecycle.lifecycle.addObserver(observer)
+        onDispose { chatLifecycle.lifecycle.removeObserver(observer) }
     }
 
     // 只在对话页保持实时流：页面退出即断开，避免任务多了以后连接常驻。
@@ -784,6 +817,9 @@ fun V2TaskChatScreen(
             proposalCards = proposalCards,
             onRepairProposal = if (task?.isFinished == true && !chat.isAssistant) vm::repairProposal else null,
             repairingProposal = state.busyAction == "repair-proposal",
+            draftScopeKey = draftScope.storageKey(),
+            initialDraft = state.draft,
+            onDraftChange = { vm.onDraftChange(it) },
         )
         // 执行详情弹层：概览 → 思考过程 → 命令与输出（与内容平级叠放，避免拿不到高度）
         val traceRunId = state.traceRunId
@@ -1059,6 +1095,14 @@ fun V2ConfirmationScreen(
     val task = state.task
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
@@ -1418,6 +1462,14 @@ fun V2DiffScreen(
     var tab by remember(changeId) { mutableIntStateOf(0) }
     var confirmAction by remember(changeId) { mutableStateOf<String?>(null) }
     val change = state.change
+    val diffLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(diffLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileIfPending()
+        }
+        diffLifecycle.lifecycle.addObserver(observer)
+        onDispose { diffLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -1438,7 +1490,20 @@ fun V2DiffScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val error = state.error
-            if (error != null) item { V2Banner(error, V2Colors.rose) }
+            if (error != null) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        V2Banner(error, V2Colors.rose)
+                        if (state.pendingVerifyAction != null) {
+                            GhostButton(
+                                text = "查看进度",
+                                onClick = { vm.refresh(fromReconcile = true) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
             val notice = state.notice
             if (notice != null) item { V2Banner(notice, V2Colors.emerald700) }
 
@@ -1533,7 +1598,8 @@ fun V2DiffScreen(
 
 @Composable
 private fun DiffSummaryCard(change: Change) {
-    val (label, color) = changeStatusLabel(change.status)
+    val (_, color) = changeStatusLabel(change.status)
+    val label = formatChangeStatusChip(change)
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -1695,6 +1761,14 @@ fun V2RunScreen(
     val run = state.run
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(

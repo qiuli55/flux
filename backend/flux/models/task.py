@@ -91,6 +91,10 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     avatar_color: Mapped[str] = mapped_column(
         String(32), nullable=False, default="violet", server_default="violet"
     )
+    # 客户端幂等键（丢回执重试去重）：同一 client_request_id 重复提交返回原任务。
+    client_request_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
 
     def pending_decision(self) -> dict | None:
         """当前正等用户选择的那条决策点记录；没有则返回 None。"""

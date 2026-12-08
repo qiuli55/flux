@@ -28,11 +28,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -60,6 +64,16 @@ fun ChangeDetailScreen(viewModel: ChangeViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsState()
     var tab by remember { mutableStateOf(0) }   // 0 diff / 1 改动后 / 2 改动前
     val change = state.change
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.reconcileIfPending()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         containerColor = FluxColors.bg,
@@ -103,6 +117,12 @@ fun ChangeDetailScreen(viewModel: ChangeViewModel, onBack: () -> Unit) {
             if (state.error != null) {
                 Spacer(Modifier.height(12.dp))
                 ErrorBanner(state.error!!)
+                if (state.pendingVerifyAction != null) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = { viewModel.refresh(fromReconcile = true) }) {
+                        Text("查看进度")
+                    }
+                }
             }
             if (state.notice != null) {
                 Spacer(Modifier.height(12.dp))
@@ -146,7 +166,8 @@ fun ChangeDetailScreen(viewModel: ChangeViewModel, onBack: () -> Unit) {
 
 @Composable
 private fun MetricCard(change: Change) {
-    val (label, color) = changeStatusStyle(change.status)
+    val (_, color) = changeStatusStyle(change.status)
+    val label = formatChangeStatusChip(change)
     FluxCard {
         Row {
             Text(

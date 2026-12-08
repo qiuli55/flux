@@ -296,6 +296,12 @@ def _task_runtime(container: Container, task: Task) -> str:
 async def create_task(
     payload: TaskCreateRequest, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
+    raw_idempotency = payload.client_request_id or request.headers.get("Idempotency-Key")
+    client_request_id = (raw_idempotency or "").strip()[:64] or None
+    if client_request_id is not None:
+        existing = await container.task_repo.get_by_client_request_id(client_request_id)
+        if existing is not None:
+            return ok(task_projection(container, existing))
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
     coordinator = payload.origin == TaskOrigin.ASSISTANT
     if any(payload.__dict__.get(key) is not None for key in ("summary", "summary_from")):
@@ -362,7 +368,8 @@ async def create_task(
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
-    task = await container.task_repo.create(
+    task, created = await container.task_repo.create_idempotent(
+        client_request_id=client_request_id,
         task_id=uuid.uuid4(),
         description=payload.description,
         priority=payload.priority,
@@ -380,6 +387,8 @@ async def create_task(
         agent_capabilities=agent_capabilities,
         context_source_id=source_id,
     )
+    if not created:
+        return ok(task_projection(container, task))
     await _record_attachments(container, task.id, files)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
     if payload.start and source_id:

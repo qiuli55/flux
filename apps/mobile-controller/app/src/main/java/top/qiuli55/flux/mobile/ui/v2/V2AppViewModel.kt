@@ -492,6 +492,7 @@ class V2AppViewModel : FluxViewModel() {
         sourceRef: String? = null,
         attachmentIds: List<String> = emptyList(),
         origin: String = "chat",
+        clientRequestId: String? = null,
         /** 建任务失败：调用方用它在本地回滚乐观气泡，并保留草稿让用户直接重试。 */
         onFailed: (String) -> Unit = {},
         onCreated: (String) -> Unit,
@@ -519,6 +520,7 @@ class V2AppViewModel : FluxViewModel() {
                     sourceRef = sourceRef,
                     attachmentIds = attachmentIds,
                     origin = origin,
+                    clientRequestId = clientRequestId?.takeIf { it.isNotBlank() },
                 )
                 _state.value = _state.value.copy(busyAction = null)
                 refresh(quiet = true)

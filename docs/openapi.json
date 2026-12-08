@@ -2951,6 +2951,18 @@
             ],
             "title": "Bot Name"
           },
+          "client_request_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Request Id"
+          },
           "decision_mode": {
             "$ref": "#/components/schemas/DecisionMode",
             "default": "auto"

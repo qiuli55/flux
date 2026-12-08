@@ -124,6 +124,7 @@ class TaskRepository:
         workspace_root: str | None = None,
         automation_id: uuid.UUID | None = None,
         context_source_id: uuid.UUID | None = None,
+        client_request_id: str | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -159,12 +160,43 @@ class TaskRepository:
                 workspace_root=workspace_root,
                 automation_id=automation_id,
                 context_source_id=context_source_id,
+                client_request_id=(client_request_id or "").strip()[:64] or None,
             )
             session.add(task)
             await self._commit(session)
             # created_at 由数据库 server_default 生成：离开会话前取回，响应体才能带上真实时间
             await session.refresh(task)
             return task
+
+    async def get_by_client_request_id(self, client_request_id: str) -> Task | None:
+        """按客户端幂等键查询已有任务；未命中返回 None。"""
+        clean = client_request_id.strip()[:64]
+        if not clean:
+            return None
+        async with self._session_factory() as session:
+            return await session.scalar(select(Task).where(Task.client_request_id == clean))
+
+    async def create_idempotent(
+        self,
+        *,
+        client_request_id: str | None = None,
+        **kwargs: Any,
+    ) -> tuple[Task, bool]:
+        """幂等创建任务：同 client_request_id 并发冲突时回查并返回已有任务（created=False）。"""
+        clean = (client_request_id or "").strip()[:64] or None
+        if clean is not None:
+            existing = await self.get_by_client_request_id(clean)
+            if existing is not None:
+                return existing, False
+        try:
+            task = await self.create(client_request_id=clean, **kwargs)
+            return task, True
+        except IntegrityError:
+            if clean is not None:
+                existing = await self.get_by_client_request_id(clean)
+                if existing is not None:
+                    return existing, False
+            raise
 
     async def get(self, task_id: uuid.UUID) -> Task:
         """不存在时抛 NotFoundError（消息含 task_id）。"""

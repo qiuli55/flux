@@ -96,6 +96,8 @@ class FluxApi(
         attachmentIds: List<String> = emptyList(),
         /** 对话来源：首页普通对话传 chat（默认），助理页传 assistant。 */
         origin: String = "chat",
+        /** 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。 */
+        clientRequestId: String? = null,
     ): Task {
         val body = buildJsonObject {
             put("description", description.trim())
@@ -109,6 +111,7 @@ class FluxApi(
                 put("start", false)
             }
             put("origin", origin)
+            if (!clientRequestId.isNullOrBlank()) put("client_request_id", clientRequestId.trim())
             putAttachmentIds(attachmentIds)
         }
         return post("api/v1/tasks", body)

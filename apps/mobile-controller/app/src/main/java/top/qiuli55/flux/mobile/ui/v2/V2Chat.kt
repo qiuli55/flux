@@ -279,11 +279,24 @@ internal fun V2ChatScreen(
     onOpenAssistantSettings: (() -> Unit)? = null,
     onOpenDelegatedTask: (String) -> Unit = {},
     onOpenConversationSource: (String) -> Unit = {},
+    /** 草稿作用域键（账号 × 节点 × 任务）：切换账号/设备时重置输入与草稿，不串号。 */
+    draftScopeKey: String? = null,
+    initialDraft: String = "",
+    onDraftChange: ((String) -> Unit)? = null,
 ) {
     val agent = demoAgent(chat.agentId)
     val authorName = if (chat.isAssistant) "助理" else agent.name
-    // 草稿跨配置变更/低内存重建保留：用户打了一半的字不能因为返回或旋转就消失。
-    var input by rememberSaveable(chat.conversationId) { mutableStateOf("") }
+    // 草稿跨配置变更/低内存重建保留：按账号/节点/任务作用域隔离，切换账号不串号。
+    val effectiveDraftKey = draftScopeKey ?: chat.conversationId
+    var input by rememberSaveable(effectiveDraftKey) { mutableStateOf(initialDraft) }
+    LaunchedEffect(effectiveDraftKey, initialDraft) {
+        if (input.isEmpty() && initialDraft.isNotEmpty()) {
+            input = initialDraft
+        }
+    }
+    LaunchedEffect(input, effectiveDraftKey) {
+        onDraftChange?.invoke(input)
+    }
     var agentMenuOpen by remember { mutableStateOf(false) }
     var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
     val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }

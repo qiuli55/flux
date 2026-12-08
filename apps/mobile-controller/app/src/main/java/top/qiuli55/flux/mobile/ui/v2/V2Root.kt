@@ -63,6 +63,8 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.BuildConfig
+import top.qiuli55.flux.mobile.data.DraftScope
+import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.McpConnector
@@ -163,11 +165,43 @@ fun FluxV2Root(interaction: InteractionPreferences) {
 
     var chat by remember { mutableStateOf<V2ChatState?>(null) }
     val chatMessages = remember { mutableStateListOf<V2Message>() }
-    // 新建对话的附件是页面本地状态：离开草稿页就清空，避免残留一组没人发送的附件
     val draftAttachments = remember { mutableStateListOf<UploadedAttachment>() }
+    var draftText by remember { mutableStateOf("") }
     var draftUploading by remember { mutableStateOf(false) }
     var draftAttachmentError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val draftStore = remember(context) { DraftStore(context) }
+    val draftAccountKey = app.account?.username?.takeIf { it.isNotBlank() } ?: "local"
+    val draftNodeKey = app.account?.deviceId?.takeIf { it.isNotBlank() } ?: app.deviceLabel.ifBlank { "default" }
+    val newChatDraftScope = remember(draftAccountKey, draftNodeKey, chat?.isAssistant) {
+        DraftScope(
+            accountKey = draftAccountKey,
+            nodeKey = draftNodeKey,
+            taskKey = if (chat?.isAssistant == true) {
+                DraftScope.NEW_ASSISTANT_TASK
+            } else {
+                DraftScope.NEW_CHAT_TASK
+            },
+        )
+    }
+
+    // 切换账号或执行节点时立即隔离草稿与待发附件，不把上一账号的内容带过来；
+    // 回到原账号/节点或进程重建后则从 DraftStore 恢复。
+    LaunchedEffect(draftAccountKey, draftNodeKey) {
+        chat = null
+        chatMessages.clear()
+        draftAttachments.clear()
+        draftText = ""
+        draftAttachmentError = null
+    }
+    LaunchedEffect(newChatDraftScope, route) {
+        if (route == V2Route.Chat) {
+            val saved = draftStore.load(newChatDraftScope)
+            draftText = saved.text
+            draftAttachments.clear()
+            draftAttachments.addAll(saved.attachments)
+        }
+    }
     // 全局触感控制器：设置里的开关只改 enabled，不重建振动器
     val hapticsController = remember(context) { createV2Haptics(context) }
 
@@ -420,6 +454,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 ),
             )
         }
+        val draftScopeForSend = newChatDraftScope
+        val clientRequestId = draftStore.preparePendingRequestId(
+            scope = draftScopeForSend,
+            text = text,
+            attachments = draftAttachments.toList(),
+        )
         vm.createTask(
             if (current.isAssistant) "助理" else description,
             current.agentId,
@@ -430,9 +470,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             sourceRef = current.handoff?.sourceRef,
             attachmentIds = if (current.isAssistant) emptyList() else attachmentIds,
             origin = if (current.isAssistant) "assistant" else "chat",
+            clientRequestId = clientRequestId,
             onFailed = { message ->
                 // 建任务失败：把乐观气泡回滚掉，避免用户重试后出现两条一样的消息。
-                // 输入框里的文字由 V2ChatScreen 在失败时保留，用户可以直接再点发送。
+                // 输入框里的文字与幂等 clientRequestId 保留，重试沿用同一 ID。
                 val last = chatMessages.lastOrNull()
                 if (last != null && last.role == V2MessageRole.USER && last.text == text) {
                     chatMessages.remove(last)
@@ -441,11 +482,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 Log.w(FLUX_UX_LOG_TAG, "draft send failed, draft kept: ${message.take(160)}")
             },
         ) { taskId ->
+            draftStore.clear(draftScopeForSend)
             if (current.isAssistant) {
                 assistantPrompt = taskId to V2AssistantPrompt(text.trim(), draftAttachments.toList())
             } else {
                 vm.startTask(taskId)
             }
+            draftText = ""
             draftAttachments.clear()
             draftAttachmentError = null
             chat = current.copy(
@@ -892,8 +935,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         route = V2Route.Home
                                     },
                                     onDelete = {
+                                        draftStore.clear(newChatDraftScope)
                                         chat = null
                                         chatMessages.clear()
+                                        draftText = ""
                                         draftAttachments.clear()
                                         draftAttachmentError = null
                                         route = V2Route.Home
@@ -923,7 +968,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             vm.uploadDraftAttachments(
                                                 uris = uris.take(remaining),
                                                 resolver = context.contentResolver,
-                                                onUploaded = { draftAttachments.add(it) },
+                                                onUploaded = {
+                                                    draftAttachments.add(it)
+                                                    draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                                },
                                                 onError = { draftAttachmentError = it },
                                                 onFinished = { draftUploading = false },
                                             )
@@ -931,6 +979,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     },
                                     onRemoveAttachment = { id ->
                                         draftAttachments.removeAll { it.id == id }
+                                        draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
                                     },
                                     designOptions = designState.designs,
                                     designsLoading = designState.loading,
@@ -941,7 +990,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         vm.uploadDraftDesign(
                                             designId = design.id,
                                             name = design.name,
-                                            onUploaded = { draftAttachments.add(it) },
+                                            onUploaded = {
+                                                draftAttachments.add(it)
+                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                            },
                                             onError = { draftAttachmentError = it },
                                             onFinished = { draftUploading = false },
                                         )
@@ -960,6 +1012,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     // 切 Agent 后模型清单立刻换成新 Agent 支持的模型（后端注入）。
                                     agentOptions = if (active.isAssistant) emptyList() else agentsForDevice(active.device),
                                     onOpenAssistantSettings = if (active.isAssistant) { { openAssistantSettings() } } else null,
+                                    draftScopeKey = newChatDraftScope.storageKey(),
+                                    initialDraft = draftText,
+                                    onDraftChange = { next ->
+                                        draftText = next
+                                        draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
+                                    },
                                     modelOptions = modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
@@ -1047,6 +1105,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             initialAssistantPrompt = assistantPrompt?.takeIf { it.first == current.taskId }?.second,
                             onInitialAssistantPromptSent = { assistantPrompt = null },
                             onOpenChanges = { route = V2Route.Changes(current.taskId) },
+                            draftAccountKey = draftAccountKey,
+                            draftNodeKey = draftNodeKey,
                         )
 
                         is V2Route.Confirmation -> V2ConfirmationScreen(

@@ -92,6 +92,8 @@ class TaskCreateRequest(BaseModel):
     avatar_color: str | None = Field(default=None, max_length=32)
     # 建 bot 时先落一条空对话、不把它当成需求去跑 Agent；第一条消息再走正常对话链路。
     start: bool = True
+    # 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。
+    client_request_id: str | None = Field(default=None, max_length=64)
 
 
 class TaskMessageCreateRequest(BaseModel):
