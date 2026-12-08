@@ -1,4 +1,4 @@
-"""Cursor's official Python SDK adapter for isolated text-only planning."""
+"""Cursor's official Python SDK adapter (full permission modes + MCP)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ _LOCAL_AGENT = re.compile(
 )
 
 
-def _workspace(state_dir: str) -> Path:
+def _plan_workspace(state_dir: str) -> Path:
     state = Path(state_dir)
     if not state.is_absolute() or not state.is_dir() or state.is_symlink():
         raise ValueError("Cursor SDK 缺少隔离的会话目录")
@@ -25,43 +25,63 @@ def _workspace(state_dir: str) -> Path:
     workspace.mkdir(mode=0o700, exist_ok=True)
     if not workspace.is_dir() or workspace.is_symlink():
         raise ValueError("Cursor SDK 无法使用隔离的计划目录")
-    # Hooks are a distinct, file-based policy boundary in the SDK.
     if (workspace / ".cursor").exists() or (workspace / ".cursor").is_symlink():
         raise ValueError("Cursor SDK 的计划目录含有外部配置")
     return workspace
 
 
 async def run(request: dict[str, Any], emit: Emit) -> dict[str, Any]:
-    """Start or resume the SDK's local agent without project files, hooks or tools."""
-    if request.get("permission_mode") != "plan":
-        raise ValueError("Cursor SDK 当前仅支持只读计划模式")
-    if request.get("channel") is not None:
-        raise ValueError("Cursor SDK 仅使用 Cursor 账号的 SDK API Key")
-    api_key = os.environ.get("CURSOR_API_KEY", "").strip()
+    """Start or resume Cursor's official SDK local agent."""
+    mode = str(request.get("permission_mode") or "normal").strip().lower()
+    is_plan = mode == "plan"
+
+    channel = request.get("channel")
+    api_key = ""
+    if channel is not None:
+        api_key = str(channel.get("api_key") or "").strip()
     if not api_key:
-        raise ValueError("未配置 Cursor SDK API Key")
+        api_key = os.environ.get("CURSOR_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("未配置 Cursor SDK API Key（CURSOR_API_KEY）")
+
     model = (request.get("model") or os.environ.get("FLUX_CURSOR_SDK_MODEL", "")).strip()
     if not model:
         raise ValueError("请选择 Cursor SDK 支持的模型")
+
     previous = request.get("session_id") or ""
     if previous and not _LOCAL_AGENT.fullmatch(previous):
         raise ValueError("Cursor SDK 无法续接此会话")
-    workspace = _workspace(request.get("state_dir") or "")
+
+    if is_plan:
+        workspace = _plan_workspace(request.get("state_dir") or "")
+    else:
+        cwd = str(request.get("cwd") or "").strip()
+        workspace = Path(cwd) if cwd else _plan_workspace(request.get("state_dir") or "")
+
     try:
         from cursor_sdk import AsyncClient, LocalAgentOptions
     except ImportError:
-        raise RuntimeError("当前节点未安装 Cursor 官方 SDK") from None
+        raise RuntimeError("当前节点未安装 Cursor 官方 SDK（cursor-sdk==1.5.5）") from None
 
-    options = {
+    mcp_servers: dict[str, Any] = {}
+    mcp_url = str(request.get("mcp_url") or "").strip()
+    mcp_token = str(request.get("mcp_token") or "").strip()
+    if not is_plan and mcp_url:
+        headers = {"Authorization": f"Bearer {mcp_token}"} if mcp_token else {}
+        mcp_servers["flux"] = {"url": mcp_url, "headers": headers}
+
+    options: dict[str, Any] = {
         "api_key": api_key,
         "model": model,
         "local": LocalAgentOptions(cwd=workspace, setting_sources=[], custom_tools={}),
-        "mode": "plan",
-        "tools": [],
-        "disallowed_tools": ["mcp", "task"],
-        "mcp_servers": {},
+        "mode": "plan" if is_plan else "agent",
+        "mcp_servers": mcp_servers,
         "agents": {},
     }
+    if is_plan:
+        options["tools"] = []
+        options["disallowed_tools"] = ["mcp", "task"]
+
     try:
         async with await AsyncClient.launch_bridge(workspace=workspace) as client:
             agent = (
@@ -87,5 +107,4 @@ async def run(request: dict[str, Any], emit: Emit) -> dict[str, Any]:
                     raise RuntimeError("Cursor SDK run did not finish")
                 return {"session_id": agent.agent_id, "text": result.result or "".join(chunks)}
     except Exception:
-        # SDK exceptions can include transport bodies with provider credentials.
         raise RuntimeError("Cursor SDK 执行失败，请检查账号、模型与工作节点连接") from None

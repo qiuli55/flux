@@ -71,8 +71,8 @@ def _model_settings(
 async def run(
     request: dict[str, Any], emit: Callable[[str, dict[str, Any]], Awaitable[None]]
 ) -> dict[str, str]:
-    if request["permission_mode"] != "plan":
-        raise ConfigurationError("Copilot SDK 目前只支持计划模式")
+    mode = str(request.get("permission_mode") or "normal").strip().lower()
+    is_plan = mode == "plan"
 
     model, github, inference = _model_settings(request.get("channel"), request.get("model") or "")
     try:
@@ -90,32 +90,47 @@ async def run(
     def deny_tool(_request: Any, _invocation: Any) -> PermissionDecisionReject:
         return PermissionDecisionReject(feedback="Flux 计划模式未开放原生工具")
 
+    cwd = str(request.get("cwd") or "").strip()
+    mcp_url = str(request.get("mcp_url") or "").strip()
+    mcp_token = str(request.get("mcp_token") or "").strip()
+    mcp_servers: dict[str, Any] = {}
+    if not is_plan and mcp_url:
+        headers = {"Authorization": f"Bearer {mcp_token}"} if mcp_token else {}
+        mcp_servers["flux"] = {"type": "http", "url": mcp_url, "headers": headers}
+
     # Per-turn state keeps encryption keys, saved instructions, and old CLI sessions
     # out of other task/identity runs. Flux supplies the transcript for each new turn.
     try:
         with TemporaryDirectory(prefix="flux-copilot-sdk-") as profile:
+            work_dir = profile if (is_plan or not cwd) else cwd
+            session_kwargs: dict[str, Any] = {
+                "model": model,
+                "working_directory": work_dir,
+                "config_directory": profile,
+                "enable_config_discovery": False,
+                "git": {"enable_host_git_operations": not is_plan},
+                "hooks": {"enable_repository_hooks": False, "enable_host_hooks": False},
+                "skills": {"enabled": False},
+                "extensions": {"enabled": False},
+                "mcp": {"servers": mcp_servers},
+                "events": {"streaming": True},
+                "github": github,
+                "inference": inference,
+            }
+            if is_plan:
+                session_kwargs["permissions"] = {"mode": "manual", "on_request": deny_tool}
+                session_kwargs["tools"] = {"available_tools": []}
+            else:
+                session_kwargs["permissions"] = {
+                    "mode": "auto" if mode in {"full", "unattended"} else "manual"
+                }
             async with (
                 CopilotClient(
                     mode="empty",
                     runtime=RuntimeConnection.for_inprocess(base_directory=profile),
                     github={"use_logged_in_user": False},
                 ) as client,
-                await client.create_session(
-                    model=model,
-                    working_directory=profile,
-                    config_directory=profile,
-                    enable_config_discovery=False,
-                    git={"enable_host_git_operations": False},
-                    hooks={"enable_repository_hooks": False, "enable_host_hooks": False},
-                    skills={"enabled": False},
-                    extensions={"enabled": False},
-                    mcp={"servers": {}},
-                    permissions={"mode": "manual", "on_request": deny_tool},
-                    tools={"available_tools": []},
-                    events={"streaming": True},
-                    github=github,
-                    inference=inference,
-                ) as session,
+                await client.create_session(**session_kwargs) as session,
             ):
                 queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
                 chunks: list[str] = []

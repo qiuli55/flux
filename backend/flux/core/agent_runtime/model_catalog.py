@@ -79,9 +79,14 @@ _RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
     # claude-code 只讲 Anthropic 协议（ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL）
     RUNTIME_CLAUDE_CODE: frozenset({PROVIDER_ANTHROPIC}),
     "antigravity": frozenset({PROVIDER_GEMINI}),
+    "cursor": frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
     "copilot": frozenset(
         {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
     ),
+    "gemini": frozenset({PROVIDER_GEMINI, PROVIDER_OPENAI_COMPATIBLE}),
+    "kiro": frozenset({PROVIDER_ANTHROPIC, PROVIDER_OPENAI_COMPATIBLE}),
 }
 
 #: dsh 内部 provider 标识：只有 DeepSeek 官方协议走这个入口
@@ -299,10 +304,14 @@ def supports_key(
         if provider == PROVIDER_ANTHROPIC:
             return has_openai
         return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
-    if name in (RUNTIME_OPENCODE, "copilot"):
+    if name in (RUNTIME_OPENCODE, "copilot", "cursor"):
         if provider == PROVIDER_OPENAI_COMPATIBLE:
             return has_openai or has_ac
         return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai or has_ac
+    if name == "gemini":
+        return provider == PROVIDER_GEMINI or has_openai
+    if name == "kiro":
+        return provider == PROVIDER_ANTHROPIC or has_ac or has_openai
     return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
 
 

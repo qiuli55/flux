@@ -16,10 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from flux.core.agent_runtime.adapters.base import CliAgentAdapter, CliAgentProbe
 from flux.core.agent_runtime.manager import AgentManager, AgentSpec
 from flux.core.agent_runtime.runtimes.base import ACP_RUNTIMES
+from flux.core.agent_runtime.runtimes.sdk import require_sdk
 from flux.core.event.bus import EventBus, Events
 from flux.core.permissions.capabilities import runtime_label
 from flux.enums import AgentInstallStatus, AgentRole
-from flux.errors import ValidationError
+from flux.errors import ConflictError, ValidationError
 from flux.logging import get_logger
 from flux.models.agent_installation import AgentInstallation
 
@@ -124,11 +125,33 @@ class InstallationService:
     def adapters(self) -> tuple[str, ...]:
         return tuple(self._adapters)
 
+    def _probe_with_sdk_fallback(self, adapter: CliAgentAdapter, *, verify: bool) -> CliAgentProbe:
+        """先探系统 CLI；未装 CLI 但本节点已装锁定官方 SDK 时，直接识别为 SDK VERIFIED。"""
+        probe = adapter.discover()
+        if probe.status is not AgentInstallStatus.NOT_INSTALLED:
+            return adapter.verify() if verify else probe
+        try:
+            sdk = require_sdk(adapter.name)
+        except ConflictError:
+            return probe
+        return CliAgentProbe(
+            name=adapter.name,
+            adapter=adapter.name,
+            status=AgentInstallStatus.VERIFIED,
+            executable=sdk.distribution,
+            path=str(sdk.node_entrypoint or sdk.module),
+            version=sdk.version,
+            source="sdk",
+            auth_status="unknown",
+            capabilities=("sdk", "stream", "plan", "normal", "full"),
+            detail={"distribution": sdk.distribution, "sdk_version": sdk.version},
+        )
+
     async def scan(self) -> list[AgentInstallation]:
-        """扫描全部内置 Adapter，落库并返回当前状态。"""
+        """扫描全部内置 Adapter（CLI + 官方 SDK），落库并返回当前状态。"""
         results: list[AgentInstallation] = []
         for adapter in self._adapters.values():
-            results.append(await self._record(adapter.discover()))
+            results.append(await self._record(self._probe_with_sdk_fallback(adapter, verify=False)))
         return results
 
     async def list(self) -> list[AgentInstallation]:
@@ -138,9 +161,9 @@ class InstallationService:
         return await self._repository.get_by_name(name)
 
     async def connect(self, name: str) -> AgentInstallation:
-        """把已安装的 Agent 接入 Flux：复验事实后推进到 READY。"""
+        """把已安装的 Agent（CLI 或官方 SDK）接入 Flux：复验事实后推进到 READY。"""
         adapter = self._require_adapter(name)
-        probe = adapter.verify()
+        probe = self._probe_with_sdk_fallback(adapter, verify=True)
         if probe.status is AgentInstallStatus.NOT_INSTALLED:
             raise ValidationError(f"Agent 未安装，无法接入：{name}", details={"agent": name})
         row = await self._record(probe)

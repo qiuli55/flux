@@ -43,10 +43,10 @@ def test_fine_grained_sdk_routing_replaces_coarse_toggle() -> None:
 
 
 def test_full_capability_sdk_runtimes_expose_all_permission_modes() -> None:
-    for rt in ("opencode", "codex", "claude-code"):
+    for rt in ("opencode", "codex", "claude-code", "antigravity", "cursor", "copilot"):
         modes = supported_permission_modes(rt, sdk_only=True)
         assert {"plan", "normal", "full", "unattended"} <= modes
-    assert supported_permission_modes("copilot", sdk_only=True) == frozenset({"plan"})
+    assert supported_permission_modes("kiro", sdk_only=True) == frozenset()
 
 
 def test_state_directory_survives_api_key_rotation_but_isolates_account_switch(

@@ -1,8 +1,9 @@
-"""Google Antigravity via its official Python SDK Gemini Developer API channel."""
+"""Google Antigravity via its official Python SDK (full permission modes + MCP)."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -19,31 +20,43 @@ SDK_REQUIREMENT = "google-antigravity==0.1.24"
 async def run(
     request: dict[str, Any], emit: Callable[[str, dict[str, Any]], Awaitable[None]]
 ) -> dict[str, str]:
-    if request["permission_mode"] != "plan":
-        raise ConfigurationError("Antigravity SDK 目前只支持计划模式")
+    mode = str(request.get("permission_mode") or "normal").strip().lower()
+    is_plan = mode == "plan"
 
     channel = request.get("channel")
-    if channel is None:
-        raise ConfigurationError("Antigravity SDK 需要选择密钥库中的 Gemini API 模型")
-    model = request.get("model") or ""
-    base_url = channel.get("base_url", "")
-    api_key = channel.get("api_key", "")
-    try:
-        parsed = urlsplit(base_url)
-    except ValueError:
-        raise ConfigurationError("Antigravity SDK 的 API Base URL 无效") from None
-    if (
-        channel.get("provider") != "gemini"
-        or not model
-        or not api_key
-        or parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise ConfigurationError("Antigravity SDK 密钥通道需要 Gemini 协议、模型、地址和密钥")
+    model = (request.get("model") or os.environ.get("FLUX_ANTIGRAVITY_MODEL", "")).strip()
+    if channel is not None:
+        base_url = channel.get("base_url", "")
+        api_key = channel.get("api_key", "")
+        try:
+            parsed = urlsplit(base_url)
+        except ValueError:
+            raise ConfigurationError("Antigravity SDK 的 API Base URL 无效") from None
+        if (
+            channel.get("provider") != "gemini"
+            or not model
+            or not api_key
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ConfigurationError("Antigravity SDK 密钥通道需要 Gemini 协议、模型、地址和密钥")
+    else:
+        api_key = (
+            os.environ.get("GEMINI_API_KEY", "").strip()
+            or os.environ.get("GOOGLE_API_KEY", "").strip()
+        )
+        base_url = os.environ.get(
+            "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"
+        ).strip()
+        if not api_key:
+            raise ConfigurationError(
+                "Antigravity SDK 需要配置 GEMINI_API_KEY 或选择密钥库中的 Gemini API 模型"
+            )
+        model = model or "gemini-2.5-pro"
 
     try:
         from google.antigravity import (
@@ -57,9 +70,23 @@ async def run(
     except ImportError:
         raise ConfigurationError(f"工作节点需要安装 {SDK_REQUIREMENT}") from None
 
-    # Do not interpret old ACP session IDs or share SDK state across model credentials.
+    cwd = str(request.get("cwd") or "").strip()
+    mcp_url = str(request.get("mcp_url") or "").strip()
+    mcp_token = str(request.get("mcp_token") or "").strip()
+    mcp_servers: list[Any] = []
+    if not is_plan and mcp_url:
+        headers = {"Authorization": f"Bearer {mcp_token}"} if mcp_token else {}
+        mcp_servers.append({"name": "flux", "url": mcp_url, "headers": headers})
+
     try:
         with TemporaryDirectory(prefix="flux-antigravity-sdk-") as profile:
+            workspaces = [profile] if is_plan or not cwd else [cwd]
+            capabilities = (
+                types.CapabilitiesConfig(enabled_tools=[], enable_subagents=False)
+                if is_plan
+                else types.CapabilitiesConfig(enable_subagents=False)
+            )
+            policies = [policy.deny("*")] if is_plan else []
             config = LocalAgentConfig(
                 model=ModelTarget(
                     name=model.removeprefix("models/"),
@@ -67,12 +94,12 @@ async def run(
                 ),
                 api_key=api_key,
                 vertex=False,
-                capabilities=types.CapabilitiesConfig(enabled_tools=[], enable_subagents=False),
-                policies=[policy.deny("*")],
-                workspaces=[profile],
+                capabilities=capabilities,
+                policies=policies,
+                workspaces=workspaces,
                 save_dir=str(Path(profile) / "sessions"),
                 app_data_dir=str(Path(profile) / "app"),
-                mcp_servers=[],
+                mcp_servers=mcp_servers,
                 subagents=[],
                 tools=[],
                 skills_paths=[],

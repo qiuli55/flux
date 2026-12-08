@@ -24,12 +24,15 @@ from flux.core.agent_runtime.runtimes.base import (
     ModelChannel,
 )
 
-#: 已完成双向审批 + MCP 注入全能力对齐的 SDK runtime（开放全权限模式）
+#: 已完成全权限模式 + MCP 注入对齐的 SDK runtime（开放全权限模式）
 FULL_CAPABILITY_SDK_RUNTIMES: frozenset[str] = frozenset(
     {
         RUNTIME_OPENCODE,
         RUNTIME_CODEX,
         RUNTIME_CLAUDE_CODE,
+        "antigravity",
+        "cursor",
+        "copilot",
     }
 )
 

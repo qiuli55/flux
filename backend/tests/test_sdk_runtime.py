@@ -14,10 +14,11 @@ from flux.errors import ConflictError
 
 
 def test_sdk_mode_projects_only_enforceable_permissions():
-    assert {"plan", "normal", "full", "unattended"} <= supported_permission_modes(
-        "opencode", sdk_only=True
-    )
-    assert supported_permission_modes("copilot", sdk_only=True) == {"plan"}
+    for rt in ("opencode", "codex", "claude-code", "antigravity", "cursor", "copilot"):
+        assert {"plan", "normal", "full", "unattended"} <= supported_permission_modes(
+            rt, sdk_only=True
+        )
+    assert supported_permission_modes("kiro", sdk_only=True) == frozenset()
     assert not supported_permission_modes("kiro", sdk_only=True)
     assert "normal" in supported_permission_modes("dsh", sdk_only=True)
     assert "normal" in supported_permission_modes("opencode")
