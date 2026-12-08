@@ -904,6 +904,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onSetTextColor = { designVm.setNodeTextColor(it) },
                             onSetRadius = { designVm.setNodeRadius(it) },
                             onSetOpacity = { designVm.setNodeOpacity(it) },
+                            onSetFrame = { x, y, w, h -> designVm.setNodeFrame(x, y, w, h) },
+                            onSetImage = { src, fit, fx, fy -> designVm.setNodeImage(src, fit, fx, fy) },
                             onAskAi = { designVm.askAi(it) },
                             onDismissMessages = { designVm.clearMessages() },
                         )

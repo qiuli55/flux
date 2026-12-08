@@ -51,10 +51,13 @@ def test_forward_task_upload_exports_redacted_markdown_and_attaches_to_new_task(
     assert upload["name"].endswith(".md")
     assert upload["mime"] == "text/markdown"
     assert upload["size"] > 0
+    assert upload["source_task_id"] == source_id
+    assert upload["up_to_seq"] >= 3
 
     stored = resolve_upload(container.settings, upload["id"])
     assert stored is not None
     text = Path(stored.path).read_text(encoding="utf-8")
+    assert f"截止消息：`#{upload['up_to_seq']}`" in text
     assert "排查支付回调超时" in text
     assert "先看 webhook 日志" in text
     assert "定位到签名校验超时" in text

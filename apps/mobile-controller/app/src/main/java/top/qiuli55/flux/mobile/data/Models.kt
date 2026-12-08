@@ -585,6 +585,11 @@ data class DesignNode(
     val active: Int? = null,
     /** 隐藏图层不参与渲染（与后端编译层的 `hidden` 剔除一致）。 */
     val hidden: Boolean? = null,
+    /** 图片素材地址与裁切焦点（与后端 design_compile.py 对齐）。 */
+    val src: String? = null,
+    val fit: String? = null,
+    val focusX: Float? = null,
+    val focusY: Float? = null,
     val children: List<DesignNode> = emptyList(),
 )
 

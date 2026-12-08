@@ -2372,6 +2372,22 @@ internal fun formatRunDuration(durationMs: Long?): String {
 
 // ------------------------------------------------------------------ 附件
 
+private val PINNED_CREATION_REGEX = Regex("""^(.+)-v(\d+)\.(md|html|svg)$""", RegexOption.IGNORE_CASE)
+
+/** 检查聊天气泡里固定版本的作品附件是否有更新版本，供「有新版」一键重引。 */
+internal fun findNewerCreationForAttachment(
+    fileName: String,
+    creations: List<Artifact>?,
+): Artifact? {
+    if (creations.isNullOrEmpty()) return null
+    val match = PINNED_CREATION_REGEX.matchEntire(fileName.trim()) ?: return null
+    val title = match.groupValues[1]
+    val pinnedVersion = match.groupValues[2].toIntOrNull() ?: return null
+    return creations.firstOrNull {
+        it.title.trim() == title && it.version > pinnedVersion
+    }
+}
+
 /** 共用的「+」按钮：点开选择附件来源（相机 / 图片 / 文件 / 创作 / 转发对话）。 */
 @Composable
 internal fun AttachmentPickerButton(

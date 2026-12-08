@@ -455,6 +455,26 @@ class DesignStudioViewModel : FluxViewModel() {
         it.copy(opacity = opacity.coerceIn(0.1f, 1f))
     }
 
+    /** 精确修改选中图层的位置与尺寸（支持输入精确数值对齐间距）。 */
+    fun setNodeFrame(x: Float, y: Float, w: Float, h: Float) = editSelected("frame") {
+        it.copy(
+            x = x.coerceAtLeast(0f),
+            y = y.coerceAtLeast(0f),
+            w = w.coerceAtLeast(4f),
+            h = h.coerceAtLeast(4f),
+        )
+    }
+
+    /** 替换图片素材或调整裁切焦点（cover / contain + focusX / focusY）。 */
+    fun setNodeImage(src: String?, fit: String?, focusX: Float?, focusY: Float?) = editSelected("image") {
+        it.copy(
+            src = src?.trim()?.takeIf { s -> s.isNotEmpty() },
+            fit = fit?.takeIf { f -> f in setOf("cover", "contain", "fill") } ?: it.fit,
+            focusX = focusX?.coerceIn(0f, 1f) ?: it.focusX,
+            focusY = focusY?.coerceIn(0f, 1f) ?: it.focusY,
+        )
+    }
+
     // ------------------------------------------------------------ 画布拖拽
 
     /** 手势开始时调用：记录这次拖动的图层，并把拖动前的画板压入撤销栈（一次手势只压一次）。 */

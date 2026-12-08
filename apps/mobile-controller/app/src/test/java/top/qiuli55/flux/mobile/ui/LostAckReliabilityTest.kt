@@ -6,8 +6,10 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.ChangeVerification
+import top.qiuli55.flux.mobile.data.DesignNode
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.InMemoryDraftBackend
@@ -21,6 +23,9 @@ import top.qiuli55.flux.mobile.ui.tasks.withCancelFailed
 import top.qiuli55.flux.mobile.ui.tasks.withCancelStarted
 import top.qiuli55.flux.mobile.ui.tasks.withRefreshResult
 import top.qiuli55.flux.mobile.ui.v2.StreamUiSnapshot
+import top.qiuli55.flux.mobile.ui.v2.findNewerCreationForAttachment
+import top.qiuli55.flux.mobile.ui.v2.findNodeBreadcrumb
+import top.qiuli55.flux.mobile.ui.v2.nearestNeighborGapSummary
 
 class LostAckReliabilityTest {
 
@@ -155,5 +160,22 @@ class LostAckReliabilityTest {
         )
         assertNull(reconciled.pendingVerifyChangeId)
         assertEquals("测试失败 · 已回滚", reconciled.error)
+    }
+
+    @Test
+    fun designManualPolishHelpersComputeBreadcrumbGapsAndNewerVersion() {
+        val child = DesignNode(id = "img1", type = "image", name = "封面图", x = 0f, y = 0f, w = 100f, h = 80f)
+        val c1 = DesignNode(id = "c1", type = "card", name = "卡片1", x = 16f, y = 100f, w = 358f, h = 100f, children = listOf(child))
+        val c2 = DesignNode(id = "c2", type = "card", name = "卡片2", x = 16f, y = 216f, w = 358f, h = 100f)
+        val c3 = DesignNode(id = "c3", type = "card", name = "卡片3", x = 16f, y = 332f, w = 358f, h = 100f)
+        val roots = listOf(c1, c2, c3)
+
+        assertEquals("卡片1 › 封面图", findNodeBreadcrumb(roots, "img1"))
+        assertEquals("上 16px · 下 16px", nearestNeighborGapSummary(c2, roots))
+
+        val creations = listOf(Artifact(id = "design:mag-1", type = "design", title = "杂志首页", version = 4))
+        val newer = findNewerCreationForAttachment("杂志首页-v3.md", creations)
+        assertEquals("design:mag-1", newer?.id)
+        assertNull(findNewerCreationForAttachment("杂志首页-v4.md", creations))
     }
 }

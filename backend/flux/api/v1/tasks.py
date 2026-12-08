@@ -625,6 +625,7 @@ async def forward_task_upload(
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
     messages, _ = await container.task_repo.list_messages(task_uuid, limit=200)
+    up_to_seq = max((m.seq for m in messages), default=0)
     title = (
         (task.description or "").strip().splitlines()[0][:40] if task.description else task_id[:8]
     )
@@ -632,6 +633,7 @@ async def forward_task_upload(
         f"# 转发对话上下文：{title}",
         "",
         f"- 原对话 ID：`{task.id}`",
+        f"- 截止消息：`#{up_to_seq}`",
         f"- 状态：`{task.status}`",
         "",
         "## 对话记录",
@@ -660,9 +662,10 @@ async def forward_task_upload(
     async def _chunks() -> AsyncIterator[bytes]:
         yield redacted
 
+    seq_suffix = f"-s{up_to_seq}" if up_to_seq > 0 else ""
     uploaded = await save_upload(
         container.settings,
-        name=f"转发对话-{title}.md",
+        name=f"转发对话-{title}{seq_suffix}.md",
         mime="text/markdown",
         chunks=_chunks(),
     )
@@ -672,6 +675,8 @@ async def forward_task_upload(
             "name": uploaded.name,
             "size": uploaded.size,
             "mime": uploaded.mime,
+            "source_task_id": str(task.id),
+            "up_to_seq": up_to_seq,
         }
     )
 
