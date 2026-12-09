@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from flux.errors import ConfigurationError
+from flux.errors import AIOSError, ConfigurationError
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 ApprovalRequester = Callable[[dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -87,43 +87,67 @@ def _build_mcp_servers(mcp: dict[str, Any]) -> dict[str, Any]:
     return servers
 
 
-def _settings(request: dict[str, Any]) -> tuple[str, str, str, str, str, Path]:
+def _settings(request: dict[str, Any]) -> tuple[str, str, str, str, str, Path, str]:
+    """解析本轮请求：返回 (模式, 指令, 模型, API Key, AC 端点, 隔离目录, 订阅令牌)。
+
+    账号来源与 CliRuntime 对齐：
+    - `claude_subscription`：密钥库里的 Claude 订阅账号，用 OAuth 令牌（不是 API Key）；
+    - `channel` 为空：Flux 原生 Claude 账号，令牌由宿主注入 `CLAUDE_CODE_OAUTH_TOKEN`；
+    - 其他通道：Anthropic / AC 格式端点的密钥库密钥。
+    """
     mode = str(request.get("permission_mode") or "normal").strip().lower()
     if mode not in _SUPPORTED_MODES:
         raise ConfigurationError(f"Claude Agent SDK 不支持的权限模式：{mode}")
     channel = request.get("channel")
-    ac_url = (
-        str(channel.get("anthropic_base_url") or "").strip() if isinstance(channel, dict) else ""
-    )
-    if not isinstance(channel, dict) or (channel.get("provider") != "anthropic" and not ac_url):
-        raise ConfigurationError(
-            "Claude Agent SDK 需要选择 Anthropic 密钥或配置了 AC 格式端点的密钥"
-        )
-    api_key = _required_text(channel.get("api_key"), "所选 Anthropic 密钥不可用")
-    endpoint = _required_text(ac_url or channel.get("base_url"), "所选 Anthropic 接口地址不可用")
-    try:
-        parsed = urlsplit(endpoint)
-        valid_endpoint = (
-            parsed.scheme in {"http", "https"}
-            and parsed.hostname is not None
-            and parsed.username is None
-            and parsed.password is None
-            and not parsed.query
-            and not parsed.fragment
-        )
-        # Reading port also validates malformed/out-of-range values.
-        _ = parsed.port
-    except ValueError:
-        valid_endpoint = False
-    if not valid_endpoint:
-        raise ConfigurationError("所选 Anthropic 接口地址不可用")
+    api_key = ""
+    endpoint = ""
+    oauth_token = ""
+    if channel is not None:
+        if not isinstance(channel, dict):
+            raise ConfigurationError("Claude Agent SDK 的模型通道格式无效")
+        provider = str(channel.get("provider") or "").strip().lower()
+        if provider == "claude_subscription":
+            oauth_token = _required_text(channel.get("api_key"), "所选 Claude 订阅需要重新登录")
+        else:
+            ac_url = str(channel.get("anthropic_base_url") or "").strip()
+            if provider != "anthropic" and not ac_url:
+                raise ConfigurationError(
+                    "Claude Agent SDK 需要选择 Anthropic 密钥或配置了 AC 格式端点的密钥"
+                )
+            api_key = _required_text(channel.get("api_key"), "所选 Anthropic 密钥不可用")
+            endpoint = _required_text(
+                ac_url or channel.get("base_url"), "所选 Anthropic 接口地址不可用"
+            )
+            try:
+                parsed = urlsplit(endpoint)
+                valid_endpoint = (
+                    parsed.scheme in {"http", "https"}
+                    and parsed.hostname is not None
+                    and parsed.username is None
+                    and parsed.password is None
+                    and not parsed.query
+                    and not parsed.fragment
+                )
+                # Reading port also validates malformed/out-of-range values.
+                _ = parsed.port
+            except ValueError:
+                valid_endpoint = False
+            if not valid_endpoint:
+                raise ConfigurationError("所选 Anthropic 接口地址不可用")
+            endpoint = endpoint.rstrip("/")
+    else:
+        oauth_token = (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+        if not oauth_token:
+            raise ConfigurationError(
+                "Claude Code 需要选择 Anthropic / AC 密钥，或先在 Flux 完成 Claude 订阅登录"
+            )
     instruction = _required_text(request.get("instruction"), "缺少规划指令", strip=False)
     model = _required_text(request.get("model"), "请为所选 Anthropic 密钥指定模型")
     state_dir = request.get("state_dir")
     if not isinstance(state_dir, str) or not Path(state_dir).is_absolute():
         raise ConfigurationError("Claude Agent SDK 缺少隔离会话目录")
     directory = Path(state_dir) / "claude"
-    return mode, instruction, model, api_key, endpoint.rstrip("/"), directory
+    return mode, instruction, model, api_key, endpoint, directory, oauth_token
 
 
 async def _prompt(instruction: str) -> AsyncIterator[dict[str, Any]]:
@@ -147,6 +171,50 @@ def _stream_delta(event: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+def _result_error_text(result: Any) -> str:
+    """提取失败结果的真实原因：errors[] → result 正文 → HTTP 状态 → 子类型。"""
+    errors = getattr(result, "errors", None)
+    if isinstance(errors, list):
+        text = "；".join(item.strip() for item in errors if isinstance(item, str) and item.strip())
+        if text:
+            return text[:300]
+    raw = getattr(result, "result", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()[:300]
+    status = getattr(result, "api_error_status", None)
+    if isinstance(status, int) and status:
+        return f"上游 API 返回 HTTP {status}"
+    subtype = str(getattr(result, "subtype", "") or "").strip()
+    if subtype and subtype != "success":
+        return f"结果子类型 {subtype}"
+    return "上游未给出原因"
+
+
+def _retry_failure(message: Any) -> str:
+    """识别 Claude CLI 的 `api_retry` 系统消息里不可恢复的失败。
+
+    CLI 对 401 这类鉴权失败仍会做最多 10 次指数退避重试（实测可达数分钟）；
+    等它最终给出 ResultMessage 时，宿主往往已经先撞上 600s 空闲超时。鉴权、
+    请求格式、模型不存在这几类重试不会恢复，必须在第一次出现时就上报。
+    """
+    if getattr(message, "subtype", None) != "api_retry":
+        return ""
+    data = getattr(message, "data", None)
+    if not isinstance(data, dict):
+        return ""
+    status = data.get("error_status")
+    reason = str(data.get("error") or "").strip()
+    if status not in {400, 401, 403, 404} and reason != "authentication_failed":
+        return ""
+    attempt = data.get("attempt")
+    total = data.get("max_retries")
+    progress = f"（第 {attempt}/{total} 次尝试）" if attempt and total else ""
+    detail = f"HTTP {status}" if status else "鉴权失败"
+    if reason:
+        detail += f" {reason}"
+    return f"Claude 上游请求失败：{detail}，重试不会恢复{progress}"
+
+
 async def run(
     request: dict[str, Any],
     emit: Emit,
@@ -155,15 +223,17 @@ async def run(
 ) -> dict[str, Any]:
     """Run one turn through Claude Agent SDK with Flux MCP and approval gating."""
 
-    mode, instruction, model, api_key, endpoint, directory = _settings(request)
+    mode, instruction, model, api_key, endpoint, directory, oauth_token = _settings(request)
     try:
         from claude_agent_sdk import (
             AssistantMessage,
             ClaudeAgentOptions,
             ClaudeSDKClient,
+            ClaudeSDKError,
             PermissionResultAllow,
             PermissionResultDeny,
             ResultMessage,
+            SystemMessage,
             TextBlock,
         )
         from claude_agent_sdk.types import StreamEvent
@@ -204,6 +274,22 @@ async def run(
 
     chunks: list[str] = []
     completed: ResultMessage | None = None
+    claude_env: dict[str, str] = {
+        "CLAUDE_CONFIG_DIR": str(directory),
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        # SDK 会把 options.env 合并进继承环境：两条通道的凭据都显式置空，
+        # 再由本次选择填回，避免父进程里残留的另一条通道盖过所选密钥。
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_AUTH_TOKEN": "",
+        "ANTHROPIC_BASE_URL": "",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+    }
+    if oauth_token:
+        claude_env["CLAUDE_CODE_OAUTH_TOKEN"] = oauth_token
+    else:
+        claude_env["ANTHROPIC_API_KEY"] = api_key
+        claude_env["ANTHROPIC_BASE_URL"] = endpoint
     try:
         directory.mkdir(mode=0o700, exist_ok=True)
         session = _resume_session(directory, request.get("session_id"))
@@ -218,15 +304,7 @@ async def run(
             "cwd": request.get("cwd") or None,
             "model": model,
             "resume": session,
-            "env": {
-                "ANTHROPIC_API_KEY": api_key,
-                "ANTHROPIC_BASE_URL": endpoint,
-                "ANTHROPIC_AUTH_TOKEN": "",
-                "CLAUDE_CODE_OAUTH_TOKEN": "",
-                "CLAUDE_CONFIG_DIR": str(directory),
-                "DISABLE_TELEMETRY": "1",
-                "DISABLE_ERROR_REPORTING": "1",
-            },
+            "env": claude_env,
             "stderr": lambda _line: None,
         }
         if mode == "plan":
@@ -237,6 +315,14 @@ async def run(
                 await client.query(_prompt(instruction))
                 streamed_message = False
                 async for message in client.receive_response():
+                    if isinstance(message, SystemMessage):
+                        failure = _retry_failure(message)
+                        if failure:
+                            raise ConfigurationError(failure)
+                        if getattr(message, "subtype", None) == "api_retry":
+                            # 可恢复重试期间也要刷新宿主的空闲计时，别把正常退避当成卡死
+                            await emit("progress", {"delta": "上游暂时不可用，Claude 正在重试"})
+                        continue
                     if isinstance(message, StreamEvent) and message.parent_tool_use_id is None:
                         projected = _stream_delta(message.event)
                         if projected is None:
@@ -287,21 +373,32 @@ async def run(
                 with suppress(Exception):
                     await asyncio.wait_for(client.interrupt(), timeout=1.0)
                 raise
+        if completed is None:
+            raise ConfigurationError("Claude Agent SDK 未返回结果终态")
         if (
-            completed is None
-            or completed.is_error
+            completed.is_error
             or completed.subtype != "success"
             or completed.terminal_reason in {"aborted_streaming", "aborted_tools"}
         ):
-            raise ConfigurationError("Claude Agent SDK 未返回成功终态")
+            raise ConfigurationError(f"Claude Agent SDK 本轮失败：{_result_error_text(completed)}")
         session = _session_id(completed.session_id)
         if not session:
             raise ConfigurationError("Claude Agent SDK 未返回有效会话标识")
         _remember_session(directory, session)
-    except ConfigurationError:
+    except AIOSError:
+        # ConfigurationError / ProviderAuthError 等已经是可读结论，不能再被下面的通用文案覆盖。
         raise
+    except ClaudeSDKError as exc:
+        # ResultError / ProcessError 的 message 里带着 CLI 报的根因（401、未登录、模型不存在）；
+        # 只把它压成单行，具体原因仍然可见。
+        detail = " ".join(str(exc).split())[:300]
+        raise ConfigurationError(
+            f"Claude Agent SDK 执行失败：{detail}"
+            if detail
+            else "Claude Agent SDK 执行失败，请检查节点依赖和所选密钥通道"
+        ) from None
     except Exception:
-        # Provider exceptions can include endpoint or credential details.
+        # Unknown SDK exceptions can include endpoint or credential details.
         raise ConfigurationError(
             "Claude Agent SDK 执行失败，请检查节点依赖和所选密钥通道"
         ) from None

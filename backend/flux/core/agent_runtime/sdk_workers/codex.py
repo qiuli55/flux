@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import shutil
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -79,8 +81,15 @@ def _child_env(request: dict[str, Any], *, mode: str) -> tuple[Path, dict[str, s
 
     wire_api = str(channel.get("wire_api") or "").strip().lower()
     if not is_subscription:
-        if wire_api not in {"", "chat", "responses"}:
-            raise ValueError("Codex SDK 仅支持 responses 或 chat 接口协议")
+        if wire_api == "chat":
+            # codex 0.174 的 config.toml 只认 Responses API；把 chat 静默改写成
+            # responses 等于骗一个只实现 chat/completions 的网关，错误只会更晚更难懂。
+            raise ValueError(
+                "Codex CLI 0.174 只支持 Responses API，所选密钥的 wire_api=chat 无法使用；"
+                "请改选支持 Responses 的网关，或改用其他 Agent 运行时"
+            )
+        if wire_api not in {"", "responses"}:
+            raise ValueError("Codex SDK 仅支持 responses 接口协议")
         if not channel.get("api_key") or not channel.get("base_url") or not request.get("model"):
             raise ValueError("Codex SDK 需要指定模型、API Key 和 OpenAI 格式端点地址")
 
@@ -122,7 +131,8 @@ def _child_env(request: dict[str, Any], *, mode: str) -> tuple[Path, dict[str, s
         secure_file(auth_dst)
     else:
         provider_name = "flux_sdk_provider"
-        resolved_wire = wire_api or ("responses" if provider_kind == "openai" else "chat")
+        # 留空表示按供应商自动选择；0.174 下唯一可用的协议就是 responses。
+        resolved_wire = "responses"
         lines.append(f'model_provider = "{provider_name}"')
         env["FLUX_CODEX_SDK_API_KEY"] = str(channel["api_key"])
 
@@ -135,7 +145,6 @@ def _child_env(request: dict[str, Any], *, mode: str) -> tuple[Path, dict[str, s
         "",
     ]
     if provider_name is not None:
-        resolved_wire = wire_api or ("responses" if provider_kind == "openai" else "chat")
         lines += [
             f"[model_providers.{provider_name}]",
             'name = "Flux selected API"',
@@ -155,6 +164,54 @@ def _child_env(request: dict[str, Any], *, mode: str) -> tuple[Path, dict[str, s
     return workspace, env, provider_name
 
 
+def _turn_error_text(error: Any) -> str:
+    """把 codex `error` 事件的 TurnError 压成一句可读原因（不含端点/凭据细节）。"""
+    message = str(getattr(error, "message", "") or "").strip()
+    if message:
+        return message[:300]
+    info = getattr(error, "codex_error_info", None)
+    root = getattr(info, "root", info)
+    value = getattr(root, "value", root)
+    return str(value or "")[:300]
+
+
+def _delta_text(item: Any, *names: str) -> str:
+    """取工具项上第一个非空字段（codex 各 item 类型的字段名不同）。"""
+    for name in names:
+        value = getattr(item, name, "")
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+async def _run_daemon_thread(fn: Callable[[], Any]) -> Any:
+    """在 daemon 线程里跑同步 SDK，避免取消后线程阻塞解释器退出。
+
+    `asyncio.to_thread` 的工作线程不可取消，`concurrent.futures` 在解释器收尾时
+    会无条件 join：SDK 卡在阻塞调用上时，worker 就永远退不出去。宿主已按进程组
+    清理进程，这里只需保证本进程能按时结束。
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[Any] = loop.create_future()
+
+    def settle(setter: Callable[[Any], None], value: Any) -> None:
+        if not future.done():
+            setter(value)
+
+    def target() -> None:
+        try:
+            outcome = fn()
+        except BaseException as exc:  # noqa: BLE001 - 原样转交给事件循环
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(settle, future.set_exception, exc)
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(settle, future.set_result, outcome)
+
+    threading.Thread(target=target, daemon=True, name="codex-sdk").start()
+    return await future
+
+
 async def run(
     request: dict[str, Any],
     emit: Callable[[str, dict[str, Any]], Awaitable[None]],
@@ -169,7 +226,7 @@ async def run(
     if previous and not _THREAD_ID.fullmatch(previous):
         raise ValueError("Codex SDK 无法续接此会话")
 
-    from openai_codex import CodexConfig
+    from openai_codex import CodexConfig, CodexError
     from openai_codex.client import CodexClient
 
     loop = asyncio.get_running_loop()
@@ -211,12 +268,16 @@ async def run(
             ).thread
             turn = client.turn_start(thread.id, request["instruction"]).turn
             text: list[str] = []
+            turn_error = ""
             try:
                 while True:
                     event = client.next_turn_notification(turn.id)
                     if event.method == "turn/completed":
                         if event.payload.turn.status.value != "completed":
-                            raise RuntimeError("Codex SDK 未完成本轮")
+                            # codex 把失败原因放在 error 事件里：原样上报，别退化成通用文案
+                            raise RuntimeError(
+                                turn_error or "Codex SDK 未完成本轮（上游未给出原因）"
+                            )
                         usage = getattr(event.payload.turn, "usage", None)
                         if usage is not None:
                             asyncio.run_coroutine_threadsafe(
@@ -235,17 +296,37 @@ async def run(
                                 loop,
                             ).result()
                         return {"session_id": thread.id, "text": "".join(text)}
-                    if event.method == "item/agentMessage/delta":
+                    if event.method == "error":
+                        payload = event.payload
+                        if not getattr(payload, "will_retry", False):
+                            turn_error = _turn_error_text(getattr(payload, "error", None))
+                    elif event.method == "item/agentMessage/delta":
                         delta = event.payload.delta
                         text.append(delta)
                         asyncio.run_coroutine_threadsafe(
                             emit("message", {"delta": delta}), loop
                         ).result()
-                    elif event.method == "item/reasoning/summaryTextDelta":
+                    elif event.method in (
+                        "item/reasoning/summaryTextDelta",
+                        "item/reasoning/textDelta",
+                    ):
                         delta = getattr(event.payload, "delta", "")
                         if delta:
                             asyncio.run_coroutine_threadsafe(
                                 emit("thinking", {"delta": delta}), loop
+                            ).result()
+                    elif event.method in (
+                        "item/commandExecution/outputDelta",
+                        "item/fileChange/outputDelta",
+                        "item/mcpToolCall/progress",
+                    ):
+                        # 长时间命令 / MCP 调用的过程输出也算进展，不能等到 item 完成
+                        delta = _delta_text(
+                            event.payload, "delta", "output", "chunk", "message", "text"
+                        )
+                        if delta:
+                            asyncio.run_coroutine_threadsafe(
+                                emit("progress", {"delta": delta[:2000]}), loop
                             ).result()
                     elif event.method == "item/started":
                         item = getattr(event.payload, "item", None)
@@ -256,12 +337,10 @@ async def run(
                                     "tool_call",
                                     {
                                         "call_id": str(getattr(item, "id", "") or ""),
-                                        "name": str(getattr(item, "tool", "") or item_type),
-                                        "input": str(
-                                            getattr(item, "command", "")
-                                            or getattr(item, "arguments", "")
-                                            or ""
-                                        )[:600],
+                                        "name": str(_delta_text(item, "tool", "name") or item_type),
+                                        "input": _delta_text(item, "command", "arguments", "path")[
+                                            :600
+                                        ],
                                     },
                                 ),
                                 loop,
@@ -275,12 +354,10 @@ async def run(
                                     "tool_result",
                                     {
                                         "call_id": str(getattr(item, "id", "") or ""),
-                                        "name": str(getattr(item, "tool", "") or item_type),
-                                        "output": str(
-                                            getattr(item, "aggregatedOutput", "")
-                                            or getattr(item, "result", "")
-                                            or ""
-                                        )[:2000],
+                                        "name": str(_delta_text(item, "tool", "name") or item_type),
+                                        "output": _delta_text(item, "aggregatedOutput", "result")[
+                                            :2000
+                                        ],
                                         "is_error": str(getattr(item, "status", "") or "")
                                         == "failed",
                                     },
@@ -291,8 +368,14 @@ async def run(
                 client.unregister_turn_notifications(turn.id)
 
     try:
-        return await asyncio.to_thread(execute)
+        return await _run_daemon_thread(execute)
     except ValueError:
         raise
+    except RuntimeError:
+        # 本轮失败原因（error 事件 / turn 状态）已经压成可读文案，原样交给宿主。
+        raise
+    except CodexError as exc:
+        # 启动、握手阶段的 JSON-RPC 错误（配置无效、鉴权失败等）也带上原始 message。
+        raise RuntimeError(f"Codex SDK 启动或握手失败：{str(exc)[:300]}") from None
     except Exception:
         raise RuntimeError("Codex SDK 执行失败，请检查密钥、模型和端点地址") from None

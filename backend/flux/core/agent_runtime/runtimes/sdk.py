@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from flux.core.agent_runtime.claude_account import claude_account_env
 from flux.core.agent_runtime.platforms import (
     is_group_alive,
     kill_group,
@@ -373,6 +374,10 @@ class SdkRuntime:
             )
             await self._supervisor.mark_starting(run_id)
             env = _working_environment(state, provider, launch.channel)
+            if launch.channel is None and self.runtime_id == "claude-code":
+                # 原生账号通道：与 CLI runtime 一样，只把 Flux 隔离目录里的订阅令牌
+                # 交给子进程环境；worker 在 channel 为空时读取它，不落盘、不进日志。
+                env.update(claude_account_env(self._settings))
             node_bin = resolve_node_binary(self._settings) or "node"
             command = (
                 (node_bin, str(provider.node_entrypoint))
@@ -449,7 +454,7 @@ class SdkRuntime:
     async def _stop(process: asyncio.subprocess.Process) -> None:
         if is_group_alive(process.pid):
             await asyncio.to_thread(kill_group, process.pid)
-        with contextlib.suppress(TimeoutError):
+        with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
             await asyncio.wait_for(process.wait(), timeout=5)
 
     async def _consume(
@@ -473,6 +478,7 @@ class SdkRuntime:
                 (
                     channel_secret,
                     mcp_token_raw,
+                    env.get("CLAUDE_CODE_OAUTH_TOKEN"),
                     env.get("CURSOR_API_KEY"),
                     env.get("FLUX_COPILOT_GITHUB_TOKEN"),
                     env.get("FLUX_OPENCODE_GO_API_KEY"),
@@ -573,6 +579,14 @@ class SdkRuntime:
             )
 
         self._supervisor.register_partial_output(run_id, lambda: "".join(chunks))
+
+        async def flush_pending() -> None:
+            for kind, tail in list(pending.items()):
+                pending[kind] = ""
+                cleaned = redact_assistant_text(literals, tail)
+                if cleaned:
+                    await event_output(kind, {"text": cleaned})
+
         try:
             assert process.stdin is not None and process.stdout is not None
             async with stdin_lock:
@@ -584,10 +598,16 @@ class SdkRuntime:
                 packet = json.loads(raw)
                 kind, data = packet["type"], packet["data"]
                 if kind == "error":
+                    # 终态包：worker 已给出真实失败原因，继续等进程退出只会把错误拖成 idle 超时
                     error = redact_assistant_text(literals, str(data.get("message", ""))) or error
-                elif kind == "result":
-                    result = data
-                elif kind == "approval_request":
+                    break
+                if kind == "result":
+                    result = data if isinstance(data, dict) else {}
+                    break
+                if kind == "approval_request":
+                    await self._supervisor.note_output(
+                        run_id, {"event_type": "approval_request", "runtime_id": self.runtime_id}
+                    )
                     task = asyncio.create_task(
                         handle_approval(data if isinstance(data, dict) else {}),
                         name=f"sdk-approval-{run_id}",
@@ -596,6 +616,11 @@ class SdkRuntime:
                     task.add_done_callback(approval_tasks.discard)
                 elif kind == "usage" and isinstance(data, dict):
                     await record_usage(data)
+                elif kind == "progress":
+                    # 工具过程输出等"有动静但还不是最终事件"的进展：只刷新空闲计时，不投影给 UI
+                    await self._supervisor.note_output(
+                        run_id, {"event_type": "progress", "runtime_id": self.runtime_id}
+                    )
                 elif kind in (EVENT_MESSAGE, EVENT_THINKING):
                     value = data.get("delta") or data.get("text") or ""
                     buffered = pending.get(kind, "") + value
@@ -607,15 +632,8 @@ class SdkRuntime:
                         raise ValueError("invalid stream")
                 elif kind in SDK_EVENTS:
                     await event_output(kind, data)
-            if (
-                not self._supervisor.is_settled(run_id)
-                and await process.wait() == 0
-                and result is not None
-            ):
-                for kind, tail in pending.items():
-                    cleaned = redact_assistant_text(literals, tail)
-                    if cleaned:
-                        await event_output(kind, {"text": cleaned})
+            if not self._supervisor.is_settled(run_id) and result is not None:
+                await flush_pending()
                 text = redact_assistant_text(literals, str(result.get("text") or "".join(chunks)))
                 session = result.get("session_id")
                 if isinstance(session, str) and redact_assistant_text(literals, session) == session:
@@ -629,10 +647,20 @@ class SdkRuntime:
         finally:
             for task in list(approval_tasks):
                 task.cancel()
+            if approval_tasks:
+                # 等审批任务真正收尾：否则它可能在 stdin 关闭后继续写，收尾顺序不确定
+                await asyncio.gather(*approval_tasks, return_exceptions=True)
             if process.stdin is not None and not process.stdin.is_closing():
                 with contextlib.suppress(OSError):
                     process.stdin.close()
-            await self._stop(process)
+            try:
+                # 先等 worker 自己退出（结果/错误包之后通常几十毫秒），超时才 SIGKILL
+                with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
+                    await asyncio.wait_for(process.wait(), timeout=1)
+                await self._stop(process)
+            except Exception:
+                # 清理失败也必须落终态，不能把已收到的真实错误拖成 idle 超时
+                logger.warning("SDK 工作进程清理失败 run=%s", run_id, exc_info=True)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(stderr_task, timeout=1.0)
             if status != DshRunStatus.COMPLETED and stderr_chunks:

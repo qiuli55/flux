@@ -143,7 +143,27 @@ def test_codex_claude_and_copilot_workers_accept_full_modes_mcp_and_ac(tmp_path:
     state_dir.mkdir()
     work_dir.mkdir()
 
-    # Codex normal mode with chat wire_api + MCP injection + thinking
+    # Codex normal mode + MCP injection + thinking. codex 0.174 已不接受 chat 协议，
+    # 历史密钥里残留的 wire_api="chat" 必须在发 Run 前明确拒绝，而不是静默改写成 responses
+    # （只实现 chat/completions 的网关会被这个改写骗过，错误拖到运行期才暴露）。
+    with pytest.raises(ValueError, match="Responses API"):
+        _child_env(
+            {
+                "state_dir": str(state_dir),
+                "cwd": str(work_dir),
+                "model": "deepseek-v4-pro",
+                "thinking_level": "high",
+                "channel": {
+                    "provider": "openai_compatible",
+                    "base_url": "https://api.example.com/v1",
+                    "api_key": "sk-codex-test",
+                    "wire_api": "chat",
+                },
+            },
+            mode="normal",
+        )
+    assert not (state_dir / "codex-home" / "config.toml").exists()
+
     ws, env, prov = _child_env(
         {
             "state_dir": str(state_dir),
@@ -154,7 +174,7 @@ def test_codex_claude_and_copilot_workers_accept_full_modes_mcp_and_ac(tmp_path:
                 "provider": "openai_compatible",
                 "base_url": "https://api.example.com/v1",
                 "api_key": "sk-codex-test",
-                "wire_api": "chat",
+                "wire_api": "responses",
             },
             "mcp": {
                 "flux": {
@@ -169,13 +189,14 @@ def test_codex_claude_and_copilot_workers_accept_full_modes_mcp_and_ac(tmp_path:
     assert prov == "flux_sdk_provider"
     assert env["FLUX_CODEX_SDK_API_KEY"] == "sk-codex-test"
     toml_text = (state_dir / "codex-home" / "config.toml").read_text(encoding="utf-8")
-    assert 'wire_api = "chat"' in toml_text
+    assert 'wire_api = "responses"' in toml_text
+    assert 'wire_api = "chat"' not in toml_text
     assert 'model_reasoning_effort = "high"' in toml_text
     assert "[mcp_servers.flux]" in toml_text
     assert "shell_tool = true" in toml_text
 
     # Claude Code normal mode with AC endpoint + MCP
-    mode, _, model, _, endpoint, _ = _settings(
+    mode, _, model, _, endpoint, _, oauth = _settings(
         {
             "permission_mode": "normal",
             "instruction": "hello",
@@ -192,6 +213,7 @@ def test_codex_claude_and_copilot_workers_accept_full_modes_mcp_and_ac(tmp_path:
     assert mode == "normal"
     assert model == "claude-sonnet-4-5"
     assert endpoint == "https://ac.example.com"
+    assert oauth == ""
     servers = _build_mcp_servers({"flux": {"url": "http://127.0.0.1:8801/mcp", "headers": {}}})
     assert servers["flux"]["type"] == "http"
 
@@ -207,3 +229,30 @@ def test_codex_claude_and_copilot_workers_accept_full_modes_mcp_and_ac(tmp_path:
     )
     assert inference["providers"][0]["type"] == "anthropic"
     assert inference["providers"][0]["base_url"] == "https://ac.example.com"
+
+
+def test_codex_blank_wire_api_uses_responses_and_rejects_unknown_values(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    work_dir = tmp_path / "work"
+    state_dir.mkdir()
+    work_dir.mkdir()
+    base = {
+        "state_dir": str(state_dir),
+        "cwd": str(work_dir),
+        "model": "gpt-5",
+        "channel": {
+            "provider": "openai",
+            "base_url": "https://api.openai.com/v1",
+            "api_key": "sk-openai-test",
+            "wire_api": "",
+        },
+    }
+
+    _, _, prov = _child_env(base, mode="normal")
+    assert prov == "flux_sdk_provider"
+    toml_text = (state_dir / "codex-home" / "config.toml").read_text(encoding="utf-8")
+    assert 'wire_api = "responses"' in toml_text
+
+    bad = {**base, "channel": {**base["channel"], "wire_api": "completions"}}
+    with pytest.raises(ValueError, match="仅支持 responses"):
+        _child_env(bad, mode="normal")
