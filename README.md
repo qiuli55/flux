@@ -69,7 +69,7 @@ make demo     # 展示页：http://127.0.0.1:5188
 | 应用 | 技术栈 | 状态 |
 | --- | --- | --- |
 | `apps/web-dashboard` | React 19 + Vite | 工作台主界面：Solo / IDE 双模式、diff 双视图、内嵌终端 |
-| `apps/desktop-avalonia` | Avalonia + .NET 8 | 原生桌面端：登录、概览、任务、Skills、诊断、设置、Solo、项目列表、Agent 面板、终端、浏览器（代理）、成本中心、设计；内置 IDE 工作台仍待实现（当前入口拉起需另行安装的独立 Flux IDE 窗口） |
+| `apps/desktop-avalonia` | Avalonia + .NET 8 | **已下线（2026-12）**：原生桌面端暂停维护与发版，源码与构建脚本仅作归档保留；桌面体验以 `web-dashboard` 与 Flux IDE 为准 |
 | `apps/mobile-controller` | Android（Kotlin） | 手机远程控制端 |
 | `apps/showcase-web` | React | 展示页（`make demo`） |
 | `apps/vscode-extension` | TypeScript | VS Code / VSCodium 扩展 MVP；可组装为预装扩展的 Flux IDE |
