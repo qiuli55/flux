@@ -18,6 +18,7 @@ from typing import Any
 
 from flux.core.agent_runtime.trace import RunTraceRecorder, classify_tool, extract_paths
 from flux.core.context.ingest import ContextIngestor
+from flux.core.context.projection import safe_cut
 from flux.core.context.redact import redact
 from flux.core.event.bus import EventBus, Events
 from flux.enums import StepKind, StepStatus
@@ -41,6 +42,19 @@ TERMINAL_RUN_EVENTS = (
 OUTPUT_LIMIT = 4000
 #: 工具命令行/参数的展示上限
 DETAIL_LIMIT = 1200
+#: 增量输出为跨帧密钥暂缓的尾巴上限：超过后强制放出（保留少量尾部），
+#: 否则一条超长的 base64 行会让「逐行滚动」退化成「命令结束才出现」。
+TOOL_OUTPUT_HOLD_LIMIT = 4096
+#: 强制放出时保留的尾部字符数：跨帧密钥只可能落在切点附近
+TOOL_OUTPUT_TAIL_KEEP = 512
+#: 增量输出事件：worker 只带 call_id + output，同一 call_id 按顺序拼接
+INCREMENTAL_TOOL_EVENTS = frozenset({"tool_output"})
+#: 增量累计下发上限：收尾快照按 `_clip` 截到 `OUTPUT_LIMIT`（超长时末尾换成「…」），
+#: 增量留出 2 个字符余量，快照才一定以增量前缀开头，客户端按「快照替换」合并不会重复拼接。
+TOOL_OUTPUT_STREAM_LIMIT = OUTPUT_LIMIT - 2
+#: PEM 起止标记：与 `projection` 同口径；私钥块跨行，不能按换行切帧
+_PEM_BEGIN = "-----BEGIN "
+_PEM_END = "-----END "
 #: 正文分块兜底：所有 runtime 都已原生逐 token 流式（base.RUNTIME_NATIVE_STREAMING），
 #: 正常情况这里不会触发；只有 runtime 意外吐出整段正文时才按节奏摊开，避免手机端
 #: 「一下子蹦出全部文字」。触发时会打 warning，提醒该 runtime 的增量通道退化了。
@@ -201,6 +215,11 @@ class TaskStreamRelay:
         self._ingestor = ingestor
         #: 已摄入的 tool 收尾事件：同一 call_id 只写一条 step（流式/重复上报很常见）
         self._ingested_tools: dict[str, set[str]] = {}
+        #: 增量 stdout 的跨帧暂缓尾巴：run_id → call_id → 尚未放出的原文（防密钥被拆帧）
+        self._tool_tails: dict[str, dict[str, str]] = {}
+        #: 已下发的增量字符数：run_id → call_id → 累计长度。增量总量封顶在展示上限内，
+        #: 收尾的裁剪快照才一定以增量前缀开头，客户端按快照替换不会重复拼接。
+        self._tool_emitted: dict[str, dict[str, int]] = {}
 
     def attach(self, bus: EventBus) -> None:
         bus.subscribe(Events.DSH_EVENT, self._on_runtime_event)
@@ -228,6 +247,9 @@ class TaskStreamRelay:
         if task_id is None:
             return
         event_type = str(body.get("event_type") or body.get("method") or "")
+        if event_type in INCREMENTAL_TOOL_EVENTS:
+            await self._publish_tool_delta(task_id, run_id, body)
+            return
         payload = _event_payload(body, event_type, literals=self._literals)
         # 心跳/用量类事件不推给手机端：时间线只收思考、命令、正文、错误
         if not payload:
@@ -238,6 +260,12 @@ class TaskStreamRelay:
             self._recorder.record(run_id, task_id, payload)
         if self._ingestor is not None and payload.get("kind") == "tool":
             await self._ingest_tool(run_id, event_type, payload)
+        if payload.get("kind") == "tool" and _is_tool_completion(event_type, payload):
+            # 收尾前先把增量尾巴放出去：收尾快照（已 strip/裁剪）以增量前缀开头，
+            # 客户端按「快照替换」合并时不会重复拼接
+            call_id = str(payload.get("call_id") or "")
+            await self._flush_tool_tail(task_id, run_id, call_id)
+            self._tool_emitted.get(run_id, {}).pop(call_id, None)
         text = payload.get("text") or ""
         if payload.get("kind") == "text" and len(text) >= TEXT_CHUNK_MIN_CHARS:
             # 兜底：整段正文按节奏摊开（所有 runtime 都该走原生增量，走到这里说明退化了）
@@ -256,6 +284,87 @@ class TaskStreamRelay:
             )
             return
         await self._hub.publish(task_id, "run_event", data)
+
+    async def _publish_tool_delta(self, task_id: str, run_id: str, body: dict[str, Any]) -> None:
+        """把命令 stdout 增量转成同 call_id 的追加事件（kind=tool，status=running）。
+
+        增量片段可能把密钥拆到两帧里，所以按 `safe_cut` 暂缓尾巴：完整令牌/字面量
+        出现后再整段打码放出。换行是额外允许的切点（令牌不跨行），否则「打一行等 30 秒」
+        的命令会迟迟看不到输出。只有超长且始终没有安全边界（进度条式长行）时才强制
+        放出——保留末尾一小段继续暂缓，宁可极端情况多放几个字符，也不让滚动卡住。
+
+        累计下发量封顶在展示上限 `OUTPUT_LIMIT` 内：超长命令只推送开头这一段，
+        收尾的裁剪快照因此一定以增量前缀开头，客户端按快照替换时不会重复拼接。
+        到上限后剩余的增量直接丢弃（收尾快照仍给出完整输出的前段）。
+
+        这条路径不写轨迹、不做上下文摄入：收尾事件仍走原来的归一化与记账，
+        轨迹里一条命令依旧只有一条 step。
+        """
+        call_id = str(body.get("call_id") or "")
+        chunk = body.get("output")
+        if not call_id or not isinstance(chunk, str) or not chunk:
+            return
+        emitted = self._tool_emitted.setdefault(run_id, {})
+        if emitted.get(call_id, 0) >= TOOL_OUTPUT_STREAM_LIMIT:
+            # 已到展示上限：不再推送（收尾快照会给出完整输出的前段），客户端不会重复拼接
+            return
+        tails = self._tool_tails.setdefault(run_id, {})
+        raw = tails.pop(call_id, "") + chunk
+        cut = _tool_output_cut(raw, self._literals)
+        if cut <= 0 and len(raw) > TOOL_OUTPUT_HOLD_LIMIT:
+            # 长时间没有任何安全边界：强制放出前缀，只把末尾留给下一帧
+            cut = len(raw) - TOOL_OUTPUT_TAIL_KEEP
+        visible, tail = raw[:cut], raw[cut:]
+        if not emitted.get(call_id):
+            # 收尾快照会 strip 首尾空白：增量也以同样口径开始
+            visible = visible.lstrip()
+        # 尾部空白留到下一帧：增量永远不以空白结尾，拼接结果才严格等于收尾快照的前缀
+        trimmed = visible.rstrip()
+        if trimmed != visible:
+            tail = visible[len(trimmed) :] + tail
+            visible = trimmed
+        if tail:
+            tails[call_id] = tail
+        if not visible:
+            return
+        await self._emit_tool_output(task_id, run_id, call_id, visible)
+
+    async def _emit_tool_output(self, task_id: str, run_id: str, call_id: str, text: str) -> None:
+        """按展示上限切帧下发增量：客户端按序拼接后与收尾快照的前缀一致。"""
+        safe = _redacted(text, self._literals)
+        emitted = self._tool_emitted.setdefault(run_id, {})
+        used = emitted.get(call_id, 0)
+        room = max(0, TOOL_OUTPUT_STREAM_LIMIT - used)
+        if room <= 0:
+            return
+        for index in range(0, min(len(safe), room), TOOL_OUTPUT_STREAM_LIMIT):
+            piece = safe[index : min(index + TOOL_OUTPUT_STREAM_LIMIT, room)]
+            if not piece:
+                continue
+            emitted[call_id] = emitted.get(call_id, 0) + len(piece)
+            await self._hub.publish(
+                task_id,
+                "run_event",
+                {
+                    "run_id": run_id,
+                    "event_type": "tool_output",
+                    "kind": "tool",
+                    "call_id": call_id,
+                    "status": "running",
+                    "output": piece,
+                },
+            )
+
+    async def _flush_tool_tail(self, task_id: str, run_id: str, call_id: str) -> None:
+        """收尾前放出该 call_id 暂缓的尾巴（去掉末尾空白，与收尾快照同口径）。"""
+        tails = self._tool_tails.get(run_id)
+        if not tails:
+            return
+        # 只去尾部空白：首部空白是命令输出里的真实内容（缩进/空行），不能丢
+        tail = tails.pop(call_id, "").rstrip()
+        if not tail:
+            return
+        await self._emit_tool_output(task_id, run_id, call_id, tail)
 
     async def _ingest_tool(self, run_id: str, event_type: str, payload: dict[str, Any]) -> None:
         """把 runtime 原生工具/命令的**收尾**快照写进上下文（issue #3）。
@@ -305,6 +414,8 @@ class TaskStreamRelay:
             return
         # Run 结束：释放去重集合，避免映射随进程寿命无限增长
         self._ingested_tools.pop(run_id, None)
+        self._tool_tails.pop(run_id, None)
+        self._tool_emitted.pop(run_id, None)
         await self._hub.publish(
             task_id,
             "run_status",
@@ -358,6 +469,37 @@ def _split_text(text: str, parts: int = TEXT_CHUNK_PARTS) -> list[str]:
     """按固定份数切正文：份数有上限，再长的答复也不会拖太久。"""
     size = max(1, -(-len(text) // parts))
     return [text[index : index + size] for index in range(0, len(text), size)]
+
+
+def _literal_straddles(raw: str, boundary: int, literals: Sequence[str]) -> bool:
+    """配置字面量是否会跨过 ``boundary``：跨过就说明切点可能把密钥劈成两半。"""
+    for literal in literals:
+        limit = min(len(literal) - 1, boundary)
+        for size in range(limit, 0, -1):
+            if raw[boundary - size : boundary] == literal[:size]:
+                return True
+    return False
+
+
+def _tool_output_cut(raw: str, literals: Sequence[str]) -> int:
+    """命令增量的安全切点：换行本身是安全边界，令牌不可能跨行。
+
+    `safe_cut` 把「行尾的最后一个词」当成可能的密钥前缀暂缓（`$` 也匹配末尾换行之前），
+    于是「打一行就等 30 秒」的命令会迟迟看不到输出。这里额外允许在最后一个换行之后
+    切：只要没有配置字面量跨过这个边界，且没有未闭合的 PEM 块（私钥本身跨行），
+    换行处就不可能是密钥中间。
+    """
+    cut = safe_cut(raw, literals)
+    boundary = raw.rfind("\n") + 1
+    if boundary <= cut or boundary <= 0:
+        return cut
+    if _literal_straddles(raw, boundary, literals):
+        return cut
+    begin = raw.rfind(_PEM_BEGIN)
+    if begin != -1 and raw.find(_PEM_END, begin) == -1 and boundary > begin:
+        # 未闭合的 PEM 私钥/证书块：整块暂缓，按换行切会漏出中段
+        return cut
+    return boundary
 
 
 def _is_result_event(event_type: str) -> bool:

@@ -1,9 +1,100 @@
 import { getAccessToken, getAuth, refreshAuth } from "./auth";
 import { API_BASE } from "./base";
 
-/** Stream task events with the same bearer credentials as the REST client. */
-export async function streamTaskEvents(taskId: string, signal: AbortSignal, onEvent: (type: string) => void) {
-  const url = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/stream`;
+/** 一条任务增量事件（SSE 帧 data / 轮询数组元素同构）。 */
+export interface TaskStreamEvent {
+  seq: number;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+/** 轮询兜底时的页大小：与后端缓冲上限同量级，一次补完断线期间的事件。 */
+const POLL_LIMIT = 200;
+/** 轮询间隔：账号云中转只做请求-响应，只能靠它把增量拉回来。 */
+const POLL_INTERVAL_MS = 800;
+
+function authHeaders(): Record<string, string> {
+  const token = getAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function pollOnce(taskId: string, afterSeq: number, signal: AbortSignal): Promise<TaskStreamEvent[]> {
+  const url = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/events?after_seq=${afterSeq}`;
+  const connect = () => fetch(url, { headers: { Accept: "application/json", ...authHeaders() }, signal });
+  let response = await connect();
+  if (response.status === 401 && getAuth() && (await refreshAuth())) response = await connect();
+  if (!response.ok) throw new Error("任务事件轮询不可用");
+  const body = (await response.json()) as { data?: unknown };
+  const items = Array.isArray(body.data) ? body.data : [];
+  return items.filter(
+    (item): item is TaskStreamEvent =>
+      typeof item === "object" &&
+      item !== null &&
+      typeof (item as TaskStreamEvent).type === "string" &&
+      typeof (item as TaskStreamEvent).seq === "number",
+  );
+}
+
+/** 用 `/events` 轮询补增量：账号云中转承载不了 SSE 时的兜底通道。 */
+async function pollTaskEvents(
+  taskId: string,
+  signal: AbortSignal,
+  afterSeq: number,
+  onEvent: (type: string, event: TaskStreamEvent) => void,
+) {
+  let cursor = afterSeq;
+  while (!signal.aborted) {
+    let events: TaskStreamEvent[] = [];
+    try {
+      events = await pollOnce(taskId, cursor, signal);
+    } catch {
+      if (signal.aborted) return;
+    }
+    for (const event of events) {
+      if (event.seq <= cursor) continue;
+      cursor = event.seq;
+      onEvent(event.type, event);
+    }
+    if (events.length >= POLL_LIMIT) continue;
+    await waitFor(signal, POLL_INTERVAL_MS);
+  }
+}
+
+/** 轮询间隔；abort 时立即返回，且只挂一个一次性监听（不随轮次累积）。 */
+function waitFor(signal: AbortSignal, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      window.clearTimeout(timer);
+      resolve();
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Stream task events with the same bearer credentials as the REST client.
+ *
+ * `onEvent` 同时拿到事件类型与整帧：只关心「要不要刷新」的调用方继续只读第一个参数，
+ * 需要渲染增量时间线的调用方直接消费 `event`。
+ *
+ * SSE 不可用（反向代理缓冲、账号云中转只做请求-响应）时自动退化为 `/events` 轮询，
+ * 调用方不需要感知两种通道的差异。
+ */
+export async function streamTaskEvents(
+  taskId: string,
+  signal: AbortSignal,
+  onEvent: (type: string, event?: TaskStreamEvent) => void,
+  afterSeq = 0,
+) {
+  const url = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/stream?after_seq=${Math.max(0, afterSeq)}`;
   const connect = () => {
     const token = getAccessToken();
     return fetch(url, { headers: { Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal });
@@ -11,7 +102,8 @@ export async function streamTaskEvents(taskId: string, signal: AbortSignal, onEv
   let response = await connect();
   if (response.status === 401 && getAuth() && await refreshAuth()) response = await connect();
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
-    throw new Error("任务事件流不可用");
+    await pollTaskEvents(taskId, signal, afterSeq, (type, event) => onEvent(type, event));
+    return;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -26,9 +118,9 @@ export async function streamTaskEvents(taskId: string, signal: AbortSignal, onEv
       for (const frame of frames) {
         const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
         if (!data) continue;
-        let event: { type?: string };
-        try { event = JSON.parse(data); } catch { continue; }
-        if (typeof event?.type === "string") onEvent(event.type);
+        let event: TaskStreamEvent;
+        try { event = JSON.parse(data) as TaskStreamEvent; } catch { continue; }
+        if (typeof event?.type === "string") onEvent(event.type, event);
       }
     }
   } finally {

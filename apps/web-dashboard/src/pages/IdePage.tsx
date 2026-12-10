@@ -14,7 +14,6 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
 import { ApiError, api } from "../api/client";
-import { streamTaskEvents } from "../api/taskEvents";
 import type {
   AgentHandle,
   Change,
@@ -48,6 +47,9 @@ import { Modal } from "../shell/Overlay";
 import { Icon } from "../shell/Icon";
 import type { LspStatus } from "../components/ide/lspClient";
 import { clockOf } from "../components/solo/SoloChat";
+import { StreamTimeline } from "../components/stream/StreamTimeline";
+import { ensureRunningSnapshot } from "../components/stream/streamModel";
+import { useTaskStream } from "../components/stream/useTaskStream";
 import { buildCompletionMessages, type AiCompletionInput } from "../utils/completion";
 
 const HumanTerminalPanel = lazy(() => import("../components/terminal/HumanTerminalPanel")
@@ -426,6 +428,8 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   const desktopMode = Boolean(desktopWorkspace);
   const initializeProject = desktopWorkspace?.initializeProject;
   const sharedTaskId = desktopWorkspace?.taskId;
+  /** 任务流事件到达时的数据刷新入口（由下方 SSE 效果注册） */
+  const taskRefreshRef = useRef<(() => void) | null>(null);
   const taskBound = desktopMode && Boolean(sharedTaskId);
   const [projects, setProjects] = useState<Project[]>([]);
   const [localProjectId, setProjectId] = useState<string | null>(null);
@@ -805,31 +809,68 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
 
   useEffect(() => {
     if (!active || !sharedTaskId) return;
-    const controller = new AbortController();
-    const { signal } = controller;
+    let alive = true;
     let refreshTimer: number | undefined;
-    let reconnectTimer: number | undefined;
     const refresh = () => {
-      if (signal.aborted || refreshTimer !== undefined) return;
+      if (!alive || refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
-        void api.listChanges().then((next) => { if (!signal.aborted) setChanges(next); }).catch(() => undefined);
+        void api.listChanges().then((next) => { if (alive) setChanges(next); }).catch(() => undefined);
         void loadTask(projectId, true);
       }, 200);
     };
-    const connect = () => {
-      refresh();
-      void streamTaskEvents(sharedTaskId, signal, (type) => {
-        if (type !== "assistant_delta" && type !== "run_event") refresh();
-      }).catch(() => undefined).finally(() => {
-        if (signal.aborted) return;
-        refresh();
-        reconnectTimer = window.setTimeout(connect, 4000);
-      });
+    // 流式增量（assistant_delta / run_event）由 StreamTimeline 自己消费；
+    // 其它事件（消息落库、Run 收尾）才需要重拉数据。
+    taskRefreshRef.current = refresh;
+    refresh();
+    return () => {
+      alive = false;
+      if (taskRefreshRef.current === refresh) taskRefreshRef.current = null;
+      window.clearTimeout(refreshTimer);
     };
-    connect();
-    return () => { controller.abort(); window.clearTimeout(refreshTimer); window.clearTimeout(reconnectTimer); };
   }, [active, sharedTaskId, loadTask, projectId]);
+
+  // 实时工作流：思考 / 命令 / stdout / 正文走同一条时间线，底部是 Working 状态行
+  const { snapshot: stream, stop: stopStream, settle: settleStream, reset: resetStream } = useTaskStream(
+    active && sharedTaskId ? sharedTaskId : null,
+    {
+      onEvent: (type) => {
+        if (type !== "assistant_delta" && type !== "run_event") taskRefreshRef.current?.();
+      },
+    },
+  );
+  const [stopBusy, setStopBusy] = useState(false);
+  const runningTaskStatus = task?.status === "running" || task?.status === "waiting_for_user_decision";
+  /** 停止本轮：Esc / 状态行按钮都走这里；先收起时间线，再请求后端取消 */
+  const stopStreamRun = useCallback(async () => {
+    if (stopBusy) return;
+    stopStream();
+    // 只有任务真的还在跑才请求取消：终态任务的 cancel 会被后端 409 拒绝
+    if (!sharedTaskId || !runningTaskStatus) return;
+    setStopBusy(true);
+    try {
+      await api.cancelTask(sharedTaskId);
+      toast("已停止本轮执行");
+      await loadTask(projectId, true);
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setStopBusy(false);
+    }
+  }, [stopBusy, stopStream, sharedTaskId, runningTaskStatus, loadTask, projectId]);
+  const streamLive = stream.live;
+  const taskStatus = task?.status;
+  // 还没有任何增量时也显示 Working 状态行（刷新页面后仍在执行的任务）
+  const visibleStream = useMemo(
+    () => (sharedTaskId ? ensureRunningSnapshot(stream, runningTaskStatus) : stream),
+    [stream, sharedTaskId, runningTaskStatus],
+  );
+  useEffect(() => {
+    if (!streamLive || !taskStatus) return;
+    if (taskStatus === "completed" || taskStatus === "failed" || taskStatus === "cancelled") {
+      settleStream(taskStatus);
+    }
+  }, [streamLive, taskStatus, settleStream]);
 
   useEffect(() => {
     const refreshExplorer = () => {
@@ -1552,6 +1593,8 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
     if (boundTask) {
       setTaskSending(true);
       setAgentError(null);
+      // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
+      resetStream();
       try {
         const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
         await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
@@ -1611,7 +1654,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setAgentBusy(false);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn)));
     }
-  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId]);
+  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
 
   /** 停止当前 Run（进程树清干净才返回，见后端 interrupt 契约） */
   const stopAgentRun = useCallback(async () => {
@@ -2956,12 +2999,18 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
             {taskBound ? (
               <>
                 <div className="ag-chat-head"><span>任务对话</span></div>
-                {taskMessages.length === 0 ? <div className="ag-note">暂无任务消息。</div> : taskMessages.map((message) => (
+                {taskMessages.length === 0 && visibleStream.stages.length === 0 && !visibleStream.live ? <div className="ag-note">暂无任务消息。</div> : taskMessages.map((message) => (
                   <div key={message.id} className={`ag-turn is-${message.role === "user" ? "user" : "agent"}`}>
                     <div className="ag-turn-meta">{message.role === "user" ? "你" : message.role === "assistant" ? "Agent" : "Flux"}</div>
                     <div className="ag-bubble">{message.content}</div>
                   </div>
                 ))}
+                {visibleStream.stages.length > 0 || visibleStream.errors.length > 0 || visibleStream.live ? (
+                  <div className="ag-turn is-agent ag-stream-turn">
+                    <div className="ag-turn-meta">工作流</div>
+                    <StreamTimeline snapshot={visibleStream} onStop={() => void stopStreamRun()} stopping={stopBusy} />
+                  </div>
+                ) : null}
               </>
             ) : <>
             <div className="ag-chat-head">

@@ -218,6 +218,123 @@ class StreamReducerTest {
         assertEquals(StreamToolStatus.FAILED, reducer.snapshot().tools[0].status)
     }
 
+    // ------------------------------------------------------------ stdout 增量
+
+    @Test
+    fun `streamed command output appends line by line and is batched until flush`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run dev"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "starting\n"))
+        reducer.apply(event(3, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "ready in 320ms\n"))
+
+        // 增量只进缓冲：flush 前快照不变，避免一行一次重组
+        assertEquals(StreamApply.BUFFERED, reducer.apply(
+            event(4, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "listening on :3000\n"),
+        ))
+        assertEquals("", reducer.snapshot().tools.single().output)
+
+        val snapshot = reducer.flush()
+        val step = snapshot.tools.single()
+        assertEquals("starting\nready in 320ms\nlistening on :3000\n", step.output)
+        assertEquals("listening on :3000", step.lastOutputLine)
+        assertEquals(3, step.outputLineCount)
+        assertEquals(
+            listOf("starting", "ready in 320ms", "listening on :3000"),
+            step.outputTail(3),
+        )
+        assertEquals(StreamToolStatus.RUNNING, step.status)
+    }
+
+    @Test
+    fun `backend tool_output events with status running append by call id`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run dev"))
+        // 后端 task_engine 的增量事件形态：kind=tool, status=running, 只有 call_id + output
+        reducer.apply(
+            event(
+                2,
+                "run_event",
+                "event_type" to "tool_output",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "status" to "running",
+                "output" to "starting\n",
+            ),
+        )
+        reducer.apply(
+            event(
+                3,
+                "run_event",
+                "event_type" to "tool_output",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "status" to "running",
+                "output" to "ready in 320ms\n",
+            ),
+        )
+        assertEquals("", reducer.snapshot().tools.single().output)
+
+        val step = reducer.flush().tools.single()
+        assertEquals("starting\nready in 320ms\n", step.output)
+        assertEquals("ready in 320ms", step.lastOutputLine)
+    }
+
+    @Test
+    fun `completion event merges snapshot output without duplicating stdout`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run build"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "vite v5.0\n"))
+        reducer.flush()
+        // 收尾事件带的是完整输出（以已有增量开头）：按快照替换，不能拼两遍
+        reducer.apply(tool(3, "c1", "completed", output = "vite v5.0\nbuilt in 1.2s"))
+
+        val step = reducer.snapshot().tools.single()
+        assertEquals(StreamToolStatus.DONE, step.status)
+        assertEquals("vite v5.0\nbuilt in 1.2s", step.output)
+        assertEquals("built in 1.2s", step.lastOutputLine)
+    }
+
+    @Test
+    fun `explicit output delta is appended even when it repeats previous text`() {
+        reducer.apply(tool(1, "c1", "running", detail = "printf x"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "ok"))
+        reducer.flush()
+        reducer.apply(
+            event(
+                3,
+                "run_event",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "output" to "ok",
+                "output_delta" to "true",
+            ),
+        )
+        assertEquals("okok", reducer.flush().tools.single().output)
+    }
+
+    @Test
+    fun `output tail is bounded so a chatty command cannot grow the snapshot`() {
+        reducer.apply(tool(1, "c1", "running", detail = "yes"))
+        var seq = 2
+        repeat(40) {
+            reducer.apply(
+                event(seq++, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "${"x".repeat(500)}\n"),
+            )
+            reducer.flush()
+        }
+        val output = reducer.snapshot().tools.single().output
+        assertEquals(STREAM_TOOL_OUTPUT_LIMIT, output.length)
+        assertTrue(output.endsWith("\n"))
+    }
+
+    @Test
+    fun `stdout for an unknown call id is dropped instead of opening a step`() {
+        reducer.apply(tool(1, "c1", "running", detail = "ls"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "ghost", "output" to "orphan\n"))
+        reducer.flush()
+        val snapshot = reducer.snapshot()
+        assertEquals(1, snapshot.tools.size)
+        assertEquals("c1", snapshot.tools.single().id)
+        assertEquals("", snapshot.tools.single().output)
+    }
+
     @Test
     fun `command batches and tool batches form separate groups`() {
         reducer.apply(tool(1, "c1", "running", detail = "ls"))

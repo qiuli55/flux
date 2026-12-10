@@ -12,7 +12,6 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
-import { streamTaskEvents } from "../api/taskEvents";
 import type {
   AgentHandle,
   Change,
@@ -48,6 +47,7 @@ import { Drawer, Modal } from "../shell/Overlay";
 import { usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
+import { useTaskStream } from "../components/stream/useTaskStream";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -590,6 +590,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [agentOpen, setAgentOpen] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** 任务流事件到达时的数据刷新入口（由下方 SSE 效果注册） */
+  const streamRefreshRef = useRef<(() => void) | null>(null);
   const stratRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<HTMLDivElement>(null);
@@ -635,8 +637,13 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const pendingDecision = task?.pending_decision ?? null;
   /** 任务是否已开始执行：已起过 DSH Run 就不能再改确认卡或重复执行 */
   const taskStarted = Boolean(task?.run_id);
-  const taskFinal =
-    task?.status === "completed" || task?.status === "failed" || task?.status === "cancelled";
+  const finalStatus: "completed" | "failed" | "cancelled" | null =
+    task?.status === "completed" || task?.status === "failed" || task?.status === "cancelled"
+      ? task.status
+      : null;
+  const taskFinal = finalStatus !== null;
+  /** 任务是否正在执行（决定底部 Working 状态行的停止按钮能不能点） */
+  const taskRunning = task?.status === "running" || task?.status === "waiting_for_user_decision";
 
   /** 新任务执行 Agent 的显示名（null = 内置 DSH） */
   const engineLabel = useMemo(() => {
@@ -873,21 +880,20 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   }, [taskId]);
 
   useEffect(() => {
+    // 账号云中转只做请求-响应、承载不了 SSE：非桌面端继续走下方 3 秒轮询。
     if (!desktopMode || !active || !taskId) return;
-    const controller = new AbortController();
-    const { signal } = controller;
+    let alive = true;
     let refreshing = false;
     let again = false;
     let scheduled: number | undefined;
-    let reconnect: number | undefined;
     const refresh = async () => {
-      if (signal.aborted) return;
+      if (!alive) return;
       if (refreshing) { again = true; return; }
       refreshing = true;
       const [taskResult, messagesResult, changesResult] = await Promise.allSettled([
         api.getTask(taskId), api.listTaskMessages(taskId, { limit: 30 }), api.listChanges(),
       ]);
-      if (!signal.aborted) {
+      if (alive) {
         if (taskResult.status === "fulfilled") {
           const task = taskResult.value;
           setTasks((previous) => previous.some((item) => item.id === taskId)
@@ -907,28 +913,56 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       if (again) { again = false; queueRefresh(); }
     };
     const queueRefresh = () => {
-      if (signal.aborted || scheduled !== undefined) return;
+      if (!alive || scheduled !== undefined) return;
       scheduled = window.setTimeout(() => { scheduled = undefined; void refresh(); }, 150);
     };
-    const connect = () => {
-      queueRefresh();
-      void streamTaskEvents(taskId, signal, (type) => {
-        if (!["run_event", "assistant_delta"].includes(type)) queueRefresh();
-      }).catch(() => undefined).finally(() => {
-        if (signal.aborted) return;
-        queueRefresh();
-        reconnect = window.setTimeout(connect, 4000);
-      });
-    };
-    connect();
+    // 流式增量（assistant_delta / run_event）由 StreamTimeline 自己消费；
+    // 其它事件（消息落库、Run 收尾）才需要重拉数据。
+    streamRefreshRef.current = queueRefresh;
+    queueRefresh();
     window.addEventListener("focus", queueRefresh);
     return () => {
-      controller.abort();
+      alive = false;
+      if (streamRefreshRef.current === queueRefresh) streamRefreshRef.current = null;
       window.clearTimeout(scheduled);
-      window.clearTimeout(reconnect);
       window.removeEventListener("focus", queueRefresh);
     };
   }, [active, desktopMode, taskId]);
+
+  // 实时工作流：思考 / 命令 / stdout / 正文走同一条时间线，底部是 Working 状态行
+  // 事件流在 SSE 不可用时自动退化为 /events 轮询，所以 Web 与桌面都接同一条通道
+  const { snapshot: stream, stop: stopStream, settle: settleStream, reset: resetStream } = useTaskStream(
+    active ? taskId : null,
+    {
+      onEvent: (type) => {
+        if (!["run_event", "assistant_delta"].includes(type)) streamRefreshRef.current?.();
+      },
+    },
+  );
+  const streamLive = stream.live;
+  const [stopBusy, setStopBusy] = useState(false);
+  /** 停止本轮：Esc / 状态行按钮都走这里；先按 Esc 的口径收起时间线，再请求后端取消 */
+  const stopStreamRun = useCallback(async () => {
+    if (stopBusy) return;
+    stopStream();
+    if (!taskId || !taskRunning) return;
+    setStopBusy(true);
+    try {
+      const updated = await api.cancelTask(taskId);
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      toast("已停止本轮执行");
+      await reloadMessages();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setStopBusy(false);
+    }
+  }, [stopBusy, stopStream, taskId, taskRunning, reloadMessages]);
+  // 任务进入终态时收起还没落定的一轮：刷新可能早于 run_status 到达
+  useEffect(() => {
+    if (!streamLive || !finalStatus) return;
+    settleStream(finalStatus);
+  }, [streamLive, finalStatus, settleStream]);
 
   // 任务级决策策略是权威：切换任务时以任务上的 decision_mode 为准（本机偏好只服务新建任务）
   useEffect(() => {
@@ -1013,6 +1047,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     }
     setSending(true);
     setDraft("");
+    // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
+    resetStream();
     try {
       const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
       setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
@@ -1025,7 +1061,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     } finally {
       setSending(false);
     }
-  }, [draft, quote, sending, taskId, desktopMode, taskFinal]);
+  }, [draft, quote, sending, taskId, desktopMode, taskFinal, resetStream]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1397,6 +1433,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       }
     }
     setStartBusy(true);
+    // 新一轮执行：清掉上一轮的过程行，时间线从这次 Run 重新开始
+    resetStream();
     try {
       const outcome = await api.startTask(task.id, confirmDraft ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
@@ -1412,6 +1450,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   /** 取消执行（UI-405）：任务已开始、还没进终态时可以把执行停掉 */
   const cancelExecution = async () => {
     if (!task) return;
+    // 与状态行的「停止」同一口径：先把时间线收成「已停止」，再请求后端取消
+    stopStream();
     setCancelBusy(true);
     try {
       const updated = await api.cancelTask(task.id);
@@ -2482,6 +2522,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     ? `模型 ${lastModel.provider} · ${lastModel.model} 正在处理`
                     : "正在调用平台助手"
                 }
+                stream={stream}
+                running={taskRunning}
+                onStop={() => void stopStreamRun()}
+                stopping={stopBusy}
                 onLoadOlder={() => void loadOlder()}
                 onCopy={(text) => void copyMessage(text)}
                 onQuote={quoteMessage}

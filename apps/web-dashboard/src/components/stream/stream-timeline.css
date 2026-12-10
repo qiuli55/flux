@@ -1,0 +1,421 @@
+/* Codex 式流式时间线：一条连续工作流，过程行紧凑，底部 Working 状态行。 */
+
+.stx {
+  --stx-fg: var(--text);
+  --stx-fg-2: var(--text-2);
+  --stx-fg-3: var(--text-3);
+  --stx-fg-4: var(--text-4);
+  --stx-accent: var(--tn-accent);
+  --stx-danger: var(--tn-danger);
+  --stx-ok: var(--tn-success);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--stx-fg-2);
+}
+
+.stx-wf {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* ---------- 过程行：• 引导，行高紧凑 ---------- */
+.stx-step {
+  position: relative;
+  padding-left: 15px;
+  min-width: 0;
+}
+.stx-step::before {
+  content: "•";
+  position: absolute;
+  left: 1px;
+  top: 0;
+  font-family: var(--tn-mono);
+  color: var(--stx-fg-4);
+  line-height: 1.7;
+}
+.stx-step.is-run::before {
+  color: var(--stx-accent);
+  animation: stx-pulse 1.2s ease-in-out infinite;
+}
+.stx-step.is-done::before {
+  content: "✓";
+  color: var(--stx-ok);
+  animation: none;
+}
+.stx-step.is-failed::before {
+  content: "✗";
+  color: var(--stx-danger);
+  animation: none;
+}
+/* 思考行结束后仍用弱色圆点（与 Codex 的推理行一致），不用对勾 */
+.stx-think.is-done::before {
+  content: "•";
+  color: var(--stx-fg-4);
+}
+.stx-step.is-stopped::before {
+  content: "–";
+  color: var(--stx-fg-4);
+  animation: none;
+}
+.stx-exec::before,
+.stx-tool::before {
+  content: none;
+}
+
+@keyframes stx-pulse {
+  50% { opacity: 0.3; }
+}
+
+.stx-line {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  text-align: left;
+  color: inherit;
+  border-radius: 4px;
+}
+.stx-line:hover .stx-chev {
+  color: var(--stx-fg-2);
+}
+
+/* ---------- 思考 ---------- */
+.stx-think {
+  font-style: italic;
+  color: var(--stx-fg-3);
+}
+.stx-think.is-done {
+  color: var(--stx-fg-4);
+}
+.stx-think-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.stx-think-text.is-open {
+  white-space: normal;
+}
+.stx-think-body {
+  margin: 1px 0 4px;
+  padding-left: 2px;
+  color: var(--stx-fg-3);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+/* ---------- 命令 ---------- */
+.stx-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--tn-mono);
+  font-size: 12px;
+  color: var(--stx-fg-2);
+}
+.stx-exec.is-failed .stx-cmd {
+  color: var(--stx-danger);
+}
+.stx-tool-name {
+  flex: 0 0 auto;
+  font-family: var(--tn-mono);
+  font-size: 12px;
+  color: var(--stx-fg-2);
+}
+.stx-tool-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--stx-fg-3);
+  font-family: var(--tn-mono);
+  font-size: 11.5px;
+}
+
+/* 状态标记：运行中呼吸圆点，完成 ✓，失败 ✗ */
+.stx-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-right: 1px;
+  border-radius: 50%;
+  background: var(--stx-accent);
+  align-self: center;
+  animation: stx-pulse 1.2s ease-in-out infinite;
+}
+.stx-mark {
+  flex: 0 0 auto;
+  width: 11px;
+  text-align: center;
+  font-family: var(--tn-mono);
+  font-size: 11px;
+  line-height: 1.7;
+  align-self: center;
+}
+.stx-mark.is-ok { color: var(--stx-ok); }
+.stx-mark.is-fail { color: var(--stx-danger); }
+.stx-mark.is-stop { color: var(--stx-fg-4); }
+
+.stx-dur {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-family: var(--tn-mono);
+  font-size: 10.5px;
+  color: var(--stx-fg-4);
+  font-variant-numeric: tabular-nums;
+}
+.stx-chev {
+  flex: 0 0 auto;
+  color: var(--stx-fg-4);
+  font-family: var(--tn-mono);
+  font-size: 10px;
+  transition: color 0.15s ease;
+}
+
+/* ---------- stdout：运行中逐行跟进，结束后只剩最后一行 ---------- */
+.stx-live {
+  margin: 1px 0 5px;
+  padding-left: 14px;
+  position: relative;
+  font-family: var(--tn-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--stx-fg-3);
+}
+.stx-live::before {
+  content: "└";
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--stx-fg-4);
+}
+.stx-out-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.stx-live.is-live .stx-out-line {
+  animation: stx-line-in 0.2s ease both;
+}
+@keyframes stx-line-in {
+  from { opacity: 0; transform: translateX(-3px); }
+  to { opacity: 1; transform: none; }
+}
+.stx-more {
+  padding: 0;
+  color: var(--stx-fg-4);
+  font: inherit;
+  font-style: italic;
+}
+.stx-more:hover {
+  color: var(--stx-accent);
+}
+
+/* ---------- 展开内容：参数 / 路径 / 输出 ---------- */
+.stx-body {
+  margin: 2px 0 6px;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stx-params,
+.stx-output {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--stx-fg-2);
+  font-family: var(--tn-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.stx-output {
+  background: var(--panel-2);
+}
+.stx-paths {
+  font-family: var(--tn-mono);
+  font-size: 10.5px;
+  color: var(--stx-fg-4);
+}
+
+/* ---------- 正文 ---------- */
+.stx-text {
+  position: relative;
+  min-width: 0;
+  padding: 2px 0 4px;
+  color: var(--stx-fg);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.stx-text .fx-md-body,
+.stx-text > div {
+  font-size: inherit;
+}
+/* 工作流里的 Markdown 比独立消息更紧凑：过程行之间不撑大段间距 */
+.stx-text p { margin: 0.25em 0; }
+.stx-text h1, .stx-text h2, .stx-text h3, .stx-text h4 { margin: 0.5em 0 0.2em; font-size: 13.5px; }
+.stx-text ul, .stx-text ol { margin: 0.2em 0; }
+.stx-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--stx-accent);
+  animation: stx-blink 1.05s steps(2, jump-none) infinite;
+}
+@keyframes stx-blink {
+  50% { opacity: 0; }
+}
+
+/* ---------- 错误行 ---------- */
+.stx-error {
+  margin: 2px 0;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--stx-danger) 30%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--stx-danger) 8%, transparent);
+  color: var(--stx-danger);
+  font-family: var(--tn-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------- 底部状态行 ---------- */
+.stx-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 22px;
+  padding-top: 2px;
+  font-size: 12.5px;
+  color: var(--stx-fg-2);
+}
+.stx-work {
+  font-weight: 600;
+  font-family: var(--tn-mono);
+  background: linear-gradient(
+    90deg,
+    var(--stx-fg) 38%,
+    var(--stx-accent) 50%,
+    var(--stx-fg) 62%
+  );
+  background-size: 280% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: stx-shimmer 2s linear infinite;
+}
+@keyframes stx-shimmer {
+  from { background-position: 130% 0; }
+  to { background-position: -130% 0; }
+}
+.stx-elapsed {
+  font-family: var(--tn-mono);
+  font-size: 11.5px;
+  color: var(--stx-fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.stx-done {
+  font-weight: 600;
+}
+.stx-done.is-ok { color: var(--stx-ok); }
+.stx-done.is-fail { color: var(--stx-danger); }
+.stx-done.is-stop { color: var(--stx-fg-3); }
+.stx-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--stx-fg-2);
+  font-size: 11.5px;
+}
+.stx-stop:hover:not(:disabled) {
+  color: var(--stx-fg);
+  border-color: var(--tn-line-strong);
+}
+.stx-stop:disabled {
+  opacity: 0.6;
+}
+.stx-stop kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--bg-2);
+  color: var(--stx-fg-3);
+  font-family: var(--tn-mono);
+  font-size: 10px;
+}
+
+/* 弱动效：不扫光、不呼吸、不闪光标 */
+@media (prefers-reduced-motion: reduce) {
+  .stx-work {
+    background: none;
+    color: var(--stx-fg);
+  }
+  .stx-step.is-run::before,
+  .stx-dot {
+    animation: none;
+  }
+  .stx-caret {
+    animation: none;
+  }
+  .stx-live.is-live .stx-out-line {
+    animation: none;
+  }
+}
+.fx-reduce-motion .stx-work {
+  background: none;
+  color: var(--stx-fg);
+}
+.fx-reduce-motion .stx-step.is-run::before,
+.fx-reduce-motion .stx-dot,
+.fx-reduce-motion .stx-caret {
+  animation: none;
+}
+
+/* IDE 右栏：工作流不套气泡，过程行直接铺在 Agent 对话列里 */
+.ag-stream-turn .stx {
+  padding: 2px 0 4px;
+}
+
+/* Solo 聊天底部：状态行固定在输入区上方，不随消息滚动 */
+.chat-wrap.has-status .chat-scroll {
+  padding-bottom: 2px;
+}
+.chat-wrap > .stx-status {
+  flex: 0 0 auto;
+  padding: 6px 2px 2px;
+  border-top: 1px solid var(--line-soft);
+  background: linear-gradient(transparent, var(--panel) 30%);
+}
+.stx-collapse {
+  margin: 0 0 6px 14px;
+  font-size: 11px;
+}

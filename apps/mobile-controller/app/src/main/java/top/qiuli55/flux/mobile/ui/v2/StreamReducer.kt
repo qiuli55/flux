@@ -60,11 +60,26 @@ data class StreamToolStep(
     val id: String,
     val name: String = "tool",
     val detail: String = "",
+    /** 累积输出：后端按同一 `call_id` 持续推 output 增量，这里按追加语义合并。 */
     val output: String = "",
     val status: StreamToolStatus = StreamToolStatus.RUNNING,
     val category: String = "",
     val paths: List<String> = emptyList(),
-)
+) {
+    /** 最后一行非空输出：命令结束后时间线只留这一行，点开才看全部。 */
+    val lastOutputLine: String
+        get() = output.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty()
+
+    val outputLineCount: Int
+        get() = output.lineSequence().count { it.isNotBlank() }
+
+    /** 运行中要跟进的尾部几行；不足时返回全部。 */
+    fun outputTail(maxLines: Int = 3): List<String> {
+        if (maxLines <= 0) return emptyList()
+        val lines = output.trimEnd('\n').lineSequence().filter { it.isNotBlank() }.toList()
+        return lines.takeLast(maxLines)
+    }
+}
 
 /**
  * 一组连续的工具调用（父级可折叠）。
@@ -173,6 +188,12 @@ internal const val STREAM_REASONING_LIMIT = 4000
  */
 internal const val STREAM_STAGE_LIMIT = 64
 
+/** 单步命令输出上限：只保留尾部，时间线只看最后几行，全量在运行详情里。 */
+internal const val STREAM_TOOL_OUTPUT_LIMIT = 8000
+
+/** 判断「新输出是全量快照」时，旧输出至少要这么长，避免短行碰巧包含导致误判。 */
+private const val SNAPSHOT_MATCH_MIN_CHARS = 24
+
 /**
  * 指数退避：第 1 次重试 1s，之后 2s / 4s / 8s / 15s 封顶。
  * 纯函数，单测可直接断言（不引入随机抖动，保证可复现）。
@@ -194,6 +215,12 @@ internal class TaskStreamReducer(
     private var pendingTextPhase = StreamTextPhase.UNSPECIFIED
     private val pendingReasoning = StringBuilder()
 
+    /**
+     * 命令 stdout 增量：同一 `call_id` 的纯输出事件先攒在这里，跟正文一样由
+     * ViewModel 每 ~33ms flush 一次，避免一行一条重组整页。
+     */
+    private val pendingToolOutput = LinkedHashMap<String, StringBuilder>()
+
     /** 单调递增的阶段 id：重连/续传时不会与已经渲染的 `remember` 撞车。 */
     private var nextStageId = 0
 
@@ -206,7 +233,8 @@ internal class TaskStreamReducer(
 
     fun snapshot(): StreamUiSnapshot = state
 
-    fun hasPendingDeltas(): Boolean = pendingText.isNotEmpty() || pendingReasoning.isNotEmpty()
+    fun hasPendingDeltas(): Boolean =
+        pendingText.isNotEmpty() || pendingReasoning.isNotEmpty() || pendingToolOutput.isNotEmpty()
 
     private fun newId(prefix: String): String = "$prefix-${nextStageId++}"
 
@@ -549,6 +577,34 @@ internal class TaskStreamReducer(
             }
 
             "tool" -> {
+                val callId = string(event, "call_id")
+                val output = string(event, "output")
+                val statusRaw = string(event, "status").trim().lowercase()
+                // 后端 tool_output 增量事件：只有 call_id + output（status=running），
+                // 没有 name/detail，输出按追加语义拼接。
+                val incremental = output.isNotEmpty() &&
+                    string(event, "name").isBlank() &&
+                    string(event, "detail").isBlank() &&
+                    (statusRaw.isBlank() || statusRaw == "running")
+                if (incremental && callId.isNotBlank()) {
+                    val known = state.stages.any { stage ->
+                        stage is StreamToolGroupStage && stage.steps.any { it.id == callId }
+                    }
+                    // 只有输出、没有开始事件的孤儿增量：不新开一个空步骤。
+                    if (!known) return StreamApply.IGNORED
+                    // stdout 逐行到达：只进缓冲，下一次 flush 统一并进那一步，
+                    // 行数再多也不会一条一条重组时间线。
+                    flushTextOnly()
+                    flushReasoningOnly()
+                    pendingToolOutput.getOrPut(callId) { StringBuilder() }.append(output)
+                    state = state.copy(
+                        liveActive = true,
+                        liveLabel = toolLabel(event),
+                        runStartedAtMs = state.runStartedAtMs.takeIf { it > 0 } ?: now(),
+                        runEndedAtMs = null,
+                    )
+                    return StreamApply.BUFFERED
+                }
                 flushInternal()
                 val timestamp = now()
                 state = touch(
@@ -673,11 +729,31 @@ internal class TaskStreamReducer(
         return previous.copy(
             name = name.takeIf { it.isNotBlank() && it != "tool" } ?: previous.name,
             detail = detail.ifBlank { previous.detail },
-            output = output.ifBlank { previous.output },
+            output = mergeOutput(previous.output, output, appendOnly = bool(event, "output_delta")),
             status = if (statusRaw.isBlank()) previous.status else toolStatus(statusRaw),
             category = category.ifBlank { previous.category },
             paths = if (paths.isNotEmpty()) paths else previous.paths,
         )
+    }
+
+    /**
+     * 输出合并：后端对同一 `call_id` 可能推「全量快照」也可能推「追加增量」。
+     *
+     *  - 新输出包含旧输出 → 全量快照（含尾部被裁剪后重新推全量），直接替换；
+     *  - 事件显式标了 `output_delta` → 无条件追加；
+     *  - 其余情况按追加处理：命令 stdout 逐行到达时不会丢行。
+     *
+     * 单步输出有上限，超长命令只保留尾部——时间线本来也只看最后几行。
+     */
+    private fun mergeOutput(previous: String, incoming: String, appendOnly: Boolean): String {
+        if (incoming.isEmpty()) return previous
+        if (previous.isEmpty()) return incoming.takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        if (appendOnly) return (previous + incoming).takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        if (incoming == previous) return previous
+        val snapshot = incoming.startsWith(previous) ||
+            (previous.length >= SNAPSHOT_MATCH_MIN_CHARS && incoming.contains(previous))
+        if (snapshot) return incoming.takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        return (previous + incoming).takeLast(STREAM_TOOL_OUTPUT_LIMIT)
     }
 
     private fun newStep(callId: String, event: TaskStreamEvent): StreamToolStep = StreamToolStep(
@@ -901,7 +977,41 @@ internal class TaskStreamReducer(
                 runEndedAtMs = null,
             )
         }
+        if (pendingToolOutput.isNotEmpty()) {
+            var stages = next.stages
+            pendingToolOutput.forEach { (callId, buffer) ->
+                stages = appendToolOutput(stages, callId, buffer.toString())
+            }
+            pendingToolOutput.clear()
+            next = next.copy(stages = capStages(stages))
+        }
         state = touch(next)
+    }
+
+    /**
+     * 把一段 stdout 增量并进对应步骤；找不到那一步（例如阶段已被上限裁掉）就丢弃，
+     * 不能让迟到输出新开一个空步骤。
+     */
+    private fun appendToolOutput(
+        stages: List<StreamStage>,
+        callId: String,
+        chunk: String,
+    ): List<StreamStage> {
+        if (chunk.isEmpty()) return stages
+        val groupIndex = stages.indexOfLast { stage ->
+            stage is StreamToolGroupStage && stage.steps.any { it.id == callId }
+        }
+        if (groupIndex < 0) return stages
+        val group = stages[groupIndex] as StreamToolGroupStage
+        val stepIndex = group.steps.indexOfFirst { it.id == callId }
+        val steps = group.steps.toMutableList()
+        val step = steps[stepIndex]
+        steps[stepIndex] = step.copy(
+            output = mergeOutput(step.output, chunk, appendOnly = true),
+        )
+        return stages.toMutableList().also {
+            it[groupIndex] = settleGroup(group.copy(steps = steps), now())
+        }
     }
 
     /**
@@ -942,6 +1052,7 @@ internal class TaskStreamReducer(
     private fun dropPending() {
         pendingText.setLength(0)
         pendingReasoning.setLength(0)
+        pendingToolOutput.clear()
     }
 
     private fun toolLabel(event: TaskStreamEvent): String =
@@ -985,6 +1096,13 @@ internal class TaskStreamReducer(
 
     private fun string(event: TaskStreamEvent, key: String): String =
         runCatching { event.data[key]?.jsonPrimitive?.contentOrNull.orEmpty() }.getOrDefault("")
+
+    /** 布尔字段：JSON true / "true" / "1" 都算真，解析失败按缺省。 */
+    private fun bool(event: TaskStreamEvent, key: String): Boolean =
+        runCatching {
+            val value = event.data[key]?.jsonPrimitive ?: return false
+            value.contentOrNull?.trim()?.lowercase() in setOf("true", "1", "yes")
+        }.getOrDefault(false)
 
     private fun strings(event: TaskStreamEvent, key: String): List<String> =
         runCatching {

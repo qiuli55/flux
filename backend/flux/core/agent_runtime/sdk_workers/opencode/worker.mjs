@@ -16,6 +16,13 @@ const PLAN_PERMISSIONS = [
   { action: 'write', resource: '*', effect: 'deny' },
 ];
 const SUPPORTED_MODES = new Set(['plan', 'normal', 'full', 'unattended']);
+//: 命令 stdout 轮询间隔：shell 输出落在 daemon 的输出文件里，只能按 cursor 增量读取
+const OUTPUT_POLL_MS = 250;
+//: 单帧增量上限：一帧太大客户端滚动会「跳」，太小又会让帧数暴涨
+const OUTPUT_CHUNK_CHARS = 4000;
+//: 单次读取超时：daemon 卡住时不能拖住收尾
+const OUTPUT_READ_TIMEOUT_MS = 2000;
+const OUTPUT_POLL_RETRIES = 3;
 
 class WorkerError extends Error {}
 
@@ -127,6 +134,87 @@ function emit(type, data) {
   process.stdout.write(`${JSON.stringify({ type, data })}\n`);
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 命令输出增量跟踪：OpenCode 的 shell 输出落在 daemon 的输出文件里，
+ * 事件只给 shellID，没有逐行推送。这里按 cursor 轮询 `shell.output`，
+ * 把新出现的片段作为同 call_id 的 tool_output 追加下发。
+ */
+function createOutputTracker(sdk) {
+  const states = new Map();
+
+  const read = async (callId, state) => {
+    try {
+      const response = await Promise.race([
+        sdk.shell.output({
+          id: state.shellID,
+          cursor: state.cursor,
+          limit: OUTPUT_CHUNK_CHARS,
+        }),
+        sleep(OUTPUT_READ_TIMEOUT_MS).then(() => null),
+      ]);
+      const data = response?.data || {};
+      const chunk = String(data.output ?? '');
+      if (typeof data.cursor === 'number' && data.cursor >= state.cursor) {
+        state.cursor = data.cursor;
+      } else if (chunk) {
+        state.cursor += chunk.length;
+      }
+      if (chunk) emit('tool_output', { call_id: callId, output: chunk });
+    } catch {
+      // 输出文件可能还没落盘或命令已被回收：下一轮再试，收尾时统一兜底
+    }
+  };
+
+  const track = (callId, shellID) => {
+    if (!callId || !shellID) return;
+    const existing = states.get(callId);
+    if (existing) {
+      existing.shellID = shellID;
+      return;
+    }
+    const state = { shellID, cursor: 0, stopped: false, done: null };
+    states.set(callId, state);
+    state.done = (async () => {
+      while (!state.stopped) {
+        await read(callId, state);
+        await sleep(OUTPUT_POLL_MS);
+      }
+      // 收尾前再读一次：命令结束时最后一段输出不能漏
+      for (let attempt = 0; attempt < OUTPUT_POLL_RETRIES; attempt += 1) {
+        const before = state.cursor;
+        await read(callId, state);
+        if (state.cursor === before) break;
+      }
+    })();
+  };
+
+  const finish = async (callId) => {
+    const state = states.get(callId);
+    if (!state) return;
+    state.stopped = true;
+    await state.done;
+    states.delete(callId);
+  };
+
+  const stopAll = async () => {
+    await Promise.all([...states.keys()].map((callId) => finish(callId)));
+  };
+
+  return { track, finish, stopAll };
+}
+
+function contentText(content) {
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part) => part && part.type === 'text')
+    .map((part) => String(part.text ?? ''))
+    .join('');
+}
+
 async function run(request, cancelSignal) {
   const mode = String(request.permission_mode || 'normal').trim().toLowerCase();
   if (!SUPPORTED_MODES.has(mode)) {
@@ -197,6 +285,7 @@ async function run(request, cancelSignal) {
   const controller = new AbortController();
   const onCancel = () => controller.abort();
   cancelSignal.addEventListener('abort', onCancel, { once: true });
+  let activeOutputs = null;
 
   try {
     const permissions = mode === 'plan' ? PLAN_PERMISSIONS : [];
@@ -213,8 +302,12 @@ async function run(request, cancelSignal) {
     const types = [
       'session.text.delta',
       'session.reasoning.delta',
-      'session.tool.started',
-      'session.tool.completed',
+      'session.tool.input.started',
+      'session.tool.input.delta',
+      'session.tool.called',
+      'session.tool.progress',
+      'session.tool.success',
+      'session.tool.failed',
       'session.execution.succeeded',
       'session.execution.failed',
       'session.execution.interrupted',
@@ -225,6 +318,9 @@ async function run(request, cancelSignal) {
     if (connected.done || connected.value.type !== 'server.connected') {
       throw new Error('OpenCode SDK 事件流未就绪');
     }
+    const outputs = createOutputTracker(sdk);
+    activeOutputs = outputs;
+    const names = new Map();
     await sdk.sessions.prompt({ sessionID, text: request.instruction });
     const text = [];
     for await (const event of { [Symbol.asyncIterator]: () => events }) {
@@ -234,18 +330,48 @@ async function run(request, cancelSignal) {
         emit('message', { delta: event.data.delta });
       } else if (event.type === 'session.reasoning.delta') {
         emit('thinking', { delta: event.data.delta });
-      } else if (event.type === 'session.tool.started') {
+      } else if (event.type === 'session.tool.input.started') {
+        // 输入流式：先按 call_id 占位，参数齐了再由 tool.called 补全
+        const callId = String(event.data.id || '');
+        if (!callId) continue;
+        const name = String(event.data.name || 'tool');
+        names.set(callId, name);
+        emit('tool_call', { call_id: callId, name, input: '' });
+      } else if (event.type === 'session.tool.called') {
+        const callId = String(event.data.id || '');
+        if (!callId) continue;
+        const input = event.data.input ?? {};
+        const detail = String(input.command ?? input.description ?? JSON.stringify(input)).slice(0, 600);
         emit('tool_call', {
-          call_id: String(event.data.callID || event.data.id || ''),
-          name: String(event.data.tool || event.data.name || 'tool'),
-          input: JSON.stringify(event.data.input ?? '').slice(0, 600),
+          call_id: callId,
+          name: names.get(callId) || 'tool',
+          detail,
+          input: JSON.stringify(input).slice(0, 600),
         });
-      } else if (event.type === 'session.tool.completed') {
+        // shell 类工具：按 shellID 轮询输出文件，命令运行期间持续追加
+        const shellID = input.shellID || input.shellId;
+        if (shellID) outputs.track(callId, String(shellID));
+      } else if (event.type === 'session.tool.progress') {
+        const callId = String(event.data.id || '');
+        const shellID = event.data.metadata?.shellID;
+        if (callId && shellID) outputs.track(callId, String(shellID));
+      } else if (event.type === 'session.tool.success') {
+        const callId = String(event.data.id || '');
+        await outputs.finish(callId);
         emit('tool_result', {
-          call_id: String(event.data.callID || event.data.id || ''),
-          name: String(event.data.tool || event.data.name || 'tool'),
-          output: String(event.data.output ?? '').slice(0, 2000),
-          is_error: Boolean(event.data.error),
+          call_id: callId,
+          name: names.get(callId) || 'tool',
+          output: contentText(event.data.content).slice(0, 2000),
+          is_error: false,
+        });
+      } else if (event.type === 'session.tool.failed') {
+        const callId = String(event.data.id || '');
+        await outputs.finish(callId);
+        emit('tool_result', {
+          call_id: callId,
+          name: names.get(callId) || 'tool',
+          output: String(event.data.error?.message ?? contentText(event.data.content)).slice(0, 2000),
+          is_error: true,
         });
       } else if (event.type === 'session.execution.succeeded') {
         const usage = event.data?.usage;
@@ -263,6 +389,7 @@ async function run(request, cancelSignal) {
     }
     throw new Error('OpenCode SDK 本轮未收到完整结果');
   } finally {
+    if (activeOutputs) await activeOutputs.stopAll();
     cancelSignal.removeEventListener('abort', onCancel);
     controller.abort();
     await sdk.close();

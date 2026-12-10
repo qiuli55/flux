@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,7 +58,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -73,10 +73,17 @@ internal object V2StreamTags {
     const val STATUS_FOOTER = "v2_stream_status_footer"
     const val REASONING = "v2_stream_reasoning"
     const val REASONING_BODY = "v2_stream_reasoning_body"
+    const val REASONING_FULL = "v2_stream_reasoning_full"
     const val STATUS = "v2_stream_status"
     const val RETRY = "v2_stream_retry"
     const val ERROR = "v2_stream_error"
     const val JUMP_TO_BOTTOM = "v2_stream_jump_bottom"
+
+    /** 输入框上方的 Codex 式状态行：Working… + 耗时 + 停止。 */
+    const val WORKING_BAR = "v2_stream_working_bar"
+    const val WORKING_LABEL = "v2_stream_working_label"
+    const val WORKING_ELAPSED = "v2_stream_working_elapsed"
+    const val WORKING_STOP = "v2_stream_working_stop"
 
     fun activity(id: String): String = "v2_stream_activity_$id"
     fun text(id: String): String = "v2_stream_text_$id"
@@ -85,6 +92,7 @@ internal object V2StreamTags {
     fun tool(id: String): String = "v2_stream_tool_$id"
     fun toolBody(id: String): String = "v2_stream_tool_body_$id"
     fun toolStatus(id: String): String = "v2_stream_tool_status_$id"
+    fun toolOutputTail(id: String): String = "v2_stream_tool_tail_$id"
 }
 
 /**
@@ -168,35 +176,22 @@ internal fun StreamUiSnapshot.turnOutput(): StreamTurnOutput {
     return StreamTurnOutput(copy(stages = stages.filter { it.id != answer?.id }), answer)
 }
 
-internal sealed interface StreamTimelineRow {
-    val id: String
-
-    data class Note(val stage: StreamTextStage) : StreamTimelineRow {
-        override val id: String get() = stage.id
-    }
-
-    data class Activity(val stages: List<StreamStage>) : StreamTimelineRow {
-        override val id: String get() = stages.first().id
-    }
+/** 时间线里的一行：就是一个阶段（思考 / 正文 / 命令组 / 工具组），按到达顺序排成连续工作流。 */
+internal data class StreamTimelineRow(val stage: StreamStage) {
+    val id: String get() = stage.id
 }
 
-/** 保留小结的顺序，只有彼此相邻的技术步骤合在同一个折叠行里。 */
-internal fun List<StreamStage>.timelineRows(): List<StreamTimelineRow> {
-    val visible = filterNot { it is StreamTextStage && it.text.isBlank() }
-    return buildList {
-        var start = 0
-        visible.forEachIndexed { index, stage ->
-            if (stage is StreamTextStage) {
-                if (start < index) add(StreamTimelineRow.Activity(visible.subList(start, index)))
-                add(StreamTimelineRow.Note(stage))
-                start = index + 1
-            }
-        }
-        if (start < visible.size) add(StreamTimelineRow.Activity(visible.subList(start, visible.size)))
-    }
-}
+/** 每个阶段一行：思考、正文、命令组不再被折叠成「执行过程」消息块。 */
+internal fun List<StreamStage>.timelineRows(): List<StreamTimelineRow> =
+    filterNot { it is StreamTextStage && it.text.isBlank() }
+        .map { StreamTimelineRow(it) }
 
-internal fun LazyListScope.streamTimeline(
+/**
+ * 本轮工作流：思考 / 正文 / 命令全部在同一条时间线里，行间距很小，
+ * 视觉上是一个连续过程而不是若干消息块。
+ */
+@Composable
+internal fun StreamTimeline(
     rows: List<StreamTimelineRow>,
     errorLines: List<StreamErrorLine>,
     currentStageId: String?,
@@ -205,29 +200,22 @@ internal fun LazyListScope.streamTimeline(
     onSend: (String) -> Unit = {},
     onInspect: () -> Unit = {},
 ) {
-    items(rows, key = { "stream-stage-${it.id}" }) { row ->
-        Column(Modifier.fillMaxWidth().then(modifier)) {
-            when (row) {
-                is StreamTimelineRow.Note -> StreamStageContent(
+    Column(
+        modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        rows.forEach { row ->
+            key(row.id) {
+                StreamStageContent(
                     row.stage,
                     streaming = row.id == currentStageId,
                     onOpenUrl = onOpenUrl,
                     onSend = onSend,
-                )
-                is StreamTimelineRow.Activity -> StreamActivityBlock(
-                    row,
-                    isCurrent = currentStageId != null && row.stages.last().id == currentStageId,
                     onInspect = onInspect,
                 )
             }
         }
-    }
-    if (errorLines.isNotEmpty()) {
-        item(key = "stream-errors") {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                errorLines.forEach { line -> StreamErrorRow(line) }
-            }
-        }
+        errorLines.forEach { line -> StreamErrorRow(line) }
     }
 }
 
@@ -246,73 +234,6 @@ internal fun StreamStageContent(
     }
 }
 
-@Composable
-private fun StreamActivityBlock(
-    row: StreamTimelineRow.Activity,
-    isCurrent: Boolean,
-    onInspect: () -> Unit,
-) {
-    var expanded by rememberSaveable(row.id) { mutableStateOf(false) }
-    val tools = row.stages.filterIsInstance<StreamToolGroupStage>().flatMap { it.steps }
-    val current = row.stages.last()
-    val title = when {
-        isCurrent && current is StreamThoughtStage && current.active -> "思考中…"
-        isCurrent && current is StreamToolGroupStage && current.running -> current.runningLabel() + "…"
-        isCurrent -> "工作中…"
-        tools.isEmpty() -> "思考过程"
-        else -> "执行过程"
-    }
-    val finished = tools.count { it.status != StreamToolStatus.RUNNING }
-    val failed = tools.count { it.status == StreamToolStatus.FAILED }
-    val count = when {
-        failed > 0 -> "$failed 项失败"
-        finished > 0 -> "$finished 项"
-        else -> ""
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .testTag(V2StreamTags.activity(row.id))
-                .stageDisclosure(expanded) {
-                    if (!expanded) onInspect()
-                    expanded = !expanded
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(15.dp), contentAlignment = Alignment.Center) {
-                if (isCurrent) {
-                    PulseDot(color = V2Colors.accent, size = 6.dp)
-                } else {
-                    Icon(
-                        if (tools.isEmpty()) Icons.Outlined.Lightbulb else Icons.Outlined.Terminal,
-                        contentDescription = null,
-                        tint = V2Colors.ink(.51f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Label(title, 12f, V2Colors.ink(.70f), FontWeight.Medium)
-            if (count.isNotBlank()) {
-                Spacer(Modifier.width(8.dp))
-                Label(count, 11f, if (failed > 0) V2Colors.rose else V2Colors.ink(.56f))
-            }
-            Spacer(Modifier.width(6.dp))
-            StageChevron(expanded)
-        }
-        if (expanded) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 7.dp).timelineRail().padding(start = 10.dp),
-            ) {
-                row.stages.forEach { stage ->
-                    key(stage.id) { StreamStageContent(stage, onInspect = onInspect) }
-                }
-            }
-        }
-    }
-}
-
 private fun StreamToolGroupStage.runningLabel(): String {
     val running = steps.lastOrNull { it.status == StreamToolStatus.RUNNING }
     return when {
@@ -320,26 +241,6 @@ private fun StreamToolGroupStage.runningLabel(): String {
         running?.category == "read" -> "正在读取文件"
         running?.category == "write" -> "正在修改文件"
         else -> "正在调用工具"
-    }
-}
-
-/**
- * 进行中状态文案：思考中 / 正在运行命令 / 正在调用工具 / 工作中。
- * 纯函数，JVM 单测可直接断言；UI 与 reducer 都不需要知道是哪个 Agent。
- */
-internal fun streamActivityLabel(stream: StreamUiSnapshot): String? {
-    if (!stream.liveActive) return null
-    return when (val last = stream.stages.lastOrNull()) {
-        is StreamThoughtStage -> if (last.active) "思考中" else "工作中"
-        is StreamToolGroupStage ->
-            if (last.running) {
-                last.runningLabel()
-            } else {
-                "工作中"
-            }
-
-        is StreamTextStage -> "工作中"
-        null -> stream.liveLabel?.removeSuffix("…") ?: "工作中"
     }
 }
 
@@ -356,55 +257,68 @@ internal fun toolGroupTitle(group: StreamToolGroupStage, nowMs: Long): String {
     return "$runningLabel · $seconds"
 }
 
+/**
+ * 思考：单行斜体弱色文字，无边框、无展开按钮。
+ *
+ * 进行中显示最后一句 + 扫光；结束后整段变灰淡化，只保留一行摘要，
+ * 点一下才展开全文——和 codex 的 reasoning 行一致。
+ */
 @Composable
 private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
-    var manual by rememberSaveable(stage.id) { mutableStateOf<Boolean?>(null) }
-    val expanded = manual ?: stage.active
-    val duration = stage.elapsedMs(stage.endedAtMs ?: stage.startedAtMs)
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
+    var expanded by rememberSaveable(stage.id) { mutableStateOf(false) }
+    val text = stage.text.trim()
+    val summary = remember(text, stage.active) {
+        if (stage.active) text.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty()
+        else firstThoughtLine(text)
+    }
+    if (summary.isBlank() && !stage.active) return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.REASONING),
+    ) {
+        val line = if (summary.isNotBlank()) summary else "正在思考…"
+        Text(
+            text = line,
+            modifier = Modifier
                 .fillMaxWidth()
-                .testTag(V2StreamTags.REASONING)
-                .stageDisclosure(expanded) {
+                .testTag(V2StreamTags.REASONING_BODY)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(
+                    enabled = !stage.active && text.isNotBlank(),
+                    role = Role.Button,
+                ) {
                     if (!expanded) onInspect()
-                    manual = !expanded
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Outlined.Lightbulb,
-                contentDescription = null,
-                tint = V2Colors.ink(.57f),
-                modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            if (stage.active) {
-                ShimmerLabel("思考中…", 13f)
-            } else {
-                Label("思考过程", 13f, V2Colors.ink(.72f), FontWeight.Medium)
-                if (duration >= 1000L) {
-                    Spacer(Modifier.width(8.dp))
-                    Label(formatStreamElapsed(duration), 11f, V2Colors.ink(.54f))
+                    expanded = !expanded
                 }
-            }
-            Spacer(Modifier.width(7.dp))
-            StageChevron(expanded)
-        }
-        if (expanded && stage.text.isNotBlank()) {
-            Label(
-                stage.text,
-                13f,
-                V2Colors.ink(.66f),
-                maxLines = if (manual == true) Int.MAX_VALUE else 8,
+                .padding(vertical = 2.dp),
+            color = V2Colors.ink(if (stage.active) .58f else .34f),
+            fontSize = 12.5.sp,
+            lineHeight = 19.sp,
+            fontStyle = FontStyle.Italic,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (expanded && text.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = text,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 25.dp, bottom = 4.dp)
-                    .testTag(V2StreamTags.REASONING_BODY),
+                    .padding(start = 2.dp, end = 4.dp, bottom = 2.dp)
+                    .testTag(V2StreamTags.REASONING_FULL),
+                color = V2Colors.ink(.40f),
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                fontStyle = FontStyle.Italic,
             )
         }
     }
 }
+
+/** 思考摘要：取第一行非空文字，太长时截断由 Text 的 ellipsis 负责。 */
+internal fun firstThoughtLine(text: String): String =
+    text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
 @Composable
 private fun ProcessTextStage(
@@ -418,8 +332,6 @@ private fun ProcessTextStage(
         Modifier
             .fillMaxWidth()
             .testTag(V2StreamTags.text(stage.id))
-            .timelineRail()
-            .padding(start = 11.dp)
             .padding(vertical = 2.dp),
     ) {
         RichMessageBody(
@@ -432,6 +344,10 @@ private fun ProcessTextStage(
     }
 }
 
+/**
+ * 一组连续命令 / 工具：父级只有一行（`• 正在运行命令` / `运行了 3 条命令`），
+ * 点开才展开组内每条；进行中默认展开，让 stdout 实时跟进。
+ */
 @Composable
 private fun ToolGroupBlock(group: StreamToolGroupStage, onInspect: () -> Unit) {
     var manual by rememberSaveable(group.id) { mutableStateOf<Boolean?>(null) }
@@ -448,33 +364,43 @@ private fun ToolGroupBlock(group: StreamToolGroupStage, onInspect: () -> Unit) {
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                if (group.command) Icons.Outlined.Terminal else Icons.Outlined.Build,
-                contentDescription = null,
-                tint = if (group.running) V2Colors.accent else V2Colors.ink(.57f),
-                modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(8.dp))
+            GroupStatusDot(group.running, group.steps.any { it.status == StreamToolStatus.FAILED })
+            Spacer(Modifier.width(7.dp))
             Label(
                 toolGroupTitle(group, nowMs),
-                13f,
-                V2Colors.ink(.72f),
+                12.5f,
+                if (group.active) V2Colors.ink(.68f) else V2Colors.ink(.52f),
                 weight = FontWeight.Medium,
                 maxLines = 1,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(5.dp))
             StageChevron(expanded)
         }
         if (expanded) {
             Column(
-                Modifier.fillMaxWidth().padding(start = 8.dp).timelineRail().padding(start = 9.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 9.dp)
+                    .timelineRail()
+                    .padding(start = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 group.steps.forEach { step ->
                     key(step.id) { ToolStepRow(step, onInspect) }
                 }
             }
         }
+    }
+}
+
+/** 组头的状态圆点：运行中呼吸，全成功转绿，有失败转红。 */
+@Composable
+private fun GroupStatusDot(running: Boolean, failed: Boolean) {
+    when {
+        running -> PulseDot(color = V2Colors.accent, size = 6.dp)
+        failed -> Box(Modifier.size(6.dp).background(V2Colors.rose, CircleShape))
+        else -> Box(Modifier.size(6.dp).background(V2Colors.ink(.28f), CircleShape))
     }
 }
 
@@ -494,130 +420,170 @@ private fun StageChevron(expanded: Boolean) {
     Icon(
         if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
         contentDescription = null,
-        tint = V2Colors.ink(.58f),
-        modifier = Modifier.size(17.dp),
+        tint = V2Colors.ink(.42f),
+        modifier = Modifier.size(14.dp),
     )
 }
 
 /**
- * 单条命令/工具：默认一行（运行/调用 + 名称 + 状态），点开才看参数与输出。
- * 输出放在深色等宽块里并限高滚动，不把一屏铺满。
+ * 单条命令/工具：一行 `• name detail`，行尾是状态（运行中呼吸圆点 / ✓ / ✗）。
+ *
+ * stdout 按 output 增量逐行跟进：运行中显示最后几行（默认 3 行，等宽弱色），
+ * 结束后只留最后一行；点开才看参数与完整输出。
  */
 @Composable
 private fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
     var open by rememberSaveable(step.id) { mutableStateOf(false) }
     val command = step.category == "command"
-    val title = when {
-        command -> step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
-            .ifBlank { step.name }
-
-        step.name.isNotBlank() -> step.name
-        else -> step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
-    }.ifBlank { "tool" }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag(V2StreamTags.tool(step.id))
-            .stageDisclosure(open) {
-                if (!open) onInspect()
-                open = !open
-            }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Label(if (command) "运行" else "调用", 11f, V2Colors.ink(.59f))
-        Spacer(Modifier.width(7.dp))
-        Label(
-            title,
-            12f,
-            V2Colors.ink(.76f),
-            weight = FontWeight.Medium,
-            mono = true,
-            maxLines = 1,
-            modifier = Modifier.weight(1f, fill = false)
-                .clip(RoundedCornerShape(5.dp))
-                .background(V2Colors.ink(.06f))
-                .padding(horizontal = 5.dp, vertical = 2.dp),
-        )
-        Spacer(Modifier.width(7.dp))
+    val title = toolStepTitle(step)
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.testTag(V2StreamTags.toolStatus(step.id)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            when (step.status) {
-                StreamToolStatus.RUNNING -> PulseDot(color = V2Colors.blue, size = 7.dp)
-                StreamToolStatus.DONE -> Icon(
-                    Icons.Outlined.Check,
-                    contentDescription = "完成",
-                    tint = V2Colors.emerald,
-                    modifier = Modifier.size(12.dp),
-                )
-
-                StreamToolStatus.FAILED -> Icon(
-                    Icons.Outlined.Close,
-                    contentDescription = "失败",
-                    tint = V2Colors.rose,
-                    modifier = Modifier.size(12.dp),
-                )
-                StreamToolStatus.STOPPED -> Icon(
-                    Icons.Outlined.Remove,
-                    contentDescription = "已停止",
-                    tint = V2Colors.ink(.58f),
-                    modifier = Modifier.size(12.dp),
-                )
-            }
-        }
-        Spacer(Modifier.width(6.dp))
-        StageChevron(open)
-    }
-    if (open) {
-        Column(
             Modifier
                 .fillMaxWidth()
-                .testTag(V2StreamTags.toolBody(step.id))
-                .padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .testTag(V2StreamTags.tool(step.id))
+                .stageDisclosure(open) {
+                    if (!open) onInspect()
+                    open = !open
+                },
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (step.detail.isNotBlank() && step.detail.trim() != title) {
-                Label("参数", 8f, V2Colors.ink(.34f), mono = true)
-                Text(
-                    text = step.detail,
-                    color = V2Colors.ink(.60f),
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = FontFamily.Monospace,
+            Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
+                when (step.status) {
+                    StreamToolStatus.RUNNING -> PulseDot(color = V2Colors.accent, size = 5.dp)
+                    StreamToolStatus.DONE -> Label("✓", 11f, V2Colors.emerald, mono = true)
+                    StreamToolStatus.FAILED -> Label("✗", 11f, V2Colors.rose, mono = true)
+                    StreamToolStatus.STOPPED -> Label("–", 11f, V2Colors.ink(.42f), mono = true)
+                }
+            }
+            Spacer(Modifier.width(5.dp))
+            Row(
+                Modifier
+                    .testTag(V2StreamTags.toolStatus(step.id))
+                    .weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 一行 `• name detail`：命令名在前，参数/路径用弱色跟在后面。
+                Label(
+                    title,
+                    12f,
+                    V2Colors.ink(if (step.status == StreamToolStatus.RUNNING) .78f else .62f),
+                    mono = command,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            }
-            if (step.paths.isNotEmpty()) {
-                Label("文件 · ${step.paths.take(3).joinToString(", ")}", 8f, V2Colors.ink(.38f), mono = true)
-            }
-            if (step.output.isNotBlank()) {
-                Label("输出", 8f, V2Colors.ink(.34f), mono = true)
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OutputBackground)
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = step.output,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        color = OutputForeground,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = FontFamily.Monospace,
+                val extra = toolStepSubtitle(step, title)
+                if (extra.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Label(
+                        extra,
+                        11f,
+                        V2Colors.ink(.38f),
+                        mono = true,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                }
+            }
+        }
+        // stdout 跟进：运行中滚动展示尾部几行；结束后只剩最后一行。
+        val tail = when {
+            step.output.isBlank() -> emptyList()
+            step.status == StreamToolStatus.RUNNING -> step.outputTail(OUTPUT_LIVE_LINES)
+            else -> listOfNotNull(step.lastOutputLine.takeIf { it.isNotBlank() })
+        }
+        if (tail.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag(V2StreamTags.toolOutputTail(step.id))
+                    .padding(start = 18.dp, top = 1.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                tail.forEach { line ->
+                    Label(
+                        line,
+                        11f,
+                        V2Colors.ink(if (step.status == StreamToolStatus.RUNNING) .50f else .38f),
+                        mono = true,
+                        maxLines = 1,
+                    )
+                }
+                if (step.status == StreamToolStatus.RUNNING && step.outputLineCount > OUTPUT_LIVE_LINES) {
+                    Label(
+                        "… 共 ${step.outputLineCount} 行",
+                        10f,
+                        V2Colors.ink(.30f),
+                        mono = true,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (open) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag(V2StreamTags.toolBody(step.id))
+                    .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (step.detail.isNotBlank() && step.detail.trim() != title) {
+                    Label(step.detail, 11f, V2Colors.ink(.48f), mono = true)
+                }
+                if (step.paths.isNotEmpty()) {
+                    Label("文件 · ${step.paths.take(3).joinToString(", ")}", 10f, V2Colors.ink(.38f), mono = true)
+                }
+                if (step.output.isNotBlank()) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(OutputBackground)
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = step.output,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            color = OutputForeground,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 本轮底部显示实时状态或结算用时。复制入口只取正文。 */
+/** 命令行标题：命令用 detail 首行，工具用 name（都没有时退回 detail）。 */
+internal fun toolStepTitle(step: StreamToolStep): String {
+    val firstDetail = step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
+    return when {
+        step.category == "command" -> firstDetail.ifBlank { step.name }
+        step.name.isNotBlank() && step.name != "tool" -> step.name
+        else -> firstDetail
+    }.ifBlank { "tool" }
+}
+
+/** 标题后面的弱色补充：命令取参数首行，工具取 detail 首行；与标题相同时不重复。 */
+internal fun toolStepSubtitle(step: StreamToolStep, title: String): String {
+    val firstDetail = step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
+    val subtitle = when {
+        step.category == "command" -> firstDetail.takeIf { it != title }.orEmpty()
+        step.name.isNotBlank() && step.name != "tool" -> firstDetail
+        else -> ""
+    }
+    return subtitle.takeIf { it.isNotBlank() && it != title }.orEmpty()
+}
+
+/** 运行中跟进的输出行数。 */
+private const val OUTPUT_LIVE_LINES = 3
+
+/** 本轮结束后的结算行：总用时 + 复制正文 / 执行详情。进行中的状态在 Working 行。 */
 @Composable
 internal fun StreamRunFooter(
     stream: StreamUiSnapshot,
@@ -626,7 +592,6 @@ internal fun StreamRunFooter(
     onOpenTrace: (() -> Unit)? = null,
     onCopy: (() -> Unit)? = null,
 ) {
-    val label = streamActivityLabel(stream)
     val nowMs = rememberTicker(stream.liveActive)
     val elapsed = stream.elapsedMs(nowMs)
     val measured = durationMs ?: elapsed.takeIf {
@@ -639,22 +604,16 @@ internal fun StreamRunFooter(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (label != null) {
-            PulseDot(color = V2Colors.accent, size = 7.dp)
-            Label("$label…", 12f, V2Colors.ink(.62f), modifier = Modifier.weight(1f, fill = false))
-            if (elapsed >= 1000L) Label(formatStreamElapsed(elapsed), 11f, V2Colors.ink(.55f))
-        } else {
-            if (measured != null) {
-                Label(
-                    "共用时 ${formatRunDuration(measured)}",
-                    11f,
-                    V2Colors.ink(.60f),
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            if (onCopy != null) FooterAction("复制正文", onCopy)
-            if (onOpenTrace != null) FooterAction("执行详情", onOpenTrace)
+        if (measured != null) {
+            Label(
+                "共用时 ${formatRunDuration(measured)}",
+                11f,
+                V2Colors.ink(.60f),
+                modifier = Modifier.weight(1f, fill = false),
+            )
         }
+        if (onCopy != null) FooterAction("复制正文", onCopy)
+        if (onOpenTrace != null) FooterAction("执行详情", onOpenTrace)
     }
 }
 
@@ -689,32 +648,97 @@ private fun PulseDot(color: Color, size: androidx.compose.ui.unit.Dp) {
     Box(Modifier.size(size).background(color.copy(alpha = alpha), CircleShape))
 }
 
-/** 「思考中」的扫光文字：只在进行中出现，结束后立即换成普通静态文字。 */
+/**
+ * 输入框上方的 Codex 式状态行：`● Working… 扫光 · 12秒 [停止]`。
+ *
+ * 运行结束（或用户停止）立即消失；不属于消息列表，所以不会挤动时间线。
+ * [running] 与 [stream] 任一处于活动态就显示，保证发送后到首个事件之间也有反馈。
+ * 助理对话没有可停止的任务时传 [showStop] = false，只保留过程反馈。
+ */
 @Composable
-private fun ShimmerLabel(text: String, size: Float) {
+internal fun StreamWorkingBar(
+    stream: StreamUiSnapshot,
+    running: Boolean,
+    stopping: Boolean,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    showStop: Boolean = true,
+) {
+    val active = running || stream.liveActive
+    if (!active || stream.cancelled || stream.terminalError != null) return
+    val nowMs = rememberTicker(true)
+    val elapsed = stream.elapsedMs(nowMs)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.WORKING_BAR)
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PulseDot(color = V2Colors.accent, size = 6.dp)
+        Spacer(Modifier.width(7.dp))
+        WorkingShimmerLabel(
+            "Working…",
+            12f,
+            modifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
+        )
+        if (elapsed >= 1_000L) {
+            Spacer(Modifier.width(7.dp))
+            Label(
+                formatRunDuration(elapsed),
+                10.5f,
+                V2Colors.ink(.40f),
+                mono = true,
+                modifier = Modifier.testTag(V2StreamTags.WORKING_ELAPSED),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        when {
+            !showStop -> Unit
+            stopping -> Label("正在停止…", 10.5f, V2Colors.ink(.42f))
+            else -> Row(
+                Modifier
+                    .testTag(V2StreamTags.WORKING_STOP)
+                    .clip(RoundedCornerShape(999.dp))
+                    .border(1.dp, V2Colors.ink(.16f), RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClick = onStop)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).background(V2Colors.ink(.62f), RoundedCornerShape(1.dp)))
+                Spacer(Modifier.width(5.dp))
+                Label("停止", 10.5f, V2Colors.ink(.62f), maxLines = 1)
+            }
+        }
+    }
+}
+
+/** Working… 的扫光：弱色文字上扫过一条更亮的渐变；减少动态时退化为静态。 */
+@Composable
+private fun WorkingShimmerLabel(text: String, size: Float, modifier: Modifier = Modifier) {
     if (LocalReduceMotion.current) {
-        Label(text, size, V2Colors.ink(.72f), FontWeight.Medium)
+        Label(text, size, V2Colors.ink(.62f), FontWeight.Medium, modifier = modifier)
         return
     }
-    val transition = rememberInfiniteTransition(label = "shimmer")
+    val transition = rememberInfiniteTransition(label = "working-shimmer")
     val progress by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
-        label = "shimmer-progress",
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "working-shimmer-progress",
     )
     val brush = Brush.linearGradient(
-        colors = listOf(V2Colors.ink(.42f), V2Colors.ink(.95f), V2Colors.ink(.42f)),
-        start = Offset(progress * 900f - 300f, 0f),
-        end = Offset(progress * 900f, 0f),
+        colors = listOf(V2Colors.ink(.38f), V2Colors.ink(.90f), V2Colors.ink(.38f)),
+        start = Offset(progress * 260f - 90f, 0f),
+        end = Offset(progress * 260f, 0f),
     )
     Text(
         text = text,
+        modifier = modifier,
         style = TextStyle(
             brush = brush,
             fontSize = size.sp,
             fontWeight = FontWeight.Medium,
-            fontFamily = FontFamily.Monospace,
         ),
     )
 }

@@ -59,6 +59,8 @@ logger = get_logger(__name__)
 WORKER_PACKAGE = "flux.core.agent_runtime.sdk_workers"
 MAX_PACKET = 2 * 1024 * 1024
 SDK_EVENTS = frozenset({EVENT_MESSAGE, EVENT_THINKING, EVENT_TOOL_CALL, EVENT_TOOL_RESULT})
+#: 工具 stdout 增量包：不属于统一事件词表，只转发到任务流（追加语义），不进 Run 事件队列
+TOOL_OUTPUT_PACKET = "tool_output"
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,6 +582,33 @@ class SdkRuntime:
 
         self._supervisor.register_partial_output(run_id, lambda: "".join(chunks))
 
+        async def publish_tool_output(
+            run_id: str, data: dict[str, Any], literals: tuple[str, ...]
+        ) -> None:
+            """命令 stdout 增量：转成任务流事件并刷新空闲计时。
+
+            不走 `event_output`：增量包不是统一事件词表里的类型，进 Run 事件队列只会
+            挤占容量；但它是真实进展，必须刷新看护器的空闲计时，否则长命令会被误判超时。
+            只给 output 打码，`call_id` 原样保留（转发层按它把片段拼回同一条命令）。
+            """
+            call_id = str(data.get("call_id") or "")
+            output = data.get("output")
+            if not call_id or not isinstance(output, str) or not output:
+                return
+            await self._container.bus.publish(
+                Events.DSH_EVENT,
+                {
+                    "run_id": run_id,
+                    "event_type": TOOL_OUTPUT_PACKET,
+                    "runtime_id": self.runtime_id,
+                    "call_id": call_id,
+                    "output": redact_assistant_text(literals, output),
+                },
+            )
+            await self._supervisor.note_output(
+                run_id, {"event_type": TOOL_OUTPUT_PACKET, "runtime_id": self.runtime_id}
+            )
+
         async def flush_pending() -> None:
             for kind, tail in list(pending.items()):
                 pending[kind] = ""
@@ -621,6 +650,10 @@ class SdkRuntime:
                     await self._supervisor.note_output(
                         run_id, {"event_type": "progress", "runtime_id": self.runtime_id}
                     )
+                elif kind == TOOL_OUTPUT_PACKET:
+                    # 命令 stdout 增量：只进任务流（同一 call_id 追加），不进 Run 事件队列，
+                    # 否则一帧一个事件会把 128 条的队列冲爆并拖慢收尾。
+                    await publish_tool_output(run_id, data, literals)
                 elif kind in (EVENT_MESSAGE, EVENT_THINKING):
                     value = data.get("delta") or data.get("text") or ""
                     buffered = pending.get(kind, "") + value

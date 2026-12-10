@@ -459,14 +459,10 @@ internal fun V2ChatScreen(
         stream.stages.lastOrNull()?.id == liveAnswer.id
     val timeline = process.stages.timelineRows()
     val currentStageId = stream.stages.lastOrNull()?.id?.takeIf { stream.liveActive }
-    val currentActivity = currentStageId != null &&
-        (timeline.lastOrNull() as? StreamTimelineRow.Activity)?.stages?.last()?.id == currentStageId
     val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
-    val showStreamFooter = showStreamTurn && if (stream.liveActive) {
-        !currentActivity && !writing
-    } else {
-        stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank()
-    }
+    // 进行中的耗时 / 停止动作都在输入框上方的 Working 行里；列表底部只在结束后留总用时。
+    val showStreamFooter = showStreamTurn && !stream.liveActive && !writing &&
+        (stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank())
     val showStreamStatus = stream.terminalError != null ||
         (stream.cancelled && interruptedRun == null) ||
         stream.connection == StreamConnection.RECONNECTING ||
@@ -477,8 +473,7 @@ internal fun V2ChatScreen(
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
         (if (showStreamTurn || sending) 1 else 0) +
-        timeline.size +
-        (if (process.errorLines.isNotEmpty()) 1 else 0) +
+        (if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) 1 else 0) +
         (if (replyText != null) 1 else 0) +
         (if (showStreamFooter || interruptedRun != null) 1 else 0) +
         (if (showPendingChanges) 1 else 0) +
@@ -778,18 +773,24 @@ internal fun V2ChatScreen(
                         })
                     }
                     val contentInset = Modifier.padding(start = 30.dp)
-                    streamTimeline(
-                        rows = timeline,
-                        errorLines = process.errorLines,
-                        currentStageId = currentStageId,
-                        modifier = contentInset,
-                        onOpenUrl = onOpenUrl,
-                        onSend = onSend,
-                        onInspect = {
-                            // 手动查看中间步骤时，后续输出留在下方。
-                            if (listState.canScrollBackward) followingStream = false
-                        },
-                    )
+                    if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) {
+                        // 思考 / 正文 / 命令全部在同一条连续工作流里：一个 item 包住整条时间线，
+                        // 视觉上是过程记录而不是「执行过程」消息块。
+                        item(key = "stream-timeline") {
+                            StreamTimeline(
+                                rows = timeline,
+                                errorLines = process.errorLines,
+                                currentStageId = currentStageId,
+                                modifier = contentInset,
+                                onOpenUrl = onOpenUrl,
+                                onSend = onSend,
+                                onInspect = {
+                                    // 手动查看中间步骤时，后续输出留在下方。
+                                    if (listState.canScrollBackward) followingStream = false
+                                },
+                            )
+                        }
+                    }
                     if (replyText != null) {
                         // 未分相的旧流转为正文时沿用那段文字的 key，阅读位置不会跳动。
                         val replyKey = if (liveAnswer != null && process !== stream) {
@@ -941,7 +942,18 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(4.dp))
         }
 
-        // 执行中不再在输入区上方额外放状态条：停止动作只保留在输入区主按钮上。
+        // Codex 式状态行：Working… 扫光 + 耗时 + 停止；运行结束立即消失。
+        // 只在时间线之后、输入框正上方出现，不占消息块。
+        StreamWorkingBar(
+            stream = stream,
+            running = taskRunning || sending,
+            stopping = stopping,
+            onStop = {
+                Log.i(FLUX_UX_LOG_TAG, "stop tapped from working bar: ask for confirmation")
+                stopConfirmOpen = true
+            },
+            showStop = !chat.isAssistant,
+        )
 
         // 权限模式收进输入卡里的盾牌按钮，不再单独占一行
         if (chat.conversationId == null) {

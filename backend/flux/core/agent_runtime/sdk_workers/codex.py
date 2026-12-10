@@ -18,6 +18,10 @@ _THREAD_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.IGNOR
 _SUPPORTED_MODES = frozenset({"plan", "normal", "full", "unattended"})
 _BARE_TOML_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 ApprovalRequester = Callable[[dict[str, Any]], Awaitable[tuple[bool, str]]]
+#: 命令 stdout 增量攒到这个字符数就下发一帧：按换行聚合，长行也能按块切开
+_OUTPUT_FLUSH_CHARS = 1200
+#: 单次调用累计的原始输出上限（仅用于 completed 事件缺 aggregatedOutput 时兜底）
+_OUTPUT_BUFFER_LIMIT = 1_000_000
 
 
 def _deny(method: str, _data: dict[str, Any] | None) -> dict[str, Any]:
@@ -184,6 +188,63 @@ def _delta_text(item: Any, *names: str) -> str:
     return ""
 
 
+class _CommandOutput:
+    """命令输出增量聚合：按行攒批，作为 `tool_output` 下发。
+
+    codex 的 `item/commandExecution/outputDelta` 已经按顺序给出 stdout/stderr 片段，
+    这里只负责「凑成一条可读的追加片段」：一次下发所有已完整的行（不在行中间切断），
+    未换行的残片留到下一帧；单行超长时按上限硬切，进度条式的 `\\r` 也当行边界，
+    保证手机端能持续滚动，而不是等命令结束才一次性看到全部输出。
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._full: list[str] = []
+        self._size = 0
+
+    def feed(self, delta: str) -> list[str]:
+        """喂入一段原始增量，返回可以立即下发的追加片段（可能为空）。
+
+        一次只切一帧：把当前所有已完整的行一起放出，避免「一行一帧」把 SSE 打爆；
+        没等到换行就攒着，超过上限再按字符硬切。
+        """
+        if not delta:
+            return []
+        self._remember(delta)
+        self._pending += delta
+        cut = self._next_cut()
+        if cut <= 0:
+            return []
+        frame, self._pending = self._pending[:cut], self._pending[cut:]
+        return [frame]
+
+    def drain(self) -> str:
+        """收尾前把剩余尾巴交出来（命令结束时不留残片）。"""
+        tail, self._pending = self._pending, ""
+        return tail
+
+    def aggregated(self) -> str:
+        return "".join(self._full)
+
+    def _next_cut(self) -> int:
+        """切点：最后一个换行（含 `\\r` 刷新）优先，无换行且超上限时按字符硬切。"""
+        pending = self._pending
+        if not pending:
+            return 0
+        line_end = max(pending.rfind("\n"), pending.rfind("\r"))
+        if line_end >= 0:
+            return line_end + 1
+        return _OUTPUT_FLUSH_CHARS if len(pending) >= _OUTPUT_FLUSH_CHARS else 0
+
+    def _remember(self, delta: str) -> None:
+        if self._size >= _OUTPUT_BUFFER_LIMIT:
+            return
+        room = _OUTPUT_BUFFER_LIMIT - self._size
+        piece = delta[:room]
+        self._full.append(piece)
+        self._size += len(piece)
+
+
 async def _run_daemon_thread(fn: Callable[[], Any]) -> Any:
     """在 daemon 线程里跑同步 SDK，避免取消后线程阻塞解释器退出。
 
@@ -269,6 +330,23 @@ async def run(
             turn = client.turn_start(thread.id, request["instruction"]).turn
             text: list[str] = []
             turn_error = ""
+            #: item_id → 命令输出聚合器：增量片段按 call_id 归属，命令结束时清掉
+            outputs: dict[str, _CommandOutput] = {}
+
+            def flush_output(item_id: str) -> None:
+                """把攒住的尾巴立刻下发（命令结束/取消/失败时都要调）。"""
+                output = outputs.get(item_id)
+                if output is None:
+                    return
+                tail = output.drain()
+                if not tail:
+                    return
+                with contextlib.suppress(RuntimeError):
+                    # 事件循环已在收尾（取消/超时）时放弃这一帧，不能反过来掩盖真实错误
+                    asyncio.run_coroutine_threadsafe(
+                        emit("tool_output", {"call_id": item_id, "output": tail}), loop
+                    ).result()
+
             try:
                 while True:
                     event = client.next_turn_notification(turn.id)
@@ -318,9 +396,28 @@ async def run(
                     elif event.method in (
                         "item/commandExecution/outputDelta",
                         "item/fileChange/outputDelta",
-                        "item/mcpToolCall/progress",
                     ):
-                        # 长时间命令 / MCP 调用的过程输出也算进展，不能等到 item 完成
+                        # 命令/补丁的过程输出：按 call_id 归属，凑成行后立即下发增量，
+                        # 客户端把同一 call_id 的 output 按顺序拼接即可实时滚动。
+                        payload = event.payload
+                        item_id = _delta_text(payload, "item_id", "itemId")
+                        delta = _delta_text(payload, "delta", "output", "chunk", "message", "text")
+                        if item_id and delta:
+                            output = outputs.get(item_id)
+                            if output is None:
+                                output = outputs[item_id] = _CommandOutput()
+                            for frame in output.feed(delta):
+                                asyncio.run_coroutine_threadsafe(
+                                    emit("tool_output", {"call_id": item_id, "output": frame}),
+                                    loop,
+                                ).result()
+                        elif delta:
+                            # 拿不到 item_id 时退化为旧行为：只刷新空闲计时，不投影给 UI
+                            asyncio.run_coroutine_threadsafe(
+                                emit("progress", {"delta": delta[:2000]}), loop
+                            ).result()
+                    elif event.method == "item/mcpToolCall/progress":
+                        # MCP 调用的进展只刷新空闲计时，不能等到 item 完成
                         delta = _delta_text(
                             event.payload, "delta", "output", "chunk", "message", "text"
                         )
@@ -332,15 +429,19 @@ async def run(
                         item = getattr(event.payload, "item", None)
                         item_type = str(getattr(item, "type", "") or "")
                         if item_type in {"commandExecution", "mcpToolCall", "fileChange"}:
+                            call_id = str(getattr(item, "id", "") or "")
+                            if call_id and item_type == "commandExecution":
+                                outputs.setdefault(call_id, _CommandOutput())
+                            detail = _delta_text(item, "command", "arguments", "path")
                             asyncio.run_coroutine_threadsafe(
                                 emit(
                                     "tool_call",
                                     {
-                                        "call_id": str(getattr(item, "id", "") or ""),
+                                        "call_id": call_id,
                                         "name": str(_delta_text(item, "tool", "name") or item_type),
-                                        "input": _delta_text(item, "command", "arguments", "path")[
-                                            :600
-                                        ],
+                                        # detail 是转发层认的命令行字段：命令卡据此显示命令行
+                                        "detail": detail[:600],
+                                        "input": detail[:600],
                                     },
                                 ),
                                 loop,
@@ -349,15 +450,20 @@ async def run(
                         item = getattr(event.payload, "item", None)
                         item_type = str(getattr(item, "type", "") or "")
                         if item_type in {"commandExecution", "mcpToolCall", "fileChange"}:
+                            call_id = str(getattr(item, "id", "") or "")
+                            # 先补发尾巴，再发收尾：客户端按序拼接后正好等于完整输出
+                            flush_output(call_id)
+                            output = outputs.pop(call_id, None)
+                            complete = _delta_text(item, "aggregatedOutput", "result")
+                            if not complete and output is not None:
+                                complete = output.aggregated()
                             asyncio.run_coroutine_threadsafe(
                                 emit(
                                     "tool_result",
                                     {
-                                        "call_id": str(getattr(item, "id", "") or ""),
+                                        "call_id": call_id,
                                         "name": str(_delta_text(item, "tool", "name") or item_type),
-                                        "output": _delta_text(item, "aggregatedOutput", "result")[
-                                            :2000
-                                        ],
+                                        "output": complete[:2000],
                                         "is_error": str(getattr(item, "status", "") or "")
                                         == "failed",
                                     },
@@ -365,6 +471,9 @@ async def run(
                                 loop,
                             ).result()
             finally:
+                # 命令没等到 completed（取消/失败）也要把已攒的尾巴放出去
+                for item_id in list(outputs):
+                    flush_output(item_id)
                 client.unregister_turn_notifications(turn.id)
 
     try:

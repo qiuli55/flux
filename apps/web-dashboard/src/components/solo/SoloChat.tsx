@@ -8,9 +8,11 @@
  * 数据全部是后端落库的真实消息（GET /tasks/{id}/messages，seq 游标分页），
  * 本组件不做任何本地伪造。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TaskMessage } from "../../api/types";
+import { StreamStatusLine, StreamTimeline } from "../stream/StreamTimeline";
+import { dedupeStreamText, ensureRunningSnapshot, type StreamSnapshot } from "../stream/streamModel";
 import { presentMessage, StructuredMessageCard } from "./MessageCards";
 
 const FLUX_AVATAR = (
@@ -71,6 +73,13 @@ interface Props {
   error: string | null;
   sending: boolean;
   sendingHint: string;
+  /** 当前任务的实时工作流（思考 / 命令 / 正文 + Working 状态行） */
+  stream?: StreamSnapshot;
+  /** 任务是否正在执行：还没有任何增量时也要显示 Working 状态行 */
+  running?: boolean;
+  /** 停止本轮执行（Esc / 状态行按钮） */
+  onStop?: () => void;
+  stopping?: boolean;
   onLoadOlder: () => void;
   onCopy: (text: string) => void;
   onQuote: (text: string) => void;
@@ -85,6 +94,10 @@ export function SoloChat({
   error,
   sending,
   sendingHint,
+  stream,
+  running = false,
+  onStop,
+  stopping,
   onLoadOlder,
   onCopy,
   onQuote,
@@ -171,6 +184,50 @@ export function SoloChat({
     updateThumb();
   }, [messages, sending, updateAway, updateThumb]);
 
+  // 本轮最终答复已落库成消息时，时间线尾部那段正文就不再重复画一遍
+  const persistedReply = useMemo(() => {
+    const resultId = stream?.resultMessageId;
+    if (!resultId) return "";
+    return messages.find((message) => message.id === resultId)?.content ?? "";
+  }, [stream?.resultMessageId, messages]);
+  const visibleStream = useMemo(() => {
+    if (!stream) return stream;
+    return ensureRunningSnapshot(dedupeStreamText(stream, persistedReply), running);
+  }, [stream, persistedReply, running]);
+  const hasWorkflow = Boolean(
+    visibleStream && (visibleStream.stages.length > 0 || visibleStream.errors.length > 0),
+  );
+  const workflow = hasWorkflow && visibleStream ? (
+    <div className="msg is-in" key="stream-workflow">
+      <span className="ava ava-flux">{FLUX_AVATAR}</span>
+      <div className="msg-body">
+        <div className="msg-meta">Flux · 工作流</div>
+        <StreamTimeline snapshot={visibleStream} showStatus={false} />
+      </div>
+    </div>
+  ) : null;
+  /**
+   * 本轮最终答复落库后的那条消息：工作流挂在它上面，过程在前、结果在后。
+   * 只认本轮真正落库的 message id（resultMessageId），避免把工作流错放到上一轮答复前。
+   */
+  const lastReplyId = useMemo(() => {
+    const resultId = visibleStream?.resultMessageId;
+    if (!resultId) return "";
+    return messages.some((message) => message.id === resultId) ? resultId : "";
+  }, [visibleStream?.resultMessageId, messages]);
+  const finalReplyRendered = Boolean(workflow) && Boolean(lastReplyId);
+  const streamRevision = visibleStream?.stages.length ?? 0;
+  const streamTail = visibleStream?.stages[visibleStream.stages.length - 1];
+  const streamTailSize =
+    streamTail && streamTail.type !== "tool" ? streamTail.text.length : streamTail ? streamTail.step.output.length : 0;
+  // 流式时间线更新：贴在底部时继续跟随；用户上翻后不抢滚动位置
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    if (!away) scroller.scrollTop = scroller.scrollHeight;
+    updateThumb();
+  }, [streamRevision, streamTailSize, away, updateThumb]);
+
   // 内容高度变化（图片/输入指示器/窗口缩放）时同步滑块
   useEffect(() => {
     const chat = chatRef.current;
@@ -242,8 +299,10 @@ export function SoloChat({
     updateThumb();
   };
 
+  const showStatus = Boolean(visibleStream && (visibleStream.live || visibleStream.stages.length > 0));
+
   return (
-    <div className="chat-wrap" ref={wrapRef}>
+    <div className={`chat-wrap${showStatus ? " has-status" : ""}`} ref={wrapRef}>
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="chat" ref={chatRef}>
           {loading ? (
@@ -259,10 +318,11 @@ export function SoloChat({
             </div>
           )}
 
-          {messages.map((message) => {
+          {messages.flatMap((message) => {
             if (message.kind === "summary" || message.kind === "handoff") {
               return null;
             }
+            const isFinalReply = Boolean(workflow) && message.id === lastReplyId;
             const isUser = message.role === "user";
             const card = taskId ? presentMessage(message, taskId) : null;
             const clarify = message.payload?.clarify ?? [];
@@ -273,7 +333,7 @@ export function SoloChat({
             const shotUrl = message.kind === "screenshot" ? message.payload?.data_url : undefined;
             const shotLabel = message.payload?.label ?? "";
             const { quote, body } = isUser ? splitQuote(message.content) : { quote: null, body: message.content };
-            return (
+            const node = (
               <div className="msg is-in" key={message.id}>
                 {isUser ? (
                   <span className="ava ava-user">孟</span>
@@ -373,9 +433,12 @@ export function SoloChat({
                 </div>
               </div>
             );
+            return isFinalReply ? [<Fragment key="workflow">{workflow}</Fragment>, node] : [node];
           })}
 
-          {sending ? (
+          {!finalReplyRendered && workflow ? workflow : null}
+
+          {sending && !(visibleStream?.live ?? false) ? (
             <div className="msg msg-typing">
               <span className="ava ava-flux">{FLUX_AVATAR}</span>
               <div className="msg-body">
@@ -407,6 +470,9 @@ export function SoloChat({
       >
         回到最新 ↓
       </button>
+      {showStatus && visibleStream ? (
+        <StreamStatusLine snapshot={visibleStream} onStop={onStop} stopping={stopping} />
+      ) : null}
     </div>
   );
 }
