@@ -613,7 +613,22 @@ async def get_task_context(
         task_uuid, limit=limit, kinds=CONTEXT_MESSAGE_KINDS
     )
     usage = measure_context([], message_count=total, limit=limit, extra_chars=len(instruction))
-    return ok({**usage.to_dict(), "package": package})
+    return ok(
+        {
+            **usage.to_dict(),
+            "package": package,
+            "window": {
+                "source": "instruction_characters",
+                "unit": "characters",
+                "used_chars": usage.instruction_chars,
+                "budget_chars": usage.budget_chars,
+                "used_tokens": None,
+                "effective_budget_tokens": None,
+                "percent": usage.percent,
+                "level": usage.level,
+            },
+        }
+    )
 
 
 @router.post("/{task_id}/forward-upload")

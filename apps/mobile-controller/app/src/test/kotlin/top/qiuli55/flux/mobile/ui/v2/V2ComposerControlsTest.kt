@@ -256,7 +256,7 @@ class V2ComposerControlsTest {
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_RING).performClick()
         rule.onNodeWithTag(V2ComposerTags.CONTEXT_INFO).assertIsDisplayed()
         rule.onNodeWithText("42%").assertIsDisplayed()
-        rule.onNodeWithText("发送预算 ·", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("指令预算 ·", substring = true).assertIsDisplayed()
         rule.onNodeWithText("字符", substring = true).assertIsDisplayed()
         rule.onNodeWithText("可参考的历史 ·", substring = true).assertIsDisplayed()
     }

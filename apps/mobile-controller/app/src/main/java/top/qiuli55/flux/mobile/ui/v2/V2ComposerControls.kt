@@ -1,6 +1,8 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -144,7 +146,8 @@ internal fun ContextRingButton(
     modifier: Modifier = Modifier,
     diameter: Dp = 44.dp,
 ) {
-    val percent = usage.percent.coerceIn(0, 100)
+    val percent = (usage.window?.percent ?: usage.percent).coerceIn(0, 100)
+    val arcPercent = animateFloatAsState(percent.toFloat(), tween(250), label = "context-ring")
     val arcColor = contextRingColor(usage)
     Box(
         modifier
@@ -152,7 +155,13 @@ internal fun ContextRingButton(
             .size(diameter)
             .clip(CircleShape)
             .clickable(onClick = onClick)
-            .semantics { contentDescription = "上下文占用 $percent%" },
+            .semantics {
+                contentDescription = if (usage.window?.unit == "characters") {
+                    "指令字符预算 $percent%"
+                } else {
+                    "上下文占用 $percent%"
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(22.dp)) {
@@ -168,8 +177,7 @@ internal fun ContextRingButton(
                 size = arcSize,
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
-            // 0% 也留一小段，让「有仪表但还没用量」在视觉上可辨识。
-            val sweep = if (percent <= 0) 0f else 360f * (percent / 100f)
+            val sweep = 360f * (arcPercent.value / 100f)
             if (sweep > 0f) {
                 drawArc(
                     color = arcColor,
@@ -185,10 +193,13 @@ internal fun ContextRingButton(
     }
 }
 
-internal fun contextRingColor(usage: TaskContextUsage): Color = when (usage.level) {
-    "full" -> V2Colors.rose
-    "warning" -> V2Colors.amber
-    else -> V2Colors.blue
+internal fun contextRingColor(usage: TaskContextUsage): Color = when {
+    usage.window?.unit == "characters" -> V2Colors.ink(.48f)
+    else -> when (usage.window?.level ?: usage.level) {
+        "full" -> V2Colors.rose
+        "warning" -> V2Colors.amber
+        else -> V2Colors.blue
+    }
 }
 
 /** 点环後展开的占用详情文案：等级提示 + 具体数字，不丢信息。 */
@@ -211,7 +222,7 @@ internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Mo
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Label("下一轮上下文", 14f, V2Colors.ink(.88f), weight = FontWeight.Medium)
+            Label("下一轮指令预算", 14f, V2Colors.ink(.88f), weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             if (usage.budgetChars > 0) {
                 Label("$percent%", 18f, contextRingColor(usage), FontWeight.SemiBold, mono = true)
@@ -226,7 +237,7 @@ internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Mo
                     Box(Modifier.fillMaxWidth(percent / 100f).height(4.dp).background(contextRingColor(usage)))
                 }
             }
-            Label("发送预算 · $used / $capacity 字符", 12f, V2Colors.ink(.73f))
+            Label("指令预算 · $used / $capacity 字符", 12f, V2Colors.ink(.73f))
             val over = usage.usedChars - usage.budgetChars
             if (over > 0) {
                 Label("超出预算 ${numbers.format(over)} 字符", 11f, V2Colors.rose)

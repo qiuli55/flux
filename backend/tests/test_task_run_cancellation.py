@@ -62,18 +62,19 @@ class _Stream:
         raise AssertionError("取消后不应广播 run_started")
 
 
-class _HangingKeyVault:
-    def __init__(self, reached: asyncio.Event) -> None:
-        self.reached = reached
-
+class _KeyVault:
     async def channel_for_task(self, task):  # noqa: ANN001, ANN202, ARG002
-        self.reached.set()
-        await asyncio.Event().wait()
+        return None
 
 
 class _Runtime:
+    def __init__(self, reached: asyncio.Event | None) -> None:
+        self.reached = reached
+
     async def prepare(self, **kwargs):  # noqa: ANN003, ANN202, ARG002
-        raise AssertionError("取消应发生在 prepare 之前")
+        assert self.reached is not None
+        self.reached.set()
+        await asyncio.Event().wait()
 
     async def start(self, launch):  # noqa: ANN001, ANN202, ARG002
         raise AssertionError("取消应发生在 start 之前")
@@ -117,9 +118,9 @@ class _ContextAssembler:
         return None
 
 
-def _service(container: SimpleNamespace) -> TaskRunService:
+def _service(container: SimpleNamespace, reached: asyncio.Event | None = None) -> TaskRunService:
     service = TaskRunService(container)  # type: ignore[arg-type]
-    service._runtime = lambda runtime_id: _Runtime()  # type: ignore[assignment]  # noqa: SLF001
+    service._runtime = lambda runtime_id: _Runtime(reached)  # type: ignore[assignment]  # noqa: SLF001
     return service
 
 
@@ -132,11 +133,11 @@ async def test_start_cancelled_after_running_is_marked_failed() -> None:
     container = SimpleNamespace(
         task_repo=repo,
         task_stream=stream,
-        key_vault=_HangingKeyVault(reached),
+        key_vault=_KeyVault(),
         context_assembler=_ContextAssembler(),
         settings=SimpleNamespace(agent_sdk_only=False, redaction_literal_list=()),
     )
-    service = _service(container)
+    service = _service(container, reached)
 
     running = asyncio.create_task(service.start(task))  # type: ignore[arg-type]
     await reached.wait()
@@ -162,7 +163,7 @@ async def test_start_cancelled_before_running_keeps_previous_status() -> None:
     container = SimpleNamespace(
         task_repo=repo,
         task_stream=stream,
-        key_vault=_HangingKeyVault(asyncio.Event()),
+        key_vault=_KeyVault(),
         context_assembler=_ContextAssembler(),
         settings=SimpleNamespace(agent_sdk_only=False, redaction_literal_list=()),
     )

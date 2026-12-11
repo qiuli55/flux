@@ -50,3 +50,6 @@ def test_context_reports_instruction_even_with_empty_history(client):
     ).json()["data"]
     data = client.get(f"/api/v1/tasks/{created['id']}/context").json()["data"]
     assert data["instruction_chars"] > 0
+    assert data["window"]["source"] == "instruction_characters"
+    assert data["window"]["used_tokens"] is None
+    assert data["window"]["used_chars"] == data["instruction_chars"] <= data["budget_chars"]
