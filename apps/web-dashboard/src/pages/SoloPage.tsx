@@ -1089,7 +1089,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setSending(true);
     setDraft("");
     try {
-      if (task && sendPreferences && (task.run_id || taskFinal) && task.origin !== "assistant") {
+      if (task && sendPreferences && (task.run_id || taskFinal) && (task.origin ?? "chat") === "chat") {
         const previous = turnRequest.current;
         const body = previous?.taskId === target && previous.body.content === payload
           ? previous.body
