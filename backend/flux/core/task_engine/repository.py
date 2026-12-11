@@ -477,6 +477,18 @@ class TaskRepository:
                 .values(run_id=None, status=previous_status)
             )
 
+    async def mark_interrupted_start(self, task_id: uuid.UUID, run_id: str) -> None:
+        async with self._session_factory.begin() as session:
+            await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.run_id == run_id,
+                    Task.status == TaskStatus.RUNNING.value,
+                )
+                .values(status=TaskStatus.FAILED.value)
+            )
+
     async def reopen(self, task_id: uuid.UUID) -> Task:
         """把终态对话重新打开：清掉上一轮 run_id、状态回到 pending。
 

@@ -39,7 +39,7 @@ from flux.core.context.redact import redact
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.permissions.modes import normalize_mode
 from flux.core.task_engine.assistant import validate_confirmation_items
-from flux.enums import AgentInstallStatus, MemoryLayer, TaskStatus
+from flux.enums import AgentInstallStatus, MemoryLayer
 from flux.errors import AIOSError, BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.task import Task
@@ -132,40 +132,38 @@ class TaskRunService:
         # 任务就永远收不到自己的终态（P0-05）。
         run_id = reserved_run_id or uuid.uuid4().hex
         previous_status = task.status
-        task = await container.task_repo.reserve_run(
-            task,
-            run_id,
-            queued=reserved_run_id is not None,
-            retry=retry_run,
-        )
+        bound = False
+        reserved = False
         try:
+            task = await container.task_repo.reserve_run(
+                task,
+                run_id,
+                queued=reserved_run_id is not None,
+                retry=retry_run,
+            )
+            reserved = True
             await container.context_assembler.persist(run_id, task_uuid, package, instruction)
-            # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
             container.task_stream.bind_run(run_id, str(task_uuid))
+            bound = True
             launch = await runtime.prepare(
                 task=task, agent=agent, run_id=run_id, instruction=instruction, channel=channel
             )
             if images:
                 launch.direct_images = images
             proc = await runtime.start(launch)
-        except Exception:
-            # 起 Run 失败（未启用 / 令牌签发失败 / patch 写不出 / 装配不齐）时撤回预登记：
-            # 否则任务卡在"看起来在跑"，用户既看不到 Agent 也再也点不动「开始执行」。
-            container.task_stream.unbind_run(run_id)
-            await container.task_repo.release_failed_start(task_uuid, run_id, previous_status)
-            raise
         except asyncio.CancelledError:
-            # CancelledError 不是 Exception 子类，必须显式收尾，否则任务会一直停在
-            # running。已置 running 的任务按失败记录（不回滚成旧状态）；若取消发生在
-            # running 落库之前，则只撤回 run_id 预登记、保持原状态，绝不把从未启动的
-            # 任务强行改成失败。收尾失败也不能吞掉取消，最后仍重新抛出。
-            container.task_stream.unbind_run(run_id)
+            if bound:
+                container.task_stream.unbind_run(run_id)
+            # A cancellation can reach the caller while the claim transaction commits.
+            # The guarded update only affects the reservation made for this exact Run.
             with contextlib.suppress(Exception):
-                fresh = await container.task_repo.get(task_uuid)
-                if TaskStatus(getattr(fresh, "status", "")) is TaskStatus.RUNNING:
-                    await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
-                else:
-                    await container.task_repo.set_run_id(task_uuid, None)
+                await container.task_repo.mark_interrupted_start(task_uuid, run_id)
+            raise
+        except Exception:
+            if bound:
+                container.task_stream.unbind_run(run_id)
+            if reserved:
+                await container.task_repo.release_failed_start(task_uuid, run_id, previous_status)
             raise
 
         await container.task_stream.publish(
