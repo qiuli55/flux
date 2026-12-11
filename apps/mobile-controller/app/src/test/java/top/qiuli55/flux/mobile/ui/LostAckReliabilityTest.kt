@@ -11,6 +11,8 @@ import org.junit.Test
 import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.ChangeVerification
+import top.qiuli55.flux.mobile.data.ChatSendPreferences
+import top.qiuli55.flux.mobile.data.PendingTurnRequest
 import top.qiuli55.flux.mobile.data.DesignNode
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
@@ -79,6 +81,30 @@ class LostAckReliabilityTest {
         val back = store.load(aliceNodeA)
         assertEquals("Alice 草稿", back.text)
         assertEquals(listOf("u9"), back.attachments.map { it.id })
+    }
+
+    @Test
+    fun queuedTurnKeepsItsOriginalRunAndRevisionAfterProcessRestart() {
+        val backend = InMemoryDraftBackend()
+        val scope = DraftScope("alice", "node", "task")
+        val request = PendingTurnRequest(
+            id = "request-id", content = "原消息", attachmentIds = listOf("photo"),
+            observedRunId = "original-run",
+            preferences = ChatSendPreferences(mode = "interrupt", revision = 7),
+            directImages = true,
+        )
+        val store = DraftStore(backend)
+        store.updateDraft(scope, "原消息", listOf(UploadedAttachment(id = "photo", name = "a.png")))
+        store.savePendingTurn(scope, request)
+        store.updateDraft(scope, "下一条草稿", emptyList())
+
+        val afterRestart = DraftStore(backend)
+        assertEquals("下一条草稿", afterRestart.load(scope).text)
+        assertEquals(request, afterRestart.load(scope).pendingTurn)
+        assertNull(afterRestart.load(scope.copy(accountKey = "bob")).pendingTurn)
+        afterRestart.savePendingTurn(scope, null)
+        assertNull(afterRestart.load(scope).pendingTurn)
+        assertEquals("下一条草稿", afterRestart.load(scope).text)
     }
 
     @Test

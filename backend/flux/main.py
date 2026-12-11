@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI
 
@@ -104,10 +104,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             stop_turns.set()
-            try:
+            with suppress(TimeoutError):
                 await asyncio.wait_for(turn_dispatcher, timeout=5)
-            except TimeoutError:
-                pass
         if log_upload_task is not None and not log_upload_task.done():
             log_upload_task.cancel()
         if memory_sync_task is not None and not memory_sync_task.done():
