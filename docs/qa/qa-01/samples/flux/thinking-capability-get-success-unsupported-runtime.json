@@ -1,0 +1,67 @@
+{
+  "id": "thinking-capability-get-success-unsupported-runtime",
+  "spec_id": "thinking",
+  "spec_section": "main C6",
+  "outcome": "success-unsupported-runtime",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agent-runtime/thinking",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "ab358d6d-232c-4349-94e9-3b7ba93b8009"
+    },
+    "query": {
+      "runtime": "not-a-runtime",
+      "model": ""
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "runtime": "not-a-runtime",
+        "model": "",
+        "supported": false,
+        "levels": [
+          {
+            "value": "none",
+            "label": "关闭",
+            "available": false
+          },
+          {
+            "value": "low",
+            "label": "低",
+            "available": false
+          },
+          {
+            "value": "medium",
+            "label": "中",
+            "available": false
+          },
+          {
+            "value": "high",
+            "label": "高",
+            "available": false
+          }
+        ],
+        "default": "none",
+        "reason": "当前执行引擎不支持思考档位",
+        "native": {}
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未知 runtime 仍返回 200，supported=false（与 DSH 不支持思考档位同一信封）。"
+}

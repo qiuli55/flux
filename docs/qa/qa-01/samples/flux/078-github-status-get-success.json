@@ -1,0 +1,47 @@
+{
+  "id": "078-github-status-get-success",
+  "spec_id": "078",
+  "spec_section": "13.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/github/status",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "41a0d0c2-f19a-4efa-b2dc-e22c4d22290c"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "logged_in": false,
+        "login": null,
+        "name": null,
+        "avatar_url": null,
+        "token_kind": null,
+        "scopes": null,
+        "updated_at": null,
+        "device_flow_ready": true,
+        "oauth_ready": true,
+        "oauth_redirect_uri": "flux://github-link",
+        "pending_login": null
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

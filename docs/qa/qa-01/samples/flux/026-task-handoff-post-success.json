@@ -1,0 +1,48 @@
+{
+  "id": "026-task-handoff-post-success",
+  "spec_id": "026",
+  "spec_section": "6.9",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/56af0bc2-ef58-449c-ad00-49cf779af181/handoff",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "d86a64b3-efc0-4e7a-9261-17f0fe77b028"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "summary": "[local-echo] 收到 2 条消息；最后一条用户输入：任务描述：用于前情摘要的空闲对话\n用户：请总结到目前为止的进度。\n助手：已整理出当前进度摘要草稿。",
+        "provider": "local",
+        "model": "local-echo",
+        "usage": {
+          "input_tokens": 57,
+          "output_tokens": 20,
+          "total_tokens": 77
+        },
+        "latency_ms": 0,
+        "source_messages": 2,
+        "truncated": false,
+        "from_task_id": "56af0bc2-ef58-449c-ad00-49cf779af181"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "空闲任务经仓储写入消息后请求前情摘要；不走 POST /messages，以免拉起执行。"
+}

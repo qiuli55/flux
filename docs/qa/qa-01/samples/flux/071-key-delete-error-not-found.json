@@ -1,0 +1,37 @@
+{
+  "id": "071-key-delete-error-not-found",
+  "spec_id": "071",
+  "spec_section": "12.4",
+  "outcome": "error-not-found",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/keys/00000000-0000-4000-8000-000000000000",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "5b036aa9-3504-4cab-a8bd-3e539d8c9580"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "not_found",
+      "message": "密钥 00000000-0000-4000-8000-000000000000 不存在",
+      "data": {
+        "key_id": "00000000-0000-4000-8000-000000000000"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

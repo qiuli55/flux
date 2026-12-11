@@ -1,0 +1,78 @@
+{
+  "title": "待补录接口（不编造响应）",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "updated_at": "2026-12-02T01:36:42+08:00",
+  "timezone": "Asia/Shanghai (UTC+8)",
+  "items": [
+    {
+      "id": "BE-01",
+      "apis": [
+        "PATCH /api/v1/tasks/{id}  (#29 重命名)",
+        "已存在接口的字段扩展：state_version、liveness、title、updated_at、last_message_preview、client_message_id、execution、sort=updated_desc、page_token 等"
+      ],
+      "reason": "待 BE-01 合入后补录"
+    },
+    {
+      "id": "BE-03",
+      "apis": [
+        "GET /api/v1/execution/catalog  (#14)",
+        "GET /api/v1/keys 的 last_probe 扩展",
+        "多订阅账号：按 account_id 登录/断开与 source_id"
+      ],
+      "reason": "待 BE-03 合入后补录。思考档位已按 main 现有 /agent-runtime/thinking 与 /tasks/{id}/thinking-level 录制，不重造。"
+    },
+    {
+      "id": "BE-07",
+      "apis": [
+        "GET /api/v1/artifacts/{id}/editable  (#40)",
+        "PUT /api/v1/artifacts/{id}/editable  (#41)",
+        "GET /api/v1/artifacts 的 metadata.design_available、thumbnail_url 扩展"
+      ],
+      "reason": "待 BE-07 合入后补录"
+    },
+    {
+      "id": "BE-09",
+      "apis": [
+        "PATCH /api/v1/mcp-connectors/{id}  (#77)",
+        "POST /api/v1/mcp-connectors 的 auth 扩展"
+      ],
+      "reason": "待 BE-09 合入后补录"
+    },
+    {
+      "id": "CL-app-namespace",
+      "apis": [
+        "账号服务 App 专属新接口一律 /api/app/*（不带 v1），统一五段式信封：队列、设备令牌、连接器扩展、中转",
+        "GET/POST/PATCH/DELETE /api/app/connectors/{id}",
+        "中转 /api/app/devices/{id}/p/...（须透传 Idempotency-Key 与 X-Request-Id）",
+        "按账号隔离的设备令牌相关接口"
+      ],
+      "reason": "待账号服务 CL 包实现后补录。这些接口尚未实现，本包不编造响应。/api/app/* 只放 App 专属能力，不含改密码、注销 refresh 等账号身份接口。老的 /api/auth/* 与 /api/devices 保持不动，已在 /tmp 临时拷贝中录制。"
+    },
+    {
+      "id": "CL-01-remaining",
+      "apis": [
+        "POST /api/auth/* 改密码（规格 #10，待实现后按实际路径补录）",
+        "POST /api/auth/* 注销 refresh token（规格 #11，待实现后按实际路径补录）"
+      ],
+      "reason": "账号身份接口，继续放在旧的 /api/auth/*（桌面端和网页也要用），待实现后补录。不走 /api/app/*。本包不编造响应。"
+    },
+    {
+      "id": "not-this-batch",
+      "apis": [
+        "POST /api/v1/tasks/{id}/resume  (#30)、GET /api/v1/operations/{id}  (#31) — BE-02",
+        "助理空间 /api/v1/assistants/*、/skills、/assistants/status  (#50–#58) — BE-05",
+        "素材整理与网页提取 (#47–#49) — BE-08，本批暂不派",
+        "账号云通知/推送/公开目录 (#82–#94) — 若实现，应在 /api/app/* 下，待 CL 包"
+      ],
+      "reason": "不在本批或依赖未开工的包，合入后再补录。"
+    },
+    {
+      "id": "out-of-scope",
+      "apis": [
+        "群聊与 /api/v1/groups",
+        "规格 04 第 3.5 节另起的 register + verification_id / email/verify / reset/validate 邮件链接方案"
+      ],
+      "reason": "产品裁定：不做群聊；注册和找回沿用 main 已有的 register/send-code、register/token、password/forgot、password/reset（已录）。"
+    }
+  ]
+}
