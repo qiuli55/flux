@@ -2,6 +2,11 @@ name: Desktop Electron
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Build only the Windows x64 candidate
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,19 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            arch: x64
-            ide: win32-x64
-          - os: ubuntu-22.04
-            arch: x64
-            ide: linux-x64
-          - os: macos-15-intel
-            arch: x64
-            ide: darwin-x64
-          - os: macos-latest
-            arch: arm64
-            ide: darwin-arm64
+        include: ${{ fromJSON(inputs.windows_only &&
+          '[{"os":"windows-latest","arch":"x64","ide":"win32-x64"}]' ||
+          '[{"os":"windows-latest","arch":"x64","ide":"win32-x64"},{"os":"ubuntu-22.04","arch":"x64","ide":"linux-x64"},{"os":"macos-15-intel","arch":"x64","ide":"darwin-x64"},{"os":"macos-latest","arch":"arm64","ide":"darwin-arm64"}]') }}
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -69,11 +64,21 @@ jobs:
         run: |
           $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
           node apps/desktop/test/embedded-ide-smoke.mjs
+      - name: Record Windows installer checksum
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem apps/desktop/release/*.exe -File)
+          if ($installers.Count -ne 1) { throw "Expected one Windows installer" }
+          $installers | ForEach-Object {
+            "$( (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)"
+          } | Set-Content -Encoding ascii apps/desktop/release/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: Flux-${{ runner.os }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
             apps/desktop/release/*.exe
+            apps/desktop/release/SHA256SUMS
             apps/desktop/release/*.dmg
             apps/desktop/release/*.AppImage

@@ -169,6 +169,7 @@
       "clip": "boolean，text/button/pill/input/nav 为 true",
       "ellipse": "boolean，circle 或等宽高的 decor",
       "text": "null | IRText",
+      "image": "null | {src, fit, posX, posY}",
       "children": "IRNode[]",
       "control": "switch / slider / nav 专有，见 IRControl"
     },

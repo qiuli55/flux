@@ -70,7 +70,9 @@ def test_font_stacks_match_spec(spec: dict[str, Any]) -> None:
 
 def test_line_break_contract_matches_css(spec: dict[str, Any]) -> None:
     rules = spec["lineBreaking"]
-    assert "word-break:break-word" in render._CSS
+    text_rule = render._CSS.split(".tx{", 1)[1].split("}", 1)[0].split(";")
+    assert {"word-break:normal", "overflow-wrap:break-word", "line-break:strict"} <= set(text_rule)
+    assert "word-break:break-word" not in text_rule
     assert rules["clamp"].startswith("maxLines 缺省 3")
     assert spec["typography"]["textLinesLimit"] == 64
     assert spec["typography"]["autoFitMinScale"] == 0.6

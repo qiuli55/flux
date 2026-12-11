@@ -518,16 +518,18 @@ def test_export_svg_missing_maps_to_not_found(design_client_app) -> None:
     assert response.json()["code"] == "not_found"
 
 
-def test_preview_cache_key_uses_version_then_content(tmp_path) -> None:
+def test_preview_cache_key_includes_content_even_when_versioned(tmp_path) -> None:
     meta = {"id": "home"}
     versioned = {"id": "d1", "version": 7}
     unversioned = {"id": "d1"}
 
     a = _cache_path(tmp_path, versioned, meta, 2.0, "<p>one</p>")
     b = _cache_path(tmp_path, versioned, meta, 2.0, "<p>two</p>")
-    # 有版本号时文件名只认版本，内容不同也复用同一张
-    assert a.name == "d1-v7-home-x2.png"
-    assert a == b
+    # 同一版本换封面也应失效，内容完全相同时才复用。
+    assert a.name.startswith("d1-v7-") and a.name.endswith("-home-x2.png")
+    assert a != b
+    assert a == _cache_path(tmp_path, versioned, meta, 2.0, "<p>one</p>")
+    assert a != _cache_path(tmp_path, {**versioned, "version": 8}, meta, 2.0, "<p>one</p>")
     c = _cache_path(tmp_path, unversioned, meta, 2.0, "<p>one</p>")
     d = _cache_path(tmp_path, unversioned, meta, 2.0, "<p>two</p>")
     # 没有版本号时用内容摘要兜底，改稿后不会命中旧图

@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Existing Android release tag (vX.Y.Z)
         type: string
-        required: true
+        required: false
   push:
     branches: [main]
     tags: ["v*"]
@@ -72,7 +72,7 @@ jobs:
             mkdir -p keystore
             printf '%s' "$FLUX_KEYSTORE_BASE64" | base64 -d > keystore/flux-release.jks
             echo "分发签名 keystore 已还原"
-          elif [[ -n "$RELEASE_TAG" ]]; then
+          elif [[ -n "$RELEASE_TAG" || "${{ github.event_name }}" == workflow_dispatch ]]; then
             echo "::error::发布需要历史分发签名的 FLUX_KEYSTORE_BASE64"
             exit 1
           else
@@ -102,12 +102,27 @@ jobs:
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
 
       # 只上传分支构建的 debug 包，供手动检查；tag 的产物在下一步挂到 Release。
+      - name: Verify candidate APK and record checksum
+        if: env.RELEASE_TAG == '' && github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          "$TOOLS/aapt" dump badging "$APK" > app/build/outputs/apk/debug/apk-badging.txt
+          "$TOOLS/apksigner" verify --print-certs "$APK" > app/build/outputs/apk/debug/apk-signature.txt
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: ec560d8d7ae3a15cc06c876a339e8e7e6190d37aca744e105a839710ba470c05' app/build/outputs/apk/debug/apk-signature.txt
+          (cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS)
+
       - name: Upload debug APK
         if: env.RELEASE_TAG == '' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: flux-mobile-debug-${{ github.ref_name }}
-          path: apps/mobile-controller/app/build/outputs/apk/debug/app-debug.apk
+          name: flux-mobile-debug-${{ github.run_id }}
+          path: |
+            apps/mobile-controller/app/build/outputs/apk/debug/app-debug.apk
+            apps/mobile-controller/app/build/outputs/apk/debug/SHA256SUMS
+            apps/mobile-controller/app/build/outputs/apk/debug/apk-badging.txt
+            apps/mobile-controller/app/build/outputs/apk/debug/apk-signature.txt
           if-no-files-found: error
           retention-days: 30
 
