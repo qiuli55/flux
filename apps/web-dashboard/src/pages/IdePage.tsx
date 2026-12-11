@@ -1634,18 +1634,20 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       try {
         const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
         if (activeChatId && (boundTask.run_id || terminal)) {
-          const previous = pendingTurn.current;
-          if (!previous || previous.content !== text) {
+          let submission = pendingTurn.current;
+          if (!submission || submission.content !== text) {
             const preferences = chatPreferences ?? await api.chatSendPreferences();
-            pendingTurn.current = {
+            if (currentAgentScope.current !== agentScope) return;
+            submission = {
               request_id: crypto.randomUUID(),
               preferences_revision: preferences.revision,
               observed_run_id: boundTask.run_id,
               content: text,
             };
           }
-          await api.submitTaskTurn(boundTask.id, pendingTurn.current);
-          pendingTurn.current = null;
+          pendingTurn.current = submission;
+          await api.submitTaskTurn(boundTask.id, submission);
+          if (pendingTurn.current === submission) pendingTurn.current = null;
         } else {
           resetStream();
           await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
