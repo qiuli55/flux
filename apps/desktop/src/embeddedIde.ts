@@ -70,7 +70,10 @@ export class EmbeddedIde {
 
   hide() {
     this.visible = false;
+    const contents = this.view?.webContents;
+    const wasFocused = contents && !contents.isDestroyed() && contents.isFocused();
     this.view?.setVisible(false);
+    if (wasFocused && !this.window.isDestroyed()) this.window.webContents.focus();
   }
 
   async show(root: string, backendOrigin: string, selection: NativeIdeRequest, bounds: Rectangle) {
