@@ -28,6 +28,13 @@ const app = await _electron.launch({
 
 try {
   const flux = await app.firstWindow();
+  const ptyInput = [];
+  flux.on("websocket", (socket) => {
+    if (!socket.url().includes("terminal")) return;
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload === "string" && payload.includes('"type":"input"')) ptyInput.push(payload);
+    });
+  });
   await flux.locator(".flx-mode-switch").waitFor({ timeout: 120_000 });
   const origin = new URL(flux.url()).origin;
   const create = async (route, body) => {
@@ -100,6 +107,7 @@ try {
   await rows.filter({ hasText: process.platform === "win32" ? ">" : /[$#%>]/ }).waitFor();
   const windows = process.platform === "win32";
   const terminalInput = flux.locator(".ht-pane.is-focused .xterm-helper-textarea");
+  await rows.click({ position: { x: 10, y: 8 } });
   await terminalInput.focus();
   // Type real keyboard events in Windows, where insertText can arrive as one IME event.
   if (windows) await terminalInput.pressSequentially("set /a 2197+9361");
@@ -110,6 +118,11 @@ try {
   } catch (error) {
     const screenshot = process.env.FLUX_SMOKE_SCREENSHOT;
     if (screenshot) await flux.screenshot({ path: screenshot, timeout: 5_000 }).catch(() => {});
+    console.error("Flux terminal input frames:", ptyInput.length);
+    console.error("Flux window focus:", await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      return { window: window.isFocused(), workbench: window.webContents.isFocused() };
+    }));
     throw error;
   }
   console.log("Same-window editor, right-side task conversation, bottom terminal, Solo draft and Flux PTY passed.");
