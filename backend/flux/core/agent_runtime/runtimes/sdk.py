@@ -546,6 +546,8 @@ class SdkRuntime:
         status = DshRunStatus.FAILED
         text = ""
         stdin_lock = asyncio.Lock()
+        chat_turns = getattr(self._container, "chat_turns", None)
+        finish_reason = None
         approval_tasks: set[asyncio.Task[None]] = set()
         stderr_chunks: list[bytes] = []
 
@@ -695,6 +697,12 @@ class SdkRuntime:
                     )
                     approval_tasks.add(task)
                     task.add_done_callback(approval_tasks.discard)
+                elif (
+                    kind == "followup_interrupt_ready" and self.runtime_id == "codex" and chat_turns
+                ):
+                    chat_turns.followup_interrupts[run_id] = lambda: send_stdin(
+                        {"type": "yield_to_followup"}
+                    )
                 elif kind == "context_window" and self.runtime_id == "codex":
                     thread_id = data.get("thread_id") if isinstance(data, dict) else None
                     values = data.get("values") if isinstance(data, dict) else None
@@ -738,10 +746,19 @@ class SdkRuntime:
                         _write_session(session_file, session, run_id)
                     except OSError:
                         logger.warning("SDK 会话无法保存 run=%s", run_id)
-                status = DshRunStatus.COMPLETED
+                if (
+                    self.runtime_id == "codex"
+                    and result.get("finish_reason") == "followup_interrupt"
+                ):
+                    status = DshRunStatus.CANCELLED
+                    finish_reason = "followup_interrupt"
+                else:
+                    status = DshRunStatus.COMPLETED
         except Exception:
             logger.warning("SDK 事件读取失败 run=%s runtime=%s", run_id, self.runtime_id)
         finally:
+            if chat_turns is not None:
+                chat_turns.followup_interrupts.pop(run_id, None)
             for task in list(approval_tasks):
                 task.cancel()
             if approval_tasks:
@@ -758,6 +775,12 @@ class SdkRuntime:
             except Exception:
                 # 清理失败也必须落终态，不能把已收到的真实错误拖成 idle 超时
                 logger.warning("SDK 工作进程清理失败 run=%s", run_id, exc_info=True)
+            if finish_reason == "followup_interrupt" and (
+                process.returncode is None or is_group_alive(process.pid)
+            ):
+                status = DshRunStatus.FAILED
+                finish_reason = None
+                error = "Codex SDK 旧轮次尚未退出"
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(stderr_task, timeout=1.0)
             if status != DshRunStatus.COMPLETED and stderr_chunks:
@@ -778,6 +801,7 @@ class SdkRuntime:
                     status,
                     final_response=text or "".join(chunks),
                     error=error if status == DshRunStatus.FAILED else None,
+                    finish_reason=finish_reason,
                 )
             finally:
                 offer(None)

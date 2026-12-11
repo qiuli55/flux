@@ -31,6 +31,7 @@ import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.ChatSendPreferences
+import top.qiuli55.flux.mobile.data.PendingTurnRequest
 import top.qiuli55.flux.mobile.data.QueuedTurns
 import top.qiuli55.flux.mobile.data.RunTrace
 import top.qiuli55.flux.mobile.data.Task
@@ -409,11 +410,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         draftStore = store
         draftScope = scope
         val saved = store.load(scope)
+        pendingTurn = saved.pendingTurn
+        sendPreferences = null
         if (_state.value.draft.isEmpty() && _state.value.pendingAttachments.isEmpty()) {
             if (saved.text.isNotEmpty() || saved.attachments.isNotEmpty()) {
                 _state.value = _state.value.copy(
                     draft = saved.text,
                     pendingAttachments = saved.attachments,
+                    directImages = saved.pendingTurn?.directImages == true,
                 )
             }
         }
@@ -1030,15 +1034,13 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val id: String = UUID.randomUUID().toString(),
     )
 
-    private data class PendingTurn(
-        val submission: AssistantSend,
-        val observedRunId: String?,
-        val prefs: ChatSendPreferences,
-        val directImages: Boolean,
-    )
-
-    private var pendingTurn: PendingTurn? = null
+    private var pendingTurn: PendingTurnRequest? = null
     private var sendPreferences: ChatSendPreferences? = null
+
+    private fun rememberPendingTurn(request: PendingTurnRequest?) {
+        pendingTurn = request
+        draftScope?.let { draftStore?.savePendingTurn(it, request) }
+    }
 
     fun withdrawTurn(id: String) = runAction("withdraw-turn") { api ->
         api.withdrawTurn(taskId, id)
@@ -1070,7 +1072,23 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             try {
                 val api = api()
                 val task = current.task
-                val prefs = sendPreferences
+                val queuedFollowup = task?.origin == "chat" &&
+                    (task.runId != null || task.isFinished ||
+                        current.queuedTurns?.turns?.isNotEmpty() == true)
+                val retry = pendingTurn?.takeIf {
+                    it.content == content && it.attachmentIds == attachmentIds &&
+                        it.directImages == current.directImages
+                }
+                val prefs = if (queuedFollowup) {
+                    retry?.preferences ?: sendPreferences ?: try {
+                        api.chatSendPreferences().also { sendPreferences = it }
+                    } catch (e: FluxApiException) {
+                        if (e.code != "not_found") throw e
+                        null
+                    }
+                } else {
+                    null
+                }
                 if (current.directImages && attachmentIds.isNotEmpty() &&
                     (prefs == null || current.contextUsage?.directImage != true)
                 ) {
@@ -1080,19 +1098,17 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     )
                     return@launch
                 }
-                if (task?.origin == "chat" && prefs != null &&
-                    (task.runId != null || task.isFinished || current.queuedTurns?.turns?.isNotEmpty() == true)
-                ) {
-                    val pending = pendingTurn?.takeIf {
-                        it.submission.content == content && it.submission.attachments == attachmentIds &&
-                            it.directImages == current.directImages
-                    } ?: PendingTurn(AssistantSend(content, attachmentIds), task.runId, prefs, current.directImages)
-                        .also { pendingTurn = it }
+                if (task != null && queuedFollowup && prefs != null) {
+                    val pending = retry ?: PendingTurnRequest(
+                        id = UUID.randomUUID().toString(), content = content,
+                        attachmentIds = attachmentIds, observedRunId = task.runId,
+                        preferences = prefs, directImages = current.directImages,
+                    ).also(::rememberPendingTurn)
                     api.submitTurn(
-                        taskId, pending.submission.id, pending.prefs.revision, pending.observedRunId,
+                        taskId, pending.id, pending.preferences.revision, pending.observedRunId,
                         content, attachmentIds, pending.directImages,
                     )
-                    pendingTurn = null
+                    rememberPendingTurn(null)
                     val after = _state.value
                     val unsent = after.pendingAttachments.filterNot { it.id in attachmentIds }
                     val nextDraft = after.draft.takeUnless { it.trim() == content }.orEmpty()
@@ -1133,7 +1149,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             } catch (e: FluxApiException) {
                 if (e.code == "chat_preferences_changed") {
                     sendPreferences = runCatching { api().chatSendPreferences() }.getOrNull()
-                    pendingTurn = null
+                    rememberPendingTurn(null)
                 }
                 _state.value = _state.value.copy(sending = false, draft = _state.value.draft.ifBlank { content }, sendError = e.message)
             } catch (e: Exception) {

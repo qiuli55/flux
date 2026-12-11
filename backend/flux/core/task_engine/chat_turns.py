@@ -6,10 +6,11 @@ import asyncio
 import hashlib
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from flux.core.agent_runtime.run_repository import is_terminal, utcnow
@@ -19,6 +20,7 @@ from flux.core.task_engine.repository import MessageDraft
 from flux.enums import TaskOrigin, TaskStatus
 from flux.errors import ConflictError, NotFoundError
 from flux.logging import get_logger
+from flux.models.agent_run import AgentRun
 from flux.models.chat_turn import ChatPreference, TaskTurn
 from flux.models.task import Task, TaskMessage
 
@@ -115,6 +117,7 @@ class ChatTurnRepository:
         content: str,
         attachment_ids: list[str],
         attachment_delivery: str = "reference",
+        cloud_preference: dict | None = None,
     ) -> dict:
         async with self._sessions.begin() as session:
             task = await self._lock_task(session, task_id)
@@ -133,11 +136,15 @@ class ChatTurnRepository:
                 if existing.account != account or existing.request_fingerprint != fingerprint:
                     raise ConflictError("这条重试请求与原消息不一致")
                 return existing.receipt()
-            preference = _preference(
-                await session.scalar(
-                    select(ChatPreference)
-                    .where(ChatPreference.account == account)
-                    .with_for_update()
+            preference = (
+                cloud_preference
+                if cloud_preference is not None
+                else _preference(
+                    await session.scalar(
+                        select(ChatPreference)
+                        .where(ChatPreference.account == account)
+                        .with_for_update()
+                    )
                 )
             )
             if revision != preference["revision"]:
@@ -225,18 +232,21 @@ class ChatTurnRepository:
 
             if task.run_id != finished_run_id:
                 return None
-            if task.run_id is not None and task.status == TaskStatus.COMPLETED.value:
-                # The bridge writes the result after marking the task terminal.
-                # A completed status alone does not prove cleanup is finished.
-                finished = await session.scalar(
-                    select(TaskMessage)
-                    .where(TaskMessage.task_id == task_id, TaskMessage.kind == "run_finished")
-                    .order_by(TaskMessage.seq.desc())
-                    .limit(1)
-                )
-                if not finished or (finished.payload or {}).get("run_id") != task.run_id:
-                    return None
-            if task.status != TaskStatus.COMPLETED.value and not resume:
+            safe_interrupt = False
+            if task.run_id is not None:
+                prior = await session.get(AgentRun, task.run_id)
+                safe_interrupt = prior is not None and prior.finish_reason == "followup_interrupt"
+                if task.status == TaskStatus.COMPLETED.value or safe_interrupt:
+                    # Check the result message from the exact predecessor.
+                    finished = await session.scalar(
+                        select(TaskMessage)
+                        .where(TaskMessage.task_id == task_id, TaskMessage.kind == "run_finished")
+                        .order_by(TaskMessage.seq.desc())
+                        .limit(1)
+                    )
+                    if not finished or (finished.payload or {}).get("run_id") != task.run_id:
+                        return None
+            if task.status != TaskStatus.COMPLETED.value and not (resume or safe_interrupt):
                 return None
             if retry_turn_id:
                 turn = await session.get(TaskTurn, retry_turn_id)
@@ -283,13 +293,39 @@ class ChatTurnRepository:
                 .values(state="running", revision=TaskTurn.revision + 1)
             )
 
+    async def interrupt_targets(self, live_run_ids: tuple[str, ...]) -> list[str]:
+        async with self._sessions() as session:
+            return list(
+                await session.scalars(
+                    select(TaskTurn.target_run_id)
+                    .join(Task, Task.id == TaskTurn.task_id)
+                    .where(
+                        TaskTurn.state == "waiting_interrupt",
+                        TaskTurn.target_run_id.in_(live_run_ids),
+                        Task.status == TaskStatus.RUNNING.value,
+                        Task.run_id == TaskTurn.target_run_id,
+                    )
+                    .distinct()
+                )
+            )
+
     async def waiting_tasks(self) -> list[uuid.UUID]:
         async with self._sessions() as session:
             return list(
                 await session.scalars(
                     select(TaskTurn.task_id)
                     .join(Task, Task.id == TaskTurn.task_id)
-                    .where(TaskTurn.state.in_(_PENDING), Task.status == TaskStatus.COMPLETED.value)
+                    .outerjoin(AgentRun, AgentRun.id == Task.run_id)
+                    .where(
+                        TaskTurn.state.in_(_PENDING),
+                        or_(
+                            Task.status == TaskStatus.COMPLETED.value,
+                            and_(
+                                Task.status == TaskStatus.CANCELLED.value,
+                                AgentRun.finish_reason == "followup_interrupt",
+                            ),
+                        ),
+                    )
                     .distinct()
                 )
             )
@@ -340,6 +376,7 @@ class ChatTurnService:
     def __init__(self, container) -> None:
         self._container = container
         self.repo = ChatTurnRepository(container.session_factory)
+        self.followup_interrupts: dict[str, Callable[[], Awaitable[None]]] = {}
 
     async def notify(self, task_id: uuid.UUID) -> None:
         await self._container.task_stream.publish(task_id, "turns_updated", {})
@@ -431,6 +468,11 @@ class ChatTurnService:
         while True:
             try:
                 await self.repo.recover_unknown_starts()
+                if self.followup_interrupts:
+                    targets = await self.repo.interrupt_targets(tuple(self.followup_interrupts))
+                    for run_id in targets:
+                        if interrupt := self.followup_interrupts.pop(run_id, None):
+                            await interrupt()
                 tasks = await self.repo.waiting_tasks()
             except Exception:
                 logger.warning("读取待发送轮次失败", exc_info=True)

@@ -329,6 +329,7 @@ async def run(
     emit: Callable[[str, dict[str, Any]], Awaitable[None]],
     *,
     request_approval: ApprovalRequester | None = None,
+    yield_to_followup: threading.Event | None = None,
 ) -> dict[str, Any]:
     mode = str(request.get("permission_mode") or "normal").strip().lower()
     if mode not in _SUPPORTED_MODES:
@@ -434,6 +435,32 @@ async def run(
                 inputs = [{"type": "text", "text": inputs}]
                 inputs.extend({"type": "localImage", "path": path} for path in images)
             turn = client.turn_start(thread.id, inputs).turn
+            interrupt_sent = threading.Event()
+            interrupt_confirmed = threading.Event()
+            turn_finished = threading.Event()
+
+            def await_followup() -> None:
+                while not turn_finished.is_set():
+                    if yield_to_followup.wait(0.1) and not turn_finished.is_set():
+                        interrupt_sent.set()
+                        try:
+                            client.turn_interrupt(thread.id, turn.id)
+                        except CodexError:
+                            return
+                        interrupt_confirmed.set()
+                        return
+
+            if (
+                yield_to_followup is not None
+                and mode == "plan"
+                and not (request.get("mcp") or request.get("direct_images"))
+            ):
+                threading.Thread(
+                    target=await_followup, name="codex-sdk-interrupt", daemon=True
+                ).start()
+                asyncio.run_coroutine_threadsafe(
+                    emit("followup_interrupt_ready", {}), loop
+                ).result()
             text: list[str] = []
             turn_error = ""
             #: item_id → 命令输出聚合器：增量片段按 call_id 归属，命令结束时清掉
@@ -457,7 +484,18 @@ async def run(
                 while True:
                     event = client.next_turn_notification(turn.id)
                     if event.method == "turn/completed":
-                        if event.payload.turn.status.value != "completed":
+                        terminal = event.payload.turn.status.value
+                        if (
+                            terminal == "interrupted"
+                            and interrupt_sent.is_set()
+                            and interrupt_confirmed.wait(1.0)
+                        ):
+                            return {
+                                "session_id": thread.id,
+                                "text": "".join(text),
+                                "finish_reason": "followup_interrupt",
+                            }
+                        if terminal != "completed":
                             # codex 把失败原因放在 error 事件里：原样上报，别退化成通用文案
                             raise RuntimeError(
                                 turn_error or "Codex SDK 未完成本轮（上游未给出原因）"
@@ -584,6 +622,7 @@ async def run(
                 # 命令没等到 completed（取消/失败）也要把已攒的尾巴放出去
                 for item_id in list(outputs):
                     flush_output(item_id)
+                turn_finished.set()
                 client.unregister_turn_notifications(turn.id)
 
     try:

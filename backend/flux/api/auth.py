@@ -25,6 +25,7 @@ MCP 面本来就有 Agent 令牌，REST 面此前完全没有身份校验（只�
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 
 from fastapi import Request, Security
@@ -120,8 +121,8 @@ def require_assistant_owner(request: Request, settings: Settings) -> None:
     raise PermissionDeniedError("请使用此工作节点的访问令牌或绑定的 Flux 账号访问助理")
 
 
-def chat_preference_account(request: Request, settings: Settings) -> str:
-    """Use the verified Flux account, with an independent direct-node preference."""
+def chat_preference_identity(request: Request, settings: Settings) -> tuple[str, str | None]:
+    """Return a verified account identifier and the access token for preference requests."""
     require_assistant_owner(request, settings)
     scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
     token = bearer if scheme.casefold() == "bearer" else request.cookies.get("flux_auth_token", "")
@@ -129,7 +130,12 @@ def chat_preference_account(request: Request, settings: Settings) -> str:
     claims = verify_hs256(token, secret) if token and secret else None
     subject = str((claims or {}).get("sub") or "").strip()
     if claims and claims.get("typ") == _CLOUD_ACCESS_TYP and subject:
-        import hashlib
+        owner = settings.assistant_cloud_owner_id.strip()
+        if owner and owner != subject:
+            raise PermissionDeniedError("请使用该工作节点绑定的 Flux 账号")
+        return chat_account_key(subject), token
+    return "local", None
 
-        return "cloud:" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
-    return "local"
+
+def chat_account_key(subject: str) -> str:
+    return "cloud:" + hashlib.sha256(subject.encode("utf-8")).hexdigest()

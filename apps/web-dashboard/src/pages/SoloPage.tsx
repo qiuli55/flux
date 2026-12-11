@@ -1089,13 +1089,23 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setSending(true);
     setDraft("");
     try {
-      if (task && sendPreferences && (task.run_id || taskFinal) && (task.origin ?? "chat") === "chat") {
+      const shouldQueue = task && (task.run_id || taskFinal) && (task.origin ?? "chat") === "chat";
+      let preferences = sendPreferences;
+      if (shouldQueue && !preferences) {
+        try {
+          preferences = await api.chatSendPreferences();
+          setSendPreferences(preferences);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+        }
+      }
+      if (task && shouldQueue && preferences) {
         const previous = turnRequest.current;
         const body = previous?.taskId === target && previous.body.content === payload
           ? previous.body
           : {
               request_id: crypto.randomUUID(),
-              preferences_revision: sendPreferences.revision,
+              preferences_revision: preferences.revision,
               observed_run_id: task.run_id,
               content: payload,
             };

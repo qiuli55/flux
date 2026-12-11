@@ -188,3 +188,93 @@ async def test_retry_reuses_the_logical_message_after_a_launch_failure(container
     assert (await service.repo.list(task.id))[0]["state"] == "running"
     messages, _total = await container.task_repo.list_messages(task.id)
     assert [row.content for row in messages if row.role == "user"] == ["interrupt successor"]
+
+
+def test_linked_worker_reads_cloud_settings_and_retries_during_cloud_outage(client, monkeypatch):
+    from flux.api.v1 import chat_turns
+    from flux.errors import AIOSError
+
+    monkeypatch.setattr(
+        chat_turns,
+        "device_preference_route",
+        lambda _settings: ("/api/devices/fixture/chat-preferences", "fixture", "fixture"),
+    )
+    cloud = {"send_while_running": "interrupt", "revision": 2}
+    calls = []
+
+    async def preference(_settings, route, *, update=None):
+        calls.append((route[0], update))
+        if len(calls) > 2:
+            raise AIOSError("test cloud outage", http_status=503)
+        return cloud
+
+    monkeypatch.setattr(chat_turns, "request_cloud_preference", preference)
+    default = client.get("/api/v1/me/chat-preferences")
+    assert default.json()["data"] == cloud
+    task = client.post("/api/v1/tasks", json={"description": "test", "start": False}).json()["data"]
+    endpoint = f"/api/v1/tasks/{task['id']}/turns"
+    body = {"request_id": str(uuid.uuid4()), "content": "test", "preferences_revision": 2}
+    first = client.post(endpoint, json=body)
+    assert first.status_code == 200
+    assert first.json()["data"]["effective_mode"] == "interrupt"
+    assert client.post(endpoint, json=body).json() == first.json()
+    assert len(calls) == 2
+    assert client.post(endpoint, json={**body, "request_id": str(uuid.uuid4())}).status_code == 503
+
+
+async def test_confirmed_native_interrupt_advances_only_after_predecessor_result(
+    container, monkeypatch
+):
+    service = container.chat_turns
+    task = await _make_task(container)
+    run_id = uuid.uuid4().hex
+    await container.task_repo.reserve_run(task, run_id)
+    await service.repo.set_preference("owner", "interrupt", 0)
+    message = await _accept(
+        service.repo,
+        task.id,
+        "new request",
+        revision=1,
+        observed_run_id=run_id,
+    )
+    assert await service.repo.interrupt_targets((run_id, "unrelated-run")) == [run_id]
+    assert await service.repo.claim(task.id, finished_run_id=run_id) is None
+    starts = []
+
+    async def run(task, *, followup, reserved_run_id, attachment_references):
+        await container.task_repo.reserve_run(task, reserved_run_id, queued=True)
+        starts.append((followup, reserved_run_id))
+
+    monkeypatch.setattr(container.task_run_service, "start", run)
+    await container.run_repo.create(
+        run_id=run_id,
+        session_id=run_id,
+        instruction="fixture",
+        task_id=task.id,
+        status=DshRunStatus.RUNNING,
+    )
+    await container.run_repo.set_status(
+        run_id,
+        DshRunStatus.CANCELLED,
+        finish_reason="followup_interrupt",
+        finished=True,
+    )
+    await service.advance(task.id)
+    assert starts == []
+    await container.bus.publish(
+        Events.DSH_RUN_CANCELLED,
+        {
+            "run_id": run_id,
+            "status": "cancelled",
+            "finish_reason": "followup_interrupt",
+            "final_response": "partial output",
+        },
+    )
+    assert task.id in await service.repo.waiting_tasks()
+    await asyncio.gather(service.advance(task.id), service.advance(task.id))
+    assert len(starts) == 1
+    assert starts[0][0] == "new request"
+    current = await service.repo.list(task.id, request_id=uuid.UUID(message["request_id"]))
+    assert current[0]["run_id"] == starts[0][1]
+    messages, _total = await container.task_repo.list_messages(task.id)
+    assert any("partial output" in row.content and "中断" in row.content for row in messages)

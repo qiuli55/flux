@@ -356,6 +356,12 @@ class RunSupervisor:
                 DshRunStatus.FAILED,
             )
         )
+        if (
+            monitor is not None
+            and monitor.cancel_requested
+            and finish_reason == "followup_interrupt"
+        ):
+            finish_reason = "cancelled"
         if monitor is not None:
             monitor.status = DshRunStatus.CANCELLED if as_cancel else status
             monitor.terminal = True

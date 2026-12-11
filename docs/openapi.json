@@ -3417,6 +3417,24 @@
         "title": "ThinkingLevelRequest",
         "type": "object"
       },
+      "TurnResume": {
+        "properties": {
+          "retry_turn_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Turn Id"
+          }
+        },
+        "title": "TurnResume",
+        "type": "object"
+      },
       "TurnSubmission": {
         "additionalProperties": false,
         "properties": {
@@ -16318,6 +16336,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TurnResume"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

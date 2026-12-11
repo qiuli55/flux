@@ -29,15 +29,26 @@ data class DraftScope(
 }
 
 @Serializable
+data class PendingTurnRequest(
+    val id: String,
+    val content: String,
+    val attachmentIds: List<String>,
+    val observedRunId: String?,
+    val preferences: ChatSendPreferences,
+    val directImages: Boolean,
+)
+
+@Serializable
 data class ScopedDraft(
     val text: String = "",
     val attachments: List<UploadedAttachment> = emptyList(),
     val pendingRequestId: String? = null,
     val pendingText: String? = null,
     val pendingAttachmentIds: List<String> = emptyList(),
+    val pendingTurn: PendingTurnRequest? = null,
 ) {
     val isEmpty: Boolean
-        get() = text.isBlank() && attachments.isEmpty() && pendingRequestId.isNullOrBlank()
+        get() = text.isBlank() && attachments.isEmpty() && pendingRequestId.isNullOrBlank() && pendingTurn == null
 }
 
 interface DraftStorageBackend {
@@ -113,6 +124,7 @@ class DraftStore(
             pendingRequestId = if (keepPending) prev.pendingRequestId else null,
             pendingText = if (keepPending) prev.pendingText else null,
             pendingAttachmentIds = if (keepPending) prev.pendingAttachmentIds else emptyList(),
+            pendingTurn = prev.pendingTurn,
         )
         save(scope, next)
         return next
@@ -147,6 +159,10 @@ class DraftStore(
             ),
         )
         return created
+    }
+
+    fun savePendingTurn(scope: DraftScope, request: PendingTurnRequest?) {
+        save(scope, load(scope).copy(pendingTurn = request))
     }
 
     fun clear(scope: DraftScope) {

@@ -449,6 +449,10 @@ class TaskRunBridge:
 
 
 def _summary(status: TaskStatus, body: dict[str, Any], *, literals: Sequence[str] = ()) -> str:
+    if body.get("finish_reason") == "followup_interrupt":
+        partial = str(body.get("final_response") or "").strip()
+        notice = "本轮已因下一条消息而中断。"
+        return f"{redact(partial, literals=literals).text}\n\n{notice}" if partial else notice
     """结果消息正文：优先用 Agent 的最终回复原文，没有才用状态兜底文案。
 
     最终答复与失败原因都会写进对话消息（用户可见、可能长期保留）：落库前按配置

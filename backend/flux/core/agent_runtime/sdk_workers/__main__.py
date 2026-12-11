@@ -108,6 +108,7 @@ async def main() -> int:
         pending_approvals: dict[str, asyncio.Future[tuple[bool, str]]] = {}
         reader_task: asyncio.Task[None] | None = None
         worker_task: asyncio.Task[Any] | None = None
+        yield_to_followup = threading.Event()
 
         async def request_approval(
             payload: dict[str, Any], *, timeout: float = 300.0
@@ -147,6 +148,8 @@ async def main() -> int:
                     fut = pending_approvals.get(req_id)
                     if fut is not None and not fut.done():
                         fut.set_result((bool(data.get("allow")), str(data.get("reason") or "")))
+                elif msg_type == "yield_to_followup":
+                    yield_to_followup.set()
                 elif msg_type == "cancel" and worker_task is not None and not worker_task.done():
                     worker_task.cancel()
 
@@ -168,10 +171,12 @@ async def main() -> int:
             reader_task = asyncio.create_task(stdin_pump(), name="sdk-worker-stdin")
 
             sig = inspect.signature(worker.run)
+            options = {}
             if "request_approval" in sig.parameters:
-                coro = worker.run(request, emit, request_approval=request_approval)
-            else:
-                coro = worker.run(request, emit)
+                options["request_approval"] = request_approval
+            if "yield_to_followup" in sig.parameters:
+                options["yield_to_followup"] = yield_to_followup
+            coro = worker.run(request, emit, **options)
             worker_task = asyncio.create_task(coro, name="sdk-worker-run")
             result = await worker_task
             packet("result", result)
