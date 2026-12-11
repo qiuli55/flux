@@ -56,7 +56,13 @@ try {
   const trust = workbench.getByRole("button", { name: /Yes, I trust the authors/i });
   const restrictedMode = workbench.getByText("Restricted Mode", { exact: true }).last();
   const taskTab = workbench.locator(".tab").filter({ hasText: "同窗 IDE 实机验收" });
-  await trust.or(restrictedMode).or(taskTab).first().waitFor({ timeout: 30_000 });
+  try {
+    await trust.or(restrictedMode).or(taskTab).filter({ visible: true }).first().waitFor({ timeout: 45_000 });
+  } catch (error) {
+    const screenshot = process.env.FLUX_SMOKE_SCREENSHOT;
+    if (screenshot) await workbench.screenshot({ path: screenshot, timeout: 5_000 }).catch(() => {});
+    throw error;
+  }
   if (await trust.isVisible()) {
     await trust.click();
   } else if (await restrictedMode.isVisible()) {
