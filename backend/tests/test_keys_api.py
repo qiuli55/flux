@@ -375,3 +375,31 @@ def test_dual_endpoints_at_least_one_and_runtime_routing(client: TestClient) -> 
     )
     assert len(vault_models_for_runtime([entry], "codex")) == 2
     assert len(vault_models_for_runtime([entry], "claude-code")) == 2
+
+
+def test_model_profiles_preserve_order_and_legacy_updates(client: TestClient) -> None:
+    profiles = [
+        {"id": "Model-A", "display_name": "Primary", "context_budget_tokens": 100},
+        {"id": "model-b", "context_window_tokens": 200},
+    ]
+    response = client.post(
+        f"{PREFIX}/keys",
+        json={
+            "name": "profile-fixture",
+            "provider": "openai",
+            "api_key": "sk-fixture-123456",
+            "model_profiles": profiles,
+        },
+    )
+    assert response.status_code == 200, response.text
+    created = response.json()["data"]
+    key = f"{PREFIX}/keys/{created['id']}"
+    assert created["models"] == ["Model-A", "model-b"]
+    mismatch = client.patch(key, json={"models": ["model-b"], "model_profiles": profiles})
+    assert mismatch.status_code == 400
+    updated = client.patch(key, json={"models": ["model-b", "Model-A", "model-c"]})
+    assert updated.status_code == 200, updated.text
+    data = updated.json()["data"]
+    assert [p["id"] for p in data["model_profiles"]] == data["models"]
+    assert data["model_profiles"][1]["context_budget_tokens"] == 100
+    assert data["model_profiles"][2]["reasoning_mode"] == "auto"

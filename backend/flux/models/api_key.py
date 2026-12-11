@@ -30,10 +30,15 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     anthropic_base_url: Mapped[str] = mapped_column(String(256), default="", server_default="")
     #: codex 的 wire_api；空 = 按 provider 推导
     wire_api: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    model_profiles: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     models: Mapped[list[Any]] = mapped_column(JSON, default=list)
     key_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
     key_hint: Mapped[str] = mapped_column(String(16), default="", server_default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+
+    def profiles_for_models(self, models: list[str]) -> list[dict[str, Any]]:
+        saved = {profile["id"]: profile for profile in self.model_profiles or []}
+        return [saved.get(model, {"id": model, "reasoning_mode": "auto"}) for model in models]
 
     def to_dict(self) -> dict[str, Any]:
         """对外表示**不含**密文：密钥库列表只回元数据与掩码。"""
@@ -45,6 +50,7 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "anthropic_base_url": self.anthropic_base_url,
             "wire_api": self.wire_api,
             "models": list(self.models or []),
+            "model_profiles": self.profiles_for_models(self.models or []),
             "key_hint": self.key_hint,
             "enabled": self.enabled,
             "created_at": self.created_at.isoformat() if self.created_at else None,

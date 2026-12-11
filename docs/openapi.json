@@ -290,6 +290,21 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "model_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModelProfile"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profiles"
+          },
           "models": {
             "items": {
               "type": "string"
@@ -378,6 +393,21 @@
               }
             ],
             "title": "Enabled"
+          },
+          "model_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ModelProfile"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profiles"
           },
           "models": {
             "anyOf": [
@@ -2483,6 +2513,102 @@
           "content"
         ],
         "title": "MemoryWriteRequest",
+        "type": "object"
+      },
+      "ModelProfile": {
+        "properties": {
+          "context_budget_tokens": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Budget Tokens"
+          },
+          "context_window_tokens": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Window Tokens"
+          },
+          "display_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "input_modalities": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "text",
+                    "image",
+                    "audio",
+                    "video",
+                    "file"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Modalities"
+          },
+          "reasoning_levels": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "none",
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Levels"
+          },
+          "reasoning_mode": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "supported",
+              "unsupported"
+            ],
+            "title": "Reasoning Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ModelProfile",
         "type": "object"
       },
       "ModelProvider": {

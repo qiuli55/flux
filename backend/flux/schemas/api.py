@@ -177,6 +177,16 @@ class TaskModelRequest(BaseModel):
     key_id: str | None = Field(default=None, max_length=64)
 
 
+class ModelProfile(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    display_name: str = Field(default="", max_length=128)
+    context_window_tokens: int | None = Field(default=None, gt=0, strict=True)
+    context_budget_tokens: int | None = Field(default=None, gt=0, strict=True)
+    reasoning_mode: Literal["auto", "supported", "unsupported"] = "auto"
+    reasoning_levels: list[Literal["none", "low", "medium", "high"]] | None = None
+    input_modalities: list[Literal["text", "image", "audio", "video", "file"]] | None = None
+
+
 class ApiKeyCreateRequest(BaseModel):
     """在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。"""
 
@@ -186,6 +196,7 @@ class ApiKeyCreateRequest(BaseModel):
     anthropic_base_url: str = Field(default="", max_length=256)
     api_key: str = Field(min_length=1, max_length=4096)
     models: list[str] = Field(default_factory=list)
+    model_profiles: list[ModelProfile] | None = Field(default=None, max_length=64)
     #: codex 的 wire_api：空 = 按供应商推导；兼容端点可选 chat / responses
     wire_api: str = Field(default="", max_length=16)
     enabled: bool = True
@@ -202,6 +213,7 @@ class ApiKeyUpdateRequest(BaseModel):
     anthropic_base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=4096)
     models: list[str] | None = None
+    model_profiles: list[ModelProfile] | None = Field(default=None, max_length=64)
     wire_api: str | None = Field(default=None, max_length=16)
     enabled: bool | None = None
 

@@ -35,7 +35,12 @@ async def create_key(
         base_url=payload.base_url,
         anthropic_base_url=payload.anthropic_base_url,
         api_key=payload.api_key,
-        models=payload.models,
+        models=payload.models if "models" in payload.model_fields_set else None,
+        model_profiles=(
+            [profile.model_dump() for profile in payload.model_profiles]
+            if payload.model_profiles is not None
+            else None
+        ),
         wire_api=payload.wire_api,
         enabled=payload.enabled,
     )

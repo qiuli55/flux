@@ -17,6 +17,7 @@ import secrets
 import threading
 import uuid
 from collections.abc import Iterable
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -266,7 +267,8 @@ class KeyVaultService:
         base_url: str = "",
         anthropic_base_url: str = "",
         api_key: str = "",
-        models: Iterable[str] = (),
+        models: Iterable[str] | None = None,
+        model_profiles: list[dict[str, Any]] | None = None,
         wire_api: str = "",
         enabled: bool = True,
     ) -> ApiKey:
@@ -276,7 +278,10 @@ class KeyVaultService:
             clean_provider, base_url, anthropic_base_url
         )
         clean_wire_api = _normalize_wire_api(wire_api)
-        clean_models = _normalize_models(models)
+        clean_profiles = (
+            _normalize_model_profiles(model_profiles) if model_profiles is not None else None
+        )
+        clean_models = _resolve_model_ids(models, clean_profiles)
         secret = _require_api_key(api_key)
         row = ApiKey(
             name=clean_name,
@@ -285,6 +290,7 @@ class KeyVaultService:
             anthropic_base_url=clean_ac_url,
             wire_api=clean_wire_api,
             models=clean_models,
+            model_profiles=clean_profiles,
             key_ciphertext=self._seal(secret),
             key_hint=_hint(secret),
             enabled=bool(enabled),
@@ -318,6 +324,7 @@ class KeyVaultService:
         anthropic_base_url: object = _UNSET,
         api_key: object = _UNSET,
         models: object = _UNSET,
+        model_profiles: list[dict[str, Any]] | None = None,
         wire_api: object = _UNSET,
         enabled: object = _UNSET,
     ) -> ApiKey:
@@ -338,8 +345,16 @@ class KeyVaultService:
                 row.anthropic_base_url = str(anthropic_base_url or "").strip()
             if wire_api is not _UNSET:
                 row.wire_api = _normalize_wire_api(str(wire_api or ""))
-            if models is not _UNSET:
-                row.models = _normalize_models(models)  # type: ignore[arg-type]
+            if model_profiles is not None:
+                profiles = _normalize_model_profiles(model_profiles)
+                row.models = _resolve_model_ids(
+                    None if models is _UNSET else models,
+                    profiles,  # type: ignore[arg-type]
+                )
+                row.model_profiles = profiles
+            elif models is not _UNSET:
+                row.models = _normalize_models(models or [])  # type: ignore[arg-type]
+                row.model_profiles = row.profiles_for_models(row.models)
             if api_key is not _UNSET and str(api_key or "").strip():
                 secret = _require_api_key(str(api_key))
                 row.key_ciphertext = self._seal(secret)
@@ -616,6 +631,40 @@ def _normalize_wire_api(raw: str) -> str:
             details={"field": "wire_api", "value": value},
         )
     return value
+
+
+def _normalize_model_profiles(profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    normalized = []
+    for index, profile in enumerate(profiles):
+        model = profile["id"].strip()
+        field = f"model_profiles.{index}"
+        if not model or model in seen:
+            raise BadRequestError("模型 ID 必填且不能重复", details={"field": f"{field}.id"})
+        budget = profile.get("context_budget_tokens")
+        window = profile.get("context_window_tokens")
+        if budget is not None and window is not None and budget > window:
+            raise BadRequestError(
+                "上下文预算不能超过模型窗口", details={"field": f"{field}.context_budget_tokens"}
+            )
+        seen.add(model)
+        normalized.append(
+            {**profile, "id": model, "display_name": profile.get("display_name", "").strip()}
+        )
+    return normalized
+
+
+def _resolve_model_ids(
+    models: Iterable[str] | None, profiles: list[dict[str, Any]] | None
+) -> list[str]:
+    if profiles is None:
+        return _normalize_models(models or [])
+    ids = _normalize_models(profile["id"] for profile in profiles)
+    if models is not None and [model.strip() for model in models] != ids:
+        raise BadRequestError(
+            "两套模型字段的 ID 和顺序必须一致", details={"field": "model_profiles"}
+        )
+    return ids
 
 
 def _normalize_models(models: Iterable[str]) -> list[str]:
