@@ -487,5 +487,5 @@ class ChatTurnService:
                     continue
                 except Exception:
                     logger.warning("恢复待发送轮次失败 task=%s", task_id, exc_info=True)
-            with suppress(TimeoutError):
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stopped.wait(), timeout=1)

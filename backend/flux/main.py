@@ -104,7 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             stop_turns.set()
-            with suppress(TimeoutError):
+            with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(turn_dispatcher, timeout=5)
         if log_upload_task is not None and not log_upload_task.done():
             log_upload_task.cancel()

@@ -44,6 +44,23 @@ async def _complete(container, task_id, run_id):
     await container.bus.publish(Events.DSH_RUN_COMPLETED, {"run_id": run_id, "status": "completed"})
 
 
+async def test_queue_worker_polls_again_after_idle_wait(container, monkeypatch):
+    service = container.chat_turns
+    stopped = asyncio.Event()
+    polls = 0
+
+    async def waiting_tasks():
+        nonlocal polls
+        polls += 1
+        if polls == 2:
+            stopped.set()
+        return []
+
+    monkeypatch.setattr(service.repo, "waiting_tasks", waiting_tasks)
+    await asyncio.wait_for(service.poll_forever(stopped), timeout=5)
+    assert polls == 2
+
+
 async def test_duplicate_submission_first_and_preference_version_conflict(container):
     repo = container.chat_turns.repo
     task = await _make_task(container)
