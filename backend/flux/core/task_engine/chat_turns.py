@@ -7,6 +7,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import timedelta
 from typing import Any
 
@@ -464,8 +465,8 @@ class ChatTurnService:
             logger.warning("待发送轮次无法启动 task=%s run=%s", task_id, run_id, exc_info=True)
         await self.notify(task_id)
 
-    async def poll_forever(self) -> None:
-        while True:
+    async def poll_forever(self, stopped: asyncio.Event) -> None:
+        while not stopped.is_set():
             try:
                 await self.repo.recover_unknown_starts()
                 if self.followup_interrupts:
@@ -478,10 +479,13 @@ class ChatTurnService:
                 logger.warning("读取待发送轮次失败", exc_info=True)
                 tasks = []
             for task_id in tasks:
+                if stopped.is_set():
+                    return
                 try:
                     await self.advance(task_id)
                 except (ConflictError, NotFoundError):
                     continue
                 except Exception:
                     logger.warning("恢复待发送轮次失败 task=%s", task_id, exc_info=True)
-            await asyncio.sleep(1)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stopped.wait(), timeout=1)

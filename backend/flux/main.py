@@ -98,12 +98,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app_settings.automation_scheduler_enabled:
             await container.automation_scheduler.on_startup_reconcile()
             container.automation_scheduler.start()
-        turn_dispatcher = asyncio.create_task(container.chat_turns.poll_forever())
+        stop_turns = asyncio.Event()
+        turn_dispatcher = asyncio.create_task(container.chat_turns.poll_forever(stop_turns))
         try:
             yield
         finally:
-            turn_dispatcher.cancel()
-            await asyncio.gather(turn_dispatcher, return_exceptions=True)
+            stop_turns.set()
+            try:
+                await asyncio.wait_for(turn_dispatcher, timeout=5)
+            except TimeoutError:
+                pass
         if log_upload_task is not None and not log_upload_task.done():
             log_upload_task.cancel()
         if memory_sync_task is not None and not memory_sync_task.done():
