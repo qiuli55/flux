@@ -63,6 +63,7 @@ jobs:
         shell: pwsh
         run: |
           $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
+          $env:FLUX_SMOKE_SCREENSHOT = "$PWD/windows-workbench-smoke.png"
           node apps/desktop/test/embedded-ide-smoke.mjs
       - name: Record Windows installer checksum
         if: runner.os == 'Windows'
@@ -82,3 +83,8 @@ jobs:
             apps/desktop/release/SHA256SUMS
             apps/desktop/release/*.dmg
             apps/desktop/release/*.AppImage
+      - uses: actions/upload-artifact@v4
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: Flux-Windows-smoke-diagnostics
+          path: windows-workbench-smoke.png
