@@ -143,6 +143,9 @@ class ModelChannel:
     account_home: Path | None = None
     account_identity: str = ""
     account_revision: int = 0
+    context_window_tokens: int | None = None
+    context_budget_tokens: int | None = None
+    input_modalities: tuple[str, ...] | None = None
 
     def __repr__(self) -> str:  # 防止误把密钥打进日志/异常
         return (
@@ -179,6 +182,7 @@ class RuntimeLaunch:
     thinking_level: str = ""
     #: 本 Run 的执行时限（来自 runtime 能力表 + Settings 覆盖）；None = 看护器用全局默认
     limits: RuntimeLimits | None = None
+    direct_images: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

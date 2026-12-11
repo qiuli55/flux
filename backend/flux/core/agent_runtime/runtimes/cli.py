@@ -50,6 +50,11 @@ from flux.core.agent_runtime.codex_account import (
     save_refreshed_account_auth,
     sync_account_auth,
 )
+from flux.core.agent_runtime.context_window import (
+    codex_context_scope,
+    effective_token_budget,
+    record_codex_window,
+)
 from flux.core.agent_runtime.model_catalog import (
     PROVIDER_CLAUDE_SUBSCRIPTION,
     PROVIDER_CODEX_SUBSCRIPTION,
@@ -1620,6 +1625,33 @@ class CliRuntime:
             if entry is not None:
                 # 会话挂在池条目上：下一轮复用同一条进程时接着用（握手只做一次）
                 entry.client = session
+        scope = codex_context_scope(launch.channel, launch.model)
+        repo = getattr(self._container, "runtime_sessions", None)
+        task_id = uuid.UUID(launch.task_id) if launch.task_id else None
+        agent_id = uuid.UUID(launch.agent_id) if launch.agent_id else None
+        snapshot: dict[str, Any] = {}
+        if task_id is not None and hasattr(repo, "read_window"):
+            snapshot = await repo.read_window(task_id, scope, agent_id) or {}
+        output_reserve = getattr(self._settings, "model_max_output_tokens", None)
+        token_budget = effective_token_budget(
+            launch.channel, snapshot.get("runtime_window_tokens"), output_reserve
+        )
+        explicitly_budgeted = launch.channel is not None and (
+            launch.channel.context_budget_tokens is not None
+            or launch.channel.context_window_tokens is not None
+        )
+        threshold = launch.limits.context_compact_tokens if launch.limits else 0
+        if explicitly_budgeted and token_budget is not None:
+            threshold = (
+                0 if snapshot.get("compaction_latched") else max(1, token_budget * 80 // 100)
+            )
+
+        async def on_context(thread_id: str, values: dict[str, Any]) -> None:
+            try:
+                await record_codex_window(self._container, launch, thread_id, values)
+            except Exception:
+                logger.warning("保存 Codex 上下文读数失败 run=%s", run_id, exc_info=True)
+
         stop_flag = self._stop_flags.get(run_id)
         session.bind(
             cwd=launch.cwd,
@@ -1635,13 +1667,13 @@ class CliRuntime:
             permission_mode=launch.permission_mode,
             approval_handler=on_native_approval,
             # 上下文预算（0 = 不压缩）：由 runtime 能力表 + 运维配置统一给出
-            context_compact_tokens=launch.limits.context_compact_tokens if launch.limits else 0,
+            context_compact_tokens=threshold,
+            on_context=on_context,
             # 池化进程不杀：取消/超时只置停止标志，由会话自己收口并标记作废
             should_stop=stop_flag.is_set if stop_flag is not None else None,
         )
         # 已生成正文的读取器：看护器超时/取消时据此保留产出，而不是整轮作废
         self._supervisor.register_partial_output(run_id, lambda: "".join(texts))
-        scope = _session_scope(self.runtime_id, launch.channel)
         previous = await self._stored_session(launch.task_id, launch.agent_id, scope=scope)
         # 续聊的 thread 已经积累了多大：恢复接口不返回用量，只能靠上一轮记下来的规模
         previous_tokens = (
@@ -1657,6 +1689,7 @@ class CliRuntime:
             model=launch.model,
             model_provider=_codex_provider_override(self._settings, launch.channel),
             context_tokens=previous_tokens,
+            context_budget_tokens=token_budget if explicitly_budgeted else None,
         )
         if launch.channel is not None and launch.channel.provider == PROVIDER_CODEX_SUBSCRIPTION:
             account_home = launch.channel.account_home

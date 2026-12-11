@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import top.qiuli55.flux.mobile.data.ChatSendPreferences
+import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.core.datastore.FluxDataStores
 import top.qiuli55.flux.mobile.core.datastore.ThemeMode
 import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxRootHeader
@@ -64,6 +67,7 @@ fun V2ProfileScreen(
     val currentMode by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
     val scope = rememberCoroutineScope()
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+    var sendSettingsOpen by remember(accountName, accountEmail, deviceName) { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -100,6 +104,7 @@ fun V2ProfileScreen(
             subtitle = paperThemeLabel(currentMode),
         )
         FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
+        FluxSettingRow(FluxIcons.person, "账号发送设置", { sendSettingsOpen = true }, subtitle = "执行中发送消息")
         FluxSettingRow(
             FluxIcons.settings, "设备与连接", onOpenDevices,
             subtitle = if (deviceCount > 0) "当前设备 · $deviceName" else "查看账号下的设备",
@@ -110,6 +115,8 @@ fun V2ProfileScreen(
             subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
         )
     }
+
+    if (sendSettingsOpen) ChatSendSettings { sendSettingsOpen = false }
 
     if (appearanceOpen) {
         SheetFrame(onDismiss = { appearanceOpen = false }, maxHeightFraction = .65f) {
@@ -142,6 +149,62 @@ fun V2ProfileScreen(
                     isLast = mode == ThemeMode.DARK,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatSendSettings(onDismiss: () -> Unit) {
+    var loaded by remember { mutableStateOf<ChatSendPreferences?>(null) }
+    var message by remember { mutableStateOf("正在读取设置…") }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        try {
+            loaded = FluxEnv.api(FluxEnv.configWithFreshToken()).chatSendPreferences()
+            message = ""
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            message = "无法读取当前节点的账号设置"
+        }
+    }
+    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .55f) {
+        Text(
+            "执行中发送消息",
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+            style = FluxTheme.type.titleL,
+            color = FluxTheme.colors.ink,
+        )
+        for ((mode, title) in listOf("queue" to "排队", "interrupt" to "插队")) {
+            FluxSettingRow(
+                FluxIcons.person, title,
+                onClick = {
+                    val previous = loaded
+                    if (!saving && previous != null && mode != previous.mode) {
+                        saving = true
+                        scope.launch {
+                            try {
+                                loaded = FluxEnv.api(FluxEnv.configWithFreshToken())
+                                    .saveChatSendPreferences(mode, previous.revision)
+                                message = ""
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                message = "设置未同步，请关闭后重试"
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    }
+                },
+                subtitle = if (mode == "queue") "等当前回复结束后依次发送" else "等安全时点再交给下一条",
+                valueText = if (loaded?.mode == mode) "已选中" else null,
+                showArrow = false,
+            )
+        }
+        if (message.isNotEmpty()) {
+            Text(message, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
         }
     }
 }

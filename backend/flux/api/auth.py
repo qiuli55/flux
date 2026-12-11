@@ -118,3 +118,18 @@ def require_assistant_owner(request: Request, settings: Settings) -> None:
     if claims and claims.get("typ") == _CLOUD_ACCESS_TYP and str(claims.get("sub", "")) == owner:
         return
     raise PermissionDeniedError("请使用此工作节点的访问令牌或绑定的 Flux 账号访问助理")
+
+
+def chat_preference_account(request: Request, settings: Settings) -> str:
+    """Use the verified Flux account, with an independent direct-node preference."""
+    require_assistant_owner(request, settings)
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    token = bearer if scheme.casefold() == "bearer" else request.cookies.get("flux_auth_token", "")
+    secret = (settings.cloud_secret_key or "").strip()
+    claims = verify_hs256(token, secret) if token and secret else None
+    subject = str((claims or {}).get("sub") or "").strip()
+    if claims and claims.get("typ") == _CLOUD_ACCESS_TYP and subject:
+        import hashlib
+
+        return "cloud:" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
+    return "local"

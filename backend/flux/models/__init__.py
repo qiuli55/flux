@@ -13,6 +13,7 @@ from flux.models.apply_batch import ApplyBatch
 from flux.models.artifact import Artifact, ArtifactAsset, ArtifactVersion
 from flux.models.automation import Automation, AutomationRun
 from flux.models.base import Base
+from flux.models.chat_turn import ChatPreference, TaskTurn
 from flux.models.connector import ConnectorConfig, ConnectorLog
 from flux.models.context import ContextBlob, ContextStep, ContextStepToken
 from flux.models.context_delivery import ContextHandoffRef, ContextRunInput
@@ -71,6 +72,7 @@ __all__ = [
     "AutomationRun",
     "Base",
     "ChatGroup",
+    "ChatPreference",
     "ChatGroupEpoch",
     "ChatGroupMember",
     "ChatGroupMemberState",
@@ -111,6 +113,7 @@ __all__ = [
     "Task",
     "TaskMemoryCard",
     "TaskMessage",
+    "TaskTurn",
     "TaskRuntimeSession",
     "TerminalEvent",
     "TerminalSession",

@@ -35,7 +35,13 @@ from flux.core.agent_runtime.thinking import (
     normalize_level,
 )
 from flux.core.agent_runtime.trace import summarize_trace
-from flux.core.attachment_store import UploadedFile, resolve_uploads, save_upload, size_label
+from flux.core.attachment_store import (
+    UploadedFile,
+    resolve_uploads,
+    save_upload,
+    size_label,
+    validate_direct_images,
+)
 from flux.core.automations.service import permission_cannot_exceed
 from flux.core.context.assembler import VERSION as CONTEXT_VERSION
 from flux.core.context.assembler import render
@@ -370,6 +376,17 @@ async def create_task(
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
+    direct = files if payload.attachment_delivery == "direct" else []
+    if direct:
+        if not payload.start or coordinator:
+            raise ValidationError("直接读取附件需要开启一次 Agent 执行")
+        channel = await container.key_vault.channel_for_key(str(key_id), model) if key_id else None
+        validate_direct_images(
+            direct,
+            runtime=runtime,
+            sdk=sdk_enabled_for(container.settings, runtime),
+            modalities=channel.input_modalities if channel else None,
+        )
     task, created = await container.task_repo.create_idempotent(
         client_request_id=client_request_id,
         task_id=uuid.uuid4(),
@@ -393,7 +410,9 @@ async def create_task(
         return ok(task_projection(container, task))
     await _record_attachments(container, task.id, files)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
-    if payload.start and source_id:
+    if direct:
+        task = (await container.task_run_service.start(task, direct_attachments=direct)).task
+    elif payload.start and source_id:
         task = (await container.task_run_service.start(task)).task
     elif payload.start:
         container.scheduler.submit(
@@ -601,32 +620,40 @@ async def get_run_trace(
 
 @router.get("/{task_id}/context")
 async def get_task_context(
-    task_id: str, request: Request, container: Container = Depends(get_container)
+    task_id: str,
+    request: Request,
+    snapshot_only: bool = False,
+    container: Container = Depends(get_container),
 ) -> dict[str, object]:
-    """Inspect the same package rendered for the next execution."""
+    """Inspect the next package or read the persisted runtime window without rebuilding it."""
     task_uuid = _task_id(task_id)
     require_assistant_owner(request, container.settings)
     task = await container.task_repo.get(task_uuid)
-    package, instruction = await container.task_run_service.context_instruction(task)
+    observed = await container.task_run_service.observed_context_window(task)
+    package, instruction = (None, "")
+    if not snapshot_only or observed is None:
+        package, instruction = await container.task_run_service.context_instruction(task)
     limit = context_message_limit()
     _, total = await container.task_repo.context_snapshot(
         task_uuid, limit=limit, kinds=CONTEXT_MESSAGE_KINDS
     )
     usage = measure_context([], message_count=total, limit=limit, extra_chars=len(instruction))
+    window = observed or {
+        "source": "instruction_characters",
+        "unit": "characters",
+        "used_chars": usage.instruction_chars,
+        "budget_chars": usage.budget_chars,
+        "used_tokens": None,
+        "effective_budget_tokens": None,
+        "percent": usage.percent,
+        "level": usage.level,
+    }
     return ok(
         {
             **usage.to_dict(),
             "package": package,
-            "window": {
-                "source": "instruction_characters",
-                "unit": "characters",
-                "used_chars": usage.instruction_chars,
-                "budget_chars": usage.budget_chars,
-                "used_tokens": None,
-                "effective_budget_tokens": None,
-                "percent": usage.percent,
-                "level": usage.level,
-            },
+            "window": window,
+            "direct_image": await container.task_run_service.direct_image_available(task),
         }
     )
 
@@ -777,6 +804,8 @@ async def _reply_to_task(
 ) -> dict[str, object]:
     task_uuid = task.id
     task_id = str(task_uuid)
+    if payload.attachment_delivery == "direct" and payload.attachment_ids:
+        raise ValidationError("此消息入口仅支持文件引用，直接读取附件需要开启一次 Agent 执行")
     content = payload.content.strip()
     coordinator = task.origin == TaskOrigin.ASSISTANT.value
     request_id = payload.request_id if coordinator else None
@@ -1224,6 +1253,16 @@ async def continue_task(
             f"对话 {task_id} 仍在进行中，直接追加消息即可，不需要续跑",
             details={"task_id": task_id, "status": task.status},
         )
+    direct = files if payload.attachment_delivery == "direct" else []
+    if direct:
+        runtime = _task_runtime(container, task)
+        channel = await container.key_vault.channel_for_task(task)
+        validate_direct_images(
+            direct,
+            runtime=runtime,
+            sdk=sdk_enabled_for(container.settings, runtime),
+            modalities=channel.input_modalities if channel else None,
+        )
     previous_status = task.status
     task = await container.task_repo.reopen(task_uuid)
     user_message = (
@@ -1239,7 +1278,10 @@ async def continue_task(
     followup = content or _attachments_brief(files)
     try:
         result = await container.task_run_service.start(
-            task, followup=followup, failed_change_id=failed_change_id
+            task,
+            followup=followup,
+            failed_change_id=failed_change_id,
+            **({"direct_attachments": direct} if direct else {}),
         )
     except Exception:
         # 起不来时退回原终态：用户消息保留，修好 runtime 后可以直接重试，

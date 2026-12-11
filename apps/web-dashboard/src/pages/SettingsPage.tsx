@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { API_BASE, api, ApiError } from "../api/client";
+import type { ChatSendPreferences } from "../api/types";
 import { toast } from "../app/toast";
 import { ExecAgentSettings } from "../components/agent/ExecAgentSettings";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
@@ -22,9 +23,10 @@ import {
 } from "../shell/ui";
 import { Modal } from "../shell/Overlay";
 
-type Tab = "appearance" | "agent" | "workspace" | "keys" | "about";
+type Tab = "account" | "appearance" | "agent" | "workspace" | "keys" | "about";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: "account", label: "账号", icon: "user" },
   { id: "appearance", label: "外观", icon: "eye" },
   { id: "agent", label: "执行 Agent", icon: "cpu" },
   { id: "workspace", label: "工作区", icon: "folder" },
@@ -63,9 +65,46 @@ function Kv({ k, v }: { k: string; v: string }) {
   );
 }
 
+function ChatSendSettings() {
+  const [preferences, setPreferences] = useState<ChatSendPreferences | null>(null);
+  const [status, setStatus] = useState("正在读取账号设置…");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    void api.chatSendPreferences().then((value) => {
+      if (!current) return;
+      setPreferences(value);
+      setStatus("");
+    }).catch(() => { if (current) setStatus("暂时无法读取账号发送设置"); });
+    return () => { current = false; };
+  }, []);
+
+  return <Card pad>
+    <Row title="执行中发送消息" desc="排队会依次发送。插队会等待当前执行到达可交接的时点。">
+      <select aria-label="执行中发送消息" value={preferences?.send_while_running ?? ""}
+        disabled={!preferences || saving}
+        onChange={(event) => {
+          if (!preferences) return;
+          const mode = event.target.value as ChatSendPreferences["send_while_running"];
+          setSaving(true);
+          void api.setChatSendPreferences({ ...preferences, send_while_running: mode })
+            .then((value) => { setPreferences(value); setStatus(""); })
+            .catch(() => setStatus("设置未同步，请刷新后再试"))
+            .finally(() => setSaving(false));
+        }}>
+        <option value="" disabled>选择发送方式</option>
+        <option value="queue">排队</option>
+        <option value="interrupt">插队</option>
+      </select>
+      {status ? <span role="status">{status}</span> : null}
+    </Row>
+  </Card>;
+}
+
 export function SettingsPage() {
   const [tab, setTab] = useSection<Tab>(
-    ["appearance", "agent", "workspace", "keys", "about"],
+    ["appearance", "account", "agent", "workspace", "keys", "about"],
     "appearance",
   );
   const [root, setRoot] = useState<string>("—");
@@ -106,6 +145,7 @@ export function SettingsPage() {
         </div>
 
         <div className="fx-col fx-gap-4">
+          {tab === "account" ? <ChatSendSettings /> : null}
           {tab === "appearance" ? (
             <Card pad>
               <div className="fx-set-group-head">

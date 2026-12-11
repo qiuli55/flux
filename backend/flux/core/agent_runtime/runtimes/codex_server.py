@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from flux.core.agent_runtime.context_window import input_token_estimate
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -50,6 +51,7 @@ ThinkingHandler = Callable[[str], Awaitable[None]]
 ToolHandler = Callable[[dict[str, Any], str], Awaitable[None]]
 #: 原生命令审批：给一条命令，返回是否放行
 ApprovalHandler = Callable[[str], Awaitable[bool]]
+ContextHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 def app_server_argv(executable: str) -> tuple[str, ...]:
@@ -85,6 +87,7 @@ class CodexAppServerSession:
         self._on_phased_text: PhasedTextHandler | None = None
         self._on_thinking: ThinkingHandler | None = None
         self._on_tool: ToolHandler | None = None
+        self._on_context: ContextHandler | None = None
         self._approval_handler: ApprovalHandler | None = None
         self._should_stop: Callable[[], bool] | None = None
         self._permission_mode = "normal"
@@ -122,6 +125,7 @@ class CodexAppServerSession:
         approval_handler: ApprovalHandler | None = None,
         context_compact_tokens: int = 0,
         should_stop: Callable[[], bool] | None = None,
+        on_context: ContextHandler | None = None,
     ) -> None:
         """把会话换绑到当前 Run：回调、时限、权限模式、审批入口与停止信号。"""
         self._cwd = cwd
@@ -132,6 +136,7 @@ class CodexAppServerSession:
         self._permission_mode = permission_mode
         self._approval_handler = approval_handler
         self._should_stop = should_stop
+        self._on_context = on_context
         self._idle_timeout = idle_timeout if idle_timeout > 0 else IDLE_TIMEOUT_SECONDS
         self._retry_fail_seconds = (
             retry_fail_seconds if retry_fail_seconds > 0 else RETRY_FAIL_SECONDS
@@ -166,6 +171,7 @@ class CodexAppServerSession:
         model: str = "",
         model_provider: str = "",
         context_tokens: int = 0,
+        context_budget_tokens: int | None = None,
     ) -> CodexTurnResult:
         """执行一轮；传入 `thread_id` 时优先续用该 thread（恢复失败则新建）。
 
@@ -216,12 +222,27 @@ class CodexAppServerSession:
             thread_id = _thread_id(response)
             if not thread_id:
                 raise RuntimeError("codex app-server 没有返回 threadId")
-        elif self._compact_tokens > 0 and context_tokens >= self._compact_tokens:
+        elif self._compact_tokens > 0 and (
+            context_tokens >= self._compact_tokens
+            or (
+                context_budget_tokens is not None
+                and context_tokens + input_token_estimate(instruction) > context_budget_tokens
+            )
+        ):
             # 只有在「真的续用了旧 thread」时才压缩：新建的 thread 上下文是空的
-            await self._compact(thread_id, context_tokens)
+            after = await self._compact(thread_id, context_tokens)
+            if after is not None:
+                context_tokens = after
             if self._broken:
                 # 压缩轮被取消/超时：进程里挂着半轮 turn，本轮直接失败，由调用方驱逐
-                raise RuntimeError("本轮已被取消")
+                raise RuntimeError("Codex 上下文压缩未正常结束，本轮未发送")
+        if (
+            previous
+            and thread_id == previous
+            and context_budget_tokens is not None
+            and context_tokens + input_token_estimate(instruction) > context_budget_tokens
+        ):
+            raise RuntimeError("当前 Codex 会话已达到模型 token 预算，请先整理上下文或调整预算")
         self._active_thread = thread_id
         # `turn/start` 没有 modelProvider 字段；模型仍要显式带一次，覆盖 resumed thread 的旧值
         turn_params: dict[str, Any] = {
@@ -288,7 +309,7 @@ class CodexAppServerSession:
                 return
 
     # --- 上下文压缩 ---
-    async def _compact(self, thread_id: str, context_tokens: int) -> None:
+    async def _compact(self, thread_id: str, context_tokens: int) -> int | None:
         """让 codex 压缩该 thread 的上下文；失败只记日志，本轮照常执行。
 
         `thread/compact/start` 立即返回空对象，真正的压缩是**另一轮 turn**：随后会收到
@@ -302,20 +323,51 @@ class CodexAppServerSession:
             self._compact_tokens,
             thread_id,
         )
+        if self._on_context:
+            await self._on_context(
+                thread_id,
+                {
+                    "compaction": {
+                        "status": "running",
+                        "before_tokens": context_tokens,
+                        "after_tokens": None,
+                    }
+                },
+            )
         try:
             await self._request(
                 "thread/compact/start",
                 {"threadId": thread_id},
                 timeout=TURN_START_TIMEOUT_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001 - 旧版 codex 没这个方法，降级为不压缩
-            logger.warning("codex 上下文压缩请求失败（%s），本轮继续", exc)
-            return
-        try:
-            after = await self._consume_compaction()
-        except Exception as exc:  # noqa: BLE001 - 压缩失败不影响主任务
-            logger.warning("codex 上下文压缩未正常结束（%s），本轮继续", exc)
-            return
+            after = await self._consume_compaction(thread_id)
+        except Exception as exc:  # noqa: BLE001 - preserve the last trustworthy usage
+            if isinstance(exc, TimeoutError):
+                self._broken = True
+            logger.warning("codex 上下文压缩未正常结束（%s）", exc)
+            if self._on_context:
+                await self._on_context(
+                    thread_id,
+                    {
+                        "compaction": {
+                            "status": "failed",
+                            "before_tokens": context_tokens,
+                            "after_tokens": None,
+                        }
+                    },
+                )
+            return None
+        if self._on_context:
+            values = {
+                "compaction": {
+                    "status": "completed" if after is not None else "awaiting_usage",
+                    "before_tokens": context_tokens,
+                    "after_tokens": after,
+                }
+            }
+            if after is not None:
+                values["used_tokens"] = after
+            await self._on_context(thread_id, values)
         logger.info(
             "codex 上下文压缩完成 thread=%s %d → %s tokens",
             thread_id,
@@ -323,10 +375,14 @@ class CodexAppServerSession:
             after if after is not None else "未知",
         )
 
-    async def _consume_compaction(self) -> int | None:
+        return after
+
+    async def _consume_compaction(self, thread_id: str = "") -> int | None:
         """消化压缩轮的全部通知，返回压缩后的上下文规模；压缩失败抛异常。"""
         deadline = time.monotonic() + COMPACT_TIMEOUT_SECONDS
         context_tokens: int | None = None
+        active_turn = ""
+        completed_turn = False
         while True:
             if self._should_stop is not None and self._should_stop():
                 # 取消/超时：不杀常驻进程，但压缩轮还挂在它身上，标记作废后由调用方驱逐
@@ -335,9 +391,13 @@ class CodexAppServerSession:
                 raise RuntimeError("本轮已被取消")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if completed_turn:
+                    return context_tokens
                 raise TimeoutError(f"codex 上下文压缩 {COMPACT_TIMEOUT_SECONDS:g} 秒未完成")
             try:
-                message = await asyncio.wait_for(self._notifications.get(), timeout=remaining)
+                message = await asyncio.wait_for(
+                    self._notifications.get(), timeout=min(remaining, 0.25)
+                )
             except asyncio.TimeoutError:
                 continue
             if message is None:
@@ -346,14 +406,34 @@ class CodexAppServerSession:
                 continue
             method = str(message.get("method") or "")
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
-            if method == "thread/tokenUsage/updated":
-                context_tokens = _context_tokens(params) or context_tokens
+            if thread_id and params.get("threadId") not in (None, thread_id):
+                continue
+            if method == "turn/started":
+                turn = params.get("turn") or {}
+                active_turn = str(turn.get("id") or "")
+            elif method == "thread/tokenUsage/updated":
+                if active_turn and params.get("turnId") not in (None, active_turn):
+                    continue
+                tokens = _observed_tokens(params)
+                if tokens is not None:
+                    context_tokens = tokens
+                    if not active_turn:
+                        active_turn = str(params.get("turnId") or "")
+                if completed_turn and context_tokens is not None:
+                    return context_tokens
             elif method == "turn/completed":
                 turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
                 status = str(turn.get("status") or "completed")
                 if status != "completed":
                     raise RuntimeError(_turn_error(turn) or f"codex 上下文压缩以 {status} 结束")
-                return context_tokens
+                turn_id = str(turn.get("id") or "")
+                if active_turn and turn_id and turn_id != active_turn:
+                    continue
+                if context_tokens is not None or not turn_id:
+                    return context_tokens
+                active_turn = turn_id
+                completed_turn = True
+                deadline = min(deadline, time.monotonic() + 1.0)
             elif method == "error":
                 error = params.get("error")
                 text = (
@@ -671,6 +751,26 @@ class CodexAppServerSession:
                             "cached_input_tokens": last.get("cachedInputTokens"),
                         }
                 context_tokens = _context_tokens(params) or context_tokens
+                observed = _observed_tokens(params)
+                if (
+                    self._on_context
+                    and observed is not None
+                    and params.get("threadId") in (None, self._active_thread)
+                ):
+                    window = (
+                        token_usage.get("modelContextWindow")
+                        if isinstance(token_usage, dict)
+                        else None
+                    )
+                    await self._on_context(
+                        self._active_thread,
+                        {
+                            "used_tokens": observed,
+                            "runtime_window_tokens": window
+                            if type(window) is int and window > 0
+                            else None,
+                        },
+                    )
             elif method == "turn/completed":
                 turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
                 status = str(turn.get("status") or "completed")
@@ -777,6 +877,13 @@ class _TextPump:
                 await self._on_phased_text(text, kind)
             else:
                 await self._on_text(text)
+
+
+def _observed_tokens(params: dict[str, Any]) -> int | None:
+    usage = params.get("tokenUsage")
+    last = usage.get("last") if isinstance(usage, dict) else None
+    value = last.get("totalTokens") if isinstance(last, dict) else None
+    return value if type(value) is int and value >= 0 else None
 
 
 def _context_tokens(params: Any) -> int:

@@ -9,6 +9,7 @@ runtime 只保留最新一条。agent_id 为空表示「任务未指定 Agent」
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -68,6 +69,43 @@ class TaskRuntimeSessionRepository:
             row = await session.scalar(statement)
             return int(row.context_tokens or 0) if row is not None else 0
 
+    async def read_window(
+        self, task_id: uuid.UUID, scope: str, agent_id: uuid.UUID | None
+    ) -> dict[str, Any] | None:
+        async with self._session_factory() as session:
+            statement = select(TaskRuntimeSession).where(*self._scope(task_id, scope, agent_id))
+            row = await session.scalar(statement)
+            return row.context_window if row is not None else None
+
+    async def save_window(
+        self,
+        task_id: uuid.UUID,
+        scope: str,
+        agent_id: uuid.UUID | None,
+        thread_id: str,
+        values: dict[str, Any],
+    ) -> dict[str, Any]:
+        async with self._session_factory() as session:
+            statement = select(TaskRuntimeSession).where(*self._scope(task_id, scope, agent_id))
+            row = await session.scalar(statement.with_for_update())
+            previous = (
+                row.context_window if row is not None and row.session_id == thread_id else None
+            )
+            snapshot = {
+                **(previous or {}),
+                **values,
+                "revision": (previous or {}).get("revision", 0) + 1,
+            }
+            if row is None:
+                row = TaskRuntimeSession(task_id=task_id, agent_id=agent_id, runtime_id=scope)
+                session.add(row)
+            row.session_id = thread_id
+            row.context_window = snapshot
+            if snapshot.get("used_tokens") is not None:
+                row.context_tokens = snapshot["used_tokens"]
+            await session.commit()
+            return snapshot
+
     async def set(
         self,
         task_id: str | uuid.UUID,
@@ -101,6 +139,9 @@ class TaskRuntimeSessionRepository:
                     )
                 )
             else:
+                if row.session_id != session_id:
+                    row.context_window = None
+                    row.context_tokens = 0
                 row.session_id = session_id
                 if context_tokens is not None:
                     row.context_tokens = max(0, int(context_tokens))

@@ -17,6 +17,7 @@ import secrets
 import threading
 import uuid
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import select, update
@@ -444,8 +445,15 @@ class KeyVaultService:
             raise ConfigurationError(
                 "所选模型未登记在该密钥下", details={"key_id": str(row.id), "model": model}
             )
+        profile = next((p for p in row.model_profiles or [] if p["id"] == model), {})
+        modalities = profile.get("input_modalities")
+        capabilities = {
+            "context_window_tokens": profile.get("context_window_tokens"),
+            "context_budget_tokens": profile.get("context_budget_tokens"),
+            "input_modalities": tuple(modalities) if modalities is not None else None,
+        }
         if row.provider in SUBSCRIPTION_RUNTIMES:
-            return self._subscription_channel(row, model)
+            return replace(self._subscription_channel(row, model), **capabilities)
         base_url, ac_url = _normalize_endpoints(
             row.provider, row.base_url, row.anthropic_base_url, require=False
         )
@@ -460,6 +468,7 @@ class KeyVaultService:
                 details={"key_id": str(row.id), "provider": row.provider},
             )
         return ModelChannel(
+            **capabilities,
             provider=row.provider,
             base_url=base_url,
             anthropic_base_url=ac_url,

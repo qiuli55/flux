@@ -83,6 +83,7 @@ class TaskCreateRequest(BaseModel):
     summary_from: str | None = Field(default=None, max_length=64, deprecated=True, exclude=True)
     # 随首条消息一起发来的附件（先 POST /uploads 换 id，再在发送时带上）
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    attachment_delivery: Literal["reference", "direct"] = "reference"
     # 对话来源（2026-11-03）：助理页建的任务传 assistant，首页普通对话保持默认 chat。
     origin: TaskOrigin = TaskOrigin.CHAT
     # Bot 档案（2026-11-04）：每条对话都是一个 bot，历史群聊里用名称 + 头像区分。
@@ -106,6 +107,7 @@ class TaskMessageCreateRequest(BaseModel):
 
     content: str = Field(default="", max_length=8000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    attachment_delivery: Literal["reference", "direct"] = "reference"
     failed_change_id: str | None = Field(default=None, max_length=64)
     request_id: uuid.UUID | None = None
 

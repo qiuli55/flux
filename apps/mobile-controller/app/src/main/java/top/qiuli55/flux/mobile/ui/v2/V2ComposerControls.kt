@@ -146,7 +146,7 @@ internal fun ContextRingButton(
     modifier: Modifier = Modifier,
     diameter: Dp = 44.dp,
 ) {
-    val percent = (usage.window?.percent ?: usage.percent).coerceIn(0, 100)
+    val percent = (usage.window?.let { it.percent ?: 0 } ?: usage.percent).coerceIn(0, 100)
     val arcPercent = animateFloatAsState(percent.toFloat(), tween(250), label = "context-ring")
     val arcColor = contextRingColor(usage)
     Box(
@@ -156,7 +156,9 @@ internal fun ContextRingButton(
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics {
-                contentDescription = if (usage.window?.unit == "characters") {
+                contentDescription = if (usage.window?.source == "runtime" && usage.window.percent == null) {
+                    "等待上下文用量"
+                } else if (usage.window?.unit == "characters") {
                     "指令字符预算 $percent%"
                 } else {
                     "上下文占用 $percent%"
@@ -212,23 +214,27 @@ internal fun contextUsageHint(level: String): String = when (level) {
 /** 平台分配的是发送字符预算，历史条数单独展示。 */
 @Composable
 internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Modifier) {
-    val percent = usage.percent.coerceIn(0, 100)
+    val window = usage.window
+    val runtime = window?.source == "runtime"
+    val percent = (if (runtime) window?.percent else usage.percent)?.coerceIn(0, 100)
     val numbers = remember { NumberFormat.getIntegerInstance() }
-    val used = numbers.format(usage.usedChars.coerceAtLeast(0))
-    val capacity = numbers.format(usage.budgetChars)
+    val usedValue = if (runtime) window?.usedTokens else usage.usedChars.coerceAtLeast(0).toLong()
+    val budget = if (runtime) window?.budgetTokens else usage.budgetChars.toLong()
+    val unit = if (runtime) "tokens" else "字符"
+    val level = if (runtime) window?.level else usage.level
     Column(
         modifier.width(262.dp).testTag(V2ComposerTags.CONTEXT_INFO)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Label("下一轮指令预算", 14f, V2Colors.ink(.88f), weight = FontWeight.Medium)
+            Label(if (runtime) "会话上下文" else "下一轮指令预算", 14f, V2Colors.ink(.88f), weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            if (usage.budgetChars > 0) {
+            if (percent != null && budget != null && budget > 0) {
                 Label("$percent%", 18f, contextRingColor(usage), FontWeight.SemiBold, mono = true)
             }
         }
-        if (usage.budgetChars > 0) {
+        if (percent != null && budget != null && budget > 0 && usedValue != null) {
             Box(
                 Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                     .background(V2Colors.ringTrack),
@@ -237,19 +243,32 @@ internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Mo
                     Box(Modifier.fillMaxWidth(percent / 100f).height(4.dp).background(contextRingColor(usage)))
                 }
             }
-            Label("指令预算 · $used / $capacity 字符", 12f, V2Colors.ink(.73f))
-            val over = usage.usedChars - usage.budgetChars
+            val title = if (runtime) "运行时读数" else "指令预算"
+            Label("$title · ${numbers.format(usedValue)} / ${numbers.format(budget)} $unit", 12f, V2Colors.ink(.73f))
+            val over = usedValue - budget
             if (over > 0) {
-                Label("超出预算 ${numbers.format(over)} 字符", 11f, V2Colors.rose)
+                Label("超出预算 ${numbers.format(over)} $unit", 11f, V2Colors.rose)
             }
+        } else if (runtime) {
+            Label("等待用量或模型预算", 12f, V2Colors.ink(.57f))
+        }
+        window?.compaction?.let { compaction ->
+            val message = when (compaction.status) {
+                "running" -> "整理上下文中"
+                "awaiting_usage" -> "已整理，等待读数"
+                "failed" -> "上下文整理失败，保留上次读数"
+                "completed" -> "整理前 ${compaction.beforeTokens ?: "—"} → 整理后 ${compaction.afterTokens ?: "—"} tokens"
+                else -> ""
+            }
+            if (message.isNotEmpty()) Label(message, 11f, V2Colors.ink(.57f))
         }
         val count = usage.messageCount.coerceAtLeast(usage.usedMessages).coerceAtLeast(0)
         Label("可参考的历史 · ${numbers.format(count)} 条", 12f, V2Colors.ink(.73f))
-        if (usage.instructionChars > 0) {
+        if (!runtime && usage.instructionChars > 0) {
             Label("占用按组装后的指令、摘要和工作记忆计算。", 11f, V2Colors.ink(.57f))
         }
-        if (usage.level == "full" || usage.level == "warning") {
-            Label(contextUsageHint(usage.level), 11f, contextRingColor(usage))
+        if (level == "full" || level == "warning") {
+            Label(contextUsageHint(level), 11f, contextRingColor(usage))
         }
     }
 }

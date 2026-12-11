@@ -170,3 +170,38 @@ __all__ = [
     "size_label",
     "uploads_root",
 ]
+
+
+def validate_direct_images(
+    files: list[UploadedFile], *, runtime: str, sdk: bool, modalities: tuple[str, ...] | None
+) -> tuple[str, ...]:
+    """Validate direct transport independently of ordinary attachment references."""
+    images = []
+    for file in files:
+        try:
+            with Path(file.path).open("rb") as handle:
+                signature = handle.read(12)
+        except OSError:
+            signature = b""
+        supported_image = (
+            signature.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
+            or signature[:4] == b"RIFF"
+            and signature[8:12] == b"WEBP"
+        )
+        if (
+            runtime != "codex"
+            or not sdk
+            or "image" not in (modalities or ())
+            or not supported_image
+            or file.size > 20 * 1024 * 1024
+        ):
+            raise ValidationError(
+                f"所选模型或运行时无法直接读取「{file.name}」，可改用文件引用发送",
+                details={
+                    "field": "attachment_delivery",
+                    "attachment_id": file.id,
+                    "name": file.name,
+                },
+            )
+        images.append(file.path)
+    return tuple(images)

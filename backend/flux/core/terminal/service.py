@@ -525,6 +525,19 @@ class TerminalService:
         finally:
             self._stopping.discard(key)
 
+    async def has_active_run_sessions(self, run_id: str) -> bool:
+        key = _as_run_uuid(run_id)
+        if key is None:
+            return False
+        return bool(
+            await self._repo.list_sessions(
+                limit=1,
+                kind=TerminalSessionKind.AGENT,
+                status=TerminalSessionStatus.ACTIVE,
+                run_id=key,
+            )
+        )
+
     async def stop_run_sessions(self, run_id: str | uuid.UUID) -> int:
         """把某个 Run 名下仍未结束的 Agent 终端会话全部 Force Stop（Run 终态时调用）。
 

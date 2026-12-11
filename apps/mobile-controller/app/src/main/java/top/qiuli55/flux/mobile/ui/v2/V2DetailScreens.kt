@@ -775,6 +775,14 @@ fun V2TaskChatScreen(
             onSwitchModel = { vm.switchModel(it.model, it.keyId) },
             contextUsage = usage,
             contextPromptVisible = contextPromptVisible,
+            queuedTurns = state.queuedTurns,
+            queueSubmissionEnabled = state.queuedTurns != null,
+            onWithdrawTurn = { vm.withdrawTurn(it) },
+            onResumeTurns = { vm.resumeTurns() },
+            onRetryTurn = { vm.resumeTurns(it) },
+            directImageAvailable = usage?.directImage == true,
+            directImages = state.directImages,
+            onDirectImages = { vm.setDirectImages(it) },
             onContinueContext = { vm.continueInCurrentChat() },
             onStartNewWithSummary = {
                 // 失败只会在当前页提示，不会把用户踢出这段对话

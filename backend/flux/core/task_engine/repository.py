@@ -29,9 +29,10 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.agent_run import AgentRun
+from flux.models.chat_turn import TaskTurn
 from flux.models.project import Project
 from flux.models.run_trace import RunTraceItem
 from flux.models.task import Task, TaskMessage
@@ -425,17 +426,73 @@ class TaskRepository:
             await self._commit(session)
             return task
 
+    async def reserve_run(
+        self,
+        task: Task,
+        run_id: str,
+        *,
+        queued: bool = False,
+        retry: bool = False,
+    ) -> Task:
+        """Claim the run slot using the task state the caller actually validated."""
+        async with self._session_factory() as session:
+            if queued and (task.status != TaskStatus.PENDING.value or task.run_id != run_id):
+                raise ConflictError("待发送轮次已无法启动")
+            if not queued and task.run_id and not retry:
+                raise ConflictError("对话已有正在启动或执行的轮次")
+            changed = await session.execute(
+                update(Task)
+                .where(Task.id == task.id, Task.run_id == task.run_id, Task.status == task.status)
+                .values(run_id=run_id, status=TaskStatus.RUNNING.value)
+            )
+            if not changed.rowcount:
+                raise ConflictError("对话执行状态已变化，请刷新后重试")
+            if task.run_id and task.run_id != run_id:
+                await session.execute(
+                    update(TaskTurn)
+                    .where(
+                        TaskTurn.task_id == task.id,
+                        TaskTurn.run_id == task.run_id,
+                        TaskTurn.state.in_(("running", "starting")),
+                    )
+                    .values(run_id=run_id, revision=TaskTurn.revision + 1)
+                )
+            await session.commit()
+            return await self._require(session, task.id)
+
+    async def release_failed_start(
+        self,
+        task_id: uuid.UUID,
+        run_id: str,
+        previous_status: str,
+    ) -> None:
+        async with self._session_factory.begin() as session:
+            await session.execute(
+                update(Task)
+                .where(
+                    Task.id == task_id,
+                    Task.run_id == run_id,
+                    Task.status == TaskStatus.RUNNING.value,
+                )
+                .values(run_id=None, status=previous_status)
+            )
+
     async def reopen(self, task_id: uuid.UUID) -> Task:
         """把终态对话重新打开：清掉上一轮 run_id、状态回到 pending。
 
         同一对话的后续消息靠它续跑；历史消息、确认卡与项目关联都保留。
         """
         async with self._session_factory() as session:
-            task = await self._require(session, task_id)
-            task.status = TaskStatus.PENDING.value
-            task.run_id = None
-            await self._commit(session)
-            return task
+            changed = await session.execute(
+                update(Task)
+                .where(Task.id == task_id, Task.status.in_(("completed", "failed", "cancelled")))
+                .values(status=TaskStatus.PENDING.value, run_id=None)
+            )
+            if not changed.rowcount:
+                await self._require(session, task_id)
+                raise ConflictError("对话已启动另一轮，请刷新后重试")
+            await session.commit()
+            return await self._require(session, task_id)
 
     async def get_by_run_id(self, run_id: str) -> Task | None:
         """按 DSH Run 反查任务；没有对应任务时返回 None（Run 可以是独立发起的）。"""

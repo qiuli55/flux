@@ -2646,6 +2646,29 @@
         "title": "PermissionModeRequest",
         "type": "object"
       },
+      "PreferenceUpdate": {
+        "properties": {
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "send_while_running": {
+            "enum": [
+              "queue",
+              "interrupt"
+            ],
+            "title": "Send While Running",
+            "type": "string"
+          }
+        },
+        "required": [
+          "send_while_running",
+          "revision"
+        ],
+        "title": "PreferenceUpdate",
+        "type": "object"
+      },
       "ProjectCreateRequest": {
         "description": "登记一个项目（⑪ Project Brain 的宿主实体）。",
         "properties": {
@@ -3033,6 +3056,15 @@
             ],
             "title": "Agent Id"
           },
+          "attachment_delivery": {
+            "default": "reference",
+            "enum": [
+              "reference",
+              "direct"
+            ],
+            "title": "Attachment Delivery",
+            "type": "string"
+          },
           "attachment_ids": {
             "items": {
               "type": "string"
@@ -3210,6 +3242,15 @@
       "TaskMessageCreateRequest": {
         "description": "发一条任务消息（任务执行中心的对话输入）。\n\n只有 user 能由调用方写入：assistant 的回复必须来自平台真实模型调用，\n不接受客户端伪造（role 不在请求体里，由服务端决定）。\n正文可以留空——只发附件也是合法的一条消息（\"看看这个\"）。",
         "properties": {
+          "attachment_delivery": {
+            "default": "reference",
+            "enum": [
+              "reference",
+              "direct"
+            ],
+            "title": "Attachment Delivery",
+            "type": "string"
+          },
           "attachment_ids": {
             "items": {
               "type": "string"
@@ -3374,6 +3415,62 @@
           "level"
         ],
         "title": "ThinkingLevelRequest",
+        "type": "object"
+      },
+      "TurnSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "attachment_delivery": {
+            "default": "reference",
+            "enum": [
+              "reference",
+              "direct"
+            ],
+            "title": "Attachment Delivery",
+            "type": "string"
+          },
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "content": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Content",
+            "type": "string"
+          },
+          "observed_run_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Run Id"
+          },
+          "preferences_revision": {
+            "minimum": 0.0,
+            "title": "Preferences Revision",
+            "type": "integer"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "preferences_revision"
+        ],
+        "title": "TurnSubmission",
         "type": "object"
       },
       "UserMemorySettingsRequest": {
@@ -11389,6 +11486,72 @@
         ]
       }
     },
+    "/api/v1/me/chat-preferences": {
+      "get": {
+        "operationId": "read_preferences_api_v1_me_chat_preferences_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Preferences",
+        "tags": [
+          "chat-turns"
+        ]
+      },
+      "patch": {
+        "operationId": "change_preferences_api_v1_me_chat_preferences_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Change Preferences",
+        "tags": [
+          "chat-turns"
+        ]
+      }
+    },
     "/api/v1/memory": {
       "get": {
         "description": "三层统一读取口：Environment → User →（可选）Project，按优先级排序并附来源。",
@@ -14825,7 +14988,7 @@
     },
     "/api/v1/tasks/{task_id}/context": {
       "get": {
-        "description": "Inspect the same package rendered for the next execution.",
+        "description": "Inspect the next package or read the persisted runtime window without rebuilding it.",
         "operationId": "get_task_context_api_v1_tasks__task_id__context_get",
         "parameters": [
           {
@@ -14835,6 +14998,16 @@
             "schema": {
               "title": "Task Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "snapshot_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Snapshot Only",
+              "type": "boolean"
             }
           }
         ],
@@ -16010,6 +16183,225 @@
         "summary": "Set Thinking Level",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/turns": {
+      "get": {
+        "operationId": "read_turns_api_v1_tasks__task_id__turns_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Turns",
+        "tags": [
+          "chat-turns"
+        ]
+      },
+      "post": {
+        "operationId": "accept_turn_api_v1_tasks__task_id__turns_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Accept Turn",
+        "tags": [
+          "chat-turns"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/turns/resume": {
+      "post": {
+        "operationId": "resume_turns_api_v1_tasks__task_id__turns_resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resume Turns",
+        "tags": [
+          "chat-turns"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/turns/{turn_id}/withdraw": {
+      "post": {
+        "operationId": "withdraw_turn_api_v1_tasks__task_id__turns__turn_id__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Turn Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Withdraw Turn",
+        "tags": [
+          "chat-turns"
         ]
       }
     },

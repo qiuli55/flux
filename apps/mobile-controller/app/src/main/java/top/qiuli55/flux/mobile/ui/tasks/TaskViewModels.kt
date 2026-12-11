@@ -30,6 +30,8 @@ import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
+import top.qiuli55.flux.mobile.data.ChatSendPreferences
+import top.qiuli55.flux.mobile.data.QueuedTurns
 import top.qiuli55.flux.mobile.data.RunTrace
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskContextUsage
@@ -160,6 +162,8 @@ data class TaskDetailUiState(
     val cancelPendingVerify: Boolean = false,
     //: 提案操作丢回执后的待确认 changeId：联网/回前台自动回查结果
     val pendingVerifyChangeId: String? = null,
+    val queuedTurns: QueuedTurns? = null,
+    val directImages: Boolean = false,
 )
 
 /** 关闭本次提示，继续保留已恢复的草稿。 */
@@ -227,8 +231,11 @@ internal fun TaskDetailUiState.withRefreshResult(
 }
 
 /** 上下文提醒是否该出现：normal 不提醒；同一等级点过「继续聊」就不再打扰。 */
+internal fun TaskContextUsage.effectiveLevel(): String =
+    if (window?.source == "runtime") window?.level ?: "normal" else level
+
 internal fun shouldPromptContext(usage: TaskContextUsage?, dismissedLevel: String?): Boolean =
-    usage != null && usage.level != "normal" && usage.level != dismissedLevel
+    usage?.effectiveLevel()?.let { it != "normal" && it != dismissedLevel } == true
 
 /**
  * 对话页能不能切换 Agent：执行中也可以——切换会排队到本轮结束后生效
@@ -582,7 +589,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
 
     /** 「继续聊」：同一占用等级不再打扰；涨到下一档（full）会再提醒一次。 */
     fun continueInCurrentChat() {
-        val level = _state.value.contextUsage?.level ?: return
+        val level = _state.value.contextUsage?.effectiveLevel() ?: return
         _state.value = _state.value.copy(contextDismissedLevel = level)
     }
 
@@ -612,6 +619,13 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             try {
                 val api = api()
                 val task = api.getTask(taskId)
+                val turnsDeferred = async {
+                    if (task.origin != "chat") return@async null
+                    runCatching {
+                        sendPreferences = api.chatSendPreferences()
+                        api.queuedTurns(taskId)
+                    }.getOrNull()
+                }
                 val messagesDeferred = async { api.listMessages(taskId, limit = 60) }
                 val changesDeferred = async { api.listChanges(taskId = taskId) }
                 val contextDeferred = async {
@@ -631,6 +645,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 val contextUsage = contextDeferred.await()
                 val run = runDeferred.await()
                 val runs = runsDeferred.await()
+                val queuedTurns = turnsDeferred.await()
                 // 终态事件可能丢失或晚于这次刷新：只按事件收尾会留下常亮的运行条，
                 // 以及「流式气泡 + 落库消息」两份同样的回复。这里以接口状态为准收尾。
                 val snapshot = _state.value.stream
@@ -664,7 +679,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     // 时间线按事件顺序保留思考 / 中途正文 / 命令组 / 最终正文；
                     // 最终正文由落库消息接在时间线末尾，不再整篇顶在前面重复一遍。
                     stream = stream,
-                )
+                ).copy(queuedTurns = queuedTurns ?: _state.value.queuedTurns)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FluxApiException) {
@@ -932,7 +947,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 )
             }
 
-            StreamApply.IGNORED -> if (event.type == "workspace_changed") {
+            StreamApply.IGNORED -> if (event.type in setOf(
+                    "workspace_changed", "context_usage_updated", "context_compaction_changed", "turns_updated",
+                )
+            ) {
                 // SSE 只提供变更状态提示；卡片的详情始终从经过验证的工作区接口读取。
                 workspaceRefreshJob?.cancel()
                 workspaceRefreshJob = viewModelScope.launch {
@@ -1012,6 +1030,29 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val id: String = UUID.randomUUID().toString(),
     )
 
+    private data class PendingTurn(
+        val submission: AssistantSend,
+        val observedRunId: String?,
+        val prefs: ChatSendPreferences,
+        val directImages: Boolean,
+    )
+
+    private var pendingTurn: PendingTurn? = null
+    private var sendPreferences: ChatSendPreferences? = null
+
+    fun withdrawTurn(id: String) = runAction("withdraw-turn") { api ->
+        api.withdrawTurn(taskId, id)
+        _state.value = _state.value.copy(queuedTurns = api.queuedTurns(taskId))
+    }
+
+    fun resumeTurns(retryId: String? = null) = runAction("resume-turns") { api ->
+        _state.value = _state.value.copy(queuedTurns = api.resumeTurns(taskId, retryId))
+    }
+
+    fun setDirectImages(enabled: Boolean) {
+        _state.value = _state.value.copy(directImages = enabled)
+    }
+
     fun send() {
         val current = _state.value
         val content = current.draft.trim()
@@ -1026,11 +1067,47 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         }
         _state.value = _state.value.withSendStarted()
         viewModelScope.launch {
-            // 新的一轮：上一轮的思考/命令过程清掉（连接与 seq 水位保留）。
-            cancelledByUser = false
-            applyStreamSnapshot(streamReducer.resetActivity())
             try {
                 val api = api()
+                val task = current.task
+                val prefs = sendPreferences
+                if (current.directImages && attachmentIds.isNotEmpty() &&
+                    (prefs == null || current.contextUsage?.directImage != true)
+                ) {
+                    _state.value = _state.value.copy(
+                        sending = false, draft = _state.value.draft.ifBlank { content },
+                        sendError = "当前模型无法直接识图，可改用文件引用发送",
+                    )
+                    return@launch
+                }
+                if (task?.origin == "chat" && prefs != null &&
+                    (task.runId != null || task.isFinished || current.queuedTurns?.turns?.isNotEmpty() == true)
+                ) {
+                    val pending = pendingTurn?.takeIf {
+                        it.submission.content == content && it.submission.attachments == attachmentIds &&
+                            it.directImages == current.directImages
+                    } ?: PendingTurn(AssistantSend(content, attachmentIds), task.runId, prefs, current.directImages)
+                        .also { pendingTurn = it }
+                    api.submitTurn(
+                        taskId, pending.submission.id, pending.prefs.revision, pending.observedRunId,
+                        content, attachmentIds, pending.directImages,
+                    )
+                    pendingTurn = null
+                    val after = _state.value
+                    val unsent = after.pendingAttachments.filterNot { it.id in attachmentIds }
+                    val nextDraft = after.draft.takeUnless { it.trim() == content }.orEmpty()
+                    persistDraftState(nextDraft, unsent)
+                    _state.value = after.copy(
+                        sending = false, draft = nextDraft,
+                        pendingAttachments = unsent, directImages = false,
+                    )
+                    refresh()
+                    if (!streamEnabled) startStream()
+                    return@launch
+                }
+                // Legacy nodes and assistant conversations use their original reply path.
+                cancelledByUser = false
+                applyStreamSnapshot(streamReducer.resetActivity())
                 // 已结束的对话：新消息走续跑，重开任务并起新一轮 Agent Run；
                 // 进行中的对话：仍走追加消息由助手回话。
                 val outcome = if (current.task?.isFinished == true && current.task.origin != "assistant") {
@@ -1054,10 +1131,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(sending = false, draft = content, sendError = e.message)
+                if (e.code == "chat_preferences_changed") {
+                    sendPreferences = runCatching { api().chatSendPreferences() }.getOrNull()
+                    pendingTurn = null
+                }
+                _state.value = _state.value.copy(sending = false, draft = _state.value.draft.ifBlank { content }, sendError = e.message)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
-                    sending = false, draft = content, sendError = e.message ?: "发送结果未确认",
+                    sending = false, draft = _state.value.draft.ifBlank { content }, sendError = e.message ?: "发送结果未确认",
                 )
             }
         }

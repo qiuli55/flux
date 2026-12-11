@@ -11,10 +11,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   AgentHandle,
   Change,
+  ChatSendPreferences,
+  ChatTurnQueue,
   ConfirmationItem,
   DshStatus,
   Installation,
@@ -1026,6 +1028,45 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     };
   }, [taskId, activeStatus, desktopMode, loadChanges, reloadMessages]);
 
+  const [sendPreferences, setSendPreferences] = useState<ChatSendPreferences | null>(null);
+  const [turnQueue, setTurnQueue] = useState<ChatTurnQueue | null>(null);
+  const turnRequest = useRef<{
+    taskId: string;
+    body: Parameters<typeof api.submitTaskTurn>[1];
+  } | null>(null);
+
+  useEffect(() => {
+    setTurnQueue(null);
+    setSendPreferences(null);
+    turnRequest.current = null;
+    if (!taskId || soloMode === "agent") return;
+    let current = true;
+    const refresh = () => {
+      void api.chatSendPreferences().then((preferences) => {
+        if (current) setSendPreferences(preferences);
+      }).catch(() => undefined);
+      void api.taskTurnQueue(taskId).then((queue) => {
+        if (current) setTurnQueue(queue);
+      }).catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2500);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [taskId, soloMode]);
+
+  const updateTurnQueue = async (id: string, action: () => Promise<unknown>) => {
+    try {
+      await action();
+      const queue = await api.taskTurnQueue(id);
+      if (requestedTaskId.current === id) setTurnQueue(queue);
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    }
+  };
+
   // --- 操作 ---
 
   const send = useCallback(async () => {
@@ -1047,21 +1088,43 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     }
     setSending(true);
     setDraft("");
-    // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
-    resetStream();
     try {
+      if (task && sendPreferences && (task.run_id || taskFinal) && task.origin !== "assistant") {
+        const previous = turnRequest.current;
+        const body = previous?.taskId === target && previous.body.content === payload
+          ? previous.body
+          : {
+              request_id: crypto.randomUUID(),
+              preferences_revision: sendPreferences.revision,
+              observed_run_id: task.run_id,
+              content: payload,
+            };
+        turnRequest.current = { taskId: target, body };
+        await api.submitTaskTurn(target, body);
+        turnRequest.current = null;
+        setQuote(null);
+        void api.taskTurnQueue(target).then((queue) => {
+          if (requestedTaskId.current === target) setTurnQueue(queue);
+        }).catch(() => undefined);
+        return;
+      }
+      resetStream();
       const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
       setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
       setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
       setQuote(null);
       toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
     } catch (error) {
+      if (error instanceof ApiError && error.code === "chat_preferences_changed") {
+        turnRequest.current = null;
+        void api.chatSendPreferences().then(setSendPreferences).catch(() => undefined);
+      }
       toast(errorMessage(error), "error");
-      setDraft(content);
+      setDraft((current) => current || content);
     } finally {
       setSending(false);
     }
-  }, [draft, quote, sending, taskId, desktopMode, taskFinal, resetStream]);
+  }, [draft, quote, sending, taskId, task, desktopMode, taskFinal, sendPreferences, resetStream]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -2544,6 +2607,42 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               <span>有 {pendingChanges.length} 项改动正在自动落盘</span>
               <span className="m-chev">›</span>
             </button>
+          ) : null}
+
+          {taskId && turnQueue?.turns.some(({ state }) =>
+            state === "pending" || state === "waiting_interrupt" || state === "failed",
+          ) ? (
+            <details className="s-compose-card" aria-label="待发送消息">
+              <summary>{turnQueue.paused ? "待发送队列已暂停" :
+                turnQueue.turns.some(({ state }) => state === "waiting_interrupt")
+                  ? "等当前命令结束后发送" : "待发送消息"}</summary>
+              <ol>
+                {turnQueue.turns.filter(({ state }) =>
+                  state === "pending" || state === "waiting_interrupt" || state === "failed",
+                ).map((turn) => (
+                  <li key={turn.turn_id}>
+                    {turn.content || "附件消息"}{" "}
+                    {turn.state === "failed" ? (
+                      <button type="button" className="link" disabled={!turnQueue.paused}
+                        onClick={() => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId, turn.turn_id))}>
+                        重试
+                      </button>
+                    ) : (
+                      <button type="button" className="link"
+                        onClick={() => void updateTurnQueue(taskId, () => api.withdrawTaskTurn(taskId, turn.turn_id))}>
+                        撤回
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              {turnQueue.paused ? (
+                <button type="button" className="link"
+                  onClick={() => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId))}>
+                  继续待发送消息
+                </button>
+              ) : null}
+            </details>
           ) : null}
 
           <div className="s-compose s-compose-card">

@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import queue
 import re
 import shutil
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from flux.core.agent_runtime.context_window import input_token_estimate
 from flux.core.agent_runtime.platforms import secure_file
 
 _THREAD_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.IGNORECASE)
@@ -273,6 +276,54 @@ async def _run_daemon_thread(fn: Callable[[], Any]) -> Any:
     return await future
 
 
+def _sdk_window(payload: Any) -> dict[str, int]:
+    usage = getattr(payload, "token_usage", None)
+    used = getattr(getattr(usage, "last", None), "total_tokens", None)
+    if type(used) is not int or used < 0:
+        return {}
+    values = {"used_tokens": used}
+    window = getattr(usage, "model_context_window", None)
+    if type(window) is int and window > 0:
+        values["runtime_window_tokens"] = window
+    return values
+
+
+def _wait_sdk_compaction(inbox: queue.Queue, thread_id: str, *, timeout: float = 120) -> dict:
+    """Join the completed turn and exact usage from a dedicated compaction RPC."""
+    deadline = time.monotonic() + timeout
+    samples: dict[str, dict] = {}
+    completed: str | None = None
+    while True:
+        try:
+            event = inbox.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            if completed is not None:
+                return {}
+            raise TimeoutError("Codex SDK 未确认上下文整理结束") from None
+        payload = event.payload
+        if getattr(payload, "thread_id", None) != thread_id:
+            continue
+        if event.method == "thread/tokenUsage/updated":
+            turn_id = payload.turn_id
+            values = _sdk_window(payload)
+            if values:
+                samples[turn_id] = values
+                if turn_id == completed:
+                    return values
+        elif event.method == "turn/completed":
+            status = getattr(payload.turn.status, "value", payload.turn.status)
+            if status != "completed":
+                raise RuntimeError("Codex SDK 上下文整理失败")
+            completed = payload.turn.id
+            if completed in samples:
+                return samples[completed]
+            deadline = min(deadline, time.monotonic() + 1.0)
+        if time.monotonic() >= deadline:
+            if completed is not None:
+                return {}
+            raise TimeoutError("Codex SDK 未确认上下文整理结束")
+
+
 async def run(
     request: dict[str, Any],
     emit: Callable[[str, dict[str, Any]], Awaitable[None]],
@@ -322,12 +373,67 @@ async def run(
         if provider is not None:
             opts["modelProvider"] = provider
 
-        with CodexClient(config=config, approval_handler=approval_handler) as client:
+        compaction_notifications: queue.Queue | None = None
+
+        class ContextClient(CodexClient):
+            # 0.174.0 drops unregistered turn notifications. A compaction RPC
+            # does not provide a turn ID to register, so observe before routing.
+            def _coerce_notification(self, method: str, params: object):
+                event = super()._coerce_notification(method, params)
+                inbox = compaction_notifications
+                if inbox is not None and method in {"thread/tokenUsage/updated", "turn/completed"}:
+                    inbox.put_nowait(event)
+                return event
+
+        def report(thread_id: str, values: dict[str, Any]) -> None:
+            asyncio.run_coroutine_threadsafe(
+                emit("context_window", {"thread_id": thread_id, "values": values}), loop
+            ).result()
+
+        with ContextClient(config=config, approval_handler=approval_handler) as client:
             client.initialize()
             thread = (
                 client.thread_resume(previous, opts) if previous else client.thread_start(opts)
             ).thread
-            turn = client.turn_start(thread.id, request["instruction"]).turn
+            policy = request.get("context_policy") or {}
+            used = policy.get("used_tokens")
+            threshold = policy.get("compact_threshold") or 0
+            budget = policy.get("token_budget")
+            if previous == thread.id and type(used) is int:
+                incoming = input_token_estimate(request["instruction"])
+                projected_overflow = budget is not None and used + incoming > budget
+                if threshold > 0 and (used >= threshold or projected_overflow):
+                    compaction = {"before_tokens": used, "after_tokens": None}
+                    report(thread.id, {"compaction": {**compaction, "status": "running"}})
+                    compaction_notifications = queue.Queue()
+                    try:
+                        client.thread_compact(thread.id)
+                        after = _wait_sdk_compaction(compaction_notifications, thread.id)
+                    except Exception:
+                        report(thread.id, {"compaction": {**compaction, "status": "failed"}})
+                        raise
+                    finally:
+                        compaction_notifications = None
+                    if after:
+                        used = after["used_tokens"]
+                    report(
+                        thread.id,
+                        {
+                            **after,
+                            "compaction": {
+                                **compaction,
+                                "after_tokens": after.get("used_tokens"),
+                                "status": "completed" if after else "awaiting_usage",
+                            },
+                        },
+                    )
+                if budget is not None and used + incoming > budget:
+                    raise RuntimeError("当前 Codex SDK 会话已达到模型 token 预算，本轮未发送")
+            inputs = request["instruction"]
+            if images := request.get("direct_images"):
+                inputs = [{"type": "text", "text": inputs}]
+                inputs.extend({"type": "localImage", "path": path} for path in images)
+            turn = client.turn_start(thread.id, inputs).turn
             text: list[str] = []
             turn_error = ""
             #: item_id → 命令输出聚合器：增量片段按 call_id 归属，命令结束时清掉
@@ -374,7 +480,11 @@ async def run(
                                 loop,
                             ).result()
                         return {"session_id": thread.id, "text": "".join(text)}
-                    if event.method == "error":
+                    if event.method == "thread/tokenUsage/updated":
+                        values = _sdk_window(event.payload)
+                        if values and getattr(event.payload, "thread_id", None) == thread.id:
+                            report(thread.id, values)
+                    elif event.method == "error":
                         payload = event.payload
                         if not getattr(payload, "will_retry", False):
                             turn_error = _turn_error_text(getattr(payload, "error", None))

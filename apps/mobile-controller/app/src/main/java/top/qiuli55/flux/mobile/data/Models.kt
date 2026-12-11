@@ -413,6 +413,13 @@ data class RunTrace(
 
 /** 对话上下文占用：后端按「平台助手这一轮实际能带上的历史」算，不是模型标称窗口。 */
 @Serializable
+data class TaskContextCompaction(
+    val status: String = "",
+    @SerialName("before_tokens") val beforeTokens: Long? = null,
+    @SerialName("after_tokens") val afterTokens: Long? = null,
+)
+
+@Serializable
 data class TaskContextWindow(
     val source: String = "",
     val unit: String = "",
@@ -420,6 +427,7 @@ data class TaskContextWindow(
     val level: String? = null,
     @SerialName("used_tokens") val usedTokens: Long? = null,
     @SerialName("effective_budget_tokens") val budgetTokens: Long? = null,
+    val compaction: TaskContextCompaction? = null,
 )
 
 @Serializable
@@ -436,6 +444,7 @@ data class TaskContextUsage(
     val level: String = "normal",
     @SerialName("message_chars") val messageChars: Int = 0,
     val window: TaskContextWindow? = null,
+    @SerialName("direct_image") val directImage: Boolean = false,
 )
 
 /** 已授权的交接引用与服务端渲染的只读预览。 */
@@ -1024,3 +1033,23 @@ class FluxApiException(
     val code: String,
     override val message: String,
 ) : Exception(message)
+
+
+@Serializable
+data class ChatSendPreferences(
+    @SerialName("send_while_running") val mode: String = "queue",
+    val revision: Int = 0,
+)
+
+@Serializable
+data class QueuedTurns(val paused: Boolean = false, val turns: List<QueuedTurn> = emptyList())
+
+@Serializable
+data class QueuedTurn(
+    @SerialName("turn_id") val id: String,
+    val state: String,
+    val content: String = "",
+    val position: Int = 0,
+    val reason: String? = null,
+    @SerialName("attachment_ids") val attachmentIds: List<String> = emptyList(),
+)

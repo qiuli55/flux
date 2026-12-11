@@ -103,6 +103,7 @@ from flux.core.supervisor import (
 )
 from flux.core.task_engine.agent_switch import AgentSwitchService
 from flux.core.task_engine.assistant import TaskAssistant
+from flux.core.task_engine.chat_turns import ChatTurnService
 from flux.core.task_engine.coordination import AssistantCoordinator
 from flux.core.task_engine.dsh_bridge import AUTO_RETRY_FOLLOWUP, TaskRunBridge
 from flux.core.task_engine.memory_repository import TaskMemoryRepository
@@ -198,6 +199,7 @@ class Container:
     #: 因为 CliRuntime 每个 Run 新建实例，实例内缓存跨 run 不共享。
     billing: BillingService = field(init=False)
     task_run_service: TaskRunService = field(init=False)
+    chat_turns: ChatTurnService = field(init=False)
     # IDE 行内补全（AI_COMPLETION_SPEC）：偏好/当前 Agent 落盘 + 模型解析 + 流式生成
     completion_prefs: CompletionPrefsStore = field(init=False)
     completion_resolver: CompletionModelResolver = field(init=False)
@@ -492,6 +494,7 @@ class Container:
         # ChatGPT 账号登录成功时自动采集一次 Codex 额度（plan + 窗口百分比）
         self.codex_account.set_billing(self.billing)
         self.task_run_service = TaskRunService(self, cli_adapters=cli_adapters)
+        self.chat_turns = ChatTurnService(self)
         # 自动化（R6）：每次运行创建独立任务；调度器由 lifespan 启动 / 停止。
         self.automation_repo = AutomationRepository(
             self.session_factory  # type: ignore[attr-defined]
@@ -713,11 +716,19 @@ class Container:
             await self.terminal.stop_run_sessions(run_id)
             # 自动化（R6）：把该 Run 对应的运行历史从 running 收敛到终态。
             await self.automations.record_task_terminal(run_id)
+            task = await self.task_repo.get_by_run_id(run_id)
+            if (
+                task is not None
+                and task.origin == "chat"
+                and task.status in {"completed", "cancelled", "failed"}
+                and await self.chat_turns.repo.finish(task.id, run_id, task.status)
+            ):
+                await self.chat_turns.notify(task.id)
 
     async def _auto_retry_task(self, task: Any) -> None:
         """自动重试回调：重新读一次任务（取最新状态），只换续跑指令重新起 Run。"""
         fresh = await self.task_repo.get(task.id)
-        await self.task_run_service.start(fresh, followup=AUTO_RETRY_FOLLOWUP)
+        await self.task_run_service.start(fresh, followup=AUTO_RETRY_FOLLOWUP, retry_run=True)
 
     def _resolve_default_provider(self) -> ModelProvider:
         try:

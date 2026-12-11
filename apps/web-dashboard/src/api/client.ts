@@ -16,6 +16,7 @@ import type {
   ApiKeyUpdateRequest, BillingOverview, BillingPlan, BillingPrices, BillingRefreshResult, BillingRunUsage,
   CapabilityImportOutcome, CapabilityKind,
   CapabilityScanReport, Change,
+  ChatSendPreferences, ChatTurnQueue, ChatTurnReceipt,
   ChatMessageIn, ChatResult, ConfirmationItem, DecisionMode,
   DecisionOutcome, DshModels, DshRun, DshStatus, Envelope, FileContent, FileTree, GitCommit, GitStatus, HealthData,
   AgentCapability,
@@ -376,6 +377,20 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
+  chatSendPreferences: () => getData<ChatSendPreferences>("GET", "/me/chat-preferences"),
+  setChatSendPreferences: (body: ChatSendPreferences) =>
+    getData<ChatSendPreferences>("PATCH", "/me/chat-preferences", body),
+  taskTurnQueue: (taskId: string) => getData<ChatTurnQueue>("GET", `/tasks/${taskId}/turns`),
+  submitTaskTurn: (taskId: string, body: {
+    request_id: string;
+    preferences_revision: number;
+    observed_run_id: string | null;
+    content: string;
+  }) => getData<ChatTurnReceipt>("POST", `/tasks/${taskId}/turns`, body),
+  withdrawTaskTurn: (taskId: string, turnId: string) =>
+    getData<ChatTurnReceipt>("POST", `/tasks/${taskId}/turns/${turnId}/withdraw`, {}),
+  resumeTaskTurns: (taskId: string, retryTurnId?: string) =>
+    getData<ChatTurnQueue>("POST", `/tasks/${taskId}/turns/resume`, { retry_turn_id: retryTurnId }),
   sendTaskMessage: (taskId: string, content: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
   continueTask: (taskId: string, content: string, failedChangeId?: string) =>

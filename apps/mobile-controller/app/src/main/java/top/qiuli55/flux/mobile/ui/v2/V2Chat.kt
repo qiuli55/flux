@@ -134,6 +134,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import top.qiuli55.flux.mobile.ui.tasks.effectiveLevel
+import top.qiuli55.flux.mobile.data.QueuedTurns
 import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskHandoff
@@ -245,6 +247,14 @@ internal fun V2ChatScreen(
     contextUsage: TaskContextUsage? = null,
     /** 「上下文快满」提示条是否可见（页面按等级与用户是否选择继续计算）。 */
     contextPromptVisible: Boolean = false,
+    queuedTurns: QueuedTurns? = null,
+    queueSubmissionEnabled: Boolean = false,
+    onWithdrawTurn: (String) -> Unit = {},
+    onResumeTurns: () -> Unit = {},
+    onRetryTurn: (String) -> Unit = {},
+    directImageAvailable: Boolean = false,
+    directImages: Boolean = false,
+    onDirectImages: (Boolean) -> Unit = {},
     onContinueContext: () -> Unit = {},
     onStartNewWithSummary: () -> Unit = {},
     handoffBusy: Boolean = false,
@@ -333,9 +343,9 @@ internal fun V2ChatScreen(
     val pendingApproval = messages.lastOrNull {
         it.kind == "decision" && it.approvalCard?.status == "pending" && it.approvalCard.expired != true
     }?.approvalCard
-    val inputEnabled = !locked && !sending
+    val inputEnabled = !locked && (!sending || queueSubmissionEnabled)
     // Plan 模式只读：不允许挂附件（附件通常会触发写盘与执行）
-    val canPickFiles = inputEnabled && !uploading && chat.permissionMode != "plan"
+    val canPickFiles = inputEnabled && !sending && !uploading && chat.permissionMode != "plan"
 
     val context = LocalContext.current
     val haptics = LocalV2Haptics.current
@@ -350,9 +360,12 @@ internal fun V2ChatScreen(
     // 所有发送入口共用：连点两次只认第一次（建议 chip、气泡「重发」也走这里）。
     val sendGuard = remember { StopTapGuard(windowMs = 800L) }
     val hasDraft = input.isNotBlank() || attachments.isNotEmpty()
+    var submittedInput by remember(effectiveDraftKey) { mutableStateOf<String?>(null) }
     val requestSend: (String) -> Unit = { text ->
-        val accepted = inputEnabled && !sendBlocked && sendGuard.tryAccept(SystemClock.elapsedRealtime())
+        val accepted = inputEnabled && !sending && !sendBlocked &&
+            (queueSubmissionEnabled || sendGuard.tryAccept(SystemClock.elapsedRealtime()))
         if (accepted) {
+            submittedInput = input
             Log.i(
                 FLUX_UX_LOG_TAG,
                 "send accepted len=${text.length} attachments=${attachments.size} " +
@@ -367,7 +380,7 @@ internal fun V2ChatScreen(
         }
     }
     LaunchedEffect(initialMessage, inputEnabled, sendBlocked) {
-        if (initialMessage != null && inputEnabled && !sendBlocked) {
+        if (initialMessage != null && inputEnabled && !sending && !sendBlocked) {
             input = initialMessage
             onInitialMessageSent()
             requestSend(initialMessage)
@@ -406,7 +419,7 @@ internal fun V2ChatScreen(
             // 只认真正的发送失败。状态提示（任务已取消 / 已切换模型 / 已排队切换 Agent 等）
             // 不代表这一轮没发出去，看到它们就保留草稿会把已经发出的消息留在输入框里。
             if (sendError.isNullOrBlank()) {
-                if (input.isNotEmpty()) {
+                if (input.isNotEmpty() && (!queueSubmissionEnabled || input == submittedInput)) {
                     Log.i(FLUX_UX_LOG_TAG, "draft cleared after successful send len=${input.length}")
                     input = ""
                 }
@@ -986,6 +999,45 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(6.dp))
         }
 
+        val pendingTurns = queuedTurns?.turns.orEmpty().filter {
+            it.state == "pending" || it.state == "waiting_interrupt" || it.state == "failed"
+        }
+        if (pendingTurns.isNotEmpty()) {
+            var expanded by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                val summary = when {
+                    queuedTurns?.paused == true -> "待发送队列已暂停"
+                    pendingTurns.any { it.state == "waiting_interrupt" } -> "等当前命令结束后发送"
+                    else -> "待发送 ${pendingTurns.size} 条"
+                }
+                PromptAction(summary, primary = false, enabled = true) { expanded = !expanded }
+                if (expanded) {
+                    pendingTurns.forEach { turn ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val text = turn.content.ifBlank { "${turn.attachmentIds.size} 个附件" }
+                            Label(
+                                if (turn.state == "failed") "启动失败 · $text" else text,
+                                12f, V2Colors.ink(.78f), modifier = Modifier.weight(1f), maxLines = 2,
+                            )
+                            if (turn.state == "failed") {
+                                PromptAction("重试", primary = false, enabled = queuedTurns?.paused == true) {
+                                    onRetryTurn(turn.id)
+                                }
+                            } else {
+                                PromptAction("撤回", primary = false, enabled = true) { onWithdrawTurn(turn.id) }
+                            }
+                        }
+                    }
+                    if (queuedTurns?.paused == true) {
+                        PromptAction("继续待发送消息", primary = false, enabled = true, onClick = onResumeTurns)
+                    }
+                }
+            }
+        }
+
         // 完全访问 / 免审核不再在输入框上方常驻提示条：盾牌图标仍随当前模式变化。
 
         // 输入框上方：待发送附件 / 上传中状态；发送成功后由状态层清空
@@ -999,11 +1051,18 @@ internal fun V2ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (uploading) UploadingAttachmentChip()
+                if (attachments.isNotEmpty() && (directImageAvailable || directImages)) {
+                    PromptAction(
+                        if (directImages) "直接识图" else "文件引用",
+                        primary = directImages,
+                        enabled = !sending,
+                    ) { onDirectImages(!directImages) }
+                }
                 attachments.forEach { file ->
                     AttachmentChip(
                         name = file.name,
                         size = file.size,
-                        onRemove = { onRemoveAttachment(file.id) },
+                        onRemove = { if (!sending) onRemoveAttachment(file.id) },
                     )
                 }
             }
@@ -1179,7 +1238,7 @@ internal fun V2ChatScreen(
                         }
                     }
                 }
-                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
+                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !sending && !uploading && !sendBlocked
                 // 发送 / 停止共用同一个圆钮：执行中就地变成停止
                 ChatSendButton(
                     running = taskRunning && !chat.isAssistant,
@@ -1662,13 +1721,14 @@ private fun ContextPromptCard(
                 modifier = Modifier.size(13.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Label("上下文发送预算", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
+            val runtime = usage.window?.source == "runtime"
+            Label(if (runtime) "会话上下文" else "上下文发送预算", 10.5f, V2Colors.amber700, weight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            Label("已用 ${usage.percent}%", 9f, V2Colors.amber700, mono = true)
+            Label("已用 ${usage.window?.percent ?: usage.percent}%", 9f, V2Colors.amber700, mono = true)
         }
         Spacer(Modifier.height(4.dp))
         Label(
-            contextUsageHint(usage.level),
+            contextUsageHint(usage.effectiveLevel()),
             9.5f,
             V2Colors.ink(.55f),
         )

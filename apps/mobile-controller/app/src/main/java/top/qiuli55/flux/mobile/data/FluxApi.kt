@@ -121,7 +121,7 @@ class FluxApi(
 
     /** 对话上下文占用：用于「上下文快满」提醒。 */
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
-        get("api/v1/tasks/$taskId/context")
+        get("api/v1/tasks/$taskId/context?snapshot_only=true")
 
     /** 把目标对话的上下文导出为脱敏 Markdown 附件，转发给当前对话阅读。 */
     suspend fun forwardTaskUpload(taskId: String): UploadedAttachment =
@@ -165,6 +165,36 @@ class FluxApi(
             putAttachmentIds(attachmentIds)
         },
     )
+
+    suspend fun chatSendPreferences(): ChatSendPreferences = get("api/v1/me/chat-preferences")
+
+    suspend fun saveChatSendPreferences(mode: String, revision: Int): ChatSendPreferences =
+        patch("api/v1/me/chat-preferences", buildJsonObject {
+            put("send_while_running", mode)
+            put("revision", revision)
+        })
+
+    suspend fun queuedTurns(taskId: String): QueuedTurns = get("api/v1/tasks/$taskId/turns")
+
+    suspend fun submitTurn(
+        taskId: String, id: String, revision: Int, runId: String?,
+        content: String, attachments: List<String>, directImages: Boolean = false,
+    ): QueuedTurn = post("api/v1/tasks/$taskId/turns", buildJsonObject {
+        put("request_id", id)
+        put("preferences_revision", revision)
+        if (runId != null) put("observed_run_id", runId)
+        put("content", content)
+        putAttachmentIds(attachments)
+        if (directImages) put("attachment_delivery", "direct")
+    })
+
+    suspend fun withdrawTurn(taskId: String, turnId: String): QueuedTurn =
+        post("api/v1/tasks/$taskId/turns/$turnId/withdraw", buildJsonObject {})
+
+    suspend fun resumeTurns(taskId: String, retryTurnId: String? = null): QueuedTurns =
+        post("api/v1/tasks/$taskId/turns/resume", buildJsonObject {
+            if (retryTurnId != null) put("retry_turn_id", retryTurnId)
+        })
 
     /** 终态对话续跑：新消息作为新一轮 Agent 指令，历史消息保留。 */
     suspend fun continueTask(

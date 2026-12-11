@@ -11,6 +11,7 @@ from flux.api.v1 import (
     automations,
     billing,
     capabilities,
+    chat_turns,
     claude_account,
     codex_account,
     connectors,
@@ -47,6 +48,7 @@ api_v1_router.include_router(keys.router)
 api_v1_router.include_router(installations.router)
 api_v1_router.include_router(agent_lifecycle.router)
 api_v1_router.include_router(tasks.router)
+api_v1_router.include_router(chat_turns.router)
 # 群聊已从产品下线：`core/group` 暂时保留，但不再对外挂载 /api/v1/groups。
 api_v1_router.include_router(workspace.router)
 api_v1_router.include_router(terminal.router)

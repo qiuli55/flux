@@ -12,12 +12,19 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from flux.core.agent_runtime.claude_account import claude_account_env
+from flux.core.agent_runtime.context_window import (
+    codex_context_scope,
+    effective_token_budget,
+    record_codex_window,
+    window_sample_scope,
+)
 from flux.core.agent_runtime.platforms import (
     is_group_alive,
     kill_group,
@@ -338,6 +345,41 @@ class SdkRuntime:
             mcp_payload["custom"] = custom_mcp
 
         uploads_dir = str(getattr(self._settings, "uploads_dir", "") or "").strip()
+        context_policy: dict[str, Any] = {}
+        runtime_sessions = getattr(self._container, "runtime_sessions", None)
+        if self.runtime_id == "codex" and previous and launch.task_id and runtime_sessions:
+            scope = codex_context_scope(launch.channel, launch.model, sdk=True)
+            observed = (
+                await runtime_sessions.read_window(
+                    uuid.UUID(launch.task_id),
+                    scope,
+                    uuid.UUID(launch.agent_id) if launch.agent_id else None,
+                )
+                or {}
+            )
+            if observed.get("scope_id") == window_sample_scope(scope, previous):
+                budget = effective_token_budget(
+                    launch.channel,
+                    observed.get("runtime_window_tokens"),
+                    getattr(self._settings, "model_max_output_tokens", None),
+                )
+                explicit_budget = bool(
+                    launch.channel
+                    and (
+                        launch.channel.context_window_tokens is not None
+                        or launch.channel.context_budget_tokens is not None
+                    )
+                )
+                threshold = launch.limits.context_compact_tokens if launch.limits else 0
+                if explicit_budget and budget is not None:
+                    threshold = (
+                        max(1, budget * 80 // 100) if not observed.get("compaction_latched") else 0
+                    )
+                context_policy = {
+                    "used_tokens": observed.get("used_tokens"),
+                    "compact_threshold": threshold,
+                    "token_budget": budget if explicit_budget else None,
+                }
         start_packet = {
             "type": "start",
             "data": {
@@ -347,6 +389,8 @@ class SdkRuntime:
                 "cwd": launch.cwd,
                 "uploads_dir": uploads_dir,
                 "session_id": previous,
+                "context_policy": context_policy,
+                "direct_images": launch.direct_images,
                 "state_dir": str(state),
                 "model": launch.model,
                 "permission_mode": launch.permission_mode,
@@ -651,6 +695,18 @@ class SdkRuntime:
                     )
                     approval_tasks.add(task)
                     task.add_done_callback(approval_tasks.discard)
+                elif kind == "context_window" and self.runtime_id == "codex":
+                    thread_id = data.get("thread_id") if isinstance(data, dict) else None
+                    values = data.get("values") if isinstance(data, dict) else None
+                    if isinstance(thread_id, str) and isinstance(values, dict):
+                        try:
+                            await record_codex_window(
+                                self._container, launch, thread_id, values, sdk=True
+                            )
+                        except Exception:
+                            logger.warning(
+                                "无法保存 Codex SDK 上下文读数 run=%s", run_id, exc_info=True
+                            )
                 elif kind == "usage" and isinstance(data, dict):
                     await record_usage(data)
                 elif kind == "progress":

@@ -494,6 +494,7 @@ export interface Task {
   /** 自动化运行任务的工作目录 / 来源（R6） */
   workspace_root?: string | null;
   automation_id?: string | null;
+  origin?: string;
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */
@@ -611,6 +612,25 @@ export interface TaskMessagePage {
 }
 
 /** POST /api/v1/tasks/{id}/messages 的 data */
+export interface ChatSendPreferences {
+  send_while_running: "queue" | "interrupt";
+  revision: number;
+}
+
+export interface ChatTurnReceipt {
+  turn_id: string;
+  request_id: string;
+  state: "pending" | "waiting_interrupt" | "starting" | "running" | "completed" | "failed" | "cancelled" | "withdrawn";
+  content: string;
+  position: number;
+  reason: string | null;
+}
+
+export interface ChatTurnQueue {
+  paused: boolean;
+  turns: ChatTurnReceipt[];
+}
+
 export interface TaskReplyOutcome {
   task: Task;
   messages: TaskMessage[];

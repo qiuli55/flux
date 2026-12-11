@@ -15,16 +15,24 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from flux.core.agent_runtime.context_window import (
+    codex_context_scope,
+    effective_token_budget,
+    input_token_estimate,
+    present_context_window,
+)
 from flux.core.agent_runtime.page_or_design import delivery_route_instruction
 from flux.core.agent_runtime.runtimes.base import (
     CLI_RUNTIMES,
     DEFAULT_RUNTIME,
     AgentRuntime,
+    ModelChannel,
 )
 from flux.core.agent_runtime.runtimes.cli import build_cli_runtime
 from flux.core.agent_runtime.runtimes.dsh_runtime import DshRuntime
 from flux.core.agent_runtime.runtimes.routing import sdk_enabled_for
 from flux.core.agent_runtime.runtimes.sdk import SdkRuntime, require_sdk
+from flux.core.attachment_store import UploadedFile, validate_direct_images
 from flux.core.context.assembler import render
 from flux.core.context.budget import DEFAULT_BUDGET_CHARS
 from flux.core.context.redact import redact
@@ -69,6 +77,10 @@ class TaskRunService:
         *,
         followup: str | None = None,
         failed_change_id: uuid.UUID | None = None,
+        direct_attachments: list[UploadedFile] | None = None,
+        attachment_references: list[UploadedFile] | None = None,
+        reserved_run_id: str | None = None,
+        retry_run: bool = False,
     ) -> RunStartResult:
         if getattr(task, "origin", None) == "assistant":
             raise BadRequestError("请在助理创建的独立任务中开始执行")
@@ -94,8 +106,18 @@ class TaskRunService:
         )
         await self.require_ready(runtime_id)
         channel = await container.key_vault.channel_for_task(task)
+        images = validate_direct_images(
+            direct_attachments or [],
+            runtime=runtime_id,
+            sdk=sdk_enabled_for(container.settings, runtime_id),
+            modalities=channel.input_modalities if channel else None,
+        )
         package, instruction = await self.context_instruction(
-            task, followup=followup, failed_change_id=failed_change_id
+            task,
+            followup=followup,
+            failed_change_id=failed_change_id,
+            channel=channel,
+            attachment_references=attachment_references,
         )
         # 额度闸门：默认只告警（FLUX_BILLING_ENFORCE=false）；开启拦截且已超额时在这里拒单。
         # 此刻还没预登记 run_id，抛错不需要回滚任务状态。
@@ -108,24 +130,29 @@ class TaskRunService:
 
         # 先登记 run_id 与 running，再真正起 Run：倒过来的话，Run 结束事件可能先于登记到达，
         # 任务就永远收不到自己的终态（P0-05）。
-        run_id = uuid.uuid4().hex
-        await container.context_assembler.persist(run_id, task_uuid, package, instruction)
+        run_id = reserved_run_id or uuid.uuid4().hex
         previous_status = task.status
-        task = await container.task_repo.set_run_id(task_uuid, run_id)
+        task = await container.task_repo.reserve_run(
+            task,
+            run_id,
+            queued=reserved_run_id is not None,
+            retry=retry_run,
+        )
         try:
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+            await container.context_assembler.persist(run_id, task_uuid, package, instruction)
             # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
             container.task_stream.bind_run(run_id, str(task_uuid))
             launch = await runtime.prepare(
                 task=task, agent=agent, run_id=run_id, instruction=instruction, channel=channel
             )
+            if images:
+                launch.direct_images = images
             proc = await runtime.start(launch)
-        except AIOSError:
+        except Exception:
             # 起 Run 失败（未启用 / 令牌签发失败 / patch 写不出 / 装配不齐）时撤回预登记：
             # 否则任务卡在"看起来在跑"，用户既看不到 Agent 也再也点不动「开始执行」。
             container.task_stream.unbind_run(run_id)
-            await container.task_repo.set_run_id(task_uuid, None)
-            task = await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
+            await container.task_repo.release_failed_start(task_uuid, run_id, previous_status)
             raise
         except asyncio.CancelledError:
             # CancelledError 不是 Exception 子类，必须显式收尾，否则任务会一直停在
@@ -155,9 +182,15 @@ class TaskRunService:
         followup: str | None = None,
         failed_change_id: uuid.UUID | None = None,
         mode: str | None = None,
+        channel: ModelChannel | None = None,
+        attachment_references: list[UploadedFile] | None = None,
     ) -> tuple[dict, str]:
         container = self._container
-        attachments = await _latest_attachments(container, task.id)
+        attachments = (
+            await _latest_attachments(container, task.id)
+            if attachment_references is None
+            else [item.to_dict() for item in attachment_references]
+        )
         lines = ["## 执行约束", *_mode_constraints(normalize_mode(mode or task.permission_mode))]
         route_source = followup or (task.description or "").strip()
         route_hint = delivery_route_instruction(route_source)
@@ -199,8 +232,78 @@ class TaskRunService:
             purpose="failure_repair" if failed_change_id else "execute",
             failed_change_id=failed_change_id,
         )
-        lines[insert_at:insert_at] = ["", render(package)]
-        return package, "\n".join(lines)
+        prefix = "\n".join(lines)
+        token_budget = effective_token_budget(
+            channel, None, getattr(container.settings, "model_max_output_tokens", None)
+        )
+        joined = "\n".join([*lines[:insert_at], "", render(package), *lines[insert_at:]])
+        if token_budget is not None and input_token_estimate(joined) > token_budget:
+            # Reduce optional evidence while keeping the request and required items intact.
+            remaining = min(remaining, token_budget - input_token_estimate(prefix) - 2)
+            if remaining > 0:
+                package = await container.context_assembler.build(
+                    task.id,
+                    budget=remaining,
+                    purpose="failure_repair" if failed_change_id else "execute",
+                    failed_change_id=failed_change_id,
+                )
+                joined = "\n".join([*lines[:insert_at], "", render(package), *lines[insert_at:]])
+            estimate = input_token_estimate(joined)
+            if estimate > token_budget:
+                raise ConflictError(
+                    "本轮指令和必需上下文超出该模型的保守 token 预算",
+                    code="context_token_budget_exceeded",
+                    details={
+                        "unit": "estimated_tokens",
+                        "limit": token_budget,
+                        "estimate": estimate,
+                    },
+                )
+        return package, joined
+
+    async def direct_image_available(self, task: Task) -> bool:
+        runtime = _runtime_of(self._agent(task))
+        if runtime != "codex" or not sdk_enabled_for(self._container.settings, runtime):
+            return False
+        try:
+            channel = await self._container.key_vault.channel_for_task(task)
+        except AIOSError:
+            return False
+        return bool(channel and "image" in (channel.input_modalities or ()))
+
+    async def validate_direct_attachments(
+        self,
+        task: Task,
+        files: list[UploadedFile],
+    ) -> tuple[str, ...]:
+        runtime = _runtime_of(self._agent(task))
+        channel = await self._container.key_vault.channel_for_task(task)
+        return validate_direct_images(
+            files,
+            runtime=runtime,
+            sdk=sdk_enabled_for(self._container.settings, runtime),
+            modalities=channel.input_modalities if channel else None,
+        )
+
+    async def observed_context_window(self, task: Task) -> dict[str, Any] | None:
+        if _runtime_of(self._agent(task)) != "codex":
+            return None
+        try:
+            channel = await self._container.key_vault.channel_for_task(task)
+        except AIOSError:
+            return None
+        scope = codex_context_scope(
+            channel, task.model or "", sdk=sdk_enabled_for(self._container.settings, "codex")
+        )
+        snapshot = await self._container.runtime_sessions.read_window(task.id, scope, task.agent_id)
+        if snapshot is None:
+            return None
+        budget = effective_token_budget(
+            channel,
+            snapshot.get("runtime_window_tokens"),
+            self._container.settings.model_max_output_tokens,
+        )
+        return present_context_window({**snapshot, "effective_budget_tokens": budget})
 
     async def preview_instruction(self, task: Task) -> str:
         return (await self.context_instruction(task))[1]

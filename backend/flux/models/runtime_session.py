@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import JSON, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -38,6 +38,7 @@ class TaskRuntimeSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: 会话归属的 Agent；NULL = 加这一列之前的旧绑定（按 task+runtime 续用）
     agent_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     runtime_id: Mapped[str] = mapped_column(String(32), index=True)
+    context_window: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     session_id: Mapped[str] = mapped_column(String(200), default="")
     #: 上一轮该会话的真实上下文规模（token）。仅用于跨 Run 判断要不要压缩 / 重开；
     #: 0 = 未知（旧数据或该 runtime 不报送），消费方按「未知」处理而不是「空会话」。

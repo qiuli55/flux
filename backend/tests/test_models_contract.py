@@ -43,6 +43,9 @@ SPEC_TABLES = {
     # §11.2 之外的新增表：Solo 任务执行中心的对话消息（任务消息/步骤落库）。
     # 会话数据依附于任务，删除任务即级联清理，同样受本文件全部约束。
     "task_messages",
+    # 账号发送设置与独立于消息历史的待执行轮次。
+    "chat_preferences",
+    "task_turns",
     # §11.2 之外的新增表：Artifacts 页面 / 文档成品（默认私有，设计稿仍由 Luma 持有）。
     # 与 task_messages 分离：成品有自己的版本与正文，对话里只落一张引用卡片。
     "artifacts",
