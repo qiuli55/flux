@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebContentsView, type BrowserWindow, type Rectangle, type Session } from "electron";
 import { unusedPort } from "./server.js";
@@ -100,7 +101,10 @@ export class EmbeddedIde {
     if (this.root !== root) {
       const url = new URL(this.origin);
       url.searchParams.set("tkn", this.token!);
-      url.searchParams.set("folder", root);
+      // The web workbench builds a remote URI from this query value.
+      // Windows drive paths must use its slash-prefixed URI path form.
+      const folder = process.platform === "win32" ? decodeURIComponent(pathToFileURL(root).pathname) : root;
+      url.searchParams.set("folder", folder);
       await this.view.webContents.loadURL(url.href);
       this.root = root;
     }
