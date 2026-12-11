@@ -64,7 +64,8 @@ async def test_opencode_sdk_streams_and_resumes_vault_turn(container, monkeypatc
             channel = ModelChannel(
                 "openai_compatible", f"http://127.0.0.1:{server.server_port}/v1", "fake-vault-key"
             )
-            for turn in (1, 2):
+            for turn, mode in enumerate(("plan", "plan", "normal", "plan"), start=1):
+                task.permission_mode = mode
                 launch = await runtime.prepare(
                     task=task,
                     agent=agent,
@@ -85,12 +86,17 @@ async def test_opencode_sdk_streams_and_resumes_vault_turn(container, monkeypatc
                 assert await asyncio.wait_for(collect(process), timeout=25) == "checked"
                 run = await container.dsh.supervisor.repository.get(process.run_id)
                 assert run is not None and run.status == "completed"
-            assert len(requests) == 2
-            for path, auth, payload in requests:
+            assert len(requests) == 4
+            for index, (path, auth, payload) in enumerate(requests):
                 assert path == "/v1/chat/completions" and auth == "Bearer fake-vault-key"
-                assert payload["model"] == "sdk-fixture" and not payload.get("tools")
-            messages = json.dumps(requests[-1][2]["messages"])
-            assert "Synthetic user turn 1" in messages and "Synthetic user turn 2" in messages
+                assert payload["model"] == "sdk-fixture"
+                assert bool(payload.get("tools")) == (index == 2)
+            normal_messages = json.dumps(requests[2][2]["messages"])
+            assert "Synthetic user turn 1" not in normal_messages
+            plan_messages = json.dumps(requests[3][2]["messages"])
+            for turn in (1, 2, 4):
+                assert f"Synthetic user turn {turn}" in plan_messages
+            assert "Synthetic user turn 3" not in plan_messages
         finally:
             await asyncio.to_thread(server.shutdown)
             thread.join(timeout=2)

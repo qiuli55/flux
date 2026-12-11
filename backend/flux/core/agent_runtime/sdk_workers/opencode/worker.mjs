@@ -10,11 +10,7 @@ const GO_URL = 'https://opencode.ai/inference/go/openai/v1';
 const CHAT = '@opencode/ai/providers/openai-compatible';
 const RESPONSES = '@opencode/ai/providers/openai-compatible/responses';
 const ANTHROPIC = '@opencode/ai/providers/anthropic-compatible';
-const PLAN_PERMISSIONS = [
-  { action: 'bash', resource: '*', effect: 'deny' },
-  { action: 'edit', resource: '*', effect: 'deny' },
-  { action: 'write', resource: '*', effect: 'deny' },
-];
+const PLAN_PERMISSIONS = [{ action: '*', resource: '*', effect: 'deny' }];
 const SUPPORTED_MODES = new Set(['plan', 'normal', 'full', 'unattended']);
 //: 命令 stdout 轮询间隔：shell 输出落在 daemon 的输出文件里，只能按 cursor 增量读取
 const OUTPUT_POLL_MS = 250;
@@ -224,7 +220,7 @@ async function run(request, cancelSignal) {
   const stateDir = String(request.state_dir || process.cwd());
   const workDir = mode === 'plan' ? stateDir : String(request.cwd || stateDir);
   let sessionID = request.session_id || '';
-  const mcpServers = buildMcpServers(request.mcp);
+  const mcpServers = mode === 'plan' ? {} : buildMcpServers(request.mcp);
   const allowed = allowedOrigins(route, mcpServers);
 
   const scopedFetch = async (input, init) => {
@@ -259,7 +255,7 @@ async function run(request, cancelSignal) {
           models: [
             {
               ...Model.Info.default(PROVIDER_ID, route.model),
-              capabilities: { tools: true, input: ['text'], output: ['text'] },
+              capabilities: { tools: mode !== 'plan', input: ['text'], output: ['text'] },
               ...(Object.keys(modelOptions).length ? { options: modelOptions } : {}),
             },
           ],

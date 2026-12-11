@@ -205,6 +205,9 @@ def _state_directory(root: Path, launch: RuntimeLaunch, provider: SdkProvider) -
         launch.model,
         channel_key,
     ]
+    # OpenCode sessions persist their agent and tool permissions at creation.
+    if launch.runtime_id == "opencode":
+        route.append(launch.permission_mode)
     key = hashlib.sha256(json.dumps(route, ensure_ascii=False).encode()).hexdigest()
     task_bucket = (launch.task_id or "global").strip() or "global"
     path = root / "sdk-state" / task_bucket / key
