@@ -98,10 +98,20 @@ try {
   await flux.locator(".ht-statusbar .is-connected").waitFor();
   const rows = flux.locator(".ht-pane.is-focused .xterm-rows");
   await rows.filter({ hasText: process.platform === "win32" ? ">" : /[$#%>]/ }).waitFor();
-  await flux.locator(".ht-pane.is-focused .xterm-helper-textarea").focus();
-  await flux.keyboard.insertText(process.platform === "win32" ? "echo flux-packaged-pty-o^k" : "echo flux-packaged-pty-o''k");
+  const windows = process.platform === "win32";
+  const terminalInput = flux.locator(".ht-pane.is-focused .xterm-helper-textarea");
+  await terminalInput.focus();
+  // Type real keyboard events in Windows, where insertText can arrive as one IME event.
+  if (windows) await terminalInput.pressSequentially("set /a 2197+9361");
+  else await flux.keyboard.insertText("echo flux-packaged-pty-o''k");
   await flux.keyboard.press("Enter");
-  await rows.filter({ hasText: "flux-packaged-pty-ok" }).waitFor();
+  try {
+    await rows.filter({ hasText: windows ? "11558" : "flux-packaged-pty-ok" }).waitFor();
+  } catch (error) {
+    const screenshot = process.env.FLUX_SMOKE_SCREENSHOT;
+    if (screenshot) await flux.screenshot({ path: screenshot, timeout: 5_000 }).catch(() => {});
+    throw error;
+  }
   console.log("Same-window editor, right-side task conversation, bottom terminal, Solo draft and Flux PTY passed.");
 } finally {
   await app.close();

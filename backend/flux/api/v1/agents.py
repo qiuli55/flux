@@ -45,6 +45,7 @@ def _agent_payload(
     supported = supported_permission_modes(runtime, sdk_only=sdk_enabled)
     spec["permission_modes"] = [mode for mode in PERMISSION_MODE_ORDER if mode in supported]
     spec.update(sdk_runtime_info(container.settings, runtime))
+    spec["direct_image"] = runtime == "codex" and sdk_enabled
     spec["key_models"] = (
         []
         if sdk_enabled and runtime == "cursor"

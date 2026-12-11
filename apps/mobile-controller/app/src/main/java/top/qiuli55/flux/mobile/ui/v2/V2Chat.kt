@@ -305,6 +305,9 @@ internal fun V2ChatScreen(
     /** 草稿作用域键（账号 × 节点 × 任务）：切换账号/设备时重置输入与草稿，不串号。 */
     draftScopeKey: String? = null,
     initialDraft: String = "",
+    onBufferedSend: ((String) -> Boolean)? = null,
+    onRetryBuffered: (() -> Unit)? = null,
+    bufferedCount: Int = 0,
     onDraftChange: ((String) -> Unit)? = null,
 ) {
     val agent = demoAgent(chat.agentId)
@@ -345,7 +348,8 @@ internal fun V2ChatScreen(
     }?.approvalCard
     val inputEnabled = !locked && (!sending || queueSubmissionEnabled)
     // Plan 模式只读：不允许挂附件（附件通常会触发写盘与执行）
-    val canPickFiles = inputEnabled && !sending && !uploading && chat.permissionMode != "plan"
+    val canPickFiles = inputEnabled && !sending && !uploading &&
+        (chat.permissionMode != "plan" || directImageAvailable)
 
     val context = LocalContext.current
     val haptics = LocalV2Haptics.current
@@ -363,7 +367,7 @@ internal fun V2ChatScreen(
     var submittedInput by remember(effectiveDraftKey) { mutableStateOf<String?>(null) }
     val requestSend: (String) -> Unit = { text ->
         val accepted = inputEnabled && !sending && !sendBlocked &&
-            (queueSubmissionEnabled || sendGuard.tryAccept(SystemClock.elapsedRealtime()))
+            (queueSubmissionEnabled || onBufferedSend != null || sendGuard.tryAccept(SystemClock.elapsedRealtime()))
         if (accepted) {
             submittedInput = input
             Log.i(
@@ -371,7 +375,13 @@ internal fun V2ChatScreen(
                 "send accepted len=${text.length} attachments=${attachments.size} " +
                     "conversationId=${chat.conversationId}",
             )
-            onSend(text)
+            val buffered = onBufferedSend
+            if (buffered == null) {
+                onSend(text)
+            } else if (buffered(text)) {
+                input = ""
+                onDraftChange?.invoke("")
+            }
         } else {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -999,6 +1009,17 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(6.dp))
         }
 
+        if (bufferedCount > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Label("待确认 ${bufferedCount} 条", 12f, V2Colors.ink(.7f), modifier = Modifier.weight(1f))
+                onRetryBuffered?.let { retry ->
+                    PromptAction("继续发送", primary = false, enabled = true, onClick = retry)
+                }
+            }
+        }
         val pendingTurns = queuedTurns?.turns.orEmpty().filter {
             it.state == "pending" || it.state == "waiting_interrupt" || it.state == "failed"
         }

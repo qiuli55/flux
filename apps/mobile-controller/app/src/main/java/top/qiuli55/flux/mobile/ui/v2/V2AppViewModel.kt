@@ -395,6 +395,7 @@ class V2AppViewModel : FluxViewModel() {
                                 keyId = it.keyId,
                                 sourceLabel = it.keyName,
                                 sourceKind = it.providerTitle,
+                                directImage = spec.directImage && it.profile?.inputModalities?.contains("image") == true,
                             ))
                         }
                     }

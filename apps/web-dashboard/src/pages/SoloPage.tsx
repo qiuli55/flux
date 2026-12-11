@@ -12,6 +12,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api, ApiError } from "../api/client";
+import { getAuth } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -53,6 +54,21 @@ import { useTaskStream } from "../components/stream/useTaskStream";
 import { PendingChatTurns } from "../components/solo/PendingChatTurns";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
+
+type NewSoloSubmission = {
+  first: Parameters<typeof api.createTask>[0];
+  taskId: string | null;
+  started: boolean;
+  messages: { id: string; content: string; revision?: number }[];
+};
+
+function readNewSoloSubmission(key: string): NewSoloSubmission | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) ?? "null") as NewSoloSubmission | null;
+  } catch {
+    return null;
+  }
+}
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -1068,6 +1084,88 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     }
   };
 
+  const outboxKey = `flux.solo.new.${getAuth()?.user?.id ?? "local"}`;
+  const soloOutbox = useRef<NewSoloSubmission | null>(null);
+  const soloSending = useRef(false);
+  const [soloBuffered, setSoloBuffered] = useState(0);
+  const [soloCreating, setSoloCreating] = useState(false);
+
+  const persistSolo = useCallback((value: NewSoloSubmission | null) => {
+    soloOutbox.current = value;
+    setSoloBuffered(value ? value.messages.length + (value.started ? 0 : 1) : 0);
+    try {
+      if (value) sessionStorage.setItem(outboxKey, JSON.stringify(value));
+      else sessionStorage.removeItem(outboxKey);
+    } catch {
+      // The active page still holds the outbox when browser storage is unavailable.
+    }
+  }, [outboxKey]);
+
+  useEffect(() => {
+    const saved = readNewSoloSubmission(outboxKey);
+    soloOutbox.current = saved;
+    setSoloBuffered(saved ? saved.messages.length + (saved.started ? 0 : 1) : 0);
+  }, [outboxKey]);
+
+  const flushSolo = useCallback(async () => {
+    let outbox = soloOutbox.current;
+    if (soloSending.current || !outbox) return;
+    soloSending.current = true;
+    setSoloCreating(true);
+    const scopeMatches = () => outboxKey === `flux.solo.new.${getAuth()?.user?.id ?? "local"}`;
+    try {
+      let created = outbox.taskId ? await api.getTask(outbox.taskId) : await api.createTask(outbox.first);
+      if (!scopeMatches() || !soloOutbox.current) return;
+      outbox = soloOutbox.current;
+      persistSolo({ ...outbox, taskId: created.id });
+      if (!outbox.started && !created.run_id) {
+        try {
+          created = (await api.startTask(created.id)).task;
+        } catch (error) {
+          if (!(error instanceof ApiError) || !(await api.getTask(created.id)).run_id) throw error;
+        }
+      }
+      if (!scopeMatches() || !soloOutbox.current) return;
+      persistSolo({ ...soloOutbox.current, started: true });
+      while (scopeMatches() && soloOutbox.current?.messages.length) {
+        const message = soloOutbox.current.messages[0];
+        if (!message) break;
+        const revision = message.revision ?? (await api.chatSendPreferences()).revision;
+        const current = soloOutbox.current;
+        if (!scopeMatches() || !current || current.messages[0]?.id !== message.id) return;
+        persistSolo({ ...current, messages: [{ ...message, revision }, ...current.messages.slice(1)] });
+        try {
+          await api.submitTaskTurn(created.id, {
+            request_id: message.id, content: message.content, observed_run_id: null,
+            preferences_revision: revision,
+          });
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "chat_preferences_changed"
+              && scopeMatches() && soloOutbox.current?.messages[0]?.id === message.id) {
+            persistSolo({ ...soloOutbox.current, messages: [
+              { id: message.id, content: message.content }, ...soloOutbox.current.messages.slice(1),
+            ] });
+          }
+          throw error;
+        }
+        if (!scopeMatches() || !soloOutbox.current) return;
+        persistSolo({ ...soloOutbox.current, messages: soloOutbox.current.messages.slice(1) });
+      }
+      if (!scopeMatches() || !soloOutbox.current) return;
+      const fresh = created;
+      persistSolo(null);
+      requestedTaskId.current = fresh.id;
+      setTasks((previous) => [fresh, ...previous.filter((item) => item.id !== fresh.id)]);
+      if (selectTask) selectTask(fresh);
+      else setTaskId(fresh.id);
+    } catch (error) {
+      if (scopeMatches()) toast(errorMessage(error), "error");
+    } finally {
+      soloSending.current = false;
+      setSoloCreating(false);
+    }
+  }, [outboxKey, persistSolo, selectTask]);
+
   // --- 操作 ---
 
   const send = useCallback(async () => {
@@ -1079,6 +1177,24 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     if (sending) return;
     const target = taskId ?? "";
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」\n\n${content}` : content;
+    if (!target && desktopMode) {
+      const current = soloOutbox.current;
+      persistSolo(current ? {
+        ...current, messages: [...current.messages, { id: crypto.randomUUID(), content: payload }],
+      } : {
+        first: {
+          description: payload, project_id: projectId, agent_id: taskAgentId,
+          decision_mode: strategy, permission_mode: permissionMode,
+          thinking_level: thinkingCapability?.supported ? thinkingLevel : undefined,
+          start: false, client_request_id: crypto.randomUUID(),
+        },
+        taskId: null, started: false, messages: [],
+      });
+      setDraft("");
+      setQuote(null);
+      void flushSolo();
+      return;
+    }
     if (!target) {
       // 还没有对话：先让用户给这个新 bot 起名、挑头像，创建成功后自动补发这条消息
       pendingSendRef.current = { content, payload };
@@ -1138,7 +1254,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     } finally {
       setSending(false);
     }
-  }, [draft, quote, sending, taskId, task, desktopMode, taskFinal, sendPreferences, resetStream]);
+  }, [draft, quote, sending, taskId, task, desktopMode, taskFinal, sendPreferences, resetStream, persistSolo, flushSolo, projectId, taskAgentId, strategy, permissionMode, thinkingCapability, thinkingLevel]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1711,6 +1827,17 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   const startNewTask = () => {
     pendingSendRef.current = null;
+    if (desktopMode) {
+      desktopWorkspace?.clearTask();
+      setSearchParams((previous) => {
+        const next = new URLSearchParams(previous);
+        next.delete("task");
+        return next;
+      });
+      setMScreen("task");
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+      return;
+    }
     setCreateBotSeed("");
     setCreateBotOpen(true);
   };
@@ -2627,6 +2754,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             <PendingChatTurns queue={turnQueue}
               onWithdraw={(id) => void updateTurnQueue(taskId, () => api.withdrawTaskTurn(taskId, id))}
               onResume={(id) => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId, id))} />
+          ) : null}
+          {desktopMode && !taskId && soloBuffered > 0 ? (
+            <div className="s-compose-card" role="status">
+              待确认 {soloBuffered} 条{" "}
+              {!soloCreating ? <button type="button" className="link" onClick={() => void flushSolo()}>继续发送</button> : null}
+            </div>
           ) : null}
           <div className="s-compose s-compose-card">
             {quote ? (

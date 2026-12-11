@@ -214,30 +214,44 @@ class _StreamingDeltaRedactor:
         return safe_cut(self._raw[:suspicious], self._literals)
 
 
+def _attachment_draft(
+    files: list[UploadedFile],
+    *,
+    message_id: uuid.UUID | None = None,
+    direct: bool = False,
+) -> MessageDraft:
+    return MessageDraft(
+        role=TaskMessageRole.USER.value,
+        kind="attachments",
+        content="、".join(item.name for item in files),
+        payload={
+            "files": [item.to_dict() for item in files],
+            **({"direct": True} if direct else {}),
+        },
+        message_id=message_id,
+    )
+
+
 async def _record_attachments(
     container: Container,
     task_uuid: uuid.UUID,
     files: list[UploadedFile],
     *,
     message_id: uuid.UUID | None = None,
+    direct: bool = False,
 ) -> None:
     """把本轮附件记成一条 kind=attachments 的消息：刷新/换设备后仍能看到发过哪些文件。"""
     if not files or (message_id and await container.task_repo.get_message(task_uuid, message_id)):
         return
     message = (
         await container.task_repo.add_messages(
-            task_uuid,
-            [
-                MessageDraft(
-                    role=TaskMessageRole.USER.value,
-                    kind="attachments",
-                    content="、".join(item.name for item in files),
-                    payload={"files": [item.to_dict() for item in files]},
-                    message_id=message_id,
-                )
-            ],
+            task_uuid, [_attachment_draft(files, message_id=message_id, direct=direct)]
         )
     )[0]
+    await _publish_attachment(container, task_uuid, files, message)
+
+
+async def _publish_attachment(container: Container, task_uuid: uuid.UUID, files, message):
     await container.task_stream.publish(
         task_uuid, "user_message", {"message": redacted_message(container, message)}
     )
@@ -378,8 +392,8 @@ async def create_task(
     files = resolve_uploads(container.settings, payload.attachment_ids)
     direct = files if payload.attachment_delivery == "direct" else []
     if direct:
-        if not payload.start or coordinator:
-            raise ValidationError("直接读取附件需要开启一次 Agent 执行")
+        if coordinator:
+            raise ValidationError("直接读取附件需要 Agent 执行")
         channel = await container.key_vault.channel_for_key(str(key_id), model) if key_id else None
         validate_direct_images(
             direct,
@@ -405,12 +419,16 @@ async def create_task(
         avatar_color=avatar_color,
         agent_capabilities=agent_capabilities,
         context_source_id=source_id,
+        initial_attachment=_attachment_draft(files, direct=bool(direct)) if files else None,
     )
     if not created:
         return ok(task_projection(container, task))
-    await _record_attachments(container, task.id, files)
+    if files:
+        initial_attachment = await container.task_repo.latest_message(task.id, kind="attachments")
+        if initial_attachment is not None:
+            await _publish_attachment(container, task.id, files, initial_attachment)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
-    if direct:
+    if direct and payload.start:
         task = (await container.task_run_service.start(task, direct_attachments=direct)).task
     elif payload.start and source_id:
         task = (await container.task_run_service.start(task)).task
@@ -1561,7 +1579,16 @@ async def start_task(
     if not pop_choices_enabled(capabilities) and task.decision_mode != DecisionMode.AUTO.value:
         task = await container.task_repo.set_decision_mode(task_uuid, DecisionMode.AUTO)
 
-    result = await container.task_run_service.start(task, payload.confirmation)
+    attachments = await container.task_repo.latest_message(task_uuid, kind="attachments")
+    data = (attachments.payload or {}) if attachments is not None else {}
+    direct = (
+        resolve_uploads(container.settings, [file["id"] for file in data.get("files", [])])
+        if data.get("direct")
+        else []
+    )
+    result = await container.task_run_service.start(
+        task, payload.confirmation, **({"direct_attachments": direct} if direct else {})
+    )
     return ok(
         {
             "task": task_projection(container, result.task),

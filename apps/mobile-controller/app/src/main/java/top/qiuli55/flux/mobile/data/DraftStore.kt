@@ -46,9 +46,10 @@ data class ScopedDraft(
     val pendingText: String? = null,
     val pendingAttachmentIds: List<String> = emptyList(),
     val pendingTurn: PendingTurnRequest? = null,
+    val newChatOutbox: NewChatOutbox? = null,
 ) {
     val isEmpty: Boolean
-        get() = text.isBlank() && attachments.isEmpty() && pendingRequestId.isNullOrBlank() && pendingTurn == null
+        get() = text.isBlank() && attachments.isEmpty() && pendingRequestId.isNullOrBlank() && pendingTurn == null && newChatOutbox == null
 }
 
 interface DraftStorageBackend {
@@ -125,6 +126,7 @@ class DraftStore(
             pendingText = if (keepPending) prev.pendingText else null,
             pendingAttachmentIds = if (keepPending) prev.pendingAttachmentIds else emptyList(),
             pendingTurn = prev.pendingTurn,
+            newChatOutbox = prev.newChatOutbox,
         )
         save(scope, next)
         return next
@@ -163,6 +165,10 @@ class DraftStore(
 
     fun savePendingTurn(scope: DraftScope, request: PendingTurnRequest?) {
         save(scope, load(scope).copy(pendingTurn = request))
+    }
+
+    fun saveNewChat(scope: DraftScope, outbox: NewChatOutbox?) {
+        save(scope, load(scope).copy(newChatOutbox = outbox))
     }
 
     fun clear(scope: DraftScope) {

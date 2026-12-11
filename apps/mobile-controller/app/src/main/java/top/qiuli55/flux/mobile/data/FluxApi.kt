@@ -98,6 +98,8 @@ class FluxApi(
         origin: String = "chat",
         /** 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。 */
         clientRequestId: String? = null,
+        start: Boolean? = null,
+        directImages: Boolean = false,
     ): Task {
         val body = buildJsonObject {
             put("description", description.trim())
@@ -111,6 +113,8 @@ class FluxApi(
                 put("start", false)
             }
             put("origin", origin)
+            if (start != null) put("start", start)
+            if (directImages) put("attachment_delivery", "direct")
             if (!clientRequestId.isNullOrBlank()) put("client_request_id", clientRequestId.trim())
             putAttachmentIds(attachmentIds)
         }

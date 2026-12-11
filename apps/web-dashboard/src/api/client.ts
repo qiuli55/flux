@@ -279,6 +279,7 @@ export const api = {
     avatar_color?: string;
     /** false = 只建空 bot，不立刻调度执行；建 bot 必须传 false */
     start?: boolean;
+    client_request_id?: string;
   }) => getData<Task>("POST", "/tasks", body),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
   async createTaskHandoff(taskId: string): Promise<TaskHandoff> {

@@ -58,13 +58,6 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: FLUX_SMOKE_EXECUTABLE="$PWD/apps/desktop/release/linux-unpacked/flux" xvfb-run -a node apps/desktop/test/embedded-ide-smoke.mjs
-      - name: Run Windows packaged workbench and PTY smoke
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
-          $env:FLUX_SMOKE_SCREENSHOT = "$PWD/windows-workbench-smoke.png"
-          node apps/desktop/test/embedded-ide-smoke.mjs
       - name: Record Windows installer checksum
         if: runner.os == 'Windows'
         shell: pwsh
@@ -83,6 +76,13 @@ jobs:
             apps/desktop/release/SHA256SUMS
             apps/desktop/release/*.dmg
             apps/desktop/release/*.AppImage
+      - name: Run Windows packaged workbench and PTY smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
+          $env:FLUX_SMOKE_SCREENSHOT = "$PWD/windows-workbench-smoke.png"
+          node apps/desktop/test/embedded-ide-smoke.mjs
       - uses: actions/upload-artifact@v4
         if: failure() && runner.os == 'Windows'
         with:

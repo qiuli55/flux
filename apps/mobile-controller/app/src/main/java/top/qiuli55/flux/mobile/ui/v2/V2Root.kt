@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
@@ -60,6 +61,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import top.qiuli55.flux.mobile.data.FluxApiException
+import top.qiuli55.flux.mobile.data.FluxEnv
+import top.qiuli55.flux.mobile.data.NewChatMessage
+import top.qiuli55.flux.mobile.data.NewChatOutbox
+import top.qiuli55.flux.mobile.data.flushNewChat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.BuildConfig
@@ -185,6 +193,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         )
     }
 
+    var newChatOutbox by remember(newChatDraftScope) { mutableStateOf<NewChatOutbox?>(null) }
+    var newChatSending by remember(newChatDraftScope) { mutableStateOf(false) }
+    var newChatDirectImages by remember(newChatDraftScope) { mutableStateOf(false) }
+    val activeDraftScope by rememberUpdatedState(newChatDraftScope)
+    val newChatScope = rememberCoroutineScope()
+
     // 切换账号或执行节点时立即隔离草稿与待发附件，不把上一账号的内容带过来；
     // 回到原账号/节点或进程重建后则从 DraftStore 恢复。
     LaunchedEffect(draftAccountKey, draftNodeKey) {
@@ -198,6 +212,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         if (route == V2Route.Chat) {
             val saved = draftStore.load(newChatDraftScope)
             draftText = saved.text
+            newChatOutbox = saved.newChatOutbox
             draftAttachments.clear()
             draftAttachments.addAll(saved.attachments)
         }
@@ -408,6 +423,132 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         assistantSettingsOrigin = route
         route = V2Route.AssistantPreferences
         assistantVm.loadPreferences()
+    }
+
+    fun selectedNewChatModel(current: V2ChatState): V2ModelOption? =
+        modelsForAgent(agentsForDevice(current.device), current.agentId).firstOrNull {
+            it.model == current.model && it.keyId == current.modelKeyId
+        }
+
+    fun flushDraftConversation() {
+        if (newChatSending || newChatOutbox == null) return
+        val sendingScope = newChatDraftScope
+        newChatSending = true
+        draftAttachmentError = null
+        newChatScope.launch {
+            fun checkScope() {
+                if (activeDraftScope != sendingScope) throw CancellationException("Draft scope changed")
+            }
+            fun readOutbox(): NewChatOutbox {
+                checkScope()
+                return draftStore.load(sendingScope).newChatOutbox
+                    ?: throw CancellationException("Draft was removed")
+            }
+            try {
+                checkScope()
+                val api = FluxEnv.api(FluxEnv.configWithFreshToken())
+                val taskId = flushNewChat(
+                    read = ::readOutbox,
+                    save = { outbox ->
+                        checkScope()
+                        draftStore.saveNewChat(sendingScope, outbox)
+                        newChatOutbox = outbox
+                    },
+                    create = { outbox ->
+                        checkScope()
+                        api.createTask(
+                            description = outbox.first.content.ifBlank { "请查看我附上的文件" },
+                            agentId = outbox.agentId, decisionMode = outbox.decisionMode,
+                            permissionMode = outbox.permissionMode, model = outbox.model, keyId = outbox.keyId,
+                            sourceRef = outbox.sourceRef, attachmentIds = outbox.first.attachmentIds,
+                            clientRequestId = outbox.first.requestId, start = false,
+                            directImages = outbox.first.directImages,
+                        ).id
+                    },
+                    start = { id ->
+                        checkScope()
+                        if (api.getTask(id).runId == null) {
+                            try {
+                                api.startTask(id)
+                            } catch (error: FluxApiException) {
+                                if (api.getTask(id).runId == null) throw error
+                            }
+                        }
+                    },
+                    preferenceRevision = {
+                        checkScope()
+                        api.chatSendPreferences().revision
+                    },
+                    submit = { id, message, revision ->
+                        checkScope()
+                        api.submitTurn(
+                            id, message.requestId, revision, null, message.content,
+                            message.attachmentIds, message.directImages,
+                        )
+                    },
+                )
+                checkScope()
+                val saved = draftStore.load(sendingScope)
+                if (saved.text.isNotBlank() || saved.attachments.isNotEmpty()) {
+                    val taskScope = sendingScope.copy(taskKey = taskId)
+                    draftStore.updateDraft(taskScope, saved.text, saved.attachments)
+                }
+                draftStore.clear(sendingScope)
+                newChatOutbox = null
+                vm.refresh(quiet = true)
+                if (route == V2Route.Chat) {
+                    draftText = ""
+                    draftAttachments.clear()
+                    chatMessages.clear()
+                    openChat(taskId, V2Route.Home)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeDraftScope == sendingScope) {
+                    draftAttachmentError = if (e is FluxApiException && e.code == "not_found") {
+                        "当前节点无法确认待发送消息，请更新节点后重试"
+                    } else {
+                        e.message ?: "发送结果待确认，可继续发送"
+                    }
+                }
+            } finally {
+                if (activeDraftScope == sendingScope) newChatSending = false
+            }
+        }
+    }
+
+    fun bufferDraftMessage(text: String): Boolean {
+        val current = chat ?: return false
+        if (draftUploading || text.isBlank() && draftAttachments.isEmpty()) return false
+        if (text.length > 8000) {
+            draftAttachmentError = "一条消息最多 8000 字"
+            return false
+        }
+        val files = draftAttachments.toList()
+        val directImages = newChatDirectImages && files.isNotEmpty()
+        if (directImages && (selectedNewChatModel(current)?.directImage != true ||
+                files.any { it.mime.lowercase() !in setOf("image/png", "image/jpeg", "image/webp") ||
+                    it.size > 20L * 1024 * 1024 })
+        ) {
+            draftAttachmentError = "直接识图支持 20 MB 以内的 PNG、JPEG 和 WebP，可改用文件引用"
+            return false
+        }
+        val message = NewChatMessage(UUID.randomUUID().toString(), text.trim(), files, directImages)
+        val prior = draftStore.load(newChatDraftScope).newChatOutbox
+        val next = prior?.copy(followups = prior.followups + message) ?: NewChatOutbox(
+            first = message, agentId = current.agentId, model = current.model,
+            keyId = current.modelKeyId, permissionMode = current.permissionMode,
+            decisionMode = current.decisionMode, sourceRef = current.handoff?.sourceRef,
+        )
+        draftStore.saveNewChat(newChatDraftScope, next)
+        newChatOutbox = next
+        draftAttachments.clear()
+        draftText = ""
+        newChatDirectImages = false
+        draftStore.updateDraft(newChatDraftScope, "", emptyList())
+        flushDraftConversation()
+        return true
     }
 
     fun sendDraftMessage(text: String) {
@@ -947,6 +1088,16 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     },
                                     onOpenAgentPicker = { agentPickerOpen = true },
                                     onSend = { sendDraftMessage(it) },
+                                    onBufferedSend = if (active.isAssistant) null else ::bufferDraftMessage,
+                                    onRetryBuffered = if (newChatOutbox != null && !newChatSending && !active.isAssistant) {
+                                        ::flushDraftConversation
+                                    } else null,
+                                    bufferedCount = if (active.isAssistant) 0 else newChatOutbox?.let {
+                                        (if (it.started) 0 else 1) + it.followups.size
+                                    } ?: 0,
+                                    directImageAvailable = !active.isAssistant && selectedNewChatModel(active)?.directImage == true,
+                                    directImages = newChatDirectImages,
+                                    onDirectImages = { newChatDirectImages = it },
                                     attachments = draftAttachments,
                                     uploading = draftUploading,
                                     onAddAttachments = { uris ->
@@ -1042,7 +1193,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     showHandoff = false,
                                     // 新对话也在输入栏里就地切 Agent / 模型：
                                     // 切 Agent 后模型清单立刻换成新 Agent 支持的模型（后端注入）。
-                                    agentOptions = if (active.isAssistant) emptyList() else agentsForDevice(active.device),
+                                    agentOptions = if (active.isAssistant || newChatOutbox != null) {
+                                        emptyList()
+                                    } else agentsForDevice(active.device),
                                     onOpenAssistantSettings = if (active.isAssistant) { { openAssistantSettings() } } else null,
                                     draftScopeKey = newChatDraftScope.storageKey(),
                                     initialDraft = draftText,
@@ -1050,10 +1203,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftText = next
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
-                                    modelOptions = modelsForAgent(
-                                        agentsForDevice(active.device),
-                                        active.agentId,
-                                    ),
+                                    modelOptions = if (newChatOutbox == null) modelsForAgent(
+                                        agentsForDevice(active.device), active.agentId,
+                                    ) else emptyList(),
                                     onSwitchAgent = { agentId ->
                                         val nextOptions = agentsForDevice(active.device)
                                         val firstModel = modelsForAgent(nextOptions, agentId).firstOrNull()
@@ -1073,9 +1225,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             modelKeyId = option.keyId,
                                         )
                                     },
-                                    onDecisionModeChange = { mode -> chat = chat?.copy(decisionMode = mode) },
+                                    onDecisionModeChange = { mode ->
+                                        if (newChatOutbox == null) chat = chat?.copy(decisionMode = mode)
+                                    },
                                     // 新建对话还没有任务：模式只记在本地，发首条消息时随建任务请求带上
-                                    onPermissionModeChange = { mode -> chat = chat?.copy(permissionMode = mode) },
+                                    onPermissionModeChange = { mode ->
+                                        if (newChatOutbox == null) chat = chat?.copy(permissionMode = mode)
+                                    },
                                     onOpenUrl = { openInternalBrowser(it) },
                                     onOpenDesign = { openDesignFromChat(it) },
                                     onOpenAssistantBoard = if (active.isAssistant) {

@@ -126,6 +126,7 @@ class TaskRepository:
         automation_id: uuid.UUID | None = None,
         context_source_id: uuid.UUID | None = None,
         client_request_id: str | None = None,
+        initial_attachment: MessageDraft | None = None,
     ) -> Task:
         """写入一条 pending 任务。project_id 指向不存在的项目时抛 NotFoundError。
 
@@ -164,10 +165,27 @@ class TaskRepository:
                 client_request_id=(client_request_id or "").strip()[:64] or None,
             )
             session.add(task)
+            if client_request_id or initial_attachment is not None:
+                await session.flush()
+            attachment = None
+            if initial_attachment is not None:
+                attachment = TaskMessage(
+                    task_id=task_id,
+                    seq=1,
+                    role=initial_attachment.role,
+                    kind=initial_attachment.kind,
+                    content=initial_attachment.content,
+                    payload=initial_attachment.payload,
+                )
+                session.add(attachment)
             await self._commit(session)
+            if attachment is not None:
+                await session.refresh(attachment)
             # created_at 由数据库 server_default 生成：离开会话前取回，响应体才能带上真实时间
             await session.refresh(task)
-            return task
+        if attachment is not None:
+            await self._ingest_messages(task_id, None, [attachment])
+        return task
 
     async def get_by_client_request_id(self, client_request_id: str) -> Task | None:
         """按客户端幂等键查询已有任务；未命中返回 None。"""

@@ -278,3 +278,67 @@ async def test_confirmed_native_interrupt_advances_only_after_predecessor_result
     assert current[0]["run_id"] == starts[0][1]
     messages, _total = await container.task_repo.list_messages(task.id)
     assert any("partial output" in row.content and "中断" in row.content for row in messages)
+
+
+def test_first_attachment_is_durable_and_direct_after_idempotent_create(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from flux.api.v1 import tasks
+    from flux.core.agent_runtime.runtimes.base import ModelChannel
+
+    container = client.app.state.container
+    attachment = client.post(
+        "/api/v1/uploads",
+        params={"name": "photo.png", "mime": "image/png"},
+        content=b"\x89PNG\r\n\x1a\nfixture",
+    )
+    assert attachment.status_code == 200, attachment.text
+    attachment_id = attachment.json()["data"]["id"]
+
+    async def selected(**_kwargs):
+        return "fixture", uuid.uuid4()
+
+    async def channel(_id, _model):
+        return ModelChannel(
+            "openai", "https://fixture.test", "fixture", input_modalities=("image",)
+        )
+
+    monkeypatch.setattr(container.key_vault, "resolve_selection", selected)
+    monkeypatch.setattr(container.key_vault, "channel_for_key", channel)
+    monkeypatch.setattr(tasks, "sdk_enabled_for", lambda _settings, _runtime: True)
+    agent_id = str(uuid.uuid4())
+    real_get = container.agents.get
+
+    def get_agent(value):
+        if str(value) == agent_id:
+            return SimpleNamespace(spec=SimpleNamespace(kind="local", runtime="codex"))
+        return real_get(value)
+
+    monkeypatch.setattr(container.agents, "get", get_agent)
+    starts = []
+
+    async def start(task, _confirmation, *, direct_attachments):
+        starts.append((task.id, [file.id for file in direct_attachments]))
+        return SimpleNamespace(task=task, run=None, message=None)
+
+    monkeypatch.setattr(container.task_run_service, "start", start)
+    payload = {
+        "description": "image",
+        "model": "fixture",
+        "agent_id": agent_id,
+        "permission_mode": "plan",
+        "attachment_ids": [attachment_id],
+        "attachment_delivery": "direct",
+        "client_request_id": str(uuid.uuid4()),
+        "start": False,
+    }
+    first = client.post("/api/v1/tasks", json=payload)
+    assert first.status_code == 200, first.text
+    task_id = first.json()["data"]["id"]
+    assert not starts
+    assert client.post("/api/v1/tasks", json=payload).json()["data"]["id"] == task_id
+    messages = client.get(f"/api/v1/tasks/{task_id}/messages").json()["data"]
+    assert len(messages) == 1 and messages[0]["kind"] == "attachments"
+    reply = client.post(f"/api/v1/tasks/{task_id}/start", json={})
+    assert reply.status_code == 200, reply.text
+    assert starts == [(uuid.UUID(task_id), [attachment_id])]
