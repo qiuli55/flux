@@ -50,7 +50,7 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 #: 等页面 load 事件的上限，与原 ``--virtual-time-budget=1500`` 等效。
 _LOAD_EVENT_TIMEOUT_SECONDS = 1.5
 #: 等 Chrome 写好 DevToolsActivePort 的上限（整体仍受 ``_CAPTURE_TIMEOUT_SECONDS`` 约束）。
-_DEBUG_PORT_TIMEOUT_SECONDS = 10.0
+_DEBUG_PORT_TIMEOUT_SECONDS = 8.0
 
 _BIN_NAMES = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
 _EXTRA_BIN_DIRS = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/snap/bin"))
@@ -60,6 +60,10 @@ _ID_SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 class PreviewUnavailable(RuntimeError):
     """本机没有可用的 Chromium 或截图进程失败；路由层翻成 503。"""
+
+
+class _BrowserStartupUnavailable(PreviewUnavailable):
+    """Chromium failed before opening its DevTools endpoint."""
 
 
 def find_chromium() -> str | None:
@@ -236,14 +240,18 @@ async def _capture(
     work = Path(tempfile.mkdtemp(prefix="capture-", dir=cache_dir))
 
     async def _run() -> bytes:
-        proc: asyncio.subprocess.Process | None = None
-        try:
-            profile = work / "profile"
+        for attempt in range(2):
+            profile = work / f"profile-{attempt}"
             proc = await _spawn_chromium(executable, profile, extra_args)
-            return await _screenshot_over_cdp(proc, profile, markup, meta, scale)
-        finally:
-            if proc is not None:
+            try:
+                return await _screenshot_over_cdp(proc, profile, markup, meta, scale)
+            except _BrowserStartupUnavailable:
+                if attempt == 1:
+                    raise
+                logger.warning("Chromium 调试端口未就绪，使用独立配置目录重试一次")
+            finally:
                 await _end_process_tree(proc)
+        raise AssertionError("unreachable Chromium startup state")
 
     try:
         return await asyncio.wait_for(_run(), timeout=_CAPTURE_TIMEOUT_SECONDS)
@@ -326,12 +334,14 @@ async def _remove_work_dir(work: Path) -> None:
     logger.warning("截图工作目录清理失败：%s", work)
 
 
-async def _wait_devtools_port(profile: Path) -> tuple[int, str]:
+async def _wait_devtools_port(proc: asyncio.subprocess.Process, profile: Path) -> tuple[int, str]:
     """轮询 DevToolsActivePort：第一行端口，第二行浏览器 ws 路径。"""
     port_file = profile / "DevToolsActivePort"
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _DEBUG_PORT_TIMEOUT_SECONDS
     while loop.time() < deadline:
+        if proc.returncode is not None:
+            raise _BrowserStartupUnavailable(f"Chromium 启动退出（{proc.returncode}）")
         try:
             lines = port_file.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -345,7 +355,7 @@ async def _wait_devtools_port(profile: Path) -> tuple[int, str]:
             if port > 0 and path.startswith("/"):
                 return port, path
         await asyncio.sleep(0.05)
-    raise PreviewUnavailable("预览截图失败：浏览器调试端口未就绪")
+    raise _BrowserStartupUnavailable("预览截图失败：浏览器调试端口未就绪")
 
 
 def _load_websockets() -> Any:
@@ -480,7 +490,7 @@ async def _screenshot_over_cdp(
 ) -> bytes:
     expected_w = max(1, round(max(1, int(meta["w"])) * scale))
     expected_h = max(1, round(max(1, int(meta["h"])) * scale))
-    port, ws_path = await _wait_devtools_port(profile)
+    port, ws_path = await _wait_devtools_port(proc, profile)
     websockets = _load_websockets()
     uri = f"ws://127.0.0.1:{port}{ws_path}"
     data: Any = None

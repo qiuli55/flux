@@ -394,6 +394,31 @@ async def test_timeout_kills_process_tree_and_cleans_work_dir(tmp_path: Path, mo
         pytest.fail("超时后子进程仍在运行，进程组没有被整组结束")
 
 
+@needs_chromium
+async def test_browser_startup_retries_with_fresh_profile(tmp_path: Path, monkeypatch) -> None:
+    spawn = design_preview._spawn_chromium
+    profiles: list[Path] = []
+    failed: asyncio.subprocess.Process | None = None
+
+    async def spawn_after_initial_exit(executable, profile, extra_args):
+        nonlocal failed
+        profiles.append(profile)
+        if len(profiles) == 1:
+            failed = await asyncio.create_subprocess_exec(
+                sys.executable, "-c", "raise SystemExit(2)"
+            )
+            return failed
+        assert failed is not None and failed.returncode == 2
+        return await spawn(executable, profile, extra_args)
+
+    monkeypatch.setattr(design_preview, "_spawn_chromium", spawn_after_initial_exit)
+    cache = tmp_path / "cache"
+    png = await _capture("<html><body>retry</body></html>", cache)
+    assert _png_size(png) == (120, 120)
+    assert len(profiles) == 2 and profiles[0] != profiles[1]
+    assert list(cache.glob("capture-*")) == []
+
+
 def test_prune_removes_only_stale_work_dirs_and_temp_files(tmp_path: Path) -> None:
     stale_dir = tmp_path / "capture-old"
     stale_dir.mkdir()
