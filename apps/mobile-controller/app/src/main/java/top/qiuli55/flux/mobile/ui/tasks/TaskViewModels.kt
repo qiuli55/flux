@@ -1083,8 +1083,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     retry?.preferences ?: sendPreferences ?: try {
                         api.chatSendPreferences().also { sendPreferences = it }
                     } catch (e: FluxApiException) {
-                        if (e.code != "not_found") throw e
-                        null
+                        if (e.code == "not_found") {
+                            throw FluxApiException("queue_upgrade_required", "请更新当前节点以使用待发送队列")
+                        }
+                        throw e
                     }
                 } else {
                     null

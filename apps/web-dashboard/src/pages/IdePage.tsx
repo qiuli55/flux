@@ -17,6 +17,8 @@ import { ApiError, api } from "../api/client";
 import type {
   AgentHandle,
   Change,
+  ChatSendPreferences,
+  ChatTurnQueue,
   DshRun,
   DshStatus,
   FileContent,
@@ -47,6 +49,7 @@ import { Modal } from "../shell/Overlay";
 import { Icon } from "../shell/Icon";
 import type { LspStatus } from "../components/ide/lspClient";
 import { clockOf } from "../components/solo/SoloChat";
+import { PendingChatTurns } from "../components/solo/PendingChatTurns";
 import { StreamTimeline } from "../components/stream/StreamTimeline";
 import { ensureRunningSnapshot } from "../components/stream/streamModel";
 import { useTaskStream } from "../components/stream/useTaskStream";
@@ -1574,6 +1577,41 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   const [taskSending, setTaskSending] = useState(false);
   const boundTask = taskBound && task?.id === sharedTaskId ? task : null;
   const taskAgent = boundTask ? agents.find((candidate) => candidate.id === boundTask.agent_id) : null;
+  const [turnQueue, setTurnQueue] = useState<ChatTurnQueue | null>(null);
+  const [chatPreferences, setChatPreferences] = useState<ChatSendPreferences | null>(null);
+  const pendingTurn = useRef<Parameters<typeof api.submitTaskTurn>[1] | null>(null);
+  const activeChatId = boundTask && (boundTask.origin ?? "chat") === "chat" ? boundTask.id : null;
+  useEffect(() => {
+    pendingTurn.current = null;
+    setTurnQueue(null);
+    setChatPreferences(null);
+    if (!activeChatId) return;
+    let alive = true;
+    const refresh = () => {
+      void api.taskTurnQueue(activeChatId).then((queue) => {
+        if (alive) setTurnQueue(queue);
+      }).catch(() => undefined);
+      void api.chatSendPreferences().then((preferences) => {
+        if (alive) setChatPreferences(preferences);
+      }).catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [activeChatId]);
+  const changeTurnQueue = async (action: () => Promise<unknown>) => {
+    if (!activeChatId) return;
+    try {
+      await action();
+      const queue = await api.taskTurnQueue(activeChatId);
+      if (currentAgentScope.current === agentScope) setTurnQueue(queue);
+    } catch (error) {
+      if (currentAgentScope.current === agentScope) setAgentError(errorMessage(error));
+    }
+  };
   const agentInputReady = taskBound ? Boolean(boundTask && !taskSending) : dshReady && !agentBusy;
 
   useEffect(() => {
@@ -1593,17 +1631,39 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
     if (boundTask) {
       setTaskSending(true);
       setAgentError(null);
-      // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
-      resetStream();
       try {
         const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
-        await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
+        if (activeChatId && (boundTask.run_id || terminal)) {
+          const previous = pendingTurn.current;
+          if (!previous || previous.content !== text) {
+            const preferences = chatPreferences ?? await api.chatSendPreferences();
+            pendingTurn.current = {
+              request_id: crypto.randomUUID(),
+              preferences_revision: preferences.revision,
+              observed_run_id: boundTask.run_id,
+              content: text,
+            };
+          }
+          await api.submitTaskTurn(boundTask.id, pendingTurn.current);
+          pendingTurn.current = null;
+        } else {
+          resetStream();
+          await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
+        }
         if (currentAgentScope.current === agentScope) {
           setAgentDraft((current) => current === agentDraft ? "" : current);
           await loadTask(projectId, true);
         }
       } catch (error) {
-        if (currentAgentScope.current === agentScope) setAgentError(errorMessage(error));
+        if (error instanceof ApiError && error.code === "chat_preferences_changed") {
+          pendingTurn.current = null;
+          setChatPreferences(null);
+        }
+        if (currentAgentScope.current === agentScope) {
+          setAgentError(error instanceof ApiError && error.status === 404
+            ? "请更新当前节点以使用待发送队列"
+            : errorMessage(error));
+        }
       } finally {
         setTaskSending(false);
       }
@@ -1654,7 +1714,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setAgentBusy(false);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn)));
     }
-  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
+  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId, resetStream, activeChatId, chatPreferences]);
 
   /** 停止当前 Run（进程树清干净才返回，见后端 interrupt 契约） */
   const stopAgentRun = useCallback(async () => {
@@ -3042,6 +3102,11 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
             </>}
           </div>
 
+          {activeChatId && turnQueue ? (
+            <PendingChatTurns queue={turnQueue}
+              onWithdraw={(id) => void changeTurnQueue(() => api.withdrawTaskTurn(activeChatId, id))}
+              onResume={(id) => void changeTurnQueue(() => api.resumeTaskTurns(activeChatId, id))} />
+          ) : null}
           {agentError ? <div className="ag-error">{agentError}</div> : null}
 
           <div className="ag-compose">

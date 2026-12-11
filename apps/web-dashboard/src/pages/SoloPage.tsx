@@ -50,6 +50,7 @@ import { usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
+import { PendingChatTurns } from "../components/solo/PendingChatTurns";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -1096,7 +1097,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
           preferences = await api.chatSendPreferences();
           setSendPreferences(preferences);
         } catch (error) {
-          if (!(error instanceof ApiError && error.status === 404)) throw error;
+          if (error instanceof ApiError && error.status === 404) {
+            throw new Error("请更新当前节点以使用待发送队列");
+          }
+          throw error;
         }
       }
       if (task && shouldQueue && preferences) {
@@ -2619,42 +2623,11 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             </button>
           ) : null}
 
-          {taskId && turnQueue?.turns.some(({ state }) =>
-            state === "pending" || state === "waiting_interrupt" || state === "failed",
-          ) ? (
-            <details className="s-compose-card" aria-label="待发送消息">
-              <summary>{turnQueue.paused ? "待发送队列已暂停" :
-                turnQueue.turns.some(({ state }) => state === "waiting_interrupt")
-                  ? "等当前命令结束后发送" : "待发送消息"}</summary>
-              <ol>
-                {turnQueue.turns.filter(({ state }) =>
-                  state === "pending" || state === "waiting_interrupt" || state === "failed",
-                ).map((turn) => (
-                  <li key={turn.turn_id}>
-                    {turn.content || "附件消息"}{" "}
-                    {turn.state === "failed" ? (
-                      <button type="button" className="link" disabled={!turnQueue.paused}
-                        onClick={() => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId, turn.turn_id))}>
-                        重试
-                      </button>
-                    ) : (
-                      <button type="button" className="link"
-                        onClick={() => void updateTurnQueue(taskId, () => api.withdrawTaskTurn(taskId, turn.turn_id))}>
-                        撤回
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ol>
-              {turnQueue.paused ? (
-                <button type="button" className="link"
-                  onClick={() => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId))}>
-                  继续待发送消息
-                </button>
-              ) : null}
-            </details>
+          {taskId && turnQueue ? (
+            <PendingChatTurns queue={turnQueue}
+              onWithdraw={(id) => void updateTurnQueue(taskId, () => api.withdrawTaskTurn(taskId, id))}
+              onResume={(id) => void updateTurnQueue(taskId, () => api.resumeTaskTurns(taskId, id))} />
           ) : null}
-
           <div className="s-compose s-compose-card">
             {quote ? (
               <div className="compose-quote">
