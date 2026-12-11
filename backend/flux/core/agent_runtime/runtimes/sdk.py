@@ -259,6 +259,11 @@ class SdkRuntime:
         instruction: str,
         channel: ModelChannel | None = None,
     ) -> RuntimeLaunch:
+        if self.runtime_id == "cursor" and channel is not None:
+            raise ConflictError(
+                "Cursor SDK 当前仅支持节点配置的 Cursor API Key",
+                code="sdk_channel_unsupported",
+            )
         require_sdk(self.runtime_id)
         mode = normalize_mode(task.permission_mode)
         allowed_modes = supported_permission_modes(self.runtime_id, sdk_only=True)

@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
+from flux.core.permissions.capabilities import ALL_PERMISSION_MODES
 from flux.errors import ConfigurationError
 
 SDK_MODULE = "copilot"
@@ -72,6 +73,8 @@ async def run(
     request: dict[str, Any], emit: Callable[[str, dict[str, Any]], Awaitable[None]]
 ) -> dict[str, str]:
     mode = str(request.get("permission_mode") or "normal").strip().lower()
+    if mode not in ALL_PERMISSION_MODES:
+        raise ConfigurationError("Copilot SDK 不支持此权限模式")
     is_plan = mode == "plan"
 
     model, github, inference = _model_settings(request.get("channel"), request.get("model") or "")

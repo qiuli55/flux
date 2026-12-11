@@ -145,11 +145,32 @@ def test_key_models_are_exposed_per_runtime(client: TestClient) -> None:
     agents = {a["spec"]["name"]: a for a in client.get(f"{PREFIX}/agents").json()["data"]}
     builtin_models = {(m["key_id"], m["model"]) for m in agents["dsh-agent"]["spec"]["key_models"]}
     codex_models = {(m["key_id"], m["model"]) for m in agents["codex-agent"]["spec"]["key_models"]}
-    # dsh 只吃 DeepSeek 协议；codex 同时能看到 DeepSeek 与 OpenAI
+    # DSH 与 Codex 都支持 OpenAI 格式的模型。
     assert (deepseek["id"], "deepseek-v4-pro") in builtin_models
-    assert (openai["id"], "gpt-5.5") not in builtin_models
+    assert (openai["id"], "gpt-5.5") in builtin_models
     assert (deepseek["id"], "deepseek-v4-pro") in codex_models
     assert (openai["id"], "gpt-5.5") in codex_models
+
+
+def test_cursor_sdk_does_not_advertise_vault_endpoints(client: TestClient) -> None:
+    _create_key(client)
+    container = client.app.state.container
+    created = client.post(
+        f"{PREFIX}/agents",
+        json={"name": "cursor-agent", "role": "developer", "runtime": "cursor"},
+    )
+    assert created.status_code == 200, created.text
+
+    def cursor_spec():
+        return next(
+            agent["spec"]
+            for agent in client.get(f"{PREFIX}/agents").json()["data"]
+            if agent["spec"]["name"] == "cursor-agent"
+        )
+
+    assert cursor_spec()["key_models"]
+    container.settings.sdk_enabled_runtimes = "cursor"
+    assert cursor_spec()["key_models"] == []
 
 
 # --- 连通性探测（保存后校验端点/模型是否可用）---

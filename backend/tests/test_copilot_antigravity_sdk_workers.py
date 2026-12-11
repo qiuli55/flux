@@ -282,7 +282,7 @@ async def test_antigravity_quota_stop_is_failure_after_streamed_text(monkeypatch
 @pytest.mark.parametrize(
     ("worker", "provider"), [(copilot, "openai_compatible"), (antigravity, "gemini")]
 )
-async def test_sdk_worker_rejects_write_modes_and_bad_channel(
+async def test_sdk_worker_rejects_unknown_permission_and_bad_channel(
     monkeypatch, tmp_path, worker, provider
 ):
     seen = {}
@@ -295,8 +295,8 @@ async def test_sdk_worker_rejects_write_modes_and_bad_channel(
         pytest.fail("must reject before calling SDK")
 
     req = _request(tmp_path, provider)
-    with pytest.raises(ConfigurationError, match="计划模式"):
-        await worker.run(dict(req, permission_mode="full"), emit)
+    with pytest.raises(ConfigurationError, match="不支持此权限模式"):
+        await worker.run(dict(req, permission_mode="unknown"), emit)
     req["channel"]["provider"] = "other"
     with pytest.raises(ConfigurationError, match="密钥通道"):
         await worker.run(req, emit)

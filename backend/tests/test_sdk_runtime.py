@@ -36,6 +36,19 @@ async def test_unavailable_sdk_has_no_cli_fallback(container):
     assert isinstance(container.task_run_service._runtime("kiro"), sdk.SdkRuntime)
 
 
+async def test_cursor_sdk_rejects_vault_before_preparing_worker(container):
+    runtime = sdk.SdkRuntime("cursor", container)
+    with pytest.raises(ConflictError) as exc:
+        await runtime.prepare(
+            task=SimpleNamespace(permission_mode="plan"),
+            agent=SimpleNamespace(id_str="fixture"),
+            run_id="cursor-invalid-route",
+            instruction="Plan",
+            channel=ModelChannel("openai", "https://example.test/v1", "fixture-key"),
+        )
+    assert exc.value.code == "sdk_channel_unsupported"
+
+
 async def test_sdk_runtime_isolates_credentials_streams_and_preserves_terminal_state(
     container,
     monkeypatch,
@@ -308,7 +321,11 @@ def test_worker_exits_after_terminal_packet_when_host_keeps_stdin_open(tmp_path)
         },
     }
     backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = {key: os.environ[key] for key in ("PATH", "LANG", "PYTHONPATH") if key in os.environ}
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "LANG", "PYTHONPATH", "SYSTEMROOT", "WINDIR")
+        if key in os.environ
+    }
     env.update(
         HOME=str(state),
         PYTHONPATH=os.pathsep.join(filter(None, (backend, env.get("PYTHONPATH")))),
@@ -329,11 +346,14 @@ def test_worker_exits_after_terminal_packet_when_host_keeps_stdin_open(tmp_path)
         process.stdin.flush()
         # 故意不关 stdin：模拟 sdk.py 在 worker 报错后仍持有写端
         assert process.stdout is not None
+        return_code = process.wait(timeout=20)
         first = process.stdout.readline()
-        assert json.loads(first)["type"] == "error"
-        assert process.wait(timeout=20) == 1
         assert process.stderr is not None
-        assert "Fatal Python error" not in process.stderr.read()
+        stderr = process.stderr.read()
+        assert first.strip(), f"worker exited {return_code} without a terminal packet: {stderr}"
+        assert json.loads(first)["type"] == "error"
+        assert return_code == 1
+        assert "Fatal Python error" not in stderr
     finally:
         process.kill()
         process.communicate()

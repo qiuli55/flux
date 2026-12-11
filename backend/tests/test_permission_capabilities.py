@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from flux.config import Settings
 from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -77,6 +78,7 @@ def test_partial_runtime_rejects_only_unsupported_modes(monkeypatch: pytest.Monk
 
 def test_run_start_rejects_unsupported_mode_before_starting(
     monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
 ) -> None:
     """起 Run 前就拒绝：任务不会进入 running，也不会换成未声明的模式继续跑。"""
     monkeypatch.setitem(RUNTIME_PERMISSION_MODES, RUNTIME_DSH, frozenset({"normal"}))
@@ -86,7 +88,7 @@ def test_run_start_rejects_unsupported_mode_before_starting(
         confirmation=None,
         permission_mode="plan",
     )
-    service = TaskRunService(SimpleNamespace())
+    service = TaskRunService(SimpleNamespace(settings=settings))
 
     with pytest.raises(ConflictError) as exc:
         asyncio.run(service.start(task))  # type: ignore[arg-type]

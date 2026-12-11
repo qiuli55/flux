@@ -11,10 +11,11 @@ import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Connection
 
 _REVISIONS = ("b2d4f6a8c0e1", "d7e16ca04b32", "a4f7c2096e31")
-_HEAD = "a7c4e9b2d1f6"
+_CONTEXT_HEAD = "a7c4e9b2d1f6"
 _MERGE = _REVISIONS[-1]
 
 
@@ -253,7 +254,6 @@ def _verify_after_upgrade(connection: Connection, *, has_verification: bool) -> 
     assert "context_source_id" in tasks.c
     for table in ("context_handoff_refs", "context_run_inputs"):
         assert table in metadata.tables
-    assert connection.scalar(sa.text("SELECT version_num FROM alembic_version")) == _HEAD
 
 
 @pytest.mark.parametrize("starting_revision", _REVISIONS)
@@ -267,10 +267,19 @@ def test_context_upgrade_preserves_existing_rows_from_either_head(
             column["name"] for column in sa.inspect(connection).get_columns("virtual_changes")
         }
         _seed_before_upgrade(connection)
-    command.upgrade(config, "head")
-    with engine.connect() as connection:
-        _verify_after_upgrade(connection, has_verification=has_verification)
+    head = ScriptDirectory.from_config(config).get_current_head()
+    assert head is not None
+    for revision in (_CONTEXT_HEAD, head):
+        command.upgrade(config, revision)
+        with engine.connect() as connection:
+            assert connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() == [
+                revision
+            ]
+            _verify_after_upgrade(connection, has_verification=has_verification)
     command.downgrade(config, _MERGE)
-    command.upgrade(config, "head")
+    command.upgrade(config, head)
     with engine.connect() as connection:
+        assert connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() == [
+            head
+        ]
         _verify_after_upgrade(connection, has_verification=has_verification)

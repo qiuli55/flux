@@ -122,7 +122,7 @@ async def test_text_plan_and_resume_keep_tool_and_workspace_restrictions(
 @pytest.mark.parametrize(
     "override",
     [
-        {"permission_mode": "normal"},
+        {"permission_mode": "unknown"},
         {"channel": {"provider": "openai", "api_key": "unused-fixture"}},
         {"session_id": "bc-project"},
         {"state_dir": ""},

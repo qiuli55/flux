@@ -41,14 +41,15 @@ def _agent_payload(
     runtime = str(spec.get("runtime") or "")
     spec["models"] = models_for_runtime(container.settings, runtime)
     spec["model"] = default_model_for_runtime(container.settings, runtime)
-    supported = supported_permission_modes(
-        runtime, sdk_only=sdk_enabled_for(container.settings, runtime)
-    )
+    sdk_enabled = sdk_enabled_for(container.settings, runtime)
+    supported = supported_permission_modes(runtime, sdk_only=sdk_enabled)
     spec["permission_modes"] = [mode for mode in PERMISSION_MODE_ORDER if mode in supported]
     spec.update(sdk_runtime_info(container.settings, runtime))
-    spec["key_models"] = [
-        option.to_dict() for option in vault_models_for_runtime(key_entries, runtime)
-    ]
+    spec["key_models"] = (
+        []
+        if sdk_enabled and runtime == "cursor"
+        else [option.to_dict() for option in vault_models_for_runtime(key_entries, runtime)]
+    )
     data["spec"] = spec
     return data
 

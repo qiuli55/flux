@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
+from flux.core.permissions.capabilities import ALL_PERMISSION_MODES
 from flux.errors import ConfigurationError
 
 SDK_MODULE = "google.antigravity"
@@ -21,6 +22,8 @@ async def run(
     request: dict[str, Any], emit: Callable[[str, dict[str, Any]], Awaitable[None]]
 ) -> dict[str, str]:
     mode = str(request.get("permission_mode") or "normal").strip().lower()
+    if mode not in ALL_PERMISSION_MODES:
+        raise ConfigurationError("Antigravity SDK 不支持此权限模式")
     is_plan = mode == "plan"
 
     channel = request.get("channel")

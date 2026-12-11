@@ -10,6 +10,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from flux.core.permissions.capabilities import ALL_PERMISSION_MODES
+
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 _LOCAL_AGENT = re.compile(
     r"agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
@@ -33,14 +35,13 @@ def _plan_workspace(state_dir: str) -> Path:
 async def run(request: dict[str, Any], emit: Emit) -> dict[str, Any]:
     """Start or resume Cursor's official SDK local agent."""
     mode = str(request.get("permission_mode") or "normal").strip().lower()
+    if mode not in ALL_PERMISSION_MODES:
+        raise ValueError("Cursor SDK 不支持此权限模式")
     is_plan = mode == "plan"
 
-    channel = request.get("channel")
-    api_key = ""
-    if channel is not None:
-        api_key = str(channel.get("api_key") or "").strip()
-    if not api_key:
-        api_key = os.environ.get("CURSOR_API_KEY", "").strip()
+    if request.get("channel") is not None:
+        raise ValueError("Cursor SDK 当前仅支持节点配置的 Cursor API Key")
+    api_key = os.environ.get("CURSOR_API_KEY", "").strip()
     if not api_key:
         raise ValueError("未配置 Cursor SDK API Key（CURSOR_API_KEY）")
 
