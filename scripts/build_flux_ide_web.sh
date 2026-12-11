@@ -33,7 +33,11 @@ tar -xzf "$SOURCE" -C "$WORK/runtime" --strip-components=1
 npm --prefix "$EXT" ci --no-audit --no-fund
 npm --prefix "$EXT" run build
 npm --prefix "$EXT" run package
-unzip -q "$EXT/flux-vscode-0.1.0.vsix" 'extension/*' -d "$WORK"
+if command -v unzip >/dev/null; then
+  unzip -q "$EXT/flux-vscode-0.1.0.vsix" 'extension/*' -d "$WORK"
+else
+  python -m zipfile -e "$EXT/flux-vscode-0.1.0.vsix" "$WORK"
+fi
 mv "$WORK/extension" "$WORK/runtime/extensions/flux.flux-vscode"
 cp "$ROOT/apps/desktop/resources/icons/flux.ico" "$WORK/runtime/resources/server/favicon.ico"
 cp "$ROOT/apps/desktop/resources/icons/flux.png" "$WORK/runtime/resources/server/code-192.png"
