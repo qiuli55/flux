@@ -10,6 +10,7 @@ import type {
   ApiKeyCreateRequest,
   ApiKeyEntry,
   ApiKeyUpdateRequest,
+  ModelProfile,
 } from "../api/types";
 import { toast } from "../app/toast";
 import { Modal } from "../shell/Overlay";
@@ -21,7 +22,6 @@ import {
   Input,
   SectionTitle,
   Switch,
-  Textarea,
 } from "../shell/ui";
 
 type Provider = "deepseek" | "openai" | "openai_compatible" | "anthropic";
@@ -48,7 +48,7 @@ interface FormState {
   base_url: string;
   anthropic_base_url: string;
   api_key: string;
-  modelsText: string;
+  modelProfiles: ModelProfile[];
   wire_api: WireApi;
   enabled: boolean;
 }
@@ -59,24 +59,13 @@ const EMPTY_FORM: FormState = {
   base_url: "",
   anthropic_base_url: "",
   api_key: "",
-  modelsText: "",
+  modelProfiles: [{ id: "" }],
   wire_api: "",
   enabled: true,
 };
 
 function providerLabel(provider: string): string {
   return PROVIDERS.find((item) => item.value === provider)?.label ?? provider;
-}
-
-function splitModels(text: string): string[] {
-  return [
-    ...new Set(
-      text
-        .split(/[\n,，]/)
-        .map((item) => item.trim())
-        .filter(Boolean),
-    ),
-  ];
 }
 
 export function KeyVaultPanel() {
@@ -125,7 +114,7 @@ export function KeyVaultPanel() {
       base_url: entry.base_url,
       anthropic_base_url: entry.anthropic_base_url ?? "",
       api_key: "",
-      modelsText: entry.models.join("\n"),
+      modelProfiles: entry.model_profiles ?? entry.models.map((id) => ({ id })),
       wire_api: (entry.wire_api as WireApi) || "",
       enabled: entry.enabled,
     });
@@ -135,14 +124,32 @@ export function KeyVaultPanel() {
   const save = async () => {
     if (saving) return;
     const name = form.name.trim();
-    const models = splitModels(form.modelsText);
+    const profiles = form.modelProfiles.map((profile) => ({
+      ...profile, id: profile.id.trim(), display_name: profile.display_name?.trim(),
+    }));
+    const models = profiles.map((profile) => profile.id);
     if (!name) {
       setFormError("请填写密钥名称");
       return;
     }
     if (models.length === 0) {
-      setFormError("至少填写一个模型 id");
+      setFormError("请添加至少一个模型");
       return;
+    }
+    const ids = new Set<string>();
+    for (const [index, profile] of profiles.entries()) {
+      const { id, context_window_tokens: window, context_budget_tokens: budget } = profile;
+      const validTokens = (value: number | null | undefined) =>
+        value == null || (Number.isSafeInteger(value) && value > 0);
+      let error = "";
+      if (!id || ids.has(id)) error = "模型 ID 必填且不能重复";
+      else if (!validTokens(window) || !validTokens(budget)) error = "窗口和预算必须为正整数";
+      else if (window != null && budget != null && budget > window) error = "预算不能超过窗口";
+      if (error) {
+        setFormError(`第 ${index + 1} 个模型：${error}`);
+        return;
+      }
+      ids.add(id);
     }
     if (!editing && !form.api_key.trim()) {
       setFormError("请填写 API Key");
@@ -164,6 +171,7 @@ export function KeyVaultPanel() {
           base_url: openaiUrl,
           anthropic_base_url: acUrl,
           models,
+          model_profiles: profiles,
           wire_api: form.wire_api,
           enabled: form.enabled,
         };
@@ -178,6 +186,7 @@ export function KeyVaultPanel() {
           anthropic_base_url: acUrl,
           api_key: form.api_key.trim(),
           models,
+          model_profiles: profiles,
           wire_api: form.wire_api,
           enabled: form.enabled,
         };
@@ -466,21 +475,76 @@ export function KeyVaultPanel() {
             />
           </Field>
 
-          <Field
-            label="模型（每行一个）"
-            required
-            hint="模型 id 必须与供应商实际提供的一致"
-          >
-            <Textarea
-              disabled={saving}
-              rows={5}
-              value={form.modelsText}
-              placeholder={"deepseek-v4-pro\ndeepseek-flash"}
-              onChange={(event) =>
-                setForm({ ...form, modelsText: event.target.value })
-              }
-            />
-          </Field>
+          <fieldset disabled={saving}>
+            <legend>模型</legend>
+            {form.modelProfiles.map((profile, index) => {
+              const update = (patch: Partial<ModelProfile>) => setForm((current) => ({
+                ...current,
+                modelProfiles: current.modelProfiles.map((item, i) => i === index ? { ...item, ...patch } : item),
+              }));
+              const setProfiles = (modelProfiles: ModelProfile[]) => setForm({ ...form, modelProfiles });
+              return (
+                <details key={index} open>
+                  <summary>{profile.display_name || profile.id || "新模型"}{index === 0 ? " · 默认" : ""}</summary>
+                  <Field label="显示名称">
+                    <Input value={profile.display_name ?? ""} maxLength={128}
+                      onChange={(event) => update({ display_name: event.target.value })} />
+                  </Field>
+                  <Field label="模型 ID" required>
+                    <Input value={profile.id} maxLength={128}
+                      onChange={(event) => update({ id: event.target.value })} />
+                  </Field>
+                  <Field label="上下文窗口（tokens）">
+                    <Input type="number" min={1} step={1} value={profile.context_window_tokens ?? ""}
+                      onChange={(event) => update({ context_window_tokens: event.target.value ? Number(event.target.value) : null })} />
+                  </Field>
+                  <Field label="上下文预算（tokens）">
+                    <Input type="number" min={1} step={1} value={profile.context_budget_tokens ?? ""}
+                      onChange={(event) => update({ context_budget_tokens: event.target.value ? Number(event.target.value) : null })} />
+                  </Field>
+                  <Field label="思考模式">
+                    <select className="fx-input" value={profile.reasoning_mode ?? "auto"}
+                      onChange={(event) => update({ reasoning_mode: event.target.value as ModelProfile["reasoning_mode"], reasoning_levels: null })}>
+                      <option value="auto">自动</option><option value="supported">支持</option><option value="unsupported">不支持</option>
+                    </select>
+                  </Field>
+                  {profile.reasoning_mode === "supported" && (
+                    <fieldset>
+                      <legend>思考档位</legend>
+                      {(["none", "low", "medium", "high"] as const).map((level) => (
+                        <label key={level}><input type="checkbox" checked={profile.reasoning_levels?.includes(level) ?? false}
+                          onChange={(event) => {
+                            const levels = profile.reasoning_levels ?? [];
+                            const next = event.target.checked ? [...levels, level] : levels.filter((item) => item !== level);
+                            update({ reasoning_levels: next.length ? next : null });
+                          }} />{{ none: "关闭", low: "低", medium: "中", high: "高" }[level]}</label>
+                      ))}
+                    </fieldset>
+                  )}
+                  <fieldset>
+                    <legend>输入能力</legend>
+                    <label><input type="checkbox" checked={profile.input_modalities == null}
+                      onChange={(event) => update({ input_modalities: event.target.checked ? null : ["text"] })} />自动识别</label>
+                    {profile.input_modalities != null && (["image", "audio", "video", "file"] as const).map((modality) => (
+                      <label key={modality}><input type="checkbox" checked={profile.input_modalities?.includes(modality) ?? false}
+                        onChange={(event) => {
+                          const modalities = profile.input_modalities ?? ["text"];
+                          update({ input_modalities: event.target.checked ? [...modalities, modality] : modalities.filter((item) => item !== modality) });
+                        }} />{{ image: "图片", audio: "音频", video: "视频", file: "文件" }[modality]}</label>
+                    ))}
+                  </fieldset>
+                  <button type="button" disabled={index === 0} onClick={() => {
+                    const profiles = [...form.modelProfiles];
+                    profiles.splice(index - 1, 2, profile, profiles[index - 1]!);
+                    setProfiles(profiles);
+                  }}>上移</button>
+                  <button type="button" onClick={() => setProfiles(form.modelProfiles.filter((_, i) => i !== index))}>删除模型</button>
+                </details>
+              );
+            })}
+            <button type="button" disabled={form.modelProfiles.length >= 64}
+              onClick={() => setForm({ ...form, modelProfiles: [...form.modelProfiles, { id: "" }] })}>＋ 添加模型</button>
+          </fieldset>
 
           {isCompatible ? (
             <Field label="wire_api" hint="codex 的请求协议；不确定时先用 chat">

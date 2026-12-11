@@ -497,6 +497,16 @@ export interface Task {
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */
+export interface ModelProfile {
+  id: string;
+  display_name?: string;
+  context_window_tokens?: number | null;
+  context_budget_tokens?: number | null;
+  reasoning_mode?: "auto" | "supported" | "unsupported";
+  reasoning_levels?: ("none" | "low" | "medium" | "high")[] | null;
+  input_modalities?: ("text" | "image" | "audio" | "video" | "file")[] | null;
+}
+
 export interface ApiKeyEntry {
   id: string;
   name: string;
@@ -505,6 +515,7 @@ export interface ApiKeyEntry {
   anthropic_base_url?: string;
   wire_api: string;
   models: string[];
+  model_profiles?: ModelProfile[];
   key_hint: string;
   enabled: boolean;
   created_at: string | null;
@@ -518,6 +529,7 @@ export interface ApiKeyCreateRequest {
   anthropic_base_url?: string;
   api_key: string;
   models: string[];
+  model_profiles?: ModelProfile[];
   wire_api?: string;
   enabled?: boolean;
 }
@@ -529,6 +541,7 @@ export interface ApiKeyUpdateRequest {
   anthropic_base_url?: string;
   api_key?: string;
   models?: string[];
+  model_profiles?: ModelProfile[];
   wire_api?: string;
   enabled?: boolean;
 }

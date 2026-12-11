@@ -27,7 +27,7 @@ it("keeps a failed key form and displays its error until retry", async () => {
   );
   render(<KeyVaultPanel />);
   fireEvent.click(screen.getByRole("button", { name: "添加密钥" }));
-  const name = screen.getByRole("textbox", { name: /名称/ });
+  const name = screen.getByRole("textbox", { name: /^名称/ });
   fireEvent.change(name, { target: { value: "测试供应商" } });
   fireEvent.change(screen.getByLabelText(/^API Key/), {
     target: { value: "test-placeholder-not-a-secret" },
@@ -69,7 +69,7 @@ it("does not discard a form or submit twice while its request is pending", async
   );
   render(<KeyVaultPanel />);
   fireEvent.click(screen.getByRole("button", { name: "添加密钥" }));
-  fireEvent.change(screen.getByRole("textbox", { name: /名称/ }), {
+  fireEvent.change(screen.getByRole("textbox", { name: /^名称/ }), {
     target: { value: "测试供应商" },
   });
   fireEvent.change(screen.getByLabelText(/^API Key/), {
