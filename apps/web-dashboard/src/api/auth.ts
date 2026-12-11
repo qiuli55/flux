@@ -37,6 +37,7 @@ function storedAuth(data: unknown): CloudAuth | null {
 }
 
 let memoryAuth: CloudAuth | null = null;
+let desktopAccountId: string | null = null;
 let bootstrapInFlight: Promise<AuthBootstrap> | null = null;
 let refreshInFlight: Promise<CloudAuth | null> | null = null;
 
@@ -53,16 +54,21 @@ export function getAuth(): CloudAuth | null {
 }
 export function setAuth(auth: CloudAuth): void {
   memoryAuth = auth;
+  desktopAccountId = null;
   try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(auth)); }
   catch { /* Private storage: keep the current session in memory. */ }
 }
 export function clearAuth(): void {
   memoryAuth = null;
+  desktopAccountId = null;
   bootstrapInFlight = null;
   try { window.localStorage.removeItem(STORAGE_KEY); }
   catch { /* In-memory session is still cleared. */ }
 }
 export function getAccessToken(): string | null { return getAuth()?.accessToken ?? null; }
+export function chatDraftAccount(): string {
+  return desktopAccountId ?? getAuth()?.user?.id ?? "local";
+}
 export function isAuthValid(auth: CloudAuth | null): boolean { return auth !== null && Date.now() < auth.expiresAt - EXPIRY_SKEW_MS; }
 export function buildLoginUrl(next: string): string {
   return `${CLOUD_BASE_URL}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
@@ -132,8 +138,9 @@ async function runBootstrap(): Promise<AuthBootstrap> {
   if (isAuthValid(getAuth())) return "authenticated";
   const desktop = window.fluxDesktop?.isDesktop;
   if (!desktop && getAuth() && await refreshAuth()) return "authenticated";
-  const session = await cloudRequest("/cloud/session") as { configured?: unknown; authenticated?: unknown } | null;
+  const session = await cloudRequest("/cloud/session") as { configured?: unknown; authenticated?: unknown; user?: unknown } | null;
   if (!session || typeof session.configured !== "boolean") throw new Error("无法读取登录状态，请重新连接");
+  desktopAccountId = desktop && session.authenticated === true ? userFrom(session.user)?.id || null : null;
   if (!session.configured) return "no-cloud";
   // Desktop's loopback backend owns and renews the durable cloud session.
   if (desktop && session.authenticated === true) return "authenticated";

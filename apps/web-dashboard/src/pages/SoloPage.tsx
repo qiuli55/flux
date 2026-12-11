@@ -12,7 +12,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api, ApiError } from "../api/client";
-import { getAuth } from "../api/auth";
+import { chatDraftAccount } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -1084,7 +1084,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     }
   };
 
-  const outboxKey = `flux.solo.new.${getAuth()?.user?.id ?? "local"}`;
+  const outboxKey = `flux.solo.new.${chatDraftAccount()}`;
   const soloOutbox = useRef<NewSoloSubmission | null>(null);
   const soloSending = useRef(false);
   const [soloBuffered, setSoloBuffered] = useState(0);
@@ -1112,7 +1112,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     if (soloSending.current || !outbox) return;
     soloSending.current = true;
     setSoloCreating(true);
-    const scopeMatches = () => outboxKey === `flux.solo.new.${getAuth()?.user?.id ?? "local"}`;
+    const scopeMatches = () => outboxKey === `flux.solo.new.${chatDraftAccount()}`;
     try {
       let created = outbox.taskId ? await api.getTask(outbox.taskId) : await api.createTask(outbox.first);
       if (!scopeMatches() || !soloOutbox.current) return;

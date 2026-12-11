@@ -110,3 +110,17 @@ it("accepts explicit no-cloud configuration but rejects malformed session respon
   expect(await bootstrapAuth()).toBe("no-cloud");
   await expect(bootstrapAuth(true)).rejects.toThrow("登录状态");
 });
+
+it("scopes pending desktop drafts to the server-side cloud account", async () => {
+  window.fluxDesktop = { isDesktop: true } as NonNullable<Window["fluxDesktop"]>;
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ success: true, data: { configured: true, authenticated: true, user: { id: 7, username: "first" } } }))
+    .mockResolvedValueOnce(Response.json({ success: true, data: { configured: true, authenticated: true, user: { id: 8, username: "second" } } }));
+  vi.stubGlobal("fetch", fetch);
+  const { bootstrapAuth, chatDraftAccount } = await import("./auth");
+  expect(await bootstrapAuth()).toBe("authenticated");
+  expect(chatDraftAccount()).toBe("7");
+  expect(localStorage.getItem("flux.cloud.session")).toBeNull();
+  expect(await bootstrapAuth(true)).toBe("authenticated");
+  expect(chatDraftAccount()).toBe("8");
+});

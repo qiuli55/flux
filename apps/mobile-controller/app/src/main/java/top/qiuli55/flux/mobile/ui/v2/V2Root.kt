@@ -67,6 +67,7 @@ import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.data.NewChatMessage
 import top.qiuli55.flux.mobile.data.NewChatOutbox
+import top.qiuli55.flux.mobile.data.ScopedDraft
 import top.qiuli55.flux.mobile.data.flushNewChat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -541,12 +542,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             keyId = current.modelKeyId, permissionMode = current.permissionMode,
             decisionMode = current.decisionMode, sourceRef = current.handoff?.sourceRef,
         )
-        draftStore.saveNewChat(newChatDraftScope, next)
+        draftStore.save(newChatDraftScope, ScopedDraft(newChatOutbox = next))
         newChatOutbox = next
         draftAttachments.clear()
         draftText = ""
         newChatDirectImages = false
-        draftStore.updateDraft(newChatDraftScope, "", emptyList())
         flushDraftConversation()
         return true
     }
