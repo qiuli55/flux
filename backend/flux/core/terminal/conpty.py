@@ -40,7 +40,6 @@ _PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
 _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _CREATE_SUSPENDED = 0x00000004
-_STARTF_USESTDHANDLES = 0x00000100
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JOB_BASIC_ACCOUNTING = 1
 _JOB_PROCESS_ID_LIST = 3
@@ -456,9 +455,7 @@ class ConPtyProcess:
                 raise ctypes.WinError(ctypes.get_last_error())
             startup = win.STARTUPINFOEXW()
             startup.StartupInfo.cb = ctypes.sizeof(win.STARTUPINFOEXW)
-            # 显式声明「标准句柄为空」：Flux 自己的 stdio 是给桌面壳的管道，
-            # 不这样做 shell 可能继承它们，输出就绕过伪控制台流失了
-            startup.StartupInfo.dwFlags = _STARTF_USESTDHANDLES
+            # 让伪控制台初始化 shell 的标准句柄；CreateProcessW 下方禁止继承父进程管道。
             startup.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)
             info = win.PROCESS_INFORMATION()
             # 配置值原样作为命令行（可含参数）；argv 列表按 Windows 引号规则拼接
