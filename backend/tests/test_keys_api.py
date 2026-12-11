@@ -403,3 +403,21 @@ def test_model_profiles_preserve_order_and_legacy_updates(client: TestClient) ->
     assert [p["id"] for p in data["model_profiles"]] == data["models"]
     assert data["model_profiles"][1]["context_budget_tokens"] == 100
     assert data["model_profiles"][2]["reasoning_mode"] == "auto"
+
+
+async def test_model_profile_rejects_unavailable_thinking_before_worker(container) -> None:
+    from types import SimpleNamespace
+
+    from flux.errors import ConfigurationError
+
+    row = await container.key_vault.create(
+        name="reasoning fixture",
+        provider="openai",
+        api_key="sk-fixture-123456",
+        model_profiles=[{"id": "plain", "reasoning_mode": "unsupported"}],
+    )
+    task = SimpleNamespace(api_key_id=row.id, model="plain", thinking_level="high")
+    with pytest.raises(ConfigurationError, match="不支持当前思考档位"):
+        await container.key_vault.channel_for_task(task)
+    task.thinking_level = "none"
+    assert (await container.key_vault.channel_for_task(task)).key_id == str(row.id)

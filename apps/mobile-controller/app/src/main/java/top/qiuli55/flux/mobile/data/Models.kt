@@ -63,6 +63,7 @@ data class KeyModelOption(
     val provider: String = "",
     @SerialName("provider_title") val providerTitle: String = "",
     val model: String = "",
+    val profile: ModelProfile? = null,
 )
 
 @Serializable
@@ -187,6 +188,17 @@ data class SecureInputOutcome(
 
 /** 密钥库条目（GET /keys）：只有掩码，没有明文/密文。 */
 @Serializable
+data class ModelProfile(
+    val id: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("context_window_tokens") val window: Long? = null,
+    @SerialName("context_budget_tokens") val budget: Long? = null,
+    @SerialName("reasoning_mode") val reasoningMode: String = "auto",
+    @SerialName("reasoning_levels") val reasoningLevels: List<String>? = null,
+    @SerialName("input_modalities") val inputModalities: List<String>? = null,
+)
+
+@Serializable
 data class ApiKeyEntry(
     val id: String = "",
     val name: String = "",
@@ -195,6 +207,7 @@ data class ApiKeyEntry(
     @SerialName("anthropic_base_url") val anthropicBaseUrl: String = "",
     @SerialName("wire_api") val wireApi: String = "",
     val models: List<String> = emptyList(),
+    @SerialName("model_profiles") val modelProfiles: List<ModelProfile>? = null,
     @SerialName("key_hint") val keyHint: String = "",
     val enabled: Boolean = true,
     @SerialName("created_at") val createdAt: String? = null,

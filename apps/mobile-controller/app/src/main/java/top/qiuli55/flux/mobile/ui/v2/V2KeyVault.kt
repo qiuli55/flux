@@ -44,6 +44,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.qiuli55.flux.mobile.data.ApiKeyEntry
+import top.qiuli55.flux.mobile.data.ModelProfile
 import java.net.URI
 
 /** 新建/修改密钥的请求草稿；keyId 为空表示新建。 */
@@ -55,6 +56,7 @@ data class V2KeyDraft(
     val anthropicBaseUrl: String = "",
     val apiKey: String,
     val models: List<String>,
+    val modelProfiles: List<ModelProfile> = emptyList(),
     val wireApi: String,
     val enabled: Boolean,
 )
@@ -86,7 +88,21 @@ fun KeyVaultSheet(
     var baseUrl by remember { mutableStateOf("") }
     var anthropicBaseUrl by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
-    var modelsText by remember { mutableStateOf("") }
+    var profiles by remember { mutableStateOf(listOf(ModelProfile())) }
+    var windows by remember { mutableStateOf(listOf("")) }
+    var budgets by remember { mutableStateOf(listOf("")) }
+    var expandedModel by remember { mutableStateOf(-1) }
+
+    fun setModels(models: List<ModelProfile>) {
+        profiles = models
+        windows = models.map { it.window?.toString().orEmpty() }
+        budgets = models.map { it.budget?.toString().orEmpty() }
+    }
+
+    fun editedModels() = profiles.mapIndexed { index, profile ->
+        profile.copy(id = profile.id.trim(), displayName = profile.displayName.trim(),
+            window = windows[index].toLongOrNull(), budget = budgets[index].toLongOrNull())
+    }
     var wireApi by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
@@ -104,7 +120,8 @@ fun KeyVaultSheet(
         baseUrl = entry?.baseUrl.orEmpty()
         anthropicBaseUrl = entry?.anthropicBaseUrl.orEmpty()
         apiKey = ""
-        modelsText = entry?.models?.joinToString("\n").orEmpty()
+        setModels(entry?.modelProfiles ?: entry?.models?.map { ModelProfile(id = it) } ?: listOf(ModelProfile()))
+        expandedModel = -1
         wireApi = entry?.wireApi.orEmpty()
         enabled = entry?.enabled ?: true
         advanced = baseUrl.isNotBlank() || anthropicBaseUrl.isNotBlank()
@@ -123,12 +140,22 @@ fun KeyVaultSheet(
     }
 
     fun saveForm() {
-        val models = modelsText.split('\n', ',', '，').map(String::trim)
-            .filter(String::isNotBlank).distinct()
+        val edited = editedModels()
+        val models = edited.map { it.id }
+        val invalid = edited.indices.firstOrNull { index ->
+            val profile = edited[index]
+            val window = profile.window
+            val budget = profile.budget
+            (windows[index].isNotBlank() && (window ?: 0) <= 0) ||
+                (budgets[index].isNotBlank() && (budget ?: 0) <= 0) ||
+                (window != null && budget != null && budget > window)
+        }
         error = when {
             name.isBlank() -> "请填写名称。"
             editing == null && apiKey.isBlank() -> "请填写 API 密钥。"
-            models.isEmpty() -> "至少填写一个模型 ID。"
+            models.isEmpty() || models.any { it.isBlank() || it.length > 128 } -> "每个模型须填写有效 ID。"
+            models.distinct().size != models.size -> "模型 ID 不能重复。"
+            invalid != null -> "第 ${invalid + 1} 个模型的窗口或预算无效。"
             provider == "openai_compatible" && baseUrl.isBlank() && anthropicBaseUrl.isBlank() ->
                 "OpenAI 格式端点和 AC 格式端点至少填写一个。"
             baseUrl.isNotBlank() && !validKeyEndpoint(baseUrl) ->
@@ -149,6 +176,7 @@ fun KeyVaultSheet(
                 anthropicBaseUrl = anthropicBaseUrl.trim(),
                 apiKey = apiKey.trim(),
                 models = models,
+                modelProfiles = edited,
                 wireApi = if (provider == "openai_compatible") wireApi else "",
                 enabled = enabled,
             ),
@@ -363,14 +391,71 @@ fun KeyVaultSheet(
                         enabled = !saving,
                         onToggleVisibility = { revealKey = !revealKey },
                     )
-                    KeyField(
-                        "模型 ID",
-                        modelsText,
-                        { modelsText = it },
-                        "多个 ID 可用换行或逗号分隔",
-                        singleLine = false,
-                        enabled = !saving,
-                    )
+                    profiles.forEachIndexed { index, profile ->
+                        fun update(value: ModelProfile) {
+                            profiles = profiles.mapIndexed { i, old -> if (i == index) value else old }
+                        }
+                        SmallPill(
+                            (profile.displayName.ifBlank { profile.id.ifBlank { "新模型" } }) +
+                                if (index == 0) " · 默认" else "",
+                            enabled = !saving,
+                        ) { expandedModel = if (expandedModel == index) -1 else index }
+                        if (expandedModel == index) {
+                            KeyField("显示名称", profile.displayName, { update(profile.copy(displayName = it.take(128))) }, "留空使用模型 ID", enabled = !saving)
+                            KeyField("模型 ID", profile.id, { update(profile.copy(id = it.take(128))) }, "供应商原始 ID", enabled = !saving)
+                            KeyField("上下文窗口（tokens）", windows[index], { value -> windows = windows.mapIndexed { i, old -> if (i == index) value else old } }, "留空自动", enabled = !saving)
+                            KeyField("上下文预算（tokens）", budgets[index], { value -> budgets = budgets.mapIndexed { i, old -> if (i == index) value else old } }, "留空自动", enabled = !saving)
+                            SmallPill("思考：" + when (profile.reasoningMode) {
+                                "supported" -> "支持"
+                                "unsupported" -> "不支持"
+                                else -> "自动"
+                            }, enabled = !saving) {
+                                val next = when (profile.reasoningMode) {
+                                    "auto" -> "supported"
+                                    "supported" -> "unsupported"
+                                    else -> "auto"
+                                }
+                                update(profile.copy(reasoningMode = next, reasoningLevels = null))
+                            }
+                            if (profile.reasoningMode == "supported") {
+                                listOf("none" to "关闭", "low" to "低", "medium" to "中", "high" to "高").forEach { (id, label) ->
+                                    val levels = profile.reasoningLevels.orEmpty()
+                                    SmallPill("思考档位：$label" + if (id in levels) " ✓" else "", enabled = !saving) {
+                                        val updated = if (id in levels) levels - id else levels + id
+                                        update(profile.copy(reasoningLevels = updated.ifEmpty { null }))
+                                    }
+                                }
+                            }
+                            SmallPill(if (profile.inputModalities == null) "输入能力：自动" else "输入能力：手动", enabled = !saving) {
+                                update(profile.copy(inputModalities = if (profile.inputModalities == null) listOf("text") else null))
+                            }
+                            profile.inputModalities?.let { modes ->
+                                listOf("image" to "图片", "audio" to "音频", "video" to "视频", "file" to "文件").forEach { (id, label) ->
+                                    SmallPill(label + if (id in modes) " ✓" else "", enabled = !saving) {
+                                        update(profile.copy(inputModalities = if (id in modes) modes - id else modes + id))
+                                    }
+                                }
+                            }
+                            if (index > 0) SmallPill("上移", enabled = !saving) {
+                                profiles = profiles.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                windows = windows.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                budgets = budgets.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                expandedModel = index - 1
+                            }
+                            SmallPill("删除模型", enabled = !saving) {
+                                profiles = profiles.filterIndexed { i, _ -> i != index }
+                                windows = windows.filterIndexed { i, _ -> i != index }
+                                budgets = budgets.filterIndexed { i, _ -> i != index }
+                                expandedModel = -1
+                            }
+                        }
+                    }
+                    SmallPill("＋ 添加模型", enabled = !saving && profiles.size < 64) {
+                        profiles = profiles + ModelProfile()
+                        windows = windows + ""
+                        budgets = budgets + ""
+                        expandedModel = profiles.lastIndex
+                    }
                     if (provider != "openai_compatible") {
                         SmallPill(if (advanced) "收起连接设置" else "连接设置", enabled = !saving) {
                             advanced = !advanced

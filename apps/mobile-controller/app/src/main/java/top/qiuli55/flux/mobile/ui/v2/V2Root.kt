@@ -1403,6 +1403,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     anthropicBaseUrl = draft.anthropicBaseUrl,
                                     apiKey = draft.apiKey.takeIf { it.isNotBlank() },
                                     models = draft.models,
+                                    modelProfiles = draft.modelProfiles,
                                     wireApi = draft.wireApi,
                                     enabled = draft.enabled,
                                     onResult = onResult,

@@ -106,6 +106,7 @@ class KeyEntry:
     key_hint: str
     enabled: bool
     anthropic_base_url: str = ""
+    model_profiles: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +131,7 @@ class KeyModelOption:
     key_name: str
     provider: str
     model: str
+    profile: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -138,6 +140,7 @@ class KeyModelOption:
             "provider": self.provider,
             "provider_title": PROVIDER_TITLES.get(self.provider, self.provider),
             "model": self.model,
+            "profile": self.profile,
         }
 
 
@@ -351,6 +354,7 @@ def vault_models_for_runtime(
             anthropic_base_url=entry.anthropic_base_url,
         ):
             continue
+        profiles = {profile["id"]: profile for profile in entry.model_profiles}
         for model in entry.models:
             options.append(
                 KeyModelOption(
@@ -358,6 +362,7 @@ def vault_models_for_runtime(
                     key_name=entry.name,
                     provider=entry.provider,
                     model=model,
+                    profile=profiles.get(model),
                 )
             )
     return options

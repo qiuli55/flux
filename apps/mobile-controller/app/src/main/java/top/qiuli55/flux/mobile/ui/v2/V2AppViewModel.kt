@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import top.qiuli55.flux.mobile.data.ModelProfile
 import top.qiuli55.flux.mobile.data.SubscriptionProfile
 import top.qiuli55.flux.mobile.data.SubscriptionRuntime
 import top.qiuli55.flux.mobile.data.AccountSession
@@ -390,7 +391,7 @@ class V2AppViewModel : FluxViewModel() {
                         spec?.keyModels?.forEach {
                             add(V2ModelOption(
                                 model = it.model,
-                                label = "${it.model} · ${it.keyName}",
+                                label = "${it.profile?.displayName.orEmpty().ifBlank { it.model }} · ${it.keyName}",
                                 keyId = it.keyId,
                                 sourceLabel = it.keyName,
                                 sourceKind = it.providerTitle,
@@ -681,6 +682,7 @@ class V2AppViewModel : FluxViewModel() {
         anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
+        modelProfiles: List<ModelProfile>? = null,
         wireApi: String,
         enabled: Boolean,
         onResult: (error: String, notice: String) -> Unit,
@@ -696,6 +698,7 @@ class V2AppViewModel : FluxViewModel() {
                         anthropicBaseUrl = anthropicBaseUrl,
                         apiKey = apiKey.orEmpty(),
                         models = models,
+                        modelProfiles = modelProfiles,
                         wireApi = wireApi,
                         enabled = enabled,
                     )
@@ -708,6 +711,7 @@ class V2AppViewModel : FluxViewModel() {
                         anthropicBaseUrl = anthropicBaseUrl,
                         apiKey = apiKey,
                         models = models,
+                        modelProfiles = modelProfiles,
                         wireApi = wireApi,
                         enabled = enabled,
                     )

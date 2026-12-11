@@ -290,6 +290,7 @@ class FluxApi(
         anthropicBaseUrl: String = "",
         apiKey: String,
         models: List<String>,
+        modelProfiles: List<ModelProfile>? = null,
         wireApi: String,
         enabled: Boolean,
     ): ApiKeyEntry = post(
@@ -301,6 +302,9 @@ class FluxApi(
             put("anthropic_base_url", anthropicBaseUrl.trim())
             put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            modelProfiles?.let {
+                put("model_profiles", json.encodeToJsonElement(ListSerializer(ModelProfile.serializer()), it))
+            }
             put("wire_api", wireApi)
             put("enabled", enabled)
         },
@@ -315,6 +319,7 @@ class FluxApi(
         anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
+        modelProfiles: List<ModelProfile>? = null,
         wireApi: String,
         enabled: Boolean,
     ): ApiKeyEntry = patch(
@@ -326,6 +331,9 @@ class FluxApi(
             put("anthropic_base_url", anthropicBaseUrl.trim())
             if (!apiKey.isNullOrBlank()) put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            modelProfiles?.let {
+                put("model_profiles", json.encodeToJsonElement(ListSerializer(ModelProfile.serializer()), it))
+            }
             put("wire_api", wireApi)
             put("enabled", enabled)
         },

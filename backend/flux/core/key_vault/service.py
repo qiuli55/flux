@@ -419,6 +419,17 @@ class KeyVaultService:
                     details={"key_id": str(row.id)},
                 )
             model = models[0]
+        profile = next((p for p in row.model_profiles or [] if p["id"] == model), {})
+        level = str(getattr(task, "thinking_level", "") or "").strip().lower()
+        levels = profile.get("reasoning_levels")
+        if level not in {"", "none"} and (
+            profile.get("reasoning_mode") == "unsupported"
+            or (levels is not None and level not in levels)
+        ):
+            raise ConfigurationError(
+                "所选模型不支持当前思考档位",
+                details={"field": "thinking_level", "model": model},
+            )
         return await self._channel(row, model)
 
     async def channel_for_key(self, key_id: str, model: str) -> ModelChannel:
@@ -429,6 +440,10 @@ class KeyVaultService:
         return await self._channel(row, model)
 
     async def _channel(self, row: ApiKey, model: str) -> ModelChannel:
+        if model not in (row.models or []):
+            raise ConfigurationError(
+                "所选模型未登记在该密钥下", details={"key_id": str(row.id), "model": model}
+            )
         if row.provider in SUBSCRIPTION_RUNTIMES:
             return self._subscription_channel(row, model)
         base_url, ac_url = _normalize_endpoints(
@@ -557,6 +572,7 @@ def _entry_of(row: ApiKey) -> KeyEntry:
         anthropic_base_url=row.anthropic_base_url or "",
         wire_api=row.wire_api,
         models=tuple(str(item) for item in (row.models or [])),
+        model_profiles=tuple(row.model_profiles or []),
         key_hint=row.key_hint,
         enabled=bool(row.enabled),
     )

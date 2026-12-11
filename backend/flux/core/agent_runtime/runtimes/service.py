@@ -92,6 +92,7 @@ class TaskRunService:
             sdk_only=sdk_enabled_for(container.settings, runtime_id),
         )
         await self.require_ready(runtime_id)
+        channel = await container.key_vault.channel_for_task(task)
         package, instruction = await self.context_instruction(
             task, followup=followup, failed_change_id=failed_change_id
         )
@@ -114,8 +115,6 @@ class TaskRunService:
             task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
             # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
             container.task_stream.bind_run(run_id, str(task_uuid))
-            # 任务级模型通道（密钥库）：没有 key 覆盖时为 None，runtime 用原生配置
-            channel = await container.key_vault.channel_for_task(task)
             launch = await runtime.prepare(
                 task=task, agent=agent, run_id=run_id, instruction=instruction, channel=channel
             )
