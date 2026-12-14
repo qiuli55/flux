@@ -109,6 +109,72 @@
   --fx-grad-panel: none;
 }
 
+/* affectUI design tokens */
+:root {
+  --aui-font: var(--tn-font-ui);
+  --aui-font-mono: var(--tn-mono);
+  --aui-radius: var(--tn-r);
+  --aui-radius-sm: var(--tn-r-sm);
+  --aui-radius-lg: var(--tn-r-lg);
+  --aui-ink: var(--tn-text);
+  --aui-muted: var(--tn-text-3);
+  --aui-placeholder: var(--tn-text-4);
+  --aui-surface: var(--tn-panel);
+  --aui-subtle: var(--tn-panel-2);
+  --aui-overlay: var(--tn-panel);
+  --aui-border: var(--tn-line);
+  --aui-border-strong: var(--tn-line-strong);
+  --aui-primary: var(--tn-accent);
+  --aui-on-primary: var(--tn-on-accent);
+  --aui-focus: var(--tn-accent);
+  --aui-danger: var(--tn-danger);
+  --aui-danger-soft: var(--tn-danger-soft);
+  --aui-warning: var(--tn-warn);
+  --aui-warning-soft: var(--tn-warn-soft);
+  --aui-success: var(--tn-success);
+  --aui-success-soft: var(--tn-success-soft);
+  --aui-info: var(--tn-info);
+  --aui-info-soft: var(--tn-info-soft);
+  --aui-blue: var(--tn-info);
+  --aui-green: var(--tn-success);
+  --aui-amber: var(--tn-warn);
+  --aui-orange: var(--tn-warn);
+  --aui-red: var(--tn-danger);
+  --aui-shadow-card: 0 0 0 0.5px var(--tn-line), var(--tn-shadow-1);
+  --aui-shadow-popover: 0 0 0 0.5px var(--tn-line), var(--tn-shadow-pop);
+  --aui-ease: var(--tn-ease);
+}
+/* --tn-* already switches on the theme; the color tokens are restated here so
+   none of them stays pinned to a light value when an item reads it in dark. */
+:root[data-theme="dark"] {
+  --aui-ink: var(--tn-text);
+  --aui-muted: var(--tn-text-3);
+  --aui-placeholder: var(--tn-text-4);
+  --aui-surface: var(--tn-panel);
+  --aui-subtle: var(--tn-panel-2);
+  --aui-overlay: var(--tn-panel);
+  --aui-border: var(--tn-line);
+  --aui-border-strong: var(--tn-line-strong);
+  --aui-primary: var(--tn-accent);
+  --aui-on-primary: var(--tn-on-accent);
+  --aui-focus: var(--tn-accent);
+  --aui-danger: var(--tn-danger);
+  --aui-danger-soft: var(--tn-danger-soft);
+  --aui-warning: var(--tn-warn);
+  --aui-warning-soft: var(--tn-warn-soft);
+  --aui-success: var(--tn-success);
+  --aui-success-soft: var(--tn-success-soft);
+  --aui-info: var(--tn-info);
+  --aui-info-soft: var(--tn-info-soft);
+  --aui-blue: var(--tn-info);
+  --aui-green: var(--tn-success);
+  --aui-amber: var(--tn-warn);
+  --aui-orange: var(--tn-warn);
+  --aui-red: var(--tn-danger);
+  --aui-shadow-card: 0 0 0 0.5px var(--tn-line), var(--tn-shadow-1);
+  --aui-shadow-popover: 0 0 0 0.5px var(--tn-line), var(--tn-shadow-pop);
+}
+
 /* ---------- 基础层：正文无衬线（数据面仍用等宽）+ 柔和滚动条 ---------- */
 html, body { height: 100%; }
 body {

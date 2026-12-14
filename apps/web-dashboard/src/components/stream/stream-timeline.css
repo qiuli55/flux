@@ -62,8 +62,7 @@
   color: var(--stx-fg-4);
   animation: none;
 }
-.stx-exec::before,
-.stx-tool::before {
+.stx-exec::before {
   content: none;
 }
 
@@ -131,23 +130,6 @@
 .stx-exec.is-failed .stx-cmd {
   color: var(--stx-danger);
 }
-.stx-tool-name {
-  flex: 0 0 auto;
-  font-family: var(--tn-mono);
-  font-size: 12px;
-  color: var(--stx-fg-2);
-}
-.stx-tool-detail {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--stx-fg-3);
-  font-family: var(--tn-mono);
-  font-size: 11.5px;
-}
-
 /* 状态标记：运行中呼吸圆点，完成 ✓，失败 ✗ */
 .stx-dot {
   flex: 0 0 auto;
@@ -314,23 +296,12 @@
   color: var(--stx-fg-2);
 }
 .stx-work {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 600;
   font-family: var(--tn-mono);
-  background: linear-gradient(
-    90deg,
-    var(--stx-fg) 38%,
-    var(--stx-accent) 50%,
-    var(--stx-fg) 62%
-  );
-  background-size: 280% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: stx-shimmer 2s linear infinite;
-}
-@keyframes stx-shimmer {
-  from { background-position: 130% 0; }
-  to { background-position: -130% 0; }
+  color: var(--stx-fg);
 }
 .stx-elapsed {
   font-family: var(--tn-mono);
@@ -362,23 +333,9 @@
 .stx-stop:disabled {
   opacity: 0.6;
 }
-.stx-stop kbd {
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  background: var(--bg-2);
-  color: var(--stx-fg-3);
-  font-family: var(--tn-mono);
-  font-size: 10px;
-}
 
-/* 弱动效：不扫光、不呼吸、不闪光标 */
+/* 弱动效：不呼吸、不闪光标 */
 @media (prefers-reduced-motion: reduce) {
-  .stx-work {
-    background: none;
-    color: var(--stx-fg);
-  }
   .stx-step.is-run::before,
   .stx-dot {
     animation: none;
@@ -389,10 +346,6 @@
   .stx-live.is-live .stx-out-line {
     animation: none;
   }
-}
-.fx-reduce-motion .stx-work {
-  background: none;
-  color: var(--stx-fg);
 }
 .fx-reduce-motion .stx-step.is-run::before,
 .fx-reduce-motion .stx-dot,
@@ -414,6 +367,27 @@
   padding: 6px 2px 2px;
   border-top: 1px solid var(--line-soft);
   background: linear-gradient(transparent, var(--panel) 30%);
+}
+/* affectUI MessageActions：右上角按自身宽度排布；键盘焦点与触屏下保持可见 */
+.chat .msg-actions {
+  width: max-content;
+  max-width: 100%;
+  white-space: nowrap;
+}
+/* MessageActions 自带 inline-size containment，放在收缩宽度的绝对定位容器里会被算成 0 宽；
+   给它的槽位一个明确宽度（鼠标 28px / 触屏 36px 按钮），旁边的「引用」仍按内容宽度。 */
+.chat .msg-actions.is-ai {
+  display: grid;
+  grid-template-columns: 36px max-content;
+  align-items: center;
+}
+.chat .msg-actions:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .chat .msg-actions {
+    opacity: 1;
+  }
 }
 .stx-collapse {
   margin: 0 0 6px 14px;

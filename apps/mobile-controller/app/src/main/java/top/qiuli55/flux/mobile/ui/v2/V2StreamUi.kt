@@ -1,11 +1,5 @@
 package top.qiuli55.flux.mobile.ui.v2
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,33 +10,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,20 +33,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.ui.aui.AuiNumberTicker
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingLoader
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingSize
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingVariant
+import top.qiuli55.flux.mobile.ui.aui.AuiToolCallCard
+import top.qiuli55.flux.mobile.ui.aui.AuiToolCallGroup
+import top.qiuli55.flux.mobile.ui.aui.AuiToolStatus
 
 /** 实时流日志 tag：抓 logcat 时按 FluxStream 过滤连接/重连/去重事件。 */
 internal const val FLUX_STREAM_LOG_TAG = "FluxStream"
@@ -260,8 +245,8 @@ internal fun toolGroupTitle(group: StreamToolGroupStage, nowMs: Long): String {
 /**
  * 思考：单行斜体弱色文字，无边框、无展开按钮。
  *
- * 进行中显示最后一句 + 扫光；结束后整段变灰淡化，只保留一行摘要，
- * 点一下才展开全文——和 codex 的 reasoning 行一致。
+ * 进行中由 ThinkingLoader 的细射线标出「正在想」，结束后射线收成对勾、整段变灰淡化，
+ * 只保留一行摘要；点一下才展开全文——和 codex 的 reasoning 行一致。
  */
 @Composable
 private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
@@ -272,16 +257,28 @@ private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
         else firstThoughtLine(text)
     }
     if (summary.isBlank() && !stage.active) return
+    val line = if (summary.isNotBlank()) summary else "正在思考…"
+    val labelStyle = FluxTheme.type.caption.copy(
+        fontSize = 12.5.sp,
+        lineHeight = 19.sp,
+        fontStyle = FontStyle.Italic,
+    )
     Column(
         Modifier
             .fillMaxWidth()
             .testTag(V2StreamTags.REASONING),
     ) {
-        val line = if (summary.isNotBlank()) summary else "正在思考…"
-        Text(
-            text = line,
-            modifier = Modifier
-                .fillMaxWidth()
+        AuiThinkingLoader(
+            phases = listOf(line),
+            phaseIndex = 0,
+            done = !stage.active,
+            startedAtMs = stage.startedAtMs,
+            doneLabel = { summary },
+            size = AuiThinkingSize.SM,
+            variant = AuiThinkingVariant.PLAIN,
+            textStyle = labelStyle,
+            color = V2Colors.ink(if (stage.active) .58f else .34f),
+            labelModifier = Modifier
                 .testTag(V2StreamTags.REASONING_BODY)
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(
@@ -292,12 +289,6 @@ private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
                     expanded = !expanded
                 }
                 .padding(vertical = 2.dp),
-            color = V2Colors.ink(if (stage.active) .58f else .34f),
-            fontSize = 12.5.sp,
-            lineHeight = 19.sp,
-            fontStyle = FontStyle.Italic,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
         if (expanded && text.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
@@ -353,54 +344,30 @@ private fun ToolGroupBlock(group: StreamToolGroupStage, onInspect: () -> Unit) {
     var manual by rememberSaveable(group.id) { mutableStateOf<Boolean?>(null) }
     val expanded = manual ?: group.active
     val nowMs = rememberTicker(group.running)
-    Column(Modifier.fillMaxWidth().testTag(V2StreamTags.group(group.id))) {
-        Row(
+    AuiToolCallGroup(
+        title = toolGroupTitle(group, nowMs),
+        expanded = expanded,
+        onExpandedChange = { next ->
+            if (next) onInspect()
+            manual = next
+        },
+        running = group.running,
+        failedCount = group.steps.count { it.status == StreamToolStatus.FAILED },
+        modifier = Modifier.testTag(V2StreamTags.group(group.id)),
+        headerModifier = Modifier.testTag(V2StreamTags.groupToggle(group.id)),
+    ) {
+        Column(
             Modifier
                 .fillMaxWidth()
-                .testTag(V2StreamTags.groupToggle(group.id))
-                .stageDisclosure(expanded) {
-                    if (!expanded) onInspect()
-                    manual = !expanded
-                },
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 9.dp)
+                .timelineRail()
+                .padding(start = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            GroupStatusDot(group.running, group.steps.any { it.status == StreamToolStatus.FAILED })
-            Spacer(Modifier.width(7.dp))
-            Label(
-                toolGroupTitle(group, nowMs),
-                12.5f,
-                if (group.active) V2Colors.ink(.68f) else V2Colors.ink(.52f),
-                weight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(5.dp))
-            StageChevron(expanded)
-        }
-        if (expanded) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 9.dp)
-                    .timelineRail()
-                    .padding(start = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                group.steps.forEach { step ->
-                    key(step.id) { ToolStepRow(step, onInspect) }
-                }
+            group.steps.forEach { step ->
+                key(step.id) { ToolStepRow(step, onInspect) }
             }
         }
-    }
-}
-
-/** 组头的状态圆点：运行中呼吸，全成功转绿，有失败转红。 */
-@Composable
-private fun GroupStatusDot(running: Boolean, failed: Boolean) {
-    when {
-        running -> PulseDot(color = V2Colors.accent, size = 6.dp)
-        failed -> Box(Modifier.size(6.dp).background(V2Colors.rose, CircleShape))
-        else -> Box(Modifier.size(6.dp).background(V2Colors.ink(.28f), CircleShape))
     }
 }
 
@@ -409,154 +376,63 @@ private fun Modifier.timelineRail(): Modifier = drawBehind {
     drawLine(V2Colors.line, Offset(width / 2, 0f), Offset(width / 2, size.height), width)
 }
 
-private fun Modifier.stageDisclosure(expanded: Boolean, onClick: () -> Unit): Modifier =
-    this.clip(RoundedCornerShape(8.dp))
-        .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-        .clickable(role = Role.Button, onClick = onClick)
-        .heightIn(min = 44.dp)
-
-@Composable
-private fun StageChevron(expanded: Boolean) {
-    Icon(
-        if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-        contentDescription = null,
-        tint = V2Colors.ink(.42f),
-        modifier = Modifier.size(14.dp),
-    )
-}
-
 /**
- * 单条命令/工具：一行 `• name detail`，行尾是状态（运行中呼吸圆点 / ✓ / ✗）。
- *
- * stdout 按 output 增量逐行跟进：运行中显示最后几行（默认 3 行，等宽弱色），
- * 结束后只留最后一行；点开才看参数与完整输出。
+ * 单条命令/工具：affectUI ToolCallCard 一行式头部 + 状态计时；
+ * stdout 按 output 增量逐行跟进：运行中显示最后几行，结束后只留最后一行；
+ * 点开才看参数与完整输出。
  */
 @Composable
 private fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
     var open by rememberSaveable(step.id) { mutableStateOf(false) }
     val command = step.category == "command"
     val title = toolStepTitle(step)
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .testTag(V2StreamTags.tool(step.id))
-                .stageDisclosure(open) {
-                    if (!open) onInspect()
-                    open = !open
-                },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(13.dp), contentAlignment = Alignment.Center) {
-                when (step.status) {
-                    StreamToolStatus.RUNNING -> PulseDot(color = V2Colors.accent, size = 5.dp)
-                    StreamToolStatus.DONE -> Label("✓", 11f, V2Colors.emerald, mono = true)
-                    StreamToolStatus.FAILED -> Label("✗", 11f, V2Colors.rose, mono = true)
-                    StreamToolStatus.STOPPED -> Label("–", 11f, V2Colors.ink(.42f), mono = true)
-                }
-            }
-            Spacer(Modifier.width(5.dp))
-            Row(
-                Modifier
-                    .testTag(V2StreamTags.toolStatus(step.id))
-                    .weight(1f, fill = false),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 一行 `• name detail`：命令名在前，参数/路径用弱色跟在后面。
-                Label(
-                    title,
-                    12f,
-                    V2Colors.ink(if (step.status == StreamToolStatus.RUNNING) .78f else .62f),
-                    mono = command,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                val extra = toolStepSubtitle(step, title)
-                if (extra.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    Label(
-                        extra,
-                        11f,
-                        V2Colors.ink(.38f),
-                        mono = true,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-        }
-        // stdout 跟进：运行中滚动展示尾部几行；结束后只剩最后一行。
-        val tail = when {
-            step.output.isBlank() -> emptyList()
-            step.status == StreamToolStatus.RUNNING -> step.outputTail(OUTPUT_LIVE_LINES)
-            else -> listOfNotNull(step.lastOutputLine.takeIf { it.isNotBlank() })
-        }
-        if (tail.isNotEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag(V2StreamTags.toolOutputTail(step.id))
-                    .padding(start = 18.dp, top = 1.dp, bottom = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                tail.forEach { line ->
-                    Label(
-                        line,
-                        11f,
-                        V2Colors.ink(if (step.status == StreamToolStatus.RUNNING) .50f else .38f),
-                        mono = true,
-                        maxLines = 1,
-                    )
-                }
-                if (step.status == StreamToolStatus.RUNNING && step.outputLineCount > OUTPUT_LIVE_LINES) {
-                    Label(
-                        "… 共 ${step.outputLineCount} 行",
-                        10f,
-                        V2Colors.ink(.30f),
-                        mono = true,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        if (open) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .testTag(V2StreamTags.toolBody(step.id))
-                    .padding(start = 18.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (step.detail.isNotBlank() && step.detail.trim() != title) {
-                    Label(step.detail, 11f, V2Colors.ink(.48f), mono = true)
-                }
-                if (step.paths.isNotEmpty()) {
-                    Label("文件 · ${step.paths.take(3).joinToString(", ")}", 10f, V2Colors.ink(.38f), mono = true)
-                }
-                if (step.output.isNotBlank()) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 180.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(OutputBackground)
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = step.output,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState()),
-                            color = OutputForeground,
-                            fontSize = 11.5.sp,
-                            lineHeight = 17.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                }
-            }
+    val subtitle = toolStepSubtitle(step, title)
+    val tail = when {
+        step.output.isBlank() -> emptyList()
+        step.status == StreamToolStatus.RUNNING -> step.outputTail(OUTPUT_LIVE_LINES)
+        else -> listOfNotNull(step.lastOutputLine.takeIf { it.isNotBlank() })
+    }
+    AuiToolCallCard(
+        title = title,
+        summary = subtitle,
+        status = step.status.toAuiStatus(),
+        command = command,
+        args = toolStepArgs(step, title),
+        result = step.output.takeIf { it.isNotBlank() },
+        open = open,
+        onOpenChange = { next ->
+            if (next) onInspect()
+            open = next
+        },
+        previewLines = tail,
+        previewOverflow = if (step.status == StreamToolStatus.RUNNING && step.outputLineCount > OUTPUT_LIVE_LINES) {
+            "… 共 ${step.outputLineCount} 行"
+        } else {
+            null
+        },
+        headerModifier = Modifier.testTag(V2StreamTags.tool(step.id)),
+        bodyModifier = Modifier.testTag(V2StreamTags.toolBody(step.id)),
+        previewModifier = Modifier.testTag(V2StreamTags.toolOutputTail(step.id)),
+    )
+}
+
+private fun StreamToolStatus.toAuiStatus(): AuiToolStatus = when (this) {
+    StreamToolStatus.RUNNING -> AuiToolStatus.RUNNING
+    StreamToolStatus.DONE -> AuiToolStatus.SUCCESS
+    StreamToolStatus.FAILED -> AuiToolStatus.ERROR
+    StreamToolStatus.STOPPED -> AuiToolStatus.STOPPED
+}
+
+/** 展开后「参数」区：原始 detail + 涉及文件；与标题相同时不重复。 */
+private fun toolStepArgs(step: StreamToolStep, title: String): String? {
+    val lines = buildList {
+        val detail = step.detail.trim()
+        if (detail.isNotBlank() && detail != title) add(detail)
+        if (step.paths.isNotEmpty()) {
+            add("文件 · ${step.paths.take(3).joinToString(", ")}")
         }
     }
+    return lines.joinToString("\n").ifBlank { null }
 }
 
 /** 命令行标题：命令用 detail 首行，工具用 name（都没有时退回 detail）。 */
@@ -631,25 +507,8 @@ private fun FooterAction(text: String, onClick: () -> Unit) {
     )
 }
 
-/** 组内/状态行的蓝色脉冲圆点：进行中语义，完成后由绿色对勾替换。 */
-@Composable
-private fun PulseDot(color: Color, size: androidx.compose.ui.unit.Dp) {
-    if (LocalReduceMotion.current) {
-        Box(Modifier.size(size).background(color, CircleShape))
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = .25f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse-alpha",
-    )
-    Box(Modifier.size(size).background(color.copy(alpha = alpha), CircleShape))
-}
-
 /**
- * 输入框上方的 Codex 式状态行：`● Working… 扫光 · 12秒 [停止]`。
+ * 输入框上方的 Codex 式状态行：`◌ Working… 12秒 [停止]`。
  *
  * 运行结束（或用户停止）立即消失；不属于消息列表，所以不会挤动时间线。
  * [running] 与 [stream] 任一处于活动态就显示，保证发送后到首个事件之间也有反馈。
@@ -675,20 +534,26 @@ internal fun StreamWorkingBar(
             .padding(horizontal = 20.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PulseDot(color = V2Colors.accent, size = 6.dp)
-        Spacer(Modifier.width(7.dp))
-        WorkingShimmerLabel(
-            "Working…",
-            12f,
-            modifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
+        AuiThinkingLoader(
+            phases = listOf("Working…"),
+            phaseIndex = 0,
+            size = AuiThinkingSize.SM,
+            variant = AuiThinkingVariant.PLAIN,
+            textStyle = FluxTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+            color = V2Colors.ink(.62f),
+            labelModifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
         )
         if (elapsed >= 1_000L) {
             Spacer(Modifier.width(7.dp))
-            Label(
-                formatRunDuration(elapsed),
-                10.5f,
-                V2Colors.ink(.40f),
-                mono = true,
+            AuiNumberTicker(
+                value = elapsed / 1_000L,
+                format = { formatRunDuration(it * 1_000L) },
+                durationMs = 320,
+                textStyle = FluxTheme.type.micro.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = V2Colors.ink(.40f),
                 modifier = Modifier.testTag(V2StreamTags.WORKING_ELAPSED),
             )
         }
@@ -711,36 +576,6 @@ internal fun StreamWorkingBar(
             }
         }
     }
-}
-
-/** Working… 的扫光：弱色文字上扫过一条更亮的渐变；减少动态时退化为静态。 */
-@Composable
-private fun WorkingShimmerLabel(text: String, size: Float, modifier: Modifier = Modifier) {
-    if (LocalReduceMotion.current) {
-        Label(text, size, V2Colors.ink(.62f), FontWeight.Medium, modifier = modifier)
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "working-shimmer")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "working-shimmer-progress",
-    )
-    val brush = Brush.linearGradient(
-        colors = listOf(V2Colors.ink(.38f), V2Colors.ink(.90f), V2Colors.ink(.38f)),
-        start = Offset(progress * 260f - 90f, 0f),
-        end = Offset(progress * 260f, 0f),
-    )
-    Text(
-        text = text,
-        modifier = modifier,
-        style = TextStyle(
-            brush = brush,
-            fontSize = size.sp,
-            fontWeight = FontWeight.Medium,
-        ),
-    )
 }
 
 /**
@@ -883,6 +718,3 @@ internal fun formatStreamElapsed(elapsedMs: Long): String {
     return "${seconds}秒"
 }
 
-/** 工具输出块：深浅主题都用深色底，和参考页的等宽输出一致。 */
-private val OutputBackground = Color(0xFF0A0A0B)
-private val OutputForeground = Color(0xFFF4F4F5)

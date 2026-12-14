@@ -1,9 +1,22 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { StreamTimeline } from "./StreamTimeline";
 import { TaskStreamStore, ensureRunningSnapshot } from "./streamModel";
+
+beforeAll(() => {
+  // affectUI 的卡片会测量内容高度；jsdom 没有 ResizeObserver。
+  if (typeof window.ResizeObserver === "undefined") {
+    class NoopResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    (window as unknown as { ResizeObserver: typeof NoopResizeObserver }).ResizeObserver =
+      NoopResizeObserver;
+  }
+});
 
 afterEach(() => {
   cleanup();
@@ -70,6 +83,54 @@ describe("StreamTimeline", () => {
     render(<StreamTimeline snapshot={snapshot} onStop={() => undefined} />);
     expect(screen.getByText("Working…")).toBeTruthy();
     expect(screen.getByText("停止")).toBeTruthy();
+  });
+
+  it("非命令工具用 ToolCallCard 展示真实名称、结果与状态", () => {
+    const snapshot = snapshotFrom((store) => {
+      store.apply({
+        seq: 1,
+        type: "run_event",
+        data: {
+          kind: "tool",
+          call_id: "t1",
+          name: "read_file",
+          detail: "src/main.ts",
+          category: "tool",
+          status: "running",
+        },
+      });
+      store.apply({
+        seq: 2,
+        type: "run_event",
+        data: { kind: "tool", call_id: "t1", output: "export const x = 1;", status: "completed" },
+      });
+    });
+    render(<StreamTimeline snapshot={snapshot} />);
+
+    expect(screen.getByText("read_file")).toBeTruthy();
+    expect(screen.getByText("export const x = 1;")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /read_file/ })).toBeTruthy();
+  });
+
+  it("失败的工具调用把错误消息留在卡片里", () => {
+    const snapshot = snapshotFrom((store) => {
+      store.apply({
+        seq: 1,
+        type: "run_event",
+        data: {
+          kind: "tool",
+          call_id: "t1",
+          name: "read_file",
+          detail: "src/main.ts",
+          category: "tool",
+          status: "failed",
+          output: "permission denied",
+        },
+      });
+    });
+    render(<StreamTimeline snapshot={snapshot} />);
+
+    expect(screen.getByText("permission denied")).toBeTruthy();
   });
 
   it("没有过程也没有运行时什么都不渲染", () => {

@@ -13,6 +13,9 @@ const IdePage = lazy(() =>
 const TasksPage = lazy(() =>
   import("../pages/TasksPage").then((m) => ({ default: m.TasksPage })),
 );
+const ResearchPage = lazy(() =>
+  import("../pages/ResearchPage").then((m) => ({ default: m.ResearchPage })),
+);
 const AssistantPage = lazy(() =>
   import("../pages/AssistantPage").then((m) => ({ default: m.AssistantPage })),
 );
@@ -94,6 +97,7 @@ export function WorkspaceContent({
         <WorkspacePage key={view}>
           {view === "overview" ? <OverviewPage navigate={navigate} /> : null}
           {view === "tasks" ? <TasksPage navigate={navigate} /> : null}
+          {view === "research" ? <ResearchPage /> : null}
           {view === "assistant" ? <AssistantPage /> : null}
           {view === "artifacts" ? <ArtifactsPage /> : null}
           {view === "automations" ? <AutomationsPage /> : null}

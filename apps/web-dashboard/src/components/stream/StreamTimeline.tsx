@@ -7,6 +7,9 @@
  */
 import { useEffect, useMemo, useState } from "react";
 
+import { Kbd } from "../aui/kbd-clean";
+import { Spinner } from "../aui/spinner-clean";
+import { ToolCallCard } from "../aui/tool-call-card-clean";
 import { RichMarkdownView } from "../generative/GenerativeWidgets";
 import {
   formatElapsed,
@@ -74,14 +77,9 @@ function commandTitle(step: StreamToolStage["step"]): string {
   return first || step.name || "command";
 }
 
-function toolTitle(step: StreamToolStage["step"]): string {
-  if (step.name && step.name !== "tool") return step.name;
-  return step.detail.split("\n")[0]?.trim() || "tool";
-}
-
-/** 命令 / 工具行共用的展开内容：参数 + 文件 + 输出。 */
+/** 命令行的展开内容：参数 + 文件 + 输出。 */
 function StepBody({ step }: { step: StreamToolStage["step"] }) {
-  const title = step.category === "command" ? commandTitle(step) : toolTitle(step);
+  const title = commandTitle(step);
   return (
     <div className="stx-body">
       {step.detail.trim() && step.detail.trim() !== title ? (
@@ -157,31 +155,56 @@ export function StepExec({ stage }: { stage: StreamToolStage }) {
   );
 }
 
-/** 工具步骤：`• name detail` 单行，点开看参数与输出。 */
+/** 工具步骤：affectUI ToolCallCard，一行内给出名称、摘要、状态与用时，展开看参数与结果。 */
 export function StepTool({ stage }: { stage: StreamToolStage }) {
-  const [open, setOpen] = useState(false);
-  const running = stage.step.status === "running";
-  const now = useTicker(running);
-  const duration = (stage.endedAt ?? now) - stage.startedAt;
+  const { step } = stage;
+  const running = step.status === "running";
+  const duration = Math.max(0, (stage.endedAt ?? stage.startedAt) - stage.startedAt);
+  const detail = step.detail.trim();
+  const summary = detail
+    ? detail.split("\n")[0]
+    : step.paths.length > 0
+      ? `文件 · ${step.paths.slice(0, 3).join(", ")}`
+      : undefined;
+  // 停止不是失败，但同样没有结果；用 error 状态把原因说清楚，避免显示成已完成。
+  const error =
+    step.status === "failed"
+      ? step.output.trim() || "工具调用失败"
+      : step.status === "stopped"
+        ? "已停止，未拿到结果"
+        : undefined;
   return (
-    <div className={`stx-step stx-tool is-${stage.step.status}`}>
-      <button
-        type="button"
-        className="stx-line"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
-        <StatusMark status={stage.step.status} />
-        <span className="stx-tool-name">{toolTitle(stage.step)}</span>
-        {stage.step.detail.trim() && stage.step.detail.trim() !== toolTitle(stage.step) ? (
-          <span className="stx-tool-detail">{stage.step.detail.split("\n")[0]}</span>
-        ) : null}
-        <span className="stx-dur">{formatStepDuration(duration)}</span>
-        <span className="stx-chev" aria-hidden="true">⌄</span>
-      </button>
-      {open ? <StepBody step={stage.step} /> : null}
-    </div>
+    <ToolCallCard
+      name={step.name || "tool"}
+      summary={summary}
+      status={toolStatus(step.status)}
+      args={toolArgs(step)}
+      result={step.status === "failed" ? undefined : step.output || undefined}
+      error={error}
+      startedAt={stage.startedAt || undefined}
+      duration={running ? undefined : duration}
+    />
   );
+}
+
+function toolStatus(status: StreamToolStatus): "running" | "success" | "error" {
+  if (status === "running") return "running";
+  return status === "done" ? "success" : "error";
+}
+
+/** 工具参数多数是 JSON 字符串；解析失败时按原文展示，不猜结构。 */
+function toolArgs(step: StreamToolStage["step"]): unknown {
+  const detail = step.detail.trim();
+  let input: unknown = detail || undefined;
+  if (detail.startsWith("{") || detail.startsWith("[")) {
+    try {
+      input = JSON.parse(detail);
+    } catch {
+      // 不是合法 JSON：保留原文
+    }
+  }
+  if (step.paths.length === 0) return input;
+  return { input, paths: step.paths };
 }
 
 /** 助手正文：流式中带光标，结束后落定为普通 Markdown。 */
@@ -218,7 +241,7 @@ function useEscapeStop(live: boolean, onStop?: () => void) {
   }, [onStop, live]);
 }
 
-/** 底部状态行：Working…（扫光）+ 用时 + 停止（Esc）。 */
+/** 底部状态行：Working… + 用时 + 停止（Kbd Esc）。 */
 export function StreamStatusLine({
   snapshot,
   onStop,
@@ -235,7 +258,10 @@ export function StreamStatusLine({
     <div className={`stx-status${snapshot.live ? " is-live" : ""}`}>
       {snapshot.live ? (
         <>
-          <span className="stx-work">Working…</span>
+          <span className="stx-work">
+            <Spinner size={11} />
+            Working…
+          </span>
           {snapshot.startedAt > 0 ? <span className="stx-elapsed">{formatElapsed(elapsed)}</span> : null}
           {onStop ? (
             <button
@@ -246,7 +272,7 @@ export function StreamStatusLine({
               title="停止本轮执行（Esc）"
             >
               {stopping ? "停止中…" : "停止"}
-              <kbd>Esc</kbd>
+              <Kbd keys={["esc"]} />
             </button>
           ) : null}
         </>

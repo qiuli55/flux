@@ -63,6 +63,8 @@ import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.BuildConfig
+import top.qiuli55.flux.mobile.ui.research.ResearchRunEntry
+import top.qiuli55.flux.mobile.ui.research.ResearchRunScreen
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
@@ -112,6 +114,9 @@ private sealed interface V2Route {
     data object Chat : V2Route
 
     data object Terminals : V2Route
+
+    /** 并行研究任务树（当前为 mock 数据，入口在首页）。 */
+    data object Research : V2Route
 
     data class TaskDetail(val taskId: String) : V2Route
     data class TaskChat(val taskId: String, val referenceFrom: TaskChat? = null) : V2Route
@@ -626,23 +631,31 @@ fun FluxV2Root(interaction: InteractionPreferences) {
 
                 val renderContent: @Composable (V2Route, Dp, Boolean) -> Unit = { pageRoute, extraTop, showBack ->
                     when (val current = pageRoute) {
-                        V2Route.Home -> V2HomeScreen(
-                            device = device,
-                            connectedDevice = app.deviceLabel,
-                            onDeviceChange = { device = it },
-                            conversations = app.conversations,
-                            loading = app.refreshing || (!app.conversationsLoaded && app.conversationsError == null),
-                            error = app.conversationsError,
-                            extraTop = extraTop,
-                            onOpenAssistant = { openAssistant() },
-                            onOpenConversation = { openChat(it.id, V2Route.Home) },
-                            onDeleteConversation = {
-                                deleteConversationError = null
-                                deleteConversationId = it.id
-                            },
-                            onNewChat = { newChatOpen = true },
-                            onRefresh = { vm.refresh() },
-                        )
+                        V2Route.Home -> Box(Modifier.fillMaxSize()) {
+                            V2HomeScreen(
+                                device = device,
+                                connectedDevice = app.deviceLabel,
+                                onDeviceChange = { device = it },
+                                conversations = app.conversations,
+                                loading = app.refreshing || (!app.conversationsLoaded && app.conversationsError == null),
+                                error = app.conversationsError,
+                                extraTop = extraTop,
+                                onOpenAssistant = { openAssistant() },
+                                onOpenConversation = { openChat(it.id, V2Route.Home) },
+                                onDeleteConversation = {
+                                    deleteConversationError = null
+                                    deleteConversationId = it.id
+                                },
+                                onNewChat = { newChatOpen = true },
+                                onRefresh = { vm.refresh() },
+                            )
+                            ResearchRunEntry(
+                                onClick = { route = V2Route.Research },
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 16.dp, bottom = 16.dp),
+                            )
+                        }
 
                         V2Route.Assistant -> V2AssistantScreen(
                             state = assistantState,
@@ -1176,6 +1189,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onBack = { route = V2Route.TaskDetail(current.taskId) },
                         )
 
+                        V2Route.Research -> ResearchRunScreen(
+                            extraTop = extraTop,
+                            showBack = showBack,
+                            onBack = { route = V2Route.Home },
+                        )
+
                         V2Route.Terminals -> V2TerminalListScreen(
                             extraTop = extraTop,
                             showBack = showBack,
@@ -1691,7 +1710,7 @@ private fun RailButton(
 /** 页面层级：用于判断转场方向（前进 / 返回）。 */
 private fun v2RouteDepth(route: V2Route): Int = when (route) {
     V2Route.Home, V2Route.Artifacts, V2Route.Profile -> 0
-    V2Route.Assistant, V2Route.Terminals, V2Route.Chat -> 1
+    V2Route.Assistant, V2Route.Terminals, V2Route.Chat, V2Route.Research -> 1
     V2Route.Connectors, V2Route.Subscriptions, V2Route.AssistantPreferences -> 1
     V2Route.Designs, is V2Route.ArtifactDetail -> 1
     is V2Route.Browser -> v2RouteDepth(route.origin) + 1

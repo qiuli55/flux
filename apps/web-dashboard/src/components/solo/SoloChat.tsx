@@ -2,8 +2,8 @@
  * Solo 聊天面板（设计稿 v2 的 .chat-block）。
  *
  * 与设计稿一致的交互全部保留：面板内独立滚动、自绘滚动条（可拖动、轨道上滚轮照常滚聊天）、
- * 向上懒加载更早消息并按高度差修正位置、新消息滑入、「Flux 正在输入…」三点动画、
- * 悬停出现「复制 / 引用」、「— 已加载全部消息 —」分隔行、右下角「回到最新 ↓」。
+ * 向上懒加载更早消息并按高度差修正位置、新消息滑入、affectUI ThinkingLoader 思考指示、
+ * 悬停出现 affectUI MessageActions「复制」与「引用」、「— 已加载全部消息 —」分隔行、右下角「回到最新 ↓」。
  *
  * 数据全部是后端落库的真实消息（GET /tasks/{id}/messages，seq 游标分页），
  * 本组件不做任何本地伪造。
@@ -11,6 +11,11 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { TaskMessage } from "../../api/types";
+import { EmptyState } from "../aui/empty-state-clean";
+import { MessageActions } from "../aui/message-actions-clean";
+import { Loading, Skeleton } from "../aui/skeleton-clean";
+import { Spinner } from "../aui/spinner-clean";
+import { ThinkingLoader } from "../aui/thinking-loader-clean";
 import { StreamStatusLine, StreamTimeline } from "../stream/StreamTimeline";
 import { dedupeStreamText, ensureRunningSnapshot, type StreamSnapshot } from "../stream/streamModel";
 import { presentMessage, StructuredMessageCard } from "./MessageCards";
@@ -306,9 +311,30 @@ export function SoloChat({
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="chat" ref={chatRef}>
           {loading ? (
-            <div className="chat-hint">正在加载任务消息…</div>
+            <Loading
+              label="正在加载任务消息"
+              style={{ display: "grid", gap: 18, padding: "18px 0" }}
+            >
+              {[0, 1, 2].map((index) => (
+                <div className="msg" key={index}>
+                  <Skeleton width={28} height={28} radius="50%" />
+                  <div className="msg-body" style={{ display: "grid", gap: 8 }}>
+                    <Skeleton line width={86} height={9} />
+                    <Skeleton line width={`${92 - index * 14}%`} height={10} />
+                    <Skeleton line width={`${64 - index * 10}%`} height={10} />
+                  </div>
+                </div>
+              ))}
+            </Loading>
           ) : error ? (
             <div className="chat-hint err">{error}</div>
+          ) : messages.length === 0 && !sending ? (
+            <EmptyState
+              bare
+              icon={null}
+              title="还没有消息"
+              text="在下方输入框描述目标，Flux 会在这里开始工作并实时展示过程。"
+            />
           ) : (
             <div
               className={`chat-done${hasMore ? " is-hidden" : ""}`}
@@ -334,7 +360,11 @@ export function SoloChat({
             const shotLabel = message.payload?.label ?? "";
             const { quote, body } = isUser ? splitQuote(message.content) : { quote: null, body: message.content };
             const node = (
-              <div className="msg is-in" key={message.id}>
+              <div
+                className="msg is-in"
+                key={message.id}
+                data-ui-message={isUser ? undefined : ""}
+              >
                 {isUser ? (
                   <span className="ava ava-user">孟</span>
                 ) : (
@@ -413,23 +443,44 @@ export function SoloChat({
                     </ClarifyBlock>
                   ) : null}
                 </div>
-                <div className="msg-actions">
-                  <button
-                    type="button"
-                    className="msg-act"
-                    title="复制"
-                    onClick={() => onCopy(message.content)}
-                  >
-                    复制
-                  </button>
-                  <button
-                    type="button"
-                    className="msg-act"
-                    title="引用"
-                    onClick={() => onQuote(message.content)}
-                  >
-                    引用
-                  </button>
+                <div className={`msg-actions${isUser ? "" : " is-ai"}`}>
+                  {isUser ? (
+                    <>
+                      <button
+                        type="button"
+                        className="msg-act"
+                        title="复制"
+                        onClick={() => onCopy(message.content)}
+                      >
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        className="msg-act"
+                        title="引用"
+                        onClick={() => onQuote(message.content)}
+                      >
+                        引用
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <MessageActions
+                        text={message.content}
+                        actions={["copy"]}
+                        onCopy={() => onCopy(message.content)}
+                        label="消息操作"
+                      />
+                      <button
+                        type="button"
+                        className="msg-act"
+                        title="引用"
+                        onClick={() => onQuote(message.content)}
+                      >
+                        引用
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -442,12 +493,8 @@ export function SoloChat({
             <div className="msg msg-typing">
               <span className="ava ava-flux">{FLUX_AVATAR}</span>
               <div className="msg-body">
-                <div className="msg-meta">Flux · 正在输入…</div>
-                <div className="typing-bubble">
-                  <i />
-                  <i />
-                  <i />
-                </div>
+                <div className="msg-meta">Flux</div>
+                <ThinkingLoader variant="plain" size="sm" phases={["正在思考"]} />
                 <div className="msg-text dim">{sendingHint}</div>
               </div>
             </div>
@@ -455,7 +502,9 @@ export function SoloChat({
         </div>
       </div>
 
-      <div className={`chat-loading${loadingOlder ? "" : " is-hidden"}`}>正在加载更早的消息…</div>
+      <div className={`chat-loading${loadingOlder ? "" : " is-hidden"}`}>
+        <Spinner size={11} /> 正在加载更早的消息…
+      </div>
       <div
         className={`chat-sb${trackVisible ? "" : " is-hidden"}`}
         ref={trackRef}
