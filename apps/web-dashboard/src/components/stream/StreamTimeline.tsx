@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Kbd } from "../aui/kbd-clean";
 import { ThinkingLoader } from "../aui/thinking-loader-clean";
 import { ToolCallCard } from "../aui/tool-call-card-clean";
-import { DecodedText } from "../research/DecodedText";
+import { DecodedText } from "./DecodedText";
 import { RichMarkdownView } from "../generative/GenerativeWidgets";
 import {
   formatElapsed,
