@@ -82,6 +82,7 @@ from flux.core.project_brain.repository import ProjectBrainRepository
 from flux.core.project_brain.service import ProjectBrain
 from flux.core.project_files.explorer import WorkspaceFileExplorer
 from flux.core.project_scanner.scanner import ProjectScanner
+from flux.core.team import TeamService
 from flux.core.supervisor import (
     FeishuChannel,
     FeishuWebhook,
@@ -222,6 +223,7 @@ class Container:
     supervisor_orchestrator: SupervisorOrchestrator = field(init=False)
     supervisor_worker: SupervisorWorker = field(init=False)
     supervisor: SupervisorService = field(init=False)
+    team: TeamService = field(init=False)
     #: 出站通道（按 source_key 索引）与报告投递器；未配凭据时飞书走空通道
     supervisor_channels: dict[str, SupervisorChannel] = field(init=False)
     supervisor_notifier: SupervisorNotifier = field(init=False)
@@ -492,6 +494,8 @@ class Container:
         # ChatGPT 账号登录成功时自动采集一次 Codex 额度（plan + 窗口百分比）
         self.codex_account.set_billing(self.billing)
         self.task_run_service = TaskRunService(self, cli_adapters=cli_adapters)
+        # 团队模式：对话级子 Agent 派活与结果汇总。
+        self.team = TeamService(self.session_factory)
         # 自动化（R6）：每次运行创建独立任务；调度器由 lifespan 启动 / 停止。
         self.automation_repo = AutomationRepository(
             self.session_factory  # type: ignore[attr-defined]

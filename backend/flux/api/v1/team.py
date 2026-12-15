@@ -1,0 +1,70 @@
+"""团队模式 API：子 Agent 池配置、对话开关、协同进度。"""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+from flux.api.deps import get_container
+from flux.api.response import ok
+from flux.container import Container
+from flux.errors import NotFoundError
+
+router = APIRouter(prefix="/team", tags=["team"])
+
+
+class TeamMemberPayload(BaseModel):
+    agent_id: str
+    model: str = ""
+    key_id: str = ""
+    label: str = ""
+    enabled: bool = True
+
+
+class TeamSettingsPayload(BaseModel):
+    members: list[TeamMemberPayload] = Field(default_factory=list)
+    max_parallel: int = 4
+
+
+class TeamModePayload(BaseModel):
+    enabled: bool
+
+
+@router.get("/settings")
+async def get_team_settings(
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    settings = await container.team.settings()
+    return ok(settings.to_dict())
+
+
+@router.put("/settings")
+async def update_team_settings(
+    payload: TeamSettingsPayload, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    settings = await container.team.update_settings(
+        members=[member.model_dump() for member in payload.members],
+        max_parallel=payload.max_parallel,
+    )
+    return ok(settings.to_dict())
+
+
+@router.post("/tasks/{task_id}/team-mode")
+async def set_team_mode(
+    task_id: str, payload: TeamModePayload, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    task = await container.task_repo.get(task_id)
+    if task is None:
+        raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": task_id})
+    task = await container.task_repo.set_team_mode(task_id, payload.enabled)
+    return ok({"task_id": str(task.id), "team_mode": bool(task.team_mode)})
+
+
+@router.get("/tasks/{task_id}/jobs")
+async def list_team_jobs(
+    task_id: str, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    jobs = await container.team.list_jobs(uuid.UUID(task_id))
+    return ok([job.to_dict() for job in jobs])

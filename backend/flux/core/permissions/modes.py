@@ -69,6 +69,7 @@ _MODE_SCOPES: dict[str, tuple[Capability, ...]] = {
         # MCP 面，才能由能力快照给出「未开启」的中文原因。
         Capability.BROWSER_OPEN,
         Capability.DEVICE_COMMAND,
+        Capability.TEAM_SPAWN,
     ),
     PermissionMode.FULL.value: (
         Capability.FILE_READ,
@@ -77,6 +78,7 @@ _MODE_SCOPES: dict[str, tuple[Capability, ...]] = {
         Capability.GITHUB_CREATE_PR,
         Capability.BROWSER_OPEN,
         Capability.DEVICE_COMMAND,
+        Capability.TEAM_SPAWN,
     ),
     PermissionMode.UNATTENDED.value: (
         Capability.FILE_READ,
@@ -85,6 +87,7 @@ _MODE_SCOPES: dict[str, tuple[Capability, ...]] = {
         Capability.GITHUB_CREATE_PR,
         Capability.BROWSER_OPEN,
         Capability.DEVICE_COMMAND,
+        Capability.TEAM_SPAWN,
     ),
 }
 

@@ -6,7 +6,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from flux.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -40,6 +41,10 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     # 对话级权限模式（2026-10-25）：plan = 只读+计划文档 / normal = 高风险命令审批 /
     # full = 跳过逐步审批（受保护对象仍逐次问）。取值见 flux.enums.PermissionMode。
+    # 团队模式：本对话是否允许主 Agent 调用 team.spawn 派子 Agent 协同。
+    team_mode: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # 切换只影响后续消息：Run 启动时把当前值快照进 agent_runs.permission_mode。
     permission_mode: Mapped[str] = mapped_column(
         String(16), nullable=False, default="normal", server_default="normal"
@@ -120,6 +125,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
             "decision_mode": self.decision_mode,
             "permission_mode": self.permission_mode or "normal",
+            "team_mode": bool(self.team_mode),
             "thinking_level": self.thinking_level or "none",
             "confirmation": self.confirmation,
             "decisions": list(self.decisions or []),

@@ -30,6 +30,7 @@ from flux.api.v1 import (
     models,
     projects,
     supervisor,
+    team,
     tasks,
     terminal,
     uploads,
@@ -69,5 +70,6 @@ api_v1_router.include_router(codex_account.router)
 api_v1_router.include_router(claude_account.router)
 api_v1_router.include_router(mcp_connectors.router)
 api_v1_router.include_router(supervisor.router)
+api_v1_router.include_router(team.router)
 
 __all__ = ["api_v1_router"]

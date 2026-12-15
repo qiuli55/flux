@@ -360,6 +360,8 @@ class Capability(StrEnum):
     #: 只写 Flux 自有计划目录（/opt/flux/plans/），不涉及任何代码写入；
     #: Plan 模式下签发的令牌只带 file.read + plan.write。
     PLAN_WRITE = "plan.write"
+    #: 团队模式：主 Agent 在对话内派子任务（仍受对话开关约束）。
+    TEAM_SPAWN = "team.spawn"
 
 
 class CapabilityKind(StrEnum):

@@ -313,6 +313,14 @@ class TaskRepository:
             await self._commit(session)
             return task
 
+    async def set_team_mode(self, task_id: uuid.UUID, enabled: bool) -> Task:
+        """打开 / 关闭本对话的团队模式（只影响后续 Run 是否允许 team.spawn）。"""
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.team_mode = bool(enabled)
+            await self._commit(session)
+            return task
+
     async def set_decision_mode(self, task_id: uuid.UUID, mode: DecisionMode) -> Task:
         """切换任务级决策策略（文档 §5）：只影响后续遇到的决策点，不改历史记录。"""
         async with self._session_factory() as session:
