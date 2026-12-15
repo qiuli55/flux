@@ -75,9 +75,14 @@ export function DecodedText({
 
     setOutput(scramble(text));
     frame = requestAnimationFrame(step);
+    // 兜底：后台标签 / 节流 WebView 里 rAF 可能不 tick，到点直接落定，不能停在乱码
+    const settle = window.setTimeout(() => {
+      if (!cancelled) setOutput(text);
+    }, durationMs + 80);
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
     };
   }, [text, durationMs, reduced]);
 
@@ -86,7 +91,22 @@ export function DecodedText({
   return (
     <>
       <span aria-hidden="true">{output}</span>
-      <span className="rr-sr-only">{text}</span>
+      {/* 读屏拿完整文本；样式内联，组件在哪儿用都不会把这段「隐形文本」显示出来 */}
+      <span
+        style={{
+          position: "absolute",
+          width: 1,
+          height: 1,
+          padding: 0,
+          margin: -1,
+          overflow: "hidden",
+          clipPath: "inset(50%)",
+          whiteSpace: "nowrap",
+          border: 0,
+        }}
+      >
+        {text}
+      </span>
     </>
   );
 }

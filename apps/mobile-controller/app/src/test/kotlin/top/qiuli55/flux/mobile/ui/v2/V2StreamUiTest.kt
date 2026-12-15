@@ -11,8 +11,10 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -102,6 +104,134 @@ class V2StreamUiTest {
             }
             if (!stream.liveActive) item(key = "footer") { StreamRunFooter(stream) }
         }
+    }
+
+    // ------------------------------------------------------------ 动效 / 结构
+
+    @Test
+    fun `stage rows stagger by order and cap at 240ms`() {
+        assertEquals(0, streamRowEnterDelayMs(0))
+        assertEquals(35, streamRowEnterDelayMs(1))
+        assertEquals(70, streamRowEnterDelayMs(2))
+        assertEquals(240, streamRowEnterDelayMs(7))
+        assertEquals(240, streamRowEnterDelayMs(100))
+        assertEquals(0, streamRowEnterDelayMs(-1))
+    }
+
+    @Test
+    fun `timeline draws a spine with a status node per row`() {
+        val ended = System.currentTimeMillis()
+        rule.setContent {
+            StreamStagesColumn(
+                StreamUiSnapshot(
+                    stages = listOf(
+                        StreamThoughtStage(
+                            id = "thought-1",
+                            text = "先确认目录。",
+                            startedAtMs = ended - 3_000L,
+                            active = true,
+                        ),
+                        StreamTextStage(id = "text-1", text = "先看一下项目结构。"),
+                        StreamToolGroupStage(
+                            id = "group-1",
+                            type = StreamStageType.COMMAND,
+                            steps = listOf(
+                                commandStep("c1", "ls apps/", StreamToolStatus.RUNNING),
+                            ),
+                            startedAtMs = ended - 1_000L,
+                            open = true,
+                        ),
+                    ),
+                    liveActive = true,
+                    runStartedAtMs = ended - 3_000L,
+                ),
+            )
+        }
+
+        rule.onNodeWithTag(V2StreamTags.TIMELINE).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.TIMELINE_SPINE).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("thought-1")).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("text-1")).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("group-1")).assertIsDisplayed()
+    }
+
+    @Test
+    fun `empty timeline while loading shows skeleton placeholders`() {
+        rule.setContent {
+            StreamTimeline(
+                rows = emptyList(),
+                errorLines = emptyList(),
+                currentStageId = null,
+            )
+        }
+        rule.onNodeWithTag(V2StreamTags.TIMELINE_SKELETON).assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("加载中").assertCountEquals(3)
+    }
+
+    @Test
+    fun `working bar shows token ticker alongside shimmer label`() {
+        rule.setContent {
+            StreamWorkingBar(
+                stream = StreamUiSnapshot(
+                    liveActive = true,
+                    runStartedAtMs = System.currentTimeMillis() - 4_000L,
+                ),
+                running = true,
+                stopping = false,
+                onStop = {},
+                tokens = 1_234L,
+            )
+        }
+        rule.onNodeWithTag(V2StreamTags.WORKING_LABEL).assertIsDisplayed()
+        rule.onNodeWithContentDescription("1234 tokens").assertIsDisplayed()
+    }
+
+    @Test
+    fun `running command stdout follows incremental output lines`() {
+        var snapshot by mutableStateOf(
+            StreamUiSnapshot(
+                stages = listOf(
+                    StreamToolGroupStage(
+                        id = "group-1",
+                        type = StreamStageType.COMMAND,
+                        steps = listOf(
+                            commandStep("c1", "npm run dev", StreamToolStatus.RUNNING, output = "starting"),
+                        ),
+                        startedAtMs = System.currentTimeMillis(),
+                        open = true,
+                    ),
+                ),
+                liveActive = true,
+                runStartedAtMs = System.currentTimeMillis(),
+                revision = 1,
+            ),
+        )
+        rule.setContent { StreamStagesColumn(snapshot) }
+        rule.onNodeWithText("starting").assertIsDisplayed()
+
+        rule.runOnIdle {
+            snapshot = snapshot.copy(
+                stages = listOf(
+                    StreamToolGroupStage(
+                        id = "group-1",
+                        type = StreamStageType.COMMAND,
+                        steps = listOf(
+                            commandStep(
+                                "c1",
+                                "npm run dev",
+                                StreamToolStatus.RUNNING,
+                                output = "starting\nready in 320ms\nlistening on :3000",
+                            ),
+                        ),
+                        startedAtMs = snapshot.runStartedAtMs,
+                        open = true,
+                    ),
+                ),
+                revision = 2,
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("listening on :3000").assertIsDisplayed()
     }
 
     // ------------------------------------------------------------ 思考

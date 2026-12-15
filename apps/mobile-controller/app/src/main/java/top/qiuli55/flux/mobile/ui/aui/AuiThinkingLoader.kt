@@ -68,6 +68,7 @@ fun AuiThinkingLoader(
     textStyle: TextStyle = FluxTheme.type.caption,
     color: Color = FluxTheme.colors.secondary,
     labelModifier: Modifier = Modifier,
+    labelContent: (@Composable (String) -> Unit)? = null,
 ) {
     val reduceMotion = FluxTheme.reduceMotion
     val safePhases = remember(phases) {
@@ -136,7 +137,9 @@ fun AuiThinkingLoader(
             }
         }
         Box(labelModifier) {
-            if (reduceMotion) {
+            if (labelContent != null) {
+                labelContent(label)
+            } else if (reduceMotion) {
                 ThinkingLabel(label, textStyle, color)
             } else {
                 Crossfade(

@@ -5,11 +5,12 @@
  * 过程行是 `•` 引导的紧凑行而不是消息块；命令 stdout 运行中逐行跟进，
  * 结束后收起到最后一行，点开可回看完整输出；底部是 Working 状态行。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { Kbd } from "../aui/kbd-clean";
-import { Spinner } from "../aui/spinner-clean";
+import { ThinkingLoader } from "../aui/thinking-loader-clean";
 import { ToolCallCard } from "../aui/tool-call-card-clean";
+import { DecodedText } from "../research/DecodedText";
 import { RichMarkdownView } from "../generative/GenerativeWidgets";
 import {
   formatElapsed,
@@ -50,6 +51,15 @@ export function StepThink({ stage }: { stage: StreamThoughtStage }) {
   const expanded = manual ?? false;
   const duration = (stage.endedAt ?? Date.now()) - stage.startedAt;
   const label = stage.text || (stage.active ? "Thinking…" : "Thought");
+  // 还在思考但一个字都没吐：用 affectUI 的 ThinkingLoader 给出「正在想」的动效，
+  // 一旦有文字就落成 Codex 式的单行推理文本（流式文字不做解码，保持可读）。
+  if (stage.active && !stage.text) {
+    return (
+      <div className="stx-step stx-think is-run">
+        <ThinkingLoader size="sm" variant="plain" />
+      </div>
+    );
+  }
   return (
     <div className={`stx-step stx-think${stage.active ? " is-run" : " is-done"}`}>
       <button
@@ -123,7 +133,9 @@ export function StepExec({ stage }: { stage: StreamToolStage }) {
         onClick={() => setOpen(!open)}
       >
         <StatusMark status={stage.step.status} />
-        <span className="stx-cmd">$ {commandTitle(stage.step)}</span>
+        <span className="stx-cmd">
+          <DecodedText text={`$ ${commandTitle(stage.step)}`} durationMs={280} />
+        </span>
         <span className="stx-dur">{formatStepDuration(duration)}</span>
         <span className="stx-chev" aria-hidden="true">⌄</span>
       </button>
@@ -176,7 +188,7 @@ export function StepTool({ stage }: { stage: StreamToolStage }) {
   return (
     <ToolCallCard
       name={step.name || "tool"}
-      summary={summary}
+      summary={summary ? <DecodedText text={summary} durationMs={280} /> : undefined}
       status={toolStatus(step.status)}
       args={toolArgs(step)}
       result={step.status === "failed" ? undefined : step.output || undefined}
@@ -241,7 +253,7 @@ function useEscapeStop(live: boolean, onStop?: () => void) {
   }, [onStop, live]);
 }
 
-/** 底部状态行：Working… + 用时 + 停止（Kbd Esc）。 */
+/** 底部状态行：Working…（shimmer 扫光）+ 用时（数字滚动）+ 停止（Kbd Esc）。 */
 export function StreamStatusLine({
   snapshot,
   onStop,
@@ -259,10 +271,11 @@ export function StreamStatusLine({
       {snapshot.live ? (
         <>
           <span className="stx-work">
-            <Spinner size={11} />
-            Working…
+            <span className="stx-work-label">Working…</span>
           </span>
-          {snapshot.startedAt > 0 ? <span className="stx-elapsed">{formatElapsed(elapsed)}</span> : null}
+          {snapshot.startedAt > 0 ? (
+            <span className="stx-elapsed">{formatElapsed(elapsed)}</span>
+          ) : null}
           {onStop ? (
             <button
               type="button"
@@ -317,8 +330,10 @@ export function StreamTimeline({
   return (
     <div className={`stx${className ? ` ${className}` : ""}`}>
       <div className="stx-wf">
-        {snapshot.stages.map((stage) => (
-          <StageRow key={stage.id} stage={stage} last={stage === lastStage} live={snapshot.live} />
+        {snapshot.stages.map((stage, index) => (
+          <div className="stx-row" style={{ "--stx-i": Math.min(index, 5) } as CSSProperties} key={stage.id}>
+            <StageRow stage={stage} last={stage === lastStage} live={snapshot.live} />
+          </div>
         ))}
         {snapshot.errors.map((line) => (
           <div className="stx-error" key={line.id} role="alert">

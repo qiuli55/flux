@@ -1,5 +1,9 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -42,7 +50,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.ui.aui.AuiDecodedText
 import top.qiuli55.flux.mobile.ui.aui.AuiNumberTicker
+import top.qiuli55.flux.mobile.ui.aui.AuiShimmerText
+import top.qiuli55.flux.mobile.ui.aui.AuiSkeleton
 import top.qiuli55.flux.mobile.ui.aui.AuiThinkingLoader
 import top.qiuli55.flux.mobile.ui.aui.AuiThinkingSize
 import top.qiuli55.flux.mobile.ui.aui.AuiThinkingVariant
@@ -72,6 +83,11 @@ internal object V2StreamTags {
 
     fun activity(id: String): String = "v2_stream_activity_$id"
     fun text(id: String): String = "v2_stream_text_$id"
+    fun row(id: String): String = "v2_stream_row_$id"
+    const val TIMELINE = "v2_stream_timeline"
+    const val TIMELINE_SPINE = "v2_stream_timeline_spine"
+    const val TIMELINE_SKELETON = "v2_stream_timeline_skeleton"
+
     fun group(id: String): String = "v2_stream_group_$id"
     fun groupToggle(id: String): String = "v2_stream_group_toggle_$id"
     fun tool(id: String): String = "v2_stream_tool_$id"
@@ -171,9 +187,24 @@ internal fun List<StreamStage>.timelineRows(): List<StreamTimelineRow> =
     filterNot { it is StreamTextStage && it.text.isBlank() }
         .map { StreamTimelineRow(it) }
 
+/** 行序错峰入场：约 35ms/行，封顶 240ms。纯函数，JVM 单测直接覆盖。 */
+internal fun streamRowEnterDelayMs(index: Int): Int =
+    (index.coerceAtLeast(0) * STREAM_ROW_STAGGER_MS).coerceAtMost(STREAM_ROW_STAGGER_CAP_MS)
+
+private const val STREAM_ROW_STAGGER_MS = 35
+private const val STREAM_ROW_STAGGER_CAP_MS = 240
+private const val STREAM_ROW_ENTER_MS = 260
+private const val STREAM_SPINE_DRAW_MS = 800
+
+private val TimelineGutter = 18.dp
+private val TimelineSpineX = 8.dp
+
 /**
  * 本轮工作流：思考 / 正文 / 命令全部在同一条时间线里，行间距很小，
  * 视觉上是一个连续过程而不是若干消息块。
+ *
+ * 左侧虚线脊柱随内容自上而下绘制（约 800ms 线性），行内状态点/环压在脊柱上；
+ * 每行首次出现带 translateY(6px) + opacity 从 0→1 的错峰入场，只动 transform / opacity。
  */
 @Composable
 internal fun StreamTimeline(
@@ -184,23 +215,190 @@ internal fun StreamTimeline(
     onOpenUrl: (String) -> Unit = {},
     onSend: (String) -> Unit = {},
     onInspect: () -> Unit = {},
+    loading: Boolean = true,
 ) {
+    val reduceMotion = FluxTheme.reduceMotion
+    val spineColor = FluxTheme.colors.edge.copy(alpha = .42f)
+    val spine = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(rows.isNotEmpty(), reduceMotion) {
+        if (reduceMotion) {
+            spine.snapTo(1f)
+        } else if (rows.isNotEmpty() && spine.value < 1f) {
+            spine.animateTo(1f, tween(STREAM_SPINE_DRAW_MS, easing = LinearEasing))
+        }
+    }
     Column(
         modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        rows.forEach { row ->
-            key(row.id) {
-                StreamStageContent(
-                    row.stage,
-                    streaming = row.id == currentStageId,
-                    onOpenUrl = onOpenUrl,
-                    onSend = onSend,
-                    onInspect = onInspect,
-                )
+        if (rows.isNotEmpty()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag(V2StreamTags.TIMELINE),
+            ) {
+                Canvas(
+                    Modifier
+                        .matchParentSize()
+                        .testTag(V2StreamTags.TIMELINE_SPINE),
+                ) {
+                    val progress = if (reduceMotion) 1f else spine.value
+                    if (progress <= 0f) return@Canvas
+                    val endY = size.height * progress
+                    if (endY <= .5f) return@Canvas
+                    val x = TimelineSpineX.toPx()
+                    drawLine(
+                        color = spineColor,
+                        start = Offset(x, 0f),
+                        end = Offset(x, endY),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(
+                            intervals = floatArrayOf(3.dp.toPx(), 4.dp.toPx()),
+                        ),
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    rows.forEachIndexed { index, row ->
+                        key(row.id) {
+                            StreamTimelineRowItem(
+                                row = row,
+                                index = index,
+                                streaming = row.id == currentStageId,
+                                onOpenUrl = onOpenUrl,
+                                onSend = onSend,
+                                onInspect = onInspect,
+                            )
+                        }
+                    }
+                }
             }
+        } else if (loading && errorLines.isEmpty()) {
+            StreamTimelineSkeleton()
         }
         errorLines.forEach { line -> StreamErrorRow(line) }
+    }
+}
+
+@Composable
+private fun StreamTimelineRowItem(
+    row: StreamTimelineRow,
+    index: Int,
+    streaming: Boolean,
+    onOpenUrl: (String) -> Unit,
+    onSend: (String) -> Unit,
+    onInspect: () -> Unit,
+) {
+    val reduceMotion = FluxTheme.reduceMotion
+    val enterEasing = FluxTheme.motion.easeEnter
+    val enter = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            enter.snapTo(1f)
+        } else if (enter.value < 1f) {
+            val delayMs = streamRowEnterDelayMs(index)
+            if (delayMs > 0) delay(delayMs.toLong())
+            enter.animateTo(1f, tween(STREAM_ROW_ENTER_MS, easing = enterEasing))
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.row(row.id))
+            .graphicsLayer {
+                alpha = enter.value
+                translationY = (1f - enter.value) * 6.dp.toPx()
+            },
+    ) {
+        Box(
+            Modifier
+                .width(TimelineGutter)
+                .padding(top = 3.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            TimelineNode(row.stage, streaming)
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .padding(start = 2.dp),
+        ) {
+            StreamStageContent(
+                row.stage,
+                streaming = streaming,
+                onOpenUrl = onOpenUrl,
+                onSend = onSend,
+                onInspect = onInspect,
+            )
+        }
+    }
+}
+
+/** 行内状态点/环：压在脊柱上，尺寸固定 12dp，状态切换只换颜色不跳大小。 */
+@Composable
+private fun TimelineNode(stage: StreamStage, streaming: Boolean) {
+    val colors = FluxTheme.colors
+    val active = when (stage) {
+        is StreamThoughtStage -> stage.active
+        is StreamToolGroupStage -> stage.running
+        is StreamTextStage -> streaming
+    }
+    val failed = stage is StreamToolGroupStage &&
+        stage.steps.any { it.status == StreamToolStatus.FAILED }
+    val color = when {
+        failed -> colors.error
+        active -> colors.accent
+        else -> colors.muted
+    }
+    Canvas(Modifier.size(12.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        when (stage) {
+            is StreamTextStage -> drawCircle(
+                color = color,
+                radius = 2.dp.toPx(),
+                center = center,
+            )
+            is StreamThoughtStage -> {
+                drawCircle(color = colors.canvas, radius = 4.dp.toPx(), center = center)
+                drawCircle(
+                    color = color,
+                    radius = 3.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.4.dp.toPx()),
+                )
+            }
+            is StreamToolGroupStage -> {
+                drawCircle(color = colors.canvas, radius = 5.dp.toPx(), center = center)
+                drawCircle(
+                    color = color,
+                    radius = 4.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+                if (active) {
+                    drawCircle(color = color, radius = 1.7.dp.toPx(), center = center)
+                }
+            }
+        }
+    }
+}
+
+/** 空时间线等待首个阶段时的加载占位：只扫光，不挤动后续内容。 */
+@Composable
+private fun StreamTimelineSkeleton() {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.TIMELINE_SKELETON)
+            .padding(start = TimelineGutter),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.fillMaxWidth(.72f)) { AuiSkeleton(height = 11.dp) }
+        Box(Modifier.fillMaxWidth(.54f)) { AuiSkeleton(height = 11.dp) }
+        Box(Modifier.fillMaxWidth(.64f)) { AuiSkeleton(height = 11.dp) }
     }
 }
 
@@ -263,6 +461,9 @@ private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
         lineHeight = 19.sp,
         fontStyle = FontStyle.Italic,
     )
+    val labelColor = V2Colors.ink(if (stage.active) .58f else .34f)
+    // 同一段思考只在首次出现/收尾切换摘要时解码一次，后续流式token直接显示。
+    val decodeKey = "${stage.id}:${stage.active}:${summary.isNotBlank()}"
     Column(
         Modifier
             .fillMaxWidth()
@@ -277,7 +478,7 @@ private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
             size = AuiThinkingSize.SM,
             variant = AuiThinkingVariant.PLAIN,
             textStyle = labelStyle,
-            color = V2Colors.ink(if (stage.active) .58f else .34f),
+            color = labelColor,
             labelModifier = Modifier
                 .testTag(V2StreamTags.REASONING_BODY)
                 .clip(RoundedCornerShape(6.dp))
@@ -289,6 +490,15 @@ private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
                     expanded = !expanded
                 }
                 .padding(vertical = 2.dp),
+            labelContent = { labelText ->
+                AuiDecodedText(
+                    text = labelText,
+                    style = labelStyle,
+                    color = labelColor,
+                    decodeKey = decodeKey,
+                    maxLines = 1,
+                )
+            },
         )
         if (expanded && text.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
@@ -510,7 +720,8 @@ private fun FooterAction(text: String, onClick: () -> Unit) {
 /**
  * 输入框上方的 Codex 式状态行：`◌ Working… 12秒 [停止]`。
  *
- * 运行结束（或用户停止）立即消失；不属于消息列表，所以不会挤动时间线。
+ * 文字用约 2s 一遍的扫光，耗时/Token 数字走 AuiNumberTicker；运行结束立即消失（扫光停止）。
+ * 不属于消息列表，所以不会挤动时间线。
  * [running] 与 [stream] 任一处于活动态就显示，保证发送后到首个事件之间也有反馈。
  * 助理对话没有可停止的任务时传 [showStop] = false，只保留过程反馈。
  */
@@ -522,6 +733,7 @@ internal fun StreamWorkingBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     showStop: Boolean = true,
+    tokens: Long? = null,
 ) {
     val active = running || stream.liveActive
     if (!active || stream.cancelled || stream.terminalError != null) return
@@ -534,14 +746,20 @@ internal fun StreamWorkingBar(
             .padding(horizontal = 20.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AuiThinkingLoader(
-            phases = listOf("Working…"),
-            phaseIndex = 0,
-            size = AuiThinkingSize.SM,
-            variant = AuiThinkingVariant.PLAIN,
-            textStyle = FluxTheme.type.caption.copy(fontWeight = FontWeight.Medium),
-            color = V2Colors.ink(.62f),
-            labelModifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
+        Box(
+            Modifier
+                .size(7.dp)
+                .background(FluxTheme.colors.accent, CircleShape),
+        )
+        Spacer(Modifier.width(7.dp))
+        AuiShimmerText(
+            text = "Working…",
+            active = true,
+            style = FluxTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+            color = FluxTheme.colors.secondary,
+            durationMs = 2_000,
+            maxLines = 1,
+            modifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
         )
         if (elapsed >= 1_000L) {
             Spacer(Modifier.width(7.dp))
@@ -555,6 +773,19 @@ internal fun StreamWorkingBar(
                 ),
                 color = V2Colors.ink(.40f),
                 modifier = Modifier.testTag(V2StreamTags.WORKING_ELAPSED),
+            )
+        }
+        if (tokens != null) {
+            Spacer(Modifier.width(7.dp))
+            AuiNumberTicker(
+                value = tokens,
+                format = { if (it == 1L) "1 token" else "$it tokens" },
+                durationMs = 320,
+                textStyle = FluxTheme.type.micro.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = V2Colors.ink(.40f),
             )
         }
         Spacer(Modifier.weight(1f))

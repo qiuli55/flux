@@ -96,6 +96,7 @@ fun AuiToolCallCard(
     bodyModifier: Modifier = Modifier,
     previewModifier: Modifier = Modifier,
     bodyFooter: (@Composable ColumnScope.() -> Unit)? = null,
+    decodeLabels: Boolean = true,
 ) {
     var manual by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var autoOpened by remember { mutableStateOf(false) }
@@ -158,20 +159,24 @@ fun AuiToolCallCard(
             )
             Spacer(Modifier.width(7.dp))
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text(
+                AuiDecodedText(
                     text = title,
                     style = nameStyle,
                     color = auiInk(.86f),
+                    durationMs = AUI_DECODE_DURATION_MS,
+                    decode = decodeLabels,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (summary.isNotBlank()) {
                     Spacer(Modifier.width(6.dp))
-                    Text(
+                    AuiDecodedText(
                         text = summary,
                         style = FluxTheme.type.caption,
                         color = FluxTheme.colors.secondary,
+                        durationMs = AUI_DECODE_DURATION_MS,
+                        decode = decodeLabels,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
