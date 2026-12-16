@@ -445,3 +445,33 @@
   margin: 0 0 6px 14px;
   font-size: 11px;
 }
+
+/* 本轮结束后的过程折叠摘要（TRAE 式节点自动折叠） */
+.stx-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  color: var(--stx-fg-3);
+  font-size: 12.5px;
+}
+.stx-fold:hover { color: var(--stx-fg-2); }
+.stx-fold-text { flex: 1; }
+.stx-fold .stx-chev.is-open { transform: rotate(180deg); }
+
+/* 等待首轮响应的轮播提示（TRAE 对话响应轮播内容） */
+.stx-tip {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--stx-fg-4);
+  animation: stx-tip-in 300ms ease-out;
+}
+@keyframes stx-tip-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

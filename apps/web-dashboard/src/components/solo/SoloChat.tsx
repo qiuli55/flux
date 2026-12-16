@@ -18,7 +18,9 @@ import { Spinner } from "../aui/spinner-clean";
 import { ThinkingLoader } from "../aui/thinking-loader-clean";
 import { StreamStatusLine, StreamTimeline } from "../stream/StreamTimeline";
 import { dedupeStreamText, ensureRunningSnapshot, type StreamSnapshot } from "../stream/streamModel";
+import { useRunCompletionNotify } from "../stream/useRunCompletionNotify";
 import { presentMessage, StructuredMessageCard } from "./MessageCards";
+import { TeamJobsCard } from "../team/TeamJobsCard";
 
 const FLUX_AVATAR = (
   <svg viewBox="0 0 24 24">
@@ -199,6 +201,12 @@ export function SoloChat({
     if (!stream) return stream;
     return ensureRunningSnapshot(dedupeStreamText(stream, persistedReply), running);
   }, [stream, persistedReply, running]);
+  // 页面在后台时，本轮结束发系统通知（标题用最近一条用户消息）
+  const notifyTitle = useMemo(() => {
+    const lastUser = [...messages].reverse().find((m) => m.role === "user");
+    return lastUser ? lastUser.content.slice(0, 40) : "当前对话";
+  }, [messages]);
+  useRunCompletionNotify(visibleStream, notifyTitle);
   const hasWorkflow = Boolean(
     visibleStream && (visibleStream.stages.length > 0 || visibleStream.errors.length > 0),
   );
@@ -488,6 +496,8 @@ export function SoloChat({
           })}
 
           {!finalReplyRendered && workflow ? workflow : null}
+
+          {taskId ? <TeamJobsCard taskId={taskId} /> : null}
 
           {sending && !(visibleStream?.live ?? false) ? (
             <div className="msg msg-typing">

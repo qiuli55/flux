@@ -1372,6 +1372,24 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     }
   };
 
+  /** 对话级团队模式：开启后主 Agent 才允许 team.spawn，把子任务派给团队池成员。 */
+  const [teamBusy, setTeamBusy] = useState(false);
+  const changeTeamMode = async (enabled: boolean) => {
+    if (!task || teamBusy) return;
+    setTeamBusy(true);
+    try {
+      const updated = await api.setTeamMode(task.id, enabled);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? { ...item, team_mode: updated.team_mode } : item)),
+      );
+      toast(updated.team_mode ? "团队模式已开启：主 Agent 可派子任务协同" : "团队模式已关闭");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
   /** 选择新任务的执行 Agent（只在"新任务"态可选；已建任务的执行者由建档时的 agent_id 决定） */
   const pickEngine = (agentId: string | null) => {
     setTaskAgentId(agentId);
@@ -2712,6 +2730,17 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                   capability={thinkingCapability}
                   onChange={(next) => void changeThinkingLevel(next)}
                 />
+                {task ? (
+                  <button
+                    type="button"
+                    className={`strat-pill tm-toggle${task.team_mode ? " is-on" : ""}`}
+                    title="团队模式：允许这个对话启动多个子 Agent 协同干活（成员在 设置 · 团队模式 里配置）"
+                    disabled={teamBusy}
+                    onClick={() => void changeTeamMode(!task.team_mode)}
+                  >
+                    <Icon name="users" /> 团队{task.team_mode ? "已开" : "关闭"}
+                  </button>
+                ) : null}
                 <PermissionModeSelect
                   value={permissionMode}
                   onChange={(next) => void changePermissionMode(next)}

@@ -36,6 +36,7 @@ import type {
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
   TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
+  TeamJob, TeamMember, TeamSettings,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -280,6 +281,20 @@ export const api = {
     start?: boolean;
   }) => getData<Task>("POST", "/tasks", body),
   getTask: (taskId: string) => getData<Task>("GET", `/tasks/${taskId}`),
+  /** 团队模式：子 Agent 池配置（单例行） */
+  getTeamSettings: () => getData<TeamSettings>("GET", "/team/settings"),
+  updateTeamSettings: (members: TeamMember[], maxParallel: number) =>
+    getData<TeamSettings>("PUT", "/team/settings", { members, max_parallel: maxParallel }),
+  /** 对话级团队模式开关 */
+  setTeamMode: (taskId: string, enabled: boolean) =>
+    getData<{ task_id: string; team_mode: boolean }>(
+      "POST",
+      `/team/tasks/${encodeURIComponent(taskId)}/team-mode`,
+      { enabled },
+    ),
+  /** 一次对话内的团队协同记录（含子任务快照与汇总） */
+  listTeamJobs: (taskId: string) =>
+    getData<TeamJob[]>("GET", `/team/tasks/${encodeURIComponent(taskId)}/jobs`),
   async createTaskHandoff(taskId: string): Promise<TaskHandoff> {
     const handoff = await getData<TaskHandoff>("POST", `/tasks/${encodeURIComponent(taskId)}/handoff`, {});
     if (handoff?.schema_version !== 2) {

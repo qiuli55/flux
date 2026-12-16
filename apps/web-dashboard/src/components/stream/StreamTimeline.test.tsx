@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { StreamTimeline } from "./StreamTimeline";
@@ -137,5 +137,33 @@ describe("StreamTimeline", () => {
     const snapshot = snapshotFrom(() => undefined);
     const { container } = render(<StreamTimeline snapshot={snapshot} />);
     expect(container.firstChild).toBeNull();
+  });
+
+  it("本轮结束后过程行自动折叠成摘要，点击可展开", () => {
+    const store = new TaskStreamStore(() => 1_000);
+    store.apply({ seq: 1, type: "run_event", data: { kind: "thinking", text: "先看目录。" } });
+    store.apply({ seq: 2, type: "run_event", data: { kind: "tool", call_id: "c1", name: "bash", detail: "ls src", category: "command", status: "completed", output: "a.ts" } });
+    store.apply({ seq: 3, type: "run_event", data: { kind: "tool", call_id: "c2", name: "read_file", detail: "a.ts", category: "tool", status: "completed", output: "x" } });
+    store.flush();
+    store.apply({ seq: 4, type: "run_finished", data: { status: "completed" } });
+    render(<StreamTimeline snapshot={store.getSnapshot()} />);
+
+    expect(screen.getByText(/执行过程 · 3 步/)).toBeTruthy();
+    expect(screen.queryByText("$ ls src")).toBeNull();
+    fireEvent.click(screen.getByText(/执行过程 · 3 步/));
+    expect(screen.getByText("$ ls src")).toBeTruthy();
+    expect(screen.getByText("先看目录。")).toBeTruthy();
+  });
+
+  it("等待首轮响应时显示轮播提示，出现过程行后消失", () => {
+    const waiting = ensureRunningSnapshot(new TaskStreamStore(() => 1_000).getSnapshot(), true);
+    const { rerender } = render(<StreamTimeline snapshot={waiting} />);
+    expect(document.querySelector(".stx-tip")).toBeTruthy();
+
+    const withStages = snapshotFrom((store) => {
+      store.apply({ seq: 1, type: "run_event", data: { kind: "thinking", text: "先看目录。" } });
+    });
+    rerender(<StreamTimeline snapshot={withStages} />);
+    expect(document.querySelector(".stx-tip")).toBeNull();
   });
 });

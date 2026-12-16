@@ -494,6 +494,42 @@ export interface Task {
   /** 自动化运行任务的工作目录 / 来源（R6） */
   workspace_root?: string | null;
   automation_id?: string | null;
+  /** 对话级团队模式：开启后主 Agent 可用 team.spawn 派子任务协同 */
+  team_mode?: boolean;
+}
+
+/** 团队模式子 Agent 配置（GET/PUT /team/settings 的 members 项） */
+export interface TeamMember {
+  agent_id: string;
+  model: string;
+  key_id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface TeamSettings {
+  members: TeamMember[];
+  max_parallel: number;
+  updated_at: string | null;
+}
+
+/** 一次团队协同里的子任务快照（team.spawn 时写入） */
+export interface TeamJobMember {
+  task_id: string;
+  agent_id: string;
+  model: string;
+  label: string;
+  title: string;
+}
+
+export interface TeamJob {
+  id: string;
+  parent_task_id: string;
+  status: "running" | "completed" | "failed" | string;
+  members: TeamJobMember[];
+  summary: string | null;
+  finished_at: string | null;
+  created_at: string | null;
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */

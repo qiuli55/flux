@@ -5,7 +5,7 @@
  * 过程行是 `•` 引导的紧凑行而不是消息块；命令 stdout 运行中逐行跟进，
  * 结束后收起到最后一行，点开可回看完整输出；底部是 Working 状态行。
  */
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { Kbd } from "../aui/kbd-clean";
 import { ThinkingLoader } from "../aui/thinking-loader-clean";
@@ -253,6 +253,30 @@ function useEscapeStop(live: boolean, onStop?: () => void) {
   }, [onStop, live]);
 }
 
+/** 等待首轮响应时的轮播提示（TRAE 对话响应轮播内容）：轻量、每 4s 换一条。 */
+const WAITING_TIPS = [
+  "按 Esc 可以随时停止本轮执行",
+  "命令输出会逐行实时更新，不用等结束",
+  "在 设置 · 团队模式 里配置子 Agent，对话里就能多 Agent 协同",
+  "引用一条消息，可以让回答更聚焦",
+  "Plan 模式只读分析，不会改文件或执行命令",
+];
+
+function WaitingTip({ active }: { active: boolean }) {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setIndex((i) => (i + 1) % WAITING_TIPS.length), 4000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  if (!active) return null;
+  return (
+    <div className="stx-tip" key={index}>
+      {WAITING_TIPS[index]}
+    </div>
+  );
+}
+
 /** 底部状态行：Working…（shimmer 扫光）+ 用时（数字滚动）+ 停止（Kbd Esc）。 */
 export function StreamStatusLine({
   snapshot,
@@ -267,7 +291,8 @@ export function StreamStatusLine({
   const elapsed = (snapshot.endedAt ?? now) - snapshot.startedAt;
   useEscapeStop(snapshot.live, onStop);
   return (
-    <div className={`stx-status${snapshot.live ? " is-live" : ""}`}>
+    <>
+      <div className={`stx-status${snapshot.live ? " is-live" : ""}`}>
       {snapshot.live ? (
         <>
           <span className="stx-work">
@@ -297,7 +322,34 @@ export function StreamStatusLine({
           {snapshot.startedAt > 0 ? <span className="stx-elapsed">{formatElapsed(elapsed)}</span> : null}
         </>
       )}
-    </div>
+      </div>
+      <WaitingTip active={snapshot.live && snapshot.stages.length === 0} />
+    </>
+  );
+}
+
+/** 本轮结束后的过程摘要（TRAE 式节点自动折叠）：✓ N 步 · 耗时，点击展开/收起。 */
+function FoldSummary({
+  snapshot,
+  open,
+  onToggle,
+}: {
+  snapshot: StreamSnapshot;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const steps = snapshot.stages.filter((stage) => stage.type !== "text").length;
+  const elapsed = (snapshot.endedAt ?? Date.now()) - snapshot.startedAt;
+  return (
+    <button type="button" className="stx-fold" aria-expanded={open} onClick={onToggle}>
+      <span className={`stx-mark ${snapshot.error ? "is-fail" : "is-ok"}`}>
+        {snapshot.error ? "✗" : "✓"}
+      </span>
+      <span className="stx-fold-text">
+        执行过程 · {steps} 步{snapshot.startedAt > 0 ? ` · ${formatElapsed(elapsed)}` : ""}
+      </span>
+      <span className={`stx-chev${open ? " is-open" : ""}`} aria-hidden="true">⌄</span>
+    </button>
   );
 }
 
@@ -322,19 +374,38 @@ export function StreamTimeline({
 }: StreamTimelineProps) {
   useEscapeStop(showStatus && snapshot.live, onStop);
 
+  // TRAE 式节点自动折叠：本轮结束后过程行收成一条摘要；新一轮开始恢复展开
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const wasLive = useRef(snapshot.live);
+  useEffect(() => {
+    if (snapshot.live && !wasLive.current) setManualOpen(null);
+    wasLive.current = snapshot.live;
+  }, [snapshot.live]);
+
   if (snapshot.stages.length === 0 && snapshot.errors.length === 0 && !snapshot.live) {
     return null;
   }
 
   const lastStage = snapshot.stages[snapshot.stages.length - 1];
+  const collapsible = !snapshot.live && snapshot.stages.length > 2;
+  const folded = collapsible && manualOpen !== true;
   return (
     <div className={`stx${className ? ` ${className}` : ""}`}>
       <div className="stx-wf">
-        {snapshot.stages.map((stage, index) => (
-          <div className="stx-row" style={{ "--stx-i": Math.min(index, 5) } as CSSProperties} key={stage.id}>
-            <StageRow stage={stage} last={stage === lastStage} live={snapshot.live} />
-          </div>
-        ))}
+        {collapsible ? (
+          <FoldSummary
+            snapshot={snapshot}
+            open={!folded}
+            onToggle={() => setManualOpen(folded ? true : false)}
+          />
+        ) : null}
+        {folded
+          ? null
+          : snapshot.stages.map((stage, index) => (
+              <div className="stx-row" style={{ "--stx-i": Math.min(index, 5) } as CSSProperties} key={stage.id}>
+                <StageRow stage={stage} last={stage === lastStage} live={snapshot.live} />
+              </div>
+            ))}
         {snapshot.errors.map((line) => (
           <div className="stx-error" key={line.id} role="alert">
             {line.text}
