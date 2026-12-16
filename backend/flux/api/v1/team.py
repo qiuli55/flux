@@ -70,3 +70,32 @@ async def list_team_jobs(
 ) -> dict[str, object]:
     jobs = await container.team.list_jobs(uuid.UUID(task_id))
     return ok([job.to_dict() for job in jobs])
+
+
+class TeamSteerPayload(BaseModel):
+    instruction: str
+    target: str = "all"
+
+
+@router.get("/jobs/{job_id}/messages")
+async def list_board_messages(
+    job_id: str, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """Swarm 消息板：协调者与用户发给 worker 的广播/定向指令。"""
+    messages = await container.team.list_messages(uuid.UUID(job_id))
+    return ok([message.to_dict() for message in messages])
+
+
+@router.post("/jobs/{job_id}/steer")
+async def steer_job(
+    job_id: str, payload: TeamSteerPayload, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """界面上的人给 worker 追加指令：写消息板 + 唤醒目标 worker。"""
+    result = await container.team.steer(
+        container=container,
+        job_id=uuid.UUID(job_id),
+        instruction=payload.instruction,
+        target=payload.target or "all",
+        author="user",
+    )
+    return ok(result)

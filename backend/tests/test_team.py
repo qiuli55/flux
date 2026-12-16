@@ -136,6 +136,95 @@ async def test_spawn_requires_members_and_creates_child_tasks(container, monkeyp
         assert child.status == TaskStatus.PENDING
 
 
+async def test_monitor_verify_appends_verdict(container, monkeypatch):
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    child = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="子任务", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_status(child.id, TaskStatus.COMPLETED)
+    from flux.core.task_engine.repository import MessageDraft
+
+    await container.task_repo.add_messages(
+        child.id, [MessageDraft(role="assistant", content="结论", kind="text")]
+    )
+    from flux.models.team import TeamJob
+
+    async with container.session_factory() as session:
+        row = TeamJob(
+            id=uuid.uuid4(),
+            parent_task_id=parent.id,
+            status="running",
+            verify=True,
+            members=[{"task_id": str(child.id), "label": "甲", "model": "m1"}],
+        )
+        session.add(row)
+        await session.commit()
+        job_id = row.id
+
+    async def fake_verifier(_container, _job, _summary):
+        return "通过"
+
+    monkeypatch.setattr(container.team, "_run_verifier", fake_verifier)
+    await container.team._monitor(container, job_id)
+    stored = await container.team.job(job_id)
+    assert "验证意见" in (stored.summary or "")
+    assert "通过" in stored.summary
+
+
+async def test_board_and_steer_resume_workers(container, monkeypatch):
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_team_mode(parent.id, True)
+    await container.team.update_settings(
+        members=[{"agent_id": str(uuid.uuid4()), "model": "m1", "label": "甲", "enabled": True}],
+        max_parallel=2,
+    )
+    started: list[tuple[object, dict]] = []
+
+    async def fake_start(task, **kwargs):
+        started.append((task, kwargs))
+        return SimpleNamespace(task=task, run={})
+
+    async def no_monitor(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(container.task_run_service, "start", fake_start)
+    monkeypatch.setattr(container.team, "_monitor", no_monitor)
+    job = await container.team.spawn(
+        container=container,
+        parent_task=parent,
+        subtasks=[{"title": "A", "instruction": "做 A"}],
+    )
+    child_id = uuid.UUID(job.members[0]["task_id"])
+    await container.task_repo.set_status(child_id, TaskStatus.COMPLETED)
+
+    # 广播 steer：写板 + 唤醒已完成 worker，followup 带消息板上下文
+    result = await container.team.steer(
+        container=container, job_id=job.id, instruction="补充一点", target="all"
+    )
+    assert result["resumed"] == [str(child_id)]
+    followup = started[-1][1]["followup"]
+    assert "补充一点" in followup
+    assert "团队消息板" in followup
+    messages = await container.team.list_messages(job.id)
+    assert [m.body for m in messages] == ["补充一点"]
+
+    # 运行中的 worker 不重复启动，只留板
+    await container.task_repo.set_status(child_id, TaskStatus.RUNNING)
+    again = await container.team.steer(
+        container=container, job_id=job.id, instruction="再补一点", target="all"
+    )
+    assert again["resumed"] == []
+    assert again["already_running"] == [str(child_id)]
+
+    # 定向到不存在的 worker 报错
+    with pytest.raises(Exception, match="目标 worker"):
+        await container.team.post_message(job_id=job.id, body="x", target="nobody")
+
+
 async def test_monitor_summarizes_children_into_parent(container):
     parent = await container.task_repo.create(
         task_id=uuid.uuid4(),

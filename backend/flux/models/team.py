@@ -59,6 +59,10 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     members: Mapped[list] = mapped_column(JSON, default=list)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: 是否在子任务完成后自动追加一个 verifier 校验产出
+    verify: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="0"
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,5 +72,34 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "members": list(self.members or []),
             "summary": self.summary,
             "finished_at": _iso(self.finished_at),
+            "created_at": _iso(self.created_at),
+            "verify": bool(self.verify),
+        }
+
+
+class TeamMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Swarm 共享消息板：协调者 / 用户发给 worker 的广播或定向消息。
+
+    定向 steer 时消息会随 followup 注入对应 worker 的下一轮；
+    广播（target=all）则注入所有 worker。worker 之间不直接互发，
+    需要交换的信息由主 Agent 汇总后通过消息板同步（与 Kimi Code swarm 的 Board 一致）。
+    """
+
+    __tablename__ = "team_messages"
+
+    job_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), index=True)
+    #: 发言者：coordinator（主 Agent）/ user（界面里的人）
+    author: Mapped[str] = mapped_column(String(16), default="coordinator")
+    #: 目标：all = 广播；否则为某个 member 的 task_id
+    target: Mapped[str] = mapped_column(String(64), default="all")
+    body: Mapped[str] = mapped_column(Text)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "job_id": str(self.job_id),
+            "author": self.author,
+            "target": self.target,
+            "body": self.body,
             "created_at": _iso(self.created_at),
         }

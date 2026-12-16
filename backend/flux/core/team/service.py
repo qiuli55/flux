@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from flux.enums import TaskStatus
 from flux.errors import BadRequestError, NotFoundError, ValidationError
-from flux.models.team import TeamJob, TeamSettings
+from flux.models.team import TeamJob, TeamMessage, TeamSettings
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,7 @@ class TeamService:
         container: Any,
         parent_task: Any,
         subtasks: list[dict[str, Any]],
+        verify: bool = False,
     ) -> TeamJob:
         settings = await self.settings()
         members = self.enabled_members(settings)
@@ -132,9 +133,25 @@ class TeamService:
                     f"子任务「{title}」缺少 instruction", details={"param": "subtasks"}
                 )
             task_id = uuid.uuid4()
+            # Swarm 式 brief：每个 worker 有名字、独立上下文、共享目标与同伴名单，
+            # 不互相粘贴完整历史；协作信息由主 Agent 通过消息板同步。
+            siblings = "、".join(
+                str(s.get("title") or f"子任务 {i + 1}").strip()
+                for i, s in enumerate(subtasks)
+                if i != index
+            ) or "无"
+            shared_goal = (parent_task.description or "").strip().splitlines()[0:1]
+            brief = (
+                f"你是团队协同中的 worker「{title}」。\n"
+                f"共享目标：{shared_goal[0] if shared_goal else '见子任务说明'}\n"
+                f"其他 worker：{siblings}\n"
+                "只聚焦你的子任务；最终回复会被主 Agent 汇总，"
+                "需要协作信息时等待主 Agent 通过团队消息板同步。\n\n"
+                f"子任务说明：\n{instruction}"
+            )
             task = await container.task_repo.create(
                 task_id=task_id,
-                description=f"{title}\n\n{instruction}",
+                description=f"{title}\n\n{brief}",
                 priority=100,
                 project_id=parent_task.project_id,
                 agent_id=uuid.UUID(str(member["agent_id"])),
@@ -164,12 +181,108 @@ class TeamService:
                 parent_task_id=parent_task.id,
                 status="running",
                 members=sorted(snapshot, key=lambda item: item["title"]),
+                verify=bool(verify),
             )
             session.add(job)
             await session.commit()
 
         asyncio.create_task(self._monitor(container, job_id))
         return job
+
+    # --- 消息板（Swarm Board） ---
+
+    async def post_message(
+        self,
+        *,
+        job_id: uuid.UUID,
+        body: str,
+        author: str = "coordinator",
+        target: str = "all",
+    ) -> TeamMessage:
+        text = body.strip()
+        if not text:
+            raise ValidationError("消息不能为空", details={"param": "body"})
+        async with self._session_factory() as session:
+            job = await session.get(TeamJob, job_id)
+            if job is None:
+                raise NotFoundError(f"团队任务 {job_id} 不存在", details={"job_id": str(job_id)})
+            if target != "all":
+                member_ids = {str(m.get("task_id")) for m in (job.members or [])}
+                if target not in member_ids:
+                    raise ValidationError(
+                        "目标 worker 不存在于这次协同", details={"target": target}
+                    )
+            message = TeamMessage(
+                id=uuid.uuid4(), job_id=job_id, author=author, target=target, body=text
+            )
+            session.add(message)
+            await session.commit()
+            await session.refresh(message)
+            return message
+
+    async def list_messages(self, job_id: uuid.UUID, limit: int = 50) -> list[TeamMessage]:
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(TeamMessage)
+                .where(TeamMessage.job_id == job_id)
+                .order_by(TeamMessage.created_at.asc())
+                .limit(limit)
+            )
+            return list(rows)
+
+    async def board_context(self, job_id: uuid.UUID, limit: int = 10) -> str:
+        """注入 worker 下一轮的板面上下文：只带最近几条，不无限膨胀。"""
+        messages = await self.list_messages(job_id, limit=limit)
+        if not messages:
+            return ""
+        lines = ["## 团队消息板（最新在下）"]
+        for message in messages:
+            who = "用户" if message.author == "user" else "协调者"
+            lines.append(f"- [{who}] {message.body}")
+        return "\n".join(lines)
+
+    async def steer(
+        self,
+        *,
+        container: Any,
+        job_id: uuid.UUID,
+        instruction: str,
+        target: str = "all",
+        author: str = "coordinator",
+    ) -> dict[str, Any]:
+        """把指令写到消息板，并唤醒对应 worker（followup 续跑，保留各自上下文）。
+
+        正在运行的 worker 不重复起 Run：指令已在板上，等它本轮结束后再 steer 即可。
+        """
+        message = await self.post_message(
+            job_id=job_id, body=instruction, author=author, target=target
+        )
+        job = await self.job(job_id)
+        targets = [
+            m
+            for m in (job.members or [])
+            if target == "all" or str(m.get("task_id")) == target
+        ]
+        board = await self.board_context(job_id)
+        followup = f"{instruction}\n\n{board}" if board else instruction
+        resumed: list[str] = []
+        already_running: list[str] = []
+        for member in targets:
+            child_id = uuid.UUID(str(member["task_id"]))
+            child = await container.task_repo.get(child_id)
+            if child is None:
+                continue
+            if child.status == TaskStatus.RUNNING:
+                already_running.append(str(child_id))
+                continue
+            with contextlib.suppress(Exception):
+                await container.task_run_service.start(child, followup=followup)
+                resumed.append(str(child_id))
+        return {
+            "message": message.to_dict(),
+            "resumed": resumed,
+            "already_running": already_running,
+        }
 
     # --- 汇总 ---
 
@@ -199,6 +312,49 @@ class TeamService:
             job.summary = summary
             job.finished_at = _utcnow()
             await session.commit()
+
+    async def _run_verifier(self, container: Any, job: TeamJob, summary: str) -> str:
+        """spawn(verify=true) 时追加的验证者：审一遍团队产出，给出结论与必须修正的点。"""
+        settings = await self.settings()
+        members = self.enabled_members(settings)
+        if not members:
+            return ""
+        member = members[0]
+        try:
+            task_id = uuid.uuid4()
+            task = await container.task_repo.create(
+                task_id=task_id,
+                description=(
+                    "验证\n\n请校验以下团队协作结果：是否完整覆盖目标、结论是否相互一致、"
+                    "有无明显错误或遗漏。只输出简短结论和必须修正的点（没有则说通过）。\n\n"
+                    f"{summary}"
+                ),
+                priority=100,
+                project_id=None,
+                agent_id=uuid.UUID(str(member["agent_id"])),
+                model=(member.get("model") or None),
+                api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
+            )
+            with contextlib.suppress(Exception):
+                await container.task_run_service.start(task)
+            deadline = _utcnow().timestamp() + 300.0
+            terminal = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+            while _utcnow().timestamp() < deadline:
+                current = await container.task_repo.get(task_id)
+                if current is not None and current.status in terminal:
+                    break
+                await asyncio.sleep(_POLL_SECONDS)
+            messages, _ = await container.task_repo.list_messages(task_id, limit=20)
+            for message in reversed(messages):
+                if (
+                    message.role == "assistant"
+                    and message.kind == "text"
+                    and message.content.strip()
+                ):
+                    return message.content.strip()[:2000]
+        except Exception:  # noqa: BLE001 - verifier 失败不应拖垮整个汇总
+            logger.exception("verifier 运行失败 job=%s", job.id)
+        return ""
 
     async def _monitor(self, container: Any, job_id: uuid.UUID) -> None:
         """等所有子任务终态 → 汇总成一条团队报告写回父对话 → 让主 Agent 续写。"""
@@ -254,6 +410,10 @@ class TeamService:
                     reason = answer or "未产出结果"
                     lines.append(f"- **{label}**：失败 — {reason[:300]}")
             summary = "\n".join(lines)
+            if job.verify:
+                verdict = await self._run_verifier(container, job, summary)
+                if verdict:
+                    summary = f"{summary}\n\n## 验证意见\n{verdict}"
             status = "completed" if failures == 0 else "failed"
 
             # 团队报告落回父对话（用户在同一个对话里看到每个子 Agent 的产出）
