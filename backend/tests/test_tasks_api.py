@@ -50,6 +50,8 @@ _RESPONSE_KEYS = {
     "bot_name",
     "avatar_shape",
     "avatar_color",
+    # 对话级团队模式（team.spawn 开关）
+    "team_mode",
 }
 
 
