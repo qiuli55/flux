@@ -121,10 +121,8 @@ class TeamService:
 
         job_id = uuid.uuid4()
         snapshot: list[dict[str, Any]] = []
-        semaphore = asyncio.Semaphore(max(1, settings.max_parallel))
-        started: list[asyncio.Task[None]] = []
 
-        async def start_one(index: int, spec: dict[str, Any]) -> None:
+        for index, spec in enumerate(subtasks):
             member = members[index % len(members)]
             title = str(spec.get("title") or f"子任务 {index + 1}").strip()
             instruction = str(spec.get("instruction") or "").strip()
@@ -149,7 +147,7 @@ class TeamService:
                 "需要协作信息时等待主 Agent 通过团队消息板同步。\n\n"
                 f"子任务说明：\n{instruction}"
             )
-            task = await container.task_repo.create(
+            await container.task_repo.create(
                 task_id=task_id,
                 description=f"{title}\n\n{brief}",
                 priority=100,
@@ -167,13 +165,6 @@ class TeamService:
                     "title": title,
                 }
             )
-            async with semaphore:
-                with contextlib.suppress(Exception):
-                    await container.task_run_service.start(task)
-
-        for i, spec in enumerate(subtasks):
-            started.append(asyncio.create_task(start_one(i, spec)))
-        await asyncio.gather(*started)
 
         async with self._session_factory() as session:
             job = TeamJob(
@@ -186,8 +177,60 @@ class TeamService:
             session.add(job)
             await session.commit()
 
+        # 调度与汇总都在后台：spawn 立刻返回，主 Agent 可以继续对话。
+        asyncio.create_task(
+            self._run_members(container, job_id, max(1, settings.max_parallel))
+        )
         asyncio.create_task(self._monitor(container, job_id))
         return job
+
+    async def _run_members(
+        self, container: Any, job_id: uuid.UUID, parallel: int
+    ) -> None:
+        """Swarm 调度：并发名额从 worker 启动一直持有到任务终态（完成/失败/取消）。
+
+        之前的实现只在 `start()` 返回前持有信号量，max_parallel 形同虚设；
+        现在下一批要等前面的 worker 真正结束才会启动。启动失败会把子任务标记为
+        失败（看板上可见），而不是让汇总一直空等。
+        """
+        job = await self.job(job_id)
+        if job is None:
+            return
+        semaphore = asyncio.Semaphore(parallel)
+        terminal = {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }
+
+        async def run_one(member: dict[str, Any]) -> None:
+            child_id = uuid.UUID(str(member["task_id"]))
+            async with semaphore:
+                child = await container.task_repo.get(child_id)
+                if child is None or child.status in terminal:
+                    return
+                try:
+                    await container.task_run_service.start(child)
+                except Exception:  # noqa: BLE001 - 启动失败要落到看板，不能静默
+                    logger.exception(
+                        "worker 启动失败 job=%s child=%s", job_id, child_id
+                    )
+                    with contextlib.suppress(Exception):
+                        await container.task_repo.set_status(
+                            child_id, TaskStatus.FAILED
+                        )
+                    return
+                deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS
+                while _utcnow().timestamp() < deadline:
+                    current = await container.task_repo.get(child_id)
+                    if current is None or current.status in terminal:
+                        return
+                    await asyncio.sleep(_POLL_SECONDS)
+
+        await asyncio.gather(
+            *(run_one(member) for member in (job.members or [])),
+            return_exceptions=True,
+        )
 
     # --- 消息板（Swarm Board） ---
 
@@ -303,13 +346,16 @@ class TeamService:
             )
             return list(rows)
 
-    async def _finish(self, job_id: uuid.UUID, status: str, summary: str) -> None:
+    async def _finish(
+        self, job_id: uuid.UUID, status: str, summary: str, verdict: str | None = None
+    ) -> None:
         async with self._session_factory() as session:
             job = await session.get(TeamJob, job_id)
             if job is None:
                 return
             job.status = status
             job.summary = summary
+            job.verdict = verdict
             job.finished_at = _utcnow()
             await session.commit()
 
@@ -326,7 +372,8 @@ class TeamService:
                 task_id=task_id,
                 description=(
                     "验证\n\n请校验以下团队协作结果：是否完整覆盖目标、结论是否相互一致、"
-                    "有无明显错误或遗漏。只输出简短结论和必须修正的点（没有则说通过）。\n\n"
+                    "有无明显错误或遗漏。结论第一行必须以「通过」或「不通过」开头，"
+                    "然后给出必须修正的点（没有则说通过）。\n\n"
                     f"{summary}"
                 ),
                 priority=100,
@@ -410,11 +457,15 @@ class TeamService:
                     reason = answer or "未产出结果"
                     lines.append(f"- **{label}**：失败 — {reason[:300]}")
             summary = "\n".join(lines)
+            verdict: str | None = None
             if job.verify:
-                verdict = await self._run_verifier(container, job, summary)
+                verdict = await self._run_verifier(container, job, summary) or None
                 if verdict:
                     summary = f"{summary}\n\n## 验证意见\n{verdict}"
-            status = "completed" if failures == 0 else "failed"
+            # 执行完成 ≠ 复核通过：否定结论（「不通过」开头）把这次协同标为 failed，
+            # 界面上把「执行结果」与「复核结论」分开呈现（verdict 字段）。
+            verdict_failed = bool(verdict) and verdict.lstrip().startswith("不通过")
+            status = "completed" if failures == 0 and not verdict_failed else "failed"
 
             # 团队报告落回父对话（用户在同一个对话里看到每个子 Agent 的产出）
             from flux.core.task_engine.repository import MessageDraft
@@ -430,7 +481,7 @@ class TeamService:
                     )
                 ],
             )
-            await self._finish(job_id, status, summary)
+            await self._finish(job_id, status, summary, verdict)
 
             # 让主 Agent 基于团队结果续写最终答复（父任务仍在跑时不打断它）
             parent = await container.task_repo.get(parent_id)

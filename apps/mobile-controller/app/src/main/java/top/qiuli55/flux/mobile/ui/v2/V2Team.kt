@@ -209,6 +209,18 @@ private fun TeamJobCard(
             10.5f,
             V2Colors.ink(.45f),
         )
+        job.verdict?.takeIf { it.isNotBlank() }?.let { verdict ->
+            Spacer(Modifier.height(4.dp))
+            Label(
+                "复核结论 · ${verdict.lineSequence().firstOrNull().orEmpty()}",
+                10.5f,
+                if (verdict.trimStart().startsWith("不通过")) V2Colors.rose else V2Colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(V2Colors.ink(.04f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         if (expanded) {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {

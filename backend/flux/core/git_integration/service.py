@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from flux.core.event.bus import EventBus, Events
 from flux.core.git_integration.client import (
@@ -22,12 +24,20 @@ from flux.core.git_integration.client import (
     GitDiff,
     GitStatus,
 )
+from flux.core.virtual_workspace.apply_engine import (
+    resolve_workspace_root,
+    safe_relative_path,
+)
 from flux.core.virtual_workspace.service import VirtualWorkspaceService
 from flux.enums import VirtualChangeStatus
-from flux.errors import InvalidTransitionError, ValidationError
+from flux.errors import ConflictError, InvalidTransitionError, ValidationError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 class GitService:
@@ -106,8 +116,13 @@ class GitService:
 
         `change_ids` 与 `paths` 都传时以 `change_ids` 解析出的路径为准（二者取并集，
         由前者把关状态）。都不传表示提交用户自己 `git add` 过的暂存区内容。
+
+        按 `change_ids` 提交时会把提交内容绑定到用户审阅过的那份差异：落盘后又被
+        手工改过的文件会被拒绝，必须重新审阅后再提交（§7.5）。
         """
-        resolved = await self._paths_from_change_ids(change_ids)
+        resolved = await self._paths_from_change_ids(
+            change_ids, workspace_root=workspace_root
+        )
         target_paths = [*resolved, *(paths or [])]
         commit = await asyncio.to_thread(
             self._git.commit,
@@ -119,12 +134,16 @@ class GitService:
         return commit
 
     async def _paths_from_change_ids(
-        self, change_ids: Sequence[str | uuid.UUID] | None
+        self,
+        change_ids: Sequence[str | uuid.UUID] | None,
+        *,
+        workspace_root: str | Path | None = None,
     ) -> list[str]:
         if not change_ids:
             return []
         if self._workspace is None:
             raise ValidationError("未接入 Virtual Workspace，无法按 change_ids 提交")
+        root = resolve_workspace_root(workspace_root or self._git.workspace_root)
         paths: list[str] = []
         for change_id in change_ids:
             change = await self._workspace.get(change_id)
@@ -134,8 +153,52 @@ class GitService:
                     "只有 applied（已批准、已落盘、测试通过）的改动才能提交",
                     details={"change_id": str(change.id), "status": change.status},
                 )
+            self._assert_reviewed_content_intact(change, root)
             paths.append(change.file_path)
         return paths
+
+    @staticmethod
+    def _assert_reviewed_content_intact(change: Any, root: Path) -> None:
+        """提交内容绑定到用户审阅过的差异：磁盘内容必须仍等于批准落盘的那份。
+
+        只按路径提交会把后写的手工改动一起带进历史；这里逐文件复验，
+        delete 类提案则要求文件确实不存在。
+        """
+        target = root / safe_relative_path(change.file_path)
+        kind = (change.kind or "modify").lower()
+        if kind == "delete":
+            if target.exists():
+                raise ConflictError(
+                    f"{change.file_path} 的删除提案已被改动（文件又存在），请重新审阅",
+                    details={
+                        "change_id": str(change.id),
+                        "file_path": change.file_path,
+                        "reason": "content_changed_after_review",
+                    },
+                )
+            return
+        expected = change.proposed_content
+        if expected is None:
+            raise ConflictError(
+                f"{change.file_path} 缺少审阅内容，无法核对",
+                details={"change_id": str(change.id), "file_path": change.file_path},
+            )
+        try:
+            current = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConflictError(
+                f"无法读取 {change.file_path} 的当前内容，请重新审阅后再提交",
+                details={"change_id": str(change.id), "file_path": change.file_path},
+            ) from exc
+        if _content_hash(current) != _content_hash(expected):
+            raise ConflictError(
+                f"{change.file_path} 在确认后被改动，请重新审阅差异后再提交",
+                details={
+                    "change_id": str(change.id),
+                    "file_path": change.file_path,
+                    "reason": "content_changed_after_review",
+                },
+            )
 
     async def _publish(
         self, commit: GitCommit, *, change_ids: Sequence[str | uuid.UUID] | None

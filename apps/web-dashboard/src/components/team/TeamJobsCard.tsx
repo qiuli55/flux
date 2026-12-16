@@ -140,6 +140,15 @@ export function TeamJobsCard({ taskId }: { taskId: string }) {
               {running ? `已完成 ${doneCount}/${job.members.length}` : "结果已汇总到当前对话"}
               {job.verify ? " · 含验证者" : ""}
             </div>
+            {!running && job.verdict ? (
+              <div
+                className={`tm-verdict${
+                  job.verdict.trimStart().startsWith("不通过") ? " is-fail" : " is-ok"
+                }`}
+              >
+                复核结论 · {job.verdict.split("\n")[0]}
+              </div>
+            ) : null}
 
             {!expanded ? (
               <ul className="tm-list">

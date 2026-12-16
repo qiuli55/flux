@@ -120,7 +120,8 @@ def team_tools() -> tuple[ToolSpec, ...]:
                 "团队模式：把可并行的子任务派给配置好的子 Agent（各自可指定 Agent 与模型）。\n"
                 "仅在对话开启「团队模式」时可用；每个 worker 有独立上下文与明确 brief，"
                 "全部完成后结果自动汇总回本对话，再由你基于结果继续回答。"
-                "subtasks 每项包含 title 与 instruction；verify=true 会在汇总前追加一个 verifier 校验产出。"
+                "subtasks 每项包含 title 与 instruction；"
+                "verify=true 会在汇总前追加一个 verifier 校验产出。"
             ),
             input_schema={
                 "type": "object",

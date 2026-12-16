@@ -532,6 +532,8 @@ export interface TeamJob {
   created_at: string | null;
   /** 汇总前是否追加 verifier 校验 */
   verify?: boolean;
+  /** 验证者结论原文；否定结论会把 job 标为 failed */
+  verdict?: string | null;
 }
 
 /** Swarm 消息板消息（GET /team/jobs/{id}/messages） */

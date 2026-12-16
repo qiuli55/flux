@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 
@@ -12,6 +13,19 @@ from flux.enums import TaskStatus
 
 def _agent_id() -> str:
     return str(uuid.uuid4())
+
+
+async def _wait_until(predicate, timeout: float = 2.0) -> bool:
+    """后台调度（名额/汇总）是异步的，测试里轮询到条件成立或超时。"""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.01)
+    return predicate()
 
 
 async def test_team_settings_defaults_and_validation(container):
@@ -127,7 +141,7 @@ async def test_spawn_requires_members_and_creates_child_tasks(container, monkeyp
     assert len(job.members) == 2
     # 关闭的成员不参与：两个子任务都派给同一个启用的成员
     assert {m["agent_id"] for m in job.members} == {agent}
-    assert len(started) == 2
+    assert await _wait_until(lambda: len(started) == 2)
 
     child_ids = [uuid.UUID(str(m["task_id"])) for m in job.members]
     for child_id in child_ids:
@@ -169,8 +183,119 @@ async def test_monitor_verify_appends_verdict(container, monkeypatch):
     monkeypatch.setattr(container.team, "_run_verifier", fake_verifier)
     await container.team._monitor(container, job_id)
     stored = await container.team.job(job_id)
+    assert stored.status == "completed"
+    assert stored.verdict == "通过"
     assert "验证意见" in (stored.summary or "")
     assert "通过" in stored.summary
+
+
+async def test_monitor_negative_verdict_marks_job_failed(container, monkeypatch):
+    """回归：执行完成 ≠ 复核通过；verifier 给否定结论时 job 应标记 failed。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    child = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="子任务", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_status(child.id, TaskStatus.COMPLETED)
+    from flux.core.task_engine.repository import MessageDraft
+
+    await container.task_repo.add_messages(
+        child.id, [MessageDraft(role="assistant", content="结论", kind="text")]
+    )
+    from flux.models.team import TeamJob
+
+    async with container.session_factory() as session:
+        row = TeamJob(
+            id=uuid.uuid4(),
+            parent_task_id=parent.id,
+            status="running",
+            verify=True,
+            members=[{"task_id": str(child.id), "label": "甲", "model": "m1"}],
+        )
+        session.add(row)
+        await session.commit()
+        job_id = row.id
+
+    async def fake_verifier(_container, _job, _summary):
+        return "不通过：结论与目标不一致"
+
+    monkeypatch.setattr(container.team, "_run_verifier", fake_verifier)
+    await container.team._monitor(container, job_id)
+    stored = await container.team.job(job_id)
+    assert stored.status == "failed"
+    assert stored.verdict == "不通过：结论与目标不一致"
+
+
+async def test_spawn_max_parallel_holds_slot_until_terminal(container, monkeypatch):
+    """回归：并发名额必须持有到 worker 终态，max_parallel=1 时同时只有一个在跑。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_team_mode(parent.id, True)
+    await container.team.update_settings(
+        members=[{"agent_id": str(uuid.uuid4()), "model": "m1", "label": "甲", "enabled": True}],
+        max_parallel=1,
+    )
+    started: list[str] = []
+
+    async def fake_start(task, **_kwargs):
+        started.append(str(task.id))
+        await container.task_repo.set_status(task.id, TaskStatus.RUNNING)
+        return SimpleNamespace(task=task, run={})
+
+    async def no_monitor(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(container.task_run_service, "start", fake_start)
+    monkeypatch.setattr(container.team, "_monitor", no_monitor)
+    await container.team.spawn(
+        container=container,
+        parent_task=parent,
+        subtasks=[{"title": f"T{i}", "instruction": "做"} for i in range(3)],
+    )
+
+    assert await _wait_until(lambda: len(started) == 1)
+    await asyncio.sleep(0.05)
+    # 第一个还在运行：名额未释放，后面的不能启动
+    assert len(started) == 1
+    await container.task_repo.set_status(uuid.UUID(started[0]), TaskStatus.COMPLETED)
+    assert await _wait_until(lambda: len(started) == 2)
+    await asyncio.sleep(0.05)
+    assert len(started) == 2
+    await container.task_repo.set_status(uuid.UUID(started[1]), TaskStatus.FAILED)
+    assert await _wait_until(lambda: len(started) == 3)
+
+
+async def test_spawn_start_failure_marks_child_failed(container, monkeypatch):
+    """回归：启动失败不能静默——子任务标记失败，看板与汇总都能看到原因。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_team_mode(parent.id, True)
+    await container.team.update_settings(
+        members=[{"agent_id": str(uuid.uuid4()), "model": "m1", "label": "甲", "enabled": True}],
+        max_parallel=2,
+    )
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("runtime 不可用")
+
+    async def no_monitor(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(container.task_run_service, "start", boom)
+    monkeypatch.setattr(container.team, "_monitor", no_monitor)
+    job = await container.team.spawn(
+        container=container, parent_task=parent, subtasks=[{"title": "A", "instruction": "做"}]
+    )
+    child_id = uuid.UUID(job.members[0]["task_id"])
+
+    async def failed() -> bool:
+        child = await container.task_repo.get(child_id)
+        return child.status == TaskStatus.FAILED
+
+    assert await _wait_until(failed)
 
 
 async def test_board_and_steer_resume_workers(container, monkeypatch):

@@ -47,8 +47,8 @@ from flux.models.supervisor import (
     SupervisorTrigger,
 )
 from flux.models.task import Task, TaskMessage
-from flux.models.team import TeamJob, TeamSettings
 from flux.models.task_memory import TaskMemoryCard
+from flux.models.team import TeamJob, TeamSettings
 from flux.models.terminal import TerminalEvent, TerminalSession
 from flux.models.usage import UsageRecord, UsageSnapshot
 from flux.models.user import Organization, OrganizationMember, ProviderAccount, User

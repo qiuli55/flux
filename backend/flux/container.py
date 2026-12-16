@@ -82,7 +82,6 @@ from flux.core.project_brain.repository import ProjectBrainRepository
 from flux.core.project_brain.service import ProjectBrain
 from flux.core.project_files.explorer import WorkspaceFileExplorer
 from flux.core.project_scanner.scanner import ProjectScanner
-from flux.core.team import TeamService
 from flux.core.supervisor import (
     FeishuChannel,
     FeishuWebhook,
@@ -110,6 +109,7 @@ from flux.core.task_engine.memory_repository import TaskMemoryRepository
 from flux.core.task_engine.repository import TaskRepository
 from flux.core.task_engine.scheduler import TaskScheduler
 from flux.core.task_engine.stream import TaskStreamHub, TaskStreamRelay
+from flux.core.team import TeamService
 from flux.core.terminal.pty_service import HumanPtyService, create_human_pty_service
 from flux.core.terminal.repository import TerminalRepository
 from flux.core.terminal.service import TerminalService

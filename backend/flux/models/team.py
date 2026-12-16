@@ -63,6 +63,8 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     verify: Mapped[bool] = mapped_column(
         nullable=False, default=False, server_default="0"
     )
+    #: 验证者给出的结论原文；否定结论（「不通过」开头）会把 job 标成 failed
+    verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +76,7 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "finished_at": _iso(self.finished_at),
             "created_at": _iso(self.created_at),
             "verify": bool(self.verify),
+            "verdict": self.verdict,
         }
 
 

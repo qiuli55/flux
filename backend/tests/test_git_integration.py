@@ -20,7 +20,13 @@ from flux.core.git_integration.client import (
 )
 from flux.core.git_integration.service import GitService
 from flux.enums import VirtualChangeStatus
-from flux.errors import GitError, InvalidTransitionError, NotAGitRepositoryError, ValidationError
+from flux.errors import (
+    ConflictError,
+    GitError,
+    InvalidTransitionError,
+    NotAGitRepositoryError,
+    ValidationError,
+)
 
 GIT_ENV = {
     # 让临时仓库不依赖开发机的 git 身份配置
@@ -292,6 +298,25 @@ async def test_service_commits_only_applied_changes(
     assert commit.files == ("app/main.py",)
     events = [event for event, _ in apply_container.bus.history]
     assert "git.committed" in events
+
+
+async def test_service_rejects_commit_when_file_changed_after_review(
+    apply_container: Container, workspace_root: Path
+) -> None:
+    """回归：提交绑定到用户审阅过的内容；确认后手工改过的文件不得被带进提交。"""
+    _repo(workspace_root)
+    (workspace_root / "app").mkdir(exist_ok=True)
+    (workspace_root / "app" / "main.py").write_text("v2\n", encoding="utf-8")
+    change_id = await _applied_change(apply_container)
+    # 用户确认之后，又手工改了同一个文件
+    (workspace_root / "app" / "main.py").write_text("v2 + 手工改动\n", encoding="utf-8")
+
+    with pytest.raises(ConflictError) as excinfo:
+        await apply_container.git.commit("feat: 不该提交", change_ids=[change_id])
+
+    assert excinfo.value.details["reason"] == "content_changed_after_review"
+    # 手工改动没有被带进任何提交
+    assert _git(workspace_root, "log", "-1", "--format=%s").strip() == "chore: 初始化仓库"
 
 
 async def test_service_rejects_pending_change(apply_container: Container) -> None:

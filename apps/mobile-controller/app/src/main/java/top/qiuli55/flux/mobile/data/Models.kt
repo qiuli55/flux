@@ -1044,6 +1044,8 @@ data class TeamJob(
     val summary: String? = null,
     /** 汇总前是否追加 verifier 校验。 */
     val verify: Boolean = false,
+    /** 验证者结论原文；否定结论会把 job 标为 failed。 */
+    val verdict: String? = null,
 )
 
 /** Swarm 消息板消息（GET /team/jobs/{id}/messages）。 */
