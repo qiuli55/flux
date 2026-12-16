@@ -110,3 +110,64 @@
 `/git/review/preview|commit|receipt`、`/github/status`、`/github/repos`、`/github/repos/{owner}/{repo}/branches`、`/github/repos/{owner}/{repo}/pulls`。
 本轮新增（子代理交付后给样例）：`GET /git/repos`、`POST /git/repos/clone`、`GET /git/log`、`POST /git/fetch|pull|push`、`POST /git/branch/delete`，
 以及全部 `/git/*` 端点的可选 `project_id` 参数。**前端先按上面这些路径写，不要自造接口**；契约有出入时先回报再改。
+
+## 后端实测样例（候选 `8f1df67`，已部署）
+
+> 以下均为子代理在真实临时仓库上跑出的响应，前端按此对接；字段拿不到时为 `null`，不要编造。
+
+### `GET /api/v1/git/repos`
+
+`metadata` 里 `github_connected` / `github_login` / `github_error` 表示绑定状态；未绑定时只返回本地仓库。
+
+```json
+{ "source": "local", "name": "脏仓库", "project_id": "566ea5a1-…", "path": "/tmp/…/dirty-repo",
+  "remote_url": null, "branch": "main", "detached": false,
+  "has_uncommitted_changes": true, "can_open": true, "reason": null }
+```
+
+GitHub 条目：`source=github`、`project_id=null`、`path=null`、`owner` / `repo` / `full_name` / `default_branch` / `private` / `clone_url`，
+`can_open=false`、`reason="GitHub 仓库尚未克隆到本地，请先克隆"`。
+
+### `POST /api/v1/git/repos/clone` `{owner, repo, branch?}`
+
+- 目录已存在 → 409 `data.reason=directory_exists`（带 `path`）
+- 未绑定 GitHub → 503 `code=configuration_error`，`data.hint` 提示先登录
+- 非法仓库名（如 `../evil`）→ 422
+- 成功 → `data` 含 `project_id` / `name` / `path` / `repository` / `remote_url` / `branch`
+
+### `POST /api/v1/git/fetch` `{project_id}`
+
+→ `data {action:"fetch", output, branch, upstream}`；无远端 → 409 `no_remote`。
+
+### `POST /api/v1/git/pull` `{project_id}`
+
+工作区脏 → 409 `data {reason:"dirty_worktree", files:[…]}`（不自动 stash）；无上游 `no_upstream`；分离 HEAD `detached_head`；
+成功 → `data {action:"pull", output, branch, upstream}`（`--ff-only`，分叉时返回 `git_failed` 并带 git 原文）。
+
+### `POST /api/v1/git/push` `{project_id, confirm, force?}`
+
+- 缺 `confirm=true` → 409 `confirm_required`
+- `force=true` → 422 `force_not_allowed`（永远禁止）
+- 无上游 → 409 `no_upstream`（带 `branch`）
+- 成功 → `data {action:"push", output, branch, upstream}`
+
+### `GET /api/v1/git/branches?project_id=…`
+
+```json
+{ "current": "main", "detached": false, "locals": ["main"],
+  "branches": [ { "name": "main", "current": true, "upstream": "origin/main", "ahead": 1, "behind": 0 } ] }
+```
+
+### `GET /api/v1/git/log?project_id=…&limit=3&path=`
+
+→ `data {entries:[{sha, short_sha, author, date, subject}], path, limit}`；`path=../etc` → 422。
+
+### `POST /api/v1/git/branch/delete` `{project_id, name}`
+
+主分支 → 409 `protected_branch`；当前分支 → 409 `current_branch`；`name="-D"` → 422；成功 → 返回更新后的分支列表（未合并分支用安全删除，会 `git_failed`）。
+
+### 多仓库路由错误
+
+- 项目未配置 `metadata.worktree` / `metadata.path` → 400 `data.reason=no_workspace_root`（**不会回退到默认目录**）
+- 目录不存在 → 422 `workspace_root_unavailable`；项目不存在 → 404
+- 查询参数与请求体 `project_id` 不一致 → 422
