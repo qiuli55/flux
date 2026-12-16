@@ -53,6 +53,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # P0-1：对账上一轮进程被杀时中断的 Apply（按磁盘事实恢复，幂等），
         # 与 Run 的 startup_recovery 并列——崩在落盘中途的提案不能永远停在 applying。
         await container.workspace.recover_interrupted_applies()
+        # 团队协同：对账上一进程遗留的未完成 Job（中断无法续接的成员，重启调度与汇总）。
+        await container.team.reconcile_on_startup(container)
         await container.human_pty.recover_orphaned_sessions()
         # FINDING-2：上一进程被 SIGKILL 后，命令进程组 id 还留在库里——据此核实并回收
         # 遗留的孤儿命令进程（比对 /proc cmdline 才动手，避免误杀复用 id 的无关进程）。

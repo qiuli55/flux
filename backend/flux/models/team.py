@@ -66,6 +66,14 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     #: 验证者给出的结论原文；否定结论（「不通过」开头）会把 job 标成 failed
     verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    def verdict_state(self) -> str:
+        """复核结论四态：not_requested / inconclusive / passed / needs_changes。"""
+        if not self.verify:
+            return "not_requested"
+        if self.verdict is None or not self.verdict.strip():
+            return "inconclusive"
+        return "needs_changes" if self.verdict.lstrip().startswith("不通过") else "passed"
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": str(self.id),
@@ -77,6 +85,7 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "created_at": _iso(self.created_at),
             "verify": bool(self.verify),
             "verdict": self.verdict,
+            "verdict_state": self.verdict_state(),
         }
 
 

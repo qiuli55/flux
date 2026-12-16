@@ -42,6 +42,30 @@ def _member_view(member: dict[str, Any]) -> dict[str, Any]:
 class TeamService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
+        # 全后端共享的并发名额：同一份单例团队设置约束所有 Job（含并发创建的多个 Job）。
+        self._slot_lock = asyncio.Lock()
+        self._slots: asyncio.Semaphore | None = None
+        self._slots_parallel = 0
+        self._active_members = 0
+
+    async def _acquire_slot(self, parallel: int) -> asyncio.Semaphore:
+        """领取一个运行名额；设置变更时在没有活跃成员后按新值重建信号量。"""
+        async with self._slot_lock:
+            if self._slots is None or (
+                self._slots_parallel != parallel and self._active_members == 0
+            ):
+                self._slots = asyncio.Semaphore(parallel)
+                self._slots_parallel = parallel
+            slots = self._slots
+        await slots.acquire()
+        async with self._slot_lock:
+            self._active_members += 1
+        return slots
+
+    async def _release_slot(self, slots: asyncio.Semaphore) -> None:
+        async with self._slot_lock:
+            self._active_members -= 1
+        slots.release()
 
     # --- 配置 ---
 
@@ -196,7 +220,6 @@ class TeamService:
         job = await self.job(job_id)
         if job is None:
             return
-        semaphore = asyncio.Semaphore(parallel)
         terminal = {
             TaskStatus.COMPLETED,
             TaskStatus.FAILED,
@@ -205,7 +228,8 @@ class TeamService:
 
         async def run_one(member: dict[str, Any]) -> None:
             child_id = uuid.UUID(str(member["task_id"]))
-            async with semaphore:
+            slots = await self._acquire_slot(parallel)
+            try:
                 child = await container.task_repo.get(child_id)
                 if child is None or child.status in terminal:
                     return
@@ -226,6 +250,8 @@ class TeamService:
                     if current is None or current.status in terminal:
                         return
                     await asyncio.sleep(_POLL_SECONDS)
+            finally:
+                await self._release_slot(slots)
 
         await asyncio.gather(
             *(run_one(member) for member in (job.members or [])),
@@ -346,6 +372,46 @@ class TeamService:
             )
             return list(rows)
 
+    async def reconcile_on_startup(self, container: Any) -> int:
+        """服务启动时对账未完成的协同（T2）。
+
+        - 上一进程里的执行器已消失、无法续接的 running 成员：标记中断并写明原因；
+        - 还有待执行成员的 Job 重新交给调度器（终态成员跳过），汇总器一并重启；
+          `_monitor` 以 Job 状态去重，已收尾的 Job 不会再次报告或续写。
+        """
+        async with self._session_factory() as session:
+            rows = await session.scalars(select(TeamJob).where(TeamJob.status == "running"))
+            jobs = list(rows)
+        settings = await self.settings()
+        for job in jobs:
+            for member in job.members or []:
+                child_id = uuid.UUID(str(member["task_id"]))
+                child = await container.task_repo.get(child_id)
+                if child is not None and child.status == TaskStatus.RUNNING:
+                    with contextlib.suppress(Exception):
+                        await container.task_repo.set_status(
+                            child_id, TaskStatus.CANCELLED
+                        )
+                        from flux.core.task_engine.repository import MessageDraft
+
+                        await container.task_repo.add_messages(
+                            child_id,
+                            [
+                                MessageDraft(
+                                    role="assistant",
+                                    kind="text",
+                                    content="已中断：服务重启，无法续接上一进程的执行。",
+                                )
+                            ],
+                        )
+            asyncio.create_task(
+                self._run_members(
+                    container, job.id, max(1, settings.max_parallel)
+                )
+            )
+            asyncio.create_task(self._monitor(container, job.id))
+        return len(jobs)
+
     async def _finish(
         self, job_id: uuid.UUID, status: str, summary: str, verdict: str | None = None
     ) -> None:
@@ -404,9 +470,14 @@ class TeamService:
         return ""
 
     async def _monitor(self, container: Any, job_id: uuid.UUID) -> None:
-        """等所有子任务终态 → 汇总成一条团队报告写回父对话 → 让主 Agent 续写。"""
+        """等所有子任务终态 → 汇总成一条团队报告写回父对话 → 让主 Agent 续写。
+
+        以 Job 状态去重：报告已写入、Job 已收尾后再次触发（如重启对账）不会重复报告或续写。
+        """
         try:
             job = await self.job(job_id)
+            if job is None or job.status != "running":
+                return
             parent_id = job.parent_task_id
             child_ids = [uuid.UUID(str(m["task_id"])) for m in (job.members or [])]
             deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS

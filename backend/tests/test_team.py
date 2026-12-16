@@ -298,6 +298,131 @@ async def test_spawn_start_failure_marks_child_failed(container, monkeypatch):
     assert await _wait_until(failed)
 
 
+async def test_parallel_limit_is_global_across_jobs(container, monkeypatch):
+    """T1：并发名额是全后端共享的，两个 Job 同时到达时峰值仍受 max_parallel 约束。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_team_mode(parent.id, True)
+    await container.team.update_settings(
+        members=[{"agent_id": str(uuid.uuid4()), "model": "m1", "label": "甲", "enabled": True}],
+        max_parallel=1,
+    )
+    started: list[str] = []
+
+    async def fake_start(task, **_kwargs):
+        started.append(str(task.id))
+        await container.task_repo.set_status(task.id, TaskStatus.RUNNING)
+        return SimpleNamespace(task=task, run={})
+
+    async def no_monitor(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(container.task_run_service, "start", fake_start)
+    monkeypatch.setattr(container.team, "_monitor", no_monitor)
+    await container.team.spawn(
+        container=container, parent_task=parent, subtasks=[{"title": "A", "instruction": "x"}]
+    )
+    await container.team.spawn(
+        container=container, parent_task=parent, subtasks=[{"title": "B", "instruction": "x"}]
+    )
+
+    assert await _wait_until(lambda: len(started) == 1)
+    await asyncio.sleep(0.05)
+    # 第二个 Job 也不能越过全局名额
+    assert len(started) == 1
+    for sid in list(started):
+        await container.task_repo.set_status(uuid.UUID(sid), TaskStatus.COMPLETED)
+    assert await _wait_until(lambda: len(started) == 2)
+    for sid in list(started):
+        await container.task_repo.set_status(uuid.UUID(sid), TaskStatus.COMPLETED)
+    assert await _wait_until(lambda: len(started) >= 2)
+
+
+async def test_reconcile_on_startup_marks_interrupted_and_resumes(
+    container, monkeypatch
+) -> None:
+    """T2：重启后 running 成员标记中断并说明原因；待执行成员保持，调度与汇总重启。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    running_child = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="运行中", priority=0, project_id=None, agent_id=None
+    )
+    pending_child = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="待执行", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_status(running_child.id, TaskStatus.RUNNING)
+    from flux.models.team import TeamJob
+
+    async with container.session_factory() as session:
+        session.add(
+            TeamJob(
+                id=uuid.uuid4(),
+                parent_task_id=parent.id,
+                status="running",
+                members=[
+                    {"task_id": str(running_child.id), "label": "甲", "model": "m1"},
+                    {"task_id": str(pending_child.id), "label": "乙", "model": "m1"},
+                ],
+            )
+        )
+        await session.commit()
+
+    async def no_run(*_args, **_kwargs):
+        return None
+
+    async def no_monitor(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(container.team, "_run_members", no_run)
+    monkeypatch.setattr(container.team, "_monitor", no_monitor)
+    resumed = await container.team.reconcile_on_startup(container)
+
+    assert resumed == 1
+    interrupted = await container.task_repo.get(running_child.id)
+    assert interrupted.status == TaskStatus.CANCELLED
+    messages, _ = await container.task_repo.list_messages(running_child.id)
+    assert any("已中断" in (m.content or "") for m in messages)
+    pending = await container.task_repo.get(pending_child.id)
+    assert pending.status == TaskStatus.PENDING
+
+
+async def test_monitor_is_idempotent_across_restarts(container) -> None:
+    """T2：报告已写入后重启对账再次触发汇总，父任务只收到一份报告。"""
+    parent = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None
+    )
+    child = await container.task_repo.create(
+        task_id=uuid.uuid4(), description="子任务", priority=0, project_id=None, agent_id=None
+    )
+    await container.task_repo.set_status(child.id, TaskStatus.COMPLETED)
+    from flux.core.task_engine.repository import MessageDraft
+    from flux.models.team import TeamJob
+
+    await container.task_repo.add_messages(
+        child.id, [MessageDraft(role="assistant", content="结论", kind="text")]
+    )
+    async with container.session_factory() as session:
+        row = TeamJob(
+            id=uuid.uuid4(),
+            parent_task_id=parent.id,
+            status="running",
+            members=[{"task_id": str(child.id), "label": "甲", "model": "m1"}],
+        )
+        session.add(row)
+        await session.commit()
+        job_id = row.id
+
+    await container.team._monitor(container, job_id)
+    # 重启对账会再次触发同一个 Job 的汇总：不能重复写报告
+    await container.team._monitor(container, job_id)
+
+    messages, _ = await container.task_repo.list_messages(parent.id)
+    reports = [m for m in messages if "团队协作结果" in (m.content or "")]
+    assert len(reports) == 1
+
+
 async def test_board_and_steer_resume_workers(container, monkeypatch):
     parent = await container.task_repo.create(
         task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None

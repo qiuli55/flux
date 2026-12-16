@@ -272,3 +272,4 @@
 }
 .tm-verdict.is-ok { color: var(--stx-ok, var(--text-2)); }
 .tm-verdict.is-fail { color: var(--stx-danger, var(--tn-danger)); }
+.tm-verdict.is-muted { color: var(--text-3); }

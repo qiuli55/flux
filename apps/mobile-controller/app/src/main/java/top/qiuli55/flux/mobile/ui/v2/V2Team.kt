@@ -205,16 +205,22 @@ private fun TeamJobCard(
         Spacer(Modifier.height(3.dp))
         Label(
             (if (running) "已完成 $doneCount/${job.members.size}" else "结果已汇总到当前对话") +
-                (if (job.verify) " · 含验证者" else ""),
+                (if (job.verify) " · 含验证者" else "") +
+                (if (!running && !job.verify) " · 未请求复核" else ""),
             10.5f,
             V2Colors.ink(.45f),
         )
-        job.verdict?.takeIf { it.isNotBlank() }?.let { verdict ->
+        if (!running && job.verify) {
             Spacer(Modifier.height(4.dp))
+            val verdictText = job.verdict?.lineSequence()?.firstOrNull()?.orEmpty().orEmpty()
             Label(
-                "复核结论 · ${verdict.lineSequence().firstOrNull().orEmpty()}",
+                "复核结论 · ${verdictText.ifBlank { "未得出结论" }}",
                 10.5f,
-                if (verdict.trimStart().startsWith("不通过")) V2Colors.rose else V2Colors.accent,
+                when {
+                    verdictText.isBlank() -> V2Colors.ink(.45f)
+                    verdictText.trimStart().startsWith("不通过") -> V2Colors.rose
+                    else -> V2Colors.accent
+                },
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(V2Colors.ink(.04f))
