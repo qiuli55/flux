@@ -1042,4 +1042,23 @@ data class TeamJob(
     val status: String = "",
     val members: List<TeamJobMember> = emptyList(),
     val summary: String? = null,
+    /** 汇总前是否追加 verifier 校验。 */
+    val verify: Boolean = false,
+)
+
+/** Swarm 消息板消息（GET /team/jobs/{id}/messages）。 */
+@Serializable
+data class TeamMessage(
+    val id: String = "",
+    @SerialName("job_id") val jobId: String = "",
+    val author: String = "coordinator",
+    val target: String = "all",
+    val body: String = "",
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class TeamSteerOutcome(
+    val resumed: List<String> = emptyList(),
+    @SerialName("already_running") val alreadyRunning: List<String> = emptyList(),
 )

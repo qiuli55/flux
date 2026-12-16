@@ -148,6 +148,19 @@ class FluxApi(
     /** 一次对话内的团队协同记录（含子任务快照与汇总）。 */
     suspend fun listTeamJobs(taskId: String): List<TeamJob> = get("api/v1/team/tasks/$taskId/jobs")
 
+    /** Swarm 消息板。 */
+    suspend fun listTeamMessages(jobId: String): List<TeamMessage> = get("api/v1/team/jobs/$jobId/messages")
+
+    /** 给 worker 追加指令：写板 + 唤醒目标（all 广播或 member task_id）。 */
+    suspend fun steerTeamJob(jobId: String, instruction: String, target: String = "all"): TeamSteerOutcome =
+        post(
+            "api/v1/team/jobs/$jobId/steer",
+            buildJsonObject {
+                put("instruction", instruction)
+                put("target", target)
+            },
+        )
+
     /** 对话上下文占用：用于「上下文快满」提醒。 */
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")

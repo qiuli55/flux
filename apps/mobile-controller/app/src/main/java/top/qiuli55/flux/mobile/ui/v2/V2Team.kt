@@ -45,6 +45,7 @@ import top.qiuli55.flux.mobile.data.FluxApi
 import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.data.TeamJob
 import top.qiuli55.flux.mobile.data.TeamMember
+import top.qiuli55.flux.mobile.data.TeamMessage
 
 /**
  * 团队模式（对话级）：顶栏「更多」里的开关、聊天内协同进度卡片、「我的」里的团队配置。
@@ -97,14 +98,17 @@ internal fun TeamModeMenuItem(conversationId: String) {
     )
 }
 
-/** 聊天内的团队协同进度卡片：成员状态在协同进行中每 4s 轮询一次。 */
+/** 聊天内的 Swarm 协同卡片：Members / Board 双视图，可直接 steer 唤醒 worker。 */
 @Composable
 internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier) {
     var jobs by remember { mutableStateOf<List<TeamJob>>(emptyList()) }
     var statuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var expandedJob by remember { mutableStateOf<String?>(null) }
+    var boards by remember { mutableStateOf<Map<String, List<TeamMessage>>>(emptyMap()) }
     LaunchedEffect(conversationId) {
         jobs = emptyList()
         statuses = emptyMap()
+        expandedJob = null
         while (true) {
             val delayMs = try {
                 val api = teamApi()
@@ -119,7 +123,12 @@ internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier)
                     }
                     statuses = next
                 }
-                if (running.isNotEmpty()) 4_000L else 20_000L
+                expandedJob?.let { id ->
+                    runCatching { api.listTeamMessages(id) }.getOrNull()?.let { board ->
+                        boards = boards + (id to board)
+                    }
+                }
+                if (running.isNotEmpty() || expandedJob != null) 4_000L else 20_000L
             } catch (_: Exception) {
                 20_000L
             }
@@ -128,14 +137,35 @@ internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier)
     }
     if (jobs.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        jobs.forEach { job -> TeamJobCard(job, statuses) }
+        jobs.forEach { job ->
+            TeamJobCard(
+                job = job,
+                statuses = statuses,
+                board = boards[job.id] ?: emptyList(),
+                expanded = expandedJob == job.id,
+                onToggle = { expandedJob = if (expandedJob == job.id) null else job.id },
+            )
+        }
     }
 }
 
 @Composable
-private fun TeamJobCard(job: TeamJob, statuses: Map<String, String>) {
+private fun TeamJobCard(
+    job: TeamJob,
+    statuses: Map<String, String>,
+    board: List<TeamMessage>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val running = job.status == "running"
     val doneCount = job.members.count { TEAM_TERMINAL.contains(statuses[it.taskId]) }
+    var tab by remember { mutableStateOf("members") }
+    var draft by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("all") }
+    var targetMenuOpen by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     Column(
         Modifier
             .fillMaxWidth()
@@ -144,7 +174,10 @@ private fun TeamJobCard(job: TeamJob, statuses: Map<String, String>) {
             .border(1.dp, V2Colors.ink(.10f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onToggle),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 Modifier
                     .size(7.dp)
@@ -158,41 +191,149 @@ private fun TeamJobCard(job: TeamJob, statuses: Map<String, String>) {
                 10.5f,
                 if (running) V2Colors.accent else V2Colors.ink(.50f),
             )
+            Spacer(Modifier.width(5.dp))
+            Label(if (expanded) "⌃" else "⌄", 11f, V2Colors.ink(.45f))
         }
         Spacer(Modifier.height(3.dp))
         Label(
-            if (running) "已完成 $doneCount/${job.members.size}" else "结果已汇总到当前对话",
+            (if (running) "已完成 $doneCount/${job.members.size}" else "结果已汇总到当前对话") +
+                (if (job.verify) " · 含验证者" else ""),
             10.5f,
             V2Colors.ink(.45f),
         )
         Spacer(Modifier.height(6.dp))
-        job.members.forEach { member ->
-            val status = if (running) statuses[member.taskId] else if (job.status == "completed") "completed" else statuses[member.taskId]
-            val (text, color) = when (status) {
-                "completed" -> "完成" to V2Colors.ink(.50f)
-                "failed", "cancelled" -> "失败" to V2Colors.rose
-                "running" -> "运行中" to V2Colors.accent
-                else -> "排队中" to V2Colors.ink(.40f)
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(5.dp).background(color, CircleShape))
-                Spacer(Modifier.width(7.dp))
+        if (expanded) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Label(
-                    member.label.ifBlank { member.title },
-                    11.5f,
-                    V2Colors.ink(.75f),
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false),
+                    "成员", 12f,
+                    if (tab == "members") V2Colors.accent else V2Colors.ink(.50f),
+                    modifier = Modifier.clickable { tab = "members" }.padding(vertical = 4.dp),
                 )
-                if (member.model.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    Label(member.model, 10f, V2Colors.ink(.40f), maxLines = 1)
+                Label(
+                    "消息板${if (board.isNotEmpty()) "（${board.size}）" else ""}", 12f,
+                    if (tab == "board") V2Colors.accent else V2Colors.ink(.50f),
+                    modifier = Modifier.clickable { tab = "board" }.padding(vertical = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+        if (!expanded || tab == "members") {
+            job.members.forEach { member ->
+                val status = if (running) statuses[member.taskId] else if (job.status == "completed") "completed" else statuses[member.taskId]
+                val (text, color) = when (status) {
+                    "completed" -> "完成" to V2Colors.ink(.50f)
+                    "failed", "cancelled" -> "失败" to V2Colors.rose
+                    "running" -> "运行中" to V2Colors.accent
+                    else -> "排队中" to V2Colors.ink(.40f)
                 }
-                Spacer(Modifier.width(8.dp))
-                Label(text, 10.5f, color, maxLines = 1)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(5.dp).background(color, CircleShape))
+                    Spacer(Modifier.width(7.dp))
+                    Label(
+                        member.label.ifBlank { member.title },
+                        11.5f,
+                        V2Colors.ink(.75f),
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (member.model.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Label(member.model, 10f, V2Colors.ink(.40f), maxLines = 1)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Label(text, 10.5f, color, maxLines = 1)
+                }
+            }
+        } else {
+            Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                if (board.isEmpty()) {
+                    Label("还没有消息。给 worker 追加指令会显示在这里。", 11f, V2Colors.ink(.45f))
+                }
+                board.forEach { message ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(V2Colors.ink(.04f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        Label(
+                            (if (message.author == "user") "你" else "协调者") +
+                                (if (message.target != "all") " · 定向" else " · 广播"),
+                            9.5f,
+                            V2Colors.ink(.40f),
+                        )
+                        Label(message.body, 11.5f, V2Colors.ink(.80f))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Label(
+                        if (target == "all") "全部 worker" else job.members.firstOrNull { it.taskId == target }?.label?.ifBlank { "单个 worker" } ?: "单个 worker",
+                        10.5f,
+                        V2Colors.ink(.60f),
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(V2Colors.ink(.05f))
+                            .clickable { targetMenuOpen = true }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                    )
+                    DropdownMenu(
+                        expanded = targetMenuOpen,
+                        onDismissRequest = { targetMenuOpen = false },
+                        modifier = Modifier.background(V2Colors.surface),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Label("全部 worker", 12f, V2Colors.ink(.88f)) },
+                            onClick = { targetMenuOpen = false; target = "all" },
+                        )
+                        job.members.forEach { member ->
+                            DropdownMenuItem(
+                                text = { Label(member.label.ifBlank { member.title }, 12f, V2Colors.ink(.88f)) },
+                                onClick = { targetMenuOpen = false; target = member.taskId },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("给 worker 追加指令…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Label(
+                    if (sending) "…" else "发送",
+                    12f,
+                    if (draft.isBlank() || sending) V2Colors.ink(.30f) else V2Colors.accent,
+                    FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = draft.isNotBlank() && !sending) {
+                            scope.launch {
+                                sending = true
+                                try {
+                                    teamApi().steerTeamJob(job.id, draft.trim(), target)
+                                    draft = ""
+                                    Toast.makeText(context, "已写入消息板并唤醒 worker", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "发送失败：${e.message}", Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    sending = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                )
             }
         }
     }
