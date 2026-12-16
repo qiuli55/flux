@@ -28,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -216,6 +217,8 @@ internal fun StreamTimeline(
     onSend: (String) -> Unit = {},
     onInspect: () -> Unit = {},
     loading: Boolean = true,
+    /** 本轮是否还在执行：结束后过程行自动折叠成摘要（TRAE 式节点自动折叠）。 */
+    live: Boolean = true,
 ) {
     val reduceMotion = FluxTheme.reduceMotion
     val spineColor = FluxTheme.colors.edge.copy(alpha = .42f)
@@ -227,11 +230,20 @@ internal fun StreamTimeline(
             spine.animateTo(1f, tween(STREAM_SPINE_DRAW_MS, easing = LinearEasing))
         }
     }
+    var manualOpen by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(live) { if (live) manualOpen = null }
+    val collapsible = !live && rows.size > 2
+    val folded = collapsible && manualOpen != true
     Column(
         modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        if (rows.isNotEmpty()) {
+        if (collapsible) {
+            StreamFoldSummary(steps = rows.size, open = !folded, onToggle = { manualOpen = folded })
+        }
+        if (folded) {
+            // 折叠态只留摘要行，过程行不再渲染；错误行始终可见。
+        } else if (rows.isNotEmpty()) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -280,6 +292,25 @@ internal fun StreamTimeline(
             StreamTimelineSkeleton()
         }
         errorLines.forEach { line -> StreamErrorRow(line) }
+    }
+}
+
+/** 本轮结束后的过程摘要：✓ 执行过程 · N 步，点击展开/收起。 */
+@Composable
+private fun StreamFoldSummary(steps: Int, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label("✓", 12f, V2Colors.ink(.50f))
+        Spacer(Modifier.width(6.dp))
+        Label("执行过程 · $steps 步", 12f, V2Colors.ink(.55f))
+        Spacer(Modifier.weight(1f))
+        Label(if (open) "收起 ⌃" else "展开 ⌄", 11f, V2Colors.ink(.45f))
     }
 }
 
@@ -734,13 +765,16 @@ internal fun StreamWorkingBar(
     modifier: Modifier = Modifier,
     showStop: Boolean = true,
     tokens: Long? = null,
+    /** 首轮响应还没任何过程行时，在 Working 行下方轮播轻量提示（TRAE 对话响应轮播内容）。 */
+    waiting: Boolean = false,
 ) {
     val active = running || stream.liveActive
     if (!active || stream.cancelled || stream.terminalError != null) return
     val nowMs = rememberTicker(true)
     val elapsed = stream.elapsedMs(nowMs)
+    Column(modifier.fillMaxWidth()) {
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .testTag(V2StreamTags.WORKING_BAR)
             .padding(horizontal = 20.dp, vertical = 4.dp),
@@ -807,6 +841,34 @@ internal fun StreamWorkingBar(
             }
         }
     }
+    if (waiting) StreamWaitingTips()
+    }
+}
+
+/** 等待首轮响应时的轮播提示：每 4s 换一条，出现过程行后由调用方撤下。 */
+private val STREAM_WAITING_TIPS = listOf(
+    "点停止可随时中断本轮执行",
+    "命令输出会逐行实时更新，不用等结束",
+    "「更多 → 团队模式」可以让多个子 Agent 协同",
+    "长按气泡可以复制或引用消息",
+)
+
+@Composable
+private fun StreamWaitingTips() {
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4_000)
+            index = (index + 1) % STREAM_WAITING_TIPS.size
+        }
+    }
+    Label(
+        STREAM_WAITING_TIPS[index],
+        10.5f,
+        V2Colors.ink(.38f),
+        maxLines = 1,
+        modifier = Modifier.padding(start = 34.dp, top = 2.dp),
+    )
 }
 
 /**

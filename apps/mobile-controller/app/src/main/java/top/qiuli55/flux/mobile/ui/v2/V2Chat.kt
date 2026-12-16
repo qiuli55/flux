@@ -660,6 +660,9 @@ internal fun V2ChatScreen(
                             },
                         )
                     }
+                    if (!chat.isAssistant && chat.conversationId != null) {
+                        TeamModeMenuItem(conversationId = chat.conversationId)
+                    }
                     if (showDelete) {
                         DropdownMenuItem(
                             text = { Label("删除对话", 12f, V2Colors.rose) },
@@ -773,6 +776,13 @@ internal fun V2ChatScreen(
                         })
                     }
                     val contentInset = Modifier.padding(start = 30.dp)
+                    val teamConversationId = chat.conversationId
+                    if (!chat.isAssistant && teamConversationId != null) {
+                        // 团队协同进度：真实子任务状态，没有任何协同时不渲染。
+                        item(key = "team-jobs") {
+                            TeamJobsCard(conversationId = teamConversationId, modifier = contentInset)
+                        }
+                    }
                     if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) {
                         // 思考 / 正文 / 命令全部在同一条连续工作流里：一个 item 包住整条时间线，
                         // 视觉上是过程记录而不是「执行过程」消息块。
@@ -781,6 +791,7 @@ internal fun V2ChatScreen(
                                 rows = timeline,
                                 errorLines = process.errorLines,
                                 currentStageId = currentStageId,
+                                live = process.liveActive,
                                 modifier = contentInset,
                                 onOpenUrl = onOpenUrl,
                                 onSend = onSend,
@@ -953,6 +964,7 @@ internal fun V2ChatScreen(
                 stopConfirmOpen = true
             },
             showStop = !chat.isAssistant,
+            waiting = timeline.isEmpty(),
         )
 
         // 权限模式收进输入卡里的盾牌按钮，不再单独占一行

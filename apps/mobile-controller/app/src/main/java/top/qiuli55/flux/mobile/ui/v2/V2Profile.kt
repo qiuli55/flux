@@ -64,6 +64,7 @@ fun V2ProfileScreen(
     val currentMode by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
     val scope = rememberCoroutineScope()
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+    var teamOpen by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -94,6 +95,7 @@ fun V2ProfileScreen(
             subtitle = if (connectorCount > 0) "$connectorCount 个已连接" else "GitHub 与 MCP",
         )
         FluxSettingRow(FluxIcons.key, "模型与密钥", onOpenKeys, subtitle = "管理密钥与连通性检查")
+        FluxSettingRow(FluxIcons.person, "团队模式", { teamOpen = true }, subtitle = "子 Agent 池与并发上限")
         FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
         FluxSettingRow(
             FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
@@ -109,6 +111,10 @@ fun V2ProfileScreen(
             FluxIcons.download, "检查更新", onCheckUpdate,
             subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
         )
+    }
+
+    if (teamOpen) {
+        TeamSettingsSheet(onDismiss = { teamOpen = false })
     }
 
     if (appearanceOpen) {
@@ -180,6 +186,6 @@ private fun paperThemeLabel(mode: ThemeMode): String = when (mode) {
 }
 
 internal val PROFILE_SETTINGS_TITLES = listOf(
-    "订阅与账号", "连接器", "模型与密钥", "交互偏好", "外观与偏好",
+    "订阅与账号", "连接器", "模型与密钥", "团队模式", "交互偏好", "外观与偏好",
     "账号与安全", "设备与连接", "内置浏览器", "检查更新",
 )

@@ -170,6 +170,8 @@ data class Task(
     @SerialName("avatar_shape") val avatarShape: String = "circle",
     /** bot 头像颜色（12 选一，顺序与后端 avatar.py 一致）。 */
     @SerialName("avatar_color") val avatarColor: String = "violet",
+    /** 对话级团队模式：开启后主 Agent 可用 team.spawn 派子任务协同。 */
+    @SerialName("team_mode") val teamMode: Boolean = false,
 ) {
     /** 对话列表里展示的 bot 名称（历史数据可能带 bot_name）。 */
     val displayName: String
@@ -1000,3 +1002,44 @@ class FluxApiException(
     val code: String,
     override val message: String,
 ) : Exception(message)
+
+/** 团队模式子 Agent 配置（GET/PUT /team/settings 的 members 项）。 */
+@Serializable
+data class TeamMember(
+    @SerialName("agent_id") val agentId: String = "",
+    val model: String = "",
+    @SerialName("key_id") val keyId: String = "",
+    val label: String = "",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class TeamSettings(
+    val members: List<TeamMember> = emptyList(),
+    @SerialName("max_parallel") val maxParallel: Int = 4,
+)
+
+@Serializable
+data class TeamModeOutcome(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("team_mode") val teamMode: Boolean = false,
+)
+
+/** 一次团队协同里的子任务快照（team.spawn 时写入）。 */
+@Serializable
+data class TeamJobMember(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    val model: String = "",
+    val label: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class TeamJob(
+    val id: String = "",
+    @SerialName("parent_task_id") val parentTaskId: String = "",
+    val status: String = "",
+    val members: List<TeamJobMember> = emptyList(),
+    val summary: String? = null,
+)

@@ -119,6 +119,35 @@ class FluxApi(
 
     suspend fun getTask(taskId: String): Task = get("api/v1/tasks/$taskId")
 
+    /** 团队模式：子 Agent 池配置（单例行）。 */
+    suspend fun getTeamSettings(): TeamSettings = get("api/v1/team/settings")
+
+    suspend fun updateTeamSettings(members: List<TeamMember>, maxParallel: Int): TeamSettings =
+        putRequest(
+            "api/v1/team/settings",
+            buildJsonObject {
+                putJsonArray("members") {
+                    members.forEach { member ->
+                        add(buildJsonObject {
+                            put("agent_id", member.agentId)
+                            put("model", member.model)
+                            put("key_id", member.keyId)
+                            put("label", member.label)
+                            put("enabled", member.enabled)
+                        })
+                    }
+                }
+                put("max_parallel", maxParallel)
+            },
+        )
+
+    /** 对话级团队模式开关。 */
+    suspend fun setTeamMode(taskId: String, enabled: Boolean): TeamModeOutcome =
+        post("api/v1/team/tasks/$taskId/team-mode", buildJsonObject { put("enabled", enabled) })
+
+    /** 一次对话内的团队协同记录（含子任务快照与汇总）。 */
+    suspend fun listTeamJobs(taskId: String): List<TeamJob> = get("api/v1/team/tasks/$taskId/jobs")
+
     /** 对话上下文占用：用于「上下文快满」提醒。 */
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")
