@@ -53,6 +53,29 @@ async def test_team_mode_toggle_persists(container):
     assert off.team_mode is False
 
 
+def test_team_mode_api_accepts_string_task_id(client):
+    """回归：路径里的 task_id 是字符串，仓储层要求 UUID，不能再 500。"""
+    created = client.post(
+        "/api/v1/tasks",
+        json={"description": "团队开关回归", "project_id": None, "start": False},
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["data"]["id"]
+
+    on = client.post(f"/api/v1/team/tasks/{task_id}/team-mode", json={"enabled": True})
+    assert on.status_code == 200, on.text
+    assert on.json()["data"]["team_mode"] is True
+
+    off = client.post(f"/api/v1/team/tasks/{task_id}/team-mode", json={"enabled": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["data"]["team_mode"] is False
+
+    missing = client.post(
+        "/api/v1/team/tasks/not-a-uuid/team-mode", json={"enabled": True}
+    )
+    assert missing.status_code != 500
+
+
 async def test_spawn_requires_members_and_creates_child_tasks(container, monkeypatch):
     parent = await container.task_repo.create(
         task_id=uuid.uuid4(),

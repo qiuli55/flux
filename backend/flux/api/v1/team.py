@@ -55,10 +55,12 @@ async def update_team_settings(
 async def set_team_mode(
     task_id: str, payload: TeamModePayload, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    task = await container.task_repo.get(task_id)
-    if task is None:
-        raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": task_id})
-    task = await container.task_repo.set_team_mode(task_id, payload.enabled)
+    try:
+        task_uuid = uuid.UUID(task_id)
+    except ValueError as exc:
+        raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": task_id}) from exc
+    task = await container.task_repo.get(task_uuid)
+    task = await container.task_repo.set_team_mode(task_uuid, payload.enabled)
     return ok({"task_id": str(task.id), "team_mode": bool(task.team_mode)})
 
 
