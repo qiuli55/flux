@@ -158,7 +158,7 @@ class RuntimeLaunch:
     runtime_id: str
     run_id: str
     instruction: str
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     cwd: str = ""
     session_id: str = ""
     task_id: str | None = None
@@ -169,6 +169,7 @@ class RuntimeLaunch:
     run_dir: Path | None = None
     #: CLI runtime 专用：完整启动 argv
     argv: tuple[str, ...] = ()
+    acp_model_ids: tuple[str, ...] = ()
     #: Run 结束即撤销的一次性令牌（明文不落任何日志/证据）
     token_id: str | None = None
     #: 任务级模型通道（来自密钥库）；None = 用 runtime 原生模型配置

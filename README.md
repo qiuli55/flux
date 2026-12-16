@@ -108,7 +108,7 @@ make demo     # http://127.0.0.1:5188（自带 mock 数据，无需后端）
 | `apps/vscode-extension` | TypeScript | VS Code / VSCodium 扩展：提案 Diff 审核、任务对话联动，可打包进同窗/独立 Flux IDE |
 | `apps/mobile-controller` | Android（Kotlin） | 手机远程控制端 |
 | `apps/showcase-web` | React | 展示页（`make demo`） |
-| `apps/desktop-avalonia` | Avalonia + .NET 8 | **已逐步淘汰（历史保留）**：不再作为主力桌面端演进，新功能统一落在 Electron 版本 |
+| `apps/desktop-avalonia` | Avalonia + .NET 8 | **已下线（2026-12）**：原生桌面端暂停维护与发版，源码与构建脚本仅作归档保留；不再作为主力桌面端演进，桌面体验以 `web-dashboard`、Electron 版与 Flux IDE 为准 |
 
 ---
 

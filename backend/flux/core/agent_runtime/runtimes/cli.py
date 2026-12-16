@@ -59,6 +59,7 @@ from flux.core.agent_runtime.model_catalog import (
 from flux.core.agent_runtime.platforms import kill_group, secure_file, signal_group_graceful
 from flux.core.agent_runtime.protocol import build_runtime_env, compose_instruction
 from flux.core.agent_runtime.runtimes.acp import AcpSession
+from flux.core.agent_runtime.runtimes.acp_channels import prepare_acp_vault
 from flux.core.agent_runtime.runtimes.base import (
     ACP_RUNTIMES,
     EVENT_ERROR,
@@ -657,8 +658,6 @@ class CliRuntime:
         mode = normalize_mode(getattr(task, "permission_mode", None))
         if self.runtime_id in ACP_RUNTIMES:
             ensure_permission_mode_supported(self.runtime_id, mode, action="running")
-            if channel is not None:
-                raise ConfigurationError("该 ACP Agent 使用官方 CLI 已配置的账号")
         # 任务级模型覆盖（移动端切换模型）；留空 = 用 runtime 配置里的默认模型
         model_override = str(getattr(task, "model", "") or "").strip()
         # 计费归因要的是「本轮真实模型」：没覆盖时取 runtime 的配置默认值
@@ -736,6 +735,7 @@ class CliRuntime:
                 / f"{self.runtime_id}-{_pool_dir_digest(pool_key)}"
             )
         token_id: str | None = None
+        acp_model_ids: tuple[str, ...] = ()
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(OSError):
@@ -744,7 +744,13 @@ class CliRuntime:
                 config_dir.mkdir(parents=True, exist_ok=True)
                 with contextlib.suppress(OSError):
                     os.chmod(config_dir, 0o700)
-            if pooled is None:
+            if self.runtime_id in ACP_RUNTIMES:
+                runtime_env = {}
+                if channel is not None:
+                    runtime_env, acp_model_ids = prepare_acp_vault(
+                        self.runtime_id, run_dir, effective_model, channel
+                    )
+            elif pooled is None:
                 # 池化时令牌随进程走（任务级、进程存活期间一直有效）；独占进程仍是每轮一次性
                 token_id, token_raw = await self._issue_token(
                     agent_id, run_id, mode, task_id=task_key if pool_key else ""
@@ -773,7 +779,7 @@ class CliRuntime:
             raise
 
         env = (
-            _acp_environment(self.runtime_id)
+            _acp_environment(self.runtime_id, include_login=channel is None)
             if self.runtime_id in ACP_RUNTIMES
             else dict(os.environ)
         )
@@ -901,6 +907,7 @@ class CliRuntime:
             model=effective_model,
             run_dir=run_dir,
             argv=argv,
+            acp_model_ids=acp_model_ids,
             # 池化时令牌归常驻进程所有，不进本轮 Run 的生命周期（否则本轮结束就被撤销）
             token_id=None if pool_key else token_id,
             channel=channel,
@@ -1393,16 +1400,22 @@ class CliRuntime:
 
         status = DshRunStatus.FAILED
         try:
-            previous = await self._stored_session(launch.task_id, launch.agent_id)
-            session_id, reason = await AcpSession(process, self.runtime_id, emit).run(
+            previous = (
+                await self._stored_session(launch.task_id, launch.agent_id)
+                if launch.channel is None
+                else ""
+            )
+            session_id, reason = await AcpSession(
+                process, self.runtime_id, emit, vault=launch.channel is not None
+            ).run(
                 cwd=str(Path(launch.cwd).expanduser().resolve()),
                 prompt=launch.instruction,
                 previous=previous,
-                model=launch.model or "",
+                model_ids=launch.acp_model_ids or ((launch.model,) if launch.model else ()),
                 timeout=launch.limits.hard_timeout_seconds if launch.limits else 600.0,
             )
             if reason == "end_turn":
-                if session_id:
+                if session_id and launch.channel is None:
                     await self._remember_session(launch.task_id, session_id, launch.agent_id)
                 status = DshRunStatus.COMPLETED
             elif reason == "cancelled":
@@ -3059,7 +3072,7 @@ async def approve_native_command(
     return outcome == "allowed"
 
 
-def _acp_environment(runtime_id: str) -> dict[str, str]:
+def _acp_environment(runtime_id: str, *, include_login: bool = True) -> dict[str, str]:
     """Give ACP agents their CLI login environment, without Flux server credentials."""
     common = {
         "PATH",
@@ -3082,8 +3095,6 @@ def _acp_environment(runtime_id: str) -> dict[str, str]:
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
     }
@@ -3091,7 +3102,7 @@ def _acp_environment(runtime_id: str) -> dict[str, str]:
         "cursor": {"CURSOR_API_KEY"},
         "antigravity": {"GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"},
         "kiro": set(),
-        "copilot": {"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"},
+        "copilot": {"COPILOT_HOME", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"},
         "gemini": {
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
@@ -3100,7 +3111,9 @@ def _acp_environment(runtime_id: str) -> dict[str, str]:
             "GOOGLE_CLOUD_LOCATION",
         },
     }
-    return {name: os.environ[name] for name in common | login[runtime_id] if name in os.environ}
+    if include_login:
+        common.update(login[runtime_id], {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"})
+    return {name: os.environ[name] for name in common if name in os.environ}
 
 
 def build_cli_runtime(
