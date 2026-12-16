@@ -823,6 +823,11 @@ class V2StreamUiTest {
             stream = finished.copy(revision = 6)
         }
         command.assertDoesNotExist()
+        // 本轮结束后过程行自动折叠成摘要（TRAE 式），阶段文本先不可见；
+        // 点开摘要后完整时间线恢复，且不会重复计入正文。
+        rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText("执行过程", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("执行过程", substring = true, useUnmergedTree = true).performClick()
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
         rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
