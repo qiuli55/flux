@@ -92,6 +92,8 @@ def settings(tmp_path) -> Settings:
         codex_account_home=str(tmp_path / "codex-account"),
         claude_account_home=str(tmp_path / "claude-account"),
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
+        # GitHub 登录态同理：不能读开发机 ~/.flux/github/account.json 的真实账号
+        github_account_file=str(tmp_path / "github-account.json"),
         # 附件默认落到临时目录：测试绝不能往真实 /opt/flux/uploads 写文件
         uploads_dir=str(tmp_path / "uploads"),
         deliveries_dir=str(tmp_path / "deliveries"),

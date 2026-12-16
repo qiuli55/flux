@@ -48,6 +48,7 @@ from flux.core.desktop_host import DesktopHostService
 from flux.core.event.bus import EventBus, Events
 from flux.core.file_library import FileLibraryService
 from flux.core.git_integration.client import GitClient
+from flux.core.git_integration.repos import GitRepoService
 from flux.core.git_integration.reviewed_commit import ReviewedCommitService
 from flux.core.git_integration.service import GitService
 from flux.core.github import GitHubService
@@ -139,6 +140,8 @@ class Container:
     human_pty: HumanPtyService = field(init=False)
     git_client: GitClient = field(init=False)
     git: GitService = field(init=False)
+    #: 多仓库路由（project_id → meta.worktree/meta.path）与 GitHub 克隆
+    git_repos: GitRepoService = field(init=False)
     #: 按审阅记录提交（G1/G2/G4/G5）：冻结审阅 + 按 blob 构造树 + 幂等回执
     reviewed_commits: ReviewedCommitService = field(init=False)
     #: GitHub 账号（OAuth App 设备码授权）：仓库浏览 / 提交 / PR，令牌加密落盘
@@ -353,6 +356,7 @@ class Container:
             timeout_seconds=self.settings.git_timeout_seconds,
         )
         self.git = GitService(self.git_client, self.workspace, self.bus)
+        self.git_repos = GitRepoService(self)
         self.reviewed_commits = ReviewedCommitService(self)
         # Project Scanner（⑩）复用 ⑨ 的 GitClient 判断"是不是仓库、在哪个分支"；
         # Project Brain（⑪）把扫描结果与人工/Agent 写的记忆一起存进 projects 表

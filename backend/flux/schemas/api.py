@@ -429,6 +429,8 @@ class ConnectorExecuteRequest(BaseModel):
 
 class GitPathsRequest(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=200)
+    # 可选多仓库路由：缺省时操作服务端配置的当前工作区根
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitDiffRequest(BaseModel):
@@ -436,12 +438,14 @@ class GitDiffRequest(BaseModel):
 
     paths: list[str] = Field(default_factory=list)
     staged: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitCheckoutRequest(BaseModel):
     target: str = Field(min_length=1, max_length=255)
     # True = 新建并切换（git checkout -b），False = 切换到已有分支
     create: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitCommitRequest(BaseModel):
@@ -452,12 +456,15 @@ class GitCommitRequest(BaseModel):
     change_ids: list[str] = Field(default_factory=list)
     # 也可直接指定路径；与 change_ids 都为空时提交暂存区已有内容
     paths: list[str] = Field(default_factory=list)
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitReviewPreviewRequest(BaseModel):
     """按审阅记录提交（G2）：为任务冻结一次不可变审阅。"""
 
     task_id: str = Field(min_length=1, max_length=64)
+    # 接受但忽略：审阅根目录由任务所属项目冻结（保持 review 行为不变）
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitReviewCommitRequest(BaseModel):
@@ -466,6 +473,37 @@ class GitReviewCommitRequest(BaseModel):
     review_id: str = Field(min_length=1, max_length=64)
     request_id: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=2000)
+    # 接受但忽略：提交根目录使用审阅记录里冻结的 workspace_root
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitCloneRequest(BaseModel):
+    """把已绑定 GitHub 账号下的仓库克隆到工作区并登记为项目。"""
+
+    owner: str = Field(min_length=1, max_length=100)
+    repo: str = Field(min_length=1, max_length=100)
+    branch: str | None = Field(default=None, max_length=255)
+
+
+class GitBranchDeleteRequest(BaseModel):
+    """删除本地分支（当前分支与 main/master 会被拒绝）。"""
+
+    name: str = Field(min_length=1, max_length=255)
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitRemoteRequest(BaseModel):
+    """fetch / pull 的可选请求体（也可完全不带请求体）。"""
+
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitPushRequest(BaseModel):
+    """推送当前分支：必须显式 confirm=true；force 一律拒绝。"""
+
+    confirm: bool = False
+    force: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class ProjectCreateRequest(BaseModel):

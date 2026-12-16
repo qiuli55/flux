@@ -22,6 +22,8 @@ from flux.core.git_integration.client import (
     GitClient,
     GitCommit,
     GitDiff,
+    GitLog,
+    GitRemoteResult,
     GitStatus,
 )
 from flux.core.virtual_workspace.apply_engine import (
@@ -73,6 +75,17 @@ class GitService:
     async def branches(self, *, workspace_root: str | Path | None = None) -> GitBranches:
         return await asyncio.to_thread(self._git.branches, workspace_root=workspace_root)
 
+    async def log(
+        self,
+        *,
+        limit: int = 20,
+        path: str | None = None,
+        workspace_root: str | Path | None = None,
+    ) -> GitLog:
+        return await asyncio.to_thread(
+            self._git.log, limit=limit, path=path, workspace_root=workspace_root
+        )
+
     # --- 写 ---
 
     async def checkout(
@@ -102,6 +115,30 @@ class GitService:
     ) -> GitStatus:
         return await asyncio.to_thread(
             self._git.unstage, list(paths), workspace_root=workspace_root
+        )
+
+    async def delete_branch(
+        self, name: str, *, workspace_root: str | Path | None = None
+    ) -> GitBranches:
+        return await asyncio.to_thread(
+            self._git.delete_branch, name, workspace_root=workspace_root
+        )
+
+    async def fetch(self, *, workspace_root: str | Path | None = None) -> GitRemoteResult:
+        return await asyncio.to_thread(self._git.fetch, workspace_root=workspace_root)
+
+    async def pull(self, *, workspace_root: str | Path | None = None) -> GitRemoteResult:
+        return await asyncio.to_thread(self._git.pull, workspace_root=workspace_root)
+
+    async def push(
+        self,
+        *,
+        confirm: bool = False,
+        force: bool = False,
+        workspace_root: str | Path | None = None,
+    ) -> GitRemoteResult:
+        return await asyncio.to_thread(
+            self._git.push, confirm=confirm, force=force, workspace_root=workspace_root
         )
 
     async def commit(

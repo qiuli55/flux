@@ -1,26 +1,30 @@
 """Git 客户端（主规格 §17.6；实施计划 ⑨）。
 
-第一版只做五件事：`status` / `diff` / `branch` / `checkout` / `commit`。
+执行 status / diff / branch / checkout / commit / log 以及 fetch / pull / push /
+克隆等远端操作。
 
 四条硬约束：
 
 1. **不用 shell**：一律 `subprocess.run(["git", ...])` 传参数列表，不做字符串拼接，
    文件路径再经 `safe_relative_path` 校验，杜绝命令注入与越出工作区根。
 2. **只在工作区根下执行**：与 Apply Engine、Tester 同一个根（§7.6），未配置即拒绝。
-3. **只做本地、可回退的操作**：不 push、不 force、不 reset —— 提交权与合并权始终在用户手里。
+3. **安全边界**：push 禁止 force 且必须显式 confirm=true；pull 有未提交改动拒绝且不
+   自动 stash；当前分支与 main/master 禁止删除。
 4. **fail-closed**：git 非零退出 / 超时一律抛 `GitError`，错误详情照搬 git 的原话，
    不猜结果、不吞错。
 """
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from flux.core.virtual_workspace.apply_engine import resolve_workspace_root, safe_relative_path
-from flux.errors import GitError, NotAGitRepositoryError, ValidationError
+from flux.errors import ConflictError, GitError, NotAGitRepositoryError, ValidationError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -28,6 +32,27 @@ logger = get_logger(__name__)
 # porcelain v1 的默认输出会把非 ASCII 路径转义成 \xxx，中文文件名会变成乱码；
 # 全局关掉 quotepath，让路径以原样返回（人工审查要看得懂是哪个文件）。
 _GIT_GLOBAL_ARGS = ("-c", "core.quotepath=false")
+
+#: 受保护的主分支名：禁止删除
+PROTECTED_BRANCHES = frozenset({"main", "master"})
+
+#: 远端 / 克隆等网络操作的最短超时（秒）；配置值更大时用配置值
+_NETWORK_TIMEOUT_SECONDS = 300.0
+
+_TRACK_AHEAD_RE = re.compile(r"\bahead (\d+)")
+_TRACK_BEHIND_RE = re.compile(r"\bbehind (\d+)")
+
+
+def clean_branch_name(target: str, *, label: str = "分支名") -> str:
+    """校验并规整分支名：拒绝空值、前导 `-`（选项注入）与空白/控制字符。"""
+    name = (target or "").strip()
+    if not name:
+        raise ValidationError(f"{label}不能为空")
+    if name.startswith("-") or any(
+        ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in name
+    ):
+        raise ValidationError(f"非法的分支名：{target}", details={"target": target})
+    return name
 
 
 @dataclass(frozen=True)
@@ -82,15 +107,41 @@ class GitStatus:
 
 
 @dataclass(frozen=True)
+class GitBranchInfo:
+    """单个本地分支的 upstream / ahead-behind；拿不到就留 None，不编造。"""
+
+    name: str
+    current: bool
+    upstream: str | None = None
+    ahead: int | None = None
+    behind: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "current": self.current,
+            "upstream": self.upstream,
+            "ahead": self.ahead,
+            "behind": self.behind,
+        }
+
+
+@dataclass(frozen=True)
 class GitBranches:
     """本地分支一览。detached 时 current 为 None（HEAD 不在任何分支上）。"""
 
     current: str | None
     detached: bool
     locals: tuple[str, ...]
+    branches: tuple[GitBranchInfo, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"current": self.current, "detached": self.detached, "locals": list(self.locals)}
+        return {
+            "current": self.current,
+            "detached": self.detached,
+            "locals": list(self.locals),
+            "branches": [branch.to_dict() for branch in self.branches],
+        }
 
 
 @dataclass(frozen=True)
@@ -125,6 +176,56 @@ class GitCommit:
             "short_sha": self.short_sha,
             "message": self.message,
             "files": list(self.files),
+        }
+
+
+@dataclass(frozen=True)
+class GitLogEntry:
+    sha: str
+    short_sha: str
+    author: str
+    date: str
+    subject: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sha": self.sha,
+            "short_sha": self.short_sha,
+            "author": self.author,
+            "date": self.date,
+            "subject": self.subject,
+        }
+
+
+@dataclass(frozen=True)
+class GitLog:
+    entries: tuple[GitLogEntry, ...]
+    path: str | None = None
+    limit: int = 20
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "entries": [entry.to_dict() for entry in self.entries],
+            "path": self.path,
+            "limit": self.limit,
+        }
+
+
+@dataclass(frozen=True)
+class GitRemoteResult:
+    """fetch / pull / push 的结果摘要。"""
+
+    action: str
+    output: str
+    branch: str | None = None
+    upstream: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "output": self.output,
+            "branch": self.branch,
+            "upstream": self.upstream,
         }
 
 
@@ -184,6 +285,50 @@ def parse_branches(output: str) -> GitBranches:
     return GitBranches(current=current, detached=detached, locals=tuple(names))
 
 
+def parse_branch_details(
+    output: str,
+    names: tuple[str, ...],
+    current: str | None,
+) -> tuple[GitBranchInfo, ...]:
+    """解析 `git for-each-ref` 的分支 upstream / 跟踪计数输出。
+
+    输出以 `%1f` 分隔 `short name / upstream short / upstream track`。没有 upstream
+    时后两项为空，ahead/behind 保持 None；`gone` 或无法解析时同样留 None。
+    """
+    details: dict[str, tuple[str | None, str]] = {}
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\x1f")
+        if len(parts) < 3:
+            continue
+        name = parts[0].strip()
+        upstream = parts[1].strip() or None
+        track = parts[2].strip()
+        details[name] = (upstream, track)
+    result: list[GitBranchInfo] = []
+    for name in names:
+        upstream, track = details.get(name, (None, ""))
+        ahead: int | None = None
+        behind: int | None = None
+        if upstream and track != "gone":
+            ahead_match = _TRACK_AHEAD_RE.search(track)
+            behind_match = _TRACK_BEHIND_RE.search(track)
+            if track == "" or ahead_match or behind_match:
+                ahead = int(ahead_match.group(1)) if ahead_match else 0
+                behind = int(behind_match.group(1)) if behind_match else 0
+        result.append(
+            GitBranchInfo(
+                name=name,
+                current=name == current,
+                upstream=upstream,
+                ahead=ahead,
+                behind=behind,
+            )
+        )
+    return tuple(result)
+
+
 class GitClient:
     def __init__(
         self,
@@ -231,7 +376,68 @@ class GitClient:
 
     def branches(self, *, workspace_root: str | Path | None = None) -> GitBranches:
         root = self._root(workspace_root)
-        return parse_branches(self._run("branch", "--format=%(HEAD) %(refname:short)", root=root))
+        base = parse_branches(
+            self._run("branch", "--format=%(HEAD) %(refname:short)", root=root)
+        )
+        refs = self._run(
+            "for-each-ref",
+            "--format=%(refname:short)%1f%(upstream:short)%1f%(upstream:track,nobracket)",
+            "refs/heads",
+            root=root,
+        )
+        return GitBranches(
+            current=base.current,
+            detached=base.detached,
+            locals=base.locals,
+            branches=parse_branch_details(refs, base.locals, base.current),
+        )
+
+    def log(
+        self,
+        *,
+        limit: int = 20,
+        path: str | None = None,
+        workspace_root: str | Path | None = None,
+    ) -> GitLog:
+        """最近提交：sha / 作者 / 时间 / 标题，可按工作区相对路径过滤。"""
+        root = self._root(workspace_root)
+        count = max(1, min(int(limit), 200))
+        relative = self._safe_paths([path] if path else None)
+        fmt = "%H%x1f%h%x1f%an%x1f%aI%x1f%s"
+        args = ["log", f"--max-count={count}", f"--format={fmt}"]
+        if relative:
+            args += ["--", *relative]
+        try:
+            output = self._run(*args, root=root)
+        except GitError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            stderr = str(details.get("stderr") or "")
+            # 新建仓库还没有第一次提交：返回空列表而不是把 128 当故障
+            if "does not have any commits yet" in stderr or "bad default revision 'HEAD'" in stderr:
+                return GitLog(entries=(), path=relative[0] if relative else None, limit=count)
+            raise
+        entries: list[GitLogEntry] = []
+        for line in output.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\x1f", 4)
+            if len(parts) < 5:
+                continue
+            sha, short_sha, author, date, subject = parts
+            entries.append(
+                GitLogEntry(
+                    sha=sha,
+                    short_sha=short_sha,
+                    author=author,
+                    date=date,
+                    subject=subject,
+                )
+            )
+        return GitLog(
+            entries=tuple(entries),
+            path=relative[0] if relative else None,
+            limit=count,
+        )
 
     # --- 写操作 ---
 
@@ -247,11 +453,7 @@ class GitClient:
         工作区有冲突改动时 git 自己会拒绝，我们照原样把错误抛出——不做任何自动 stash。
         """
         root = self._root(workspace_root)
-        name = (target or "").strip()
-        if not name:
-            raise ValidationError("分支名不能为空")
-        if name.startswith("-"):
-            raise ValidationError(f"非法的分支名：{target}", details={"target": target})
+        name = clean_branch_name(target)
         args = ["checkout", "-b", name] if create else ["checkout", name]
         self._run(*args, root=root)
         return self.branches(workspace_root=root)
@@ -313,7 +515,171 @@ class GitClient:
         logger.info("git.commit sha=%s files=%d message=%s", sha[:7], len(files), text)
         return GitCommit(sha=sha, short_sha=sha[:7], message=text, files=files)
 
+    def delete_branch(
+        self,
+        name: str,
+        *,
+        workspace_root: str | Path | None = None,
+    ) -> GitBranches:
+        """删除本地分支（`git branch -d`，不强制删除未合并分支）。"""
+        root = self._root(workspace_root)
+        branch = clean_branch_name(name)
+        if branch in PROTECTED_BRANCHES:
+            raise ConflictError(
+                f"不能删除受保护的主分支：{branch}",
+                details={"reason": "protected_branch", "branch": branch},
+            )
+        status = self.status(workspace_root=root)
+        if status.branch == branch:
+            raise ConflictError(
+                f"不能删除当前所在的分支：{branch}",
+                details={"reason": "current_branch", "branch": branch},
+            )
+        self._run("branch", "-d", "--", branch, root=root, include_stderr=True)
+        return self.branches(workspace_root=root)
+
+    def fetch(self, *, workspace_root: str | Path | None = None) -> GitRemoteResult:
+        """只拉取远端引用（更新 remote-tracking refs），不改工作区与本地分支。"""
+        root = self._root(workspace_root)
+        remotes = [
+            line.strip() for line in self._run("remote", root=root).splitlines() if line.strip()
+        ]
+        if not remotes:
+            raise ConflictError(
+                "仓库没有配置远端（remote），无法拉取远端引用",
+                details={"reason": "no_remote"},
+            )
+        output = self._run(
+            "fetch",
+            "--all",
+            "--prune",
+            root=root,
+            include_stderr=True,
+            timeout=self._network_timeout(),
+        )
+        branch = self.status(workspace_root=root).branch
+        return GitRemoteResult(action="fetch", output=output.strip(), branch=branch)
+
+    def pull(self, *, workspace_root: str | Path | None = None) -> GitRemoteResult:
+        """快进拉取当前分支上游；工作区有未提交改动时拒绝且不自动 stash。"""
+        root = self._root(workspace_root)
+        status = self.status(workspace_root=root)
+        if not status.clean:
+            files = [item.path for item in status.files[:50]]
+            raise ConflictError(
+                f"工作区有 {len(status.files)} 个未提交改动，无法拉取；"
+                "请先提交或清理后再试（不会自动 stash）",
+                details={"reason": "dirty_worktree", "files": files},
+            )
+        if status.detached or not status.branch:
+            raise ConflictError(
+                "当前处于分离 HEAD 状态，无法拉取",
+                details={"reason": "detached_head"},
+            )
+        upstream = self._upstream_of(root)
+        if not upstream:
+            raise ConflictError(
+                f"当前分支 {status.branch} 未设置上游分支，无法拉取；请先设置上游后再试",
+                details={"reason": "no_upstream", "branch": status.branch},
+            )
+        output = self._run(
+            "pull",
+            "--ff-only",
+            "--no-edit",
+            root=root,
+            include_stderr=True,
+            timeout=self._network_timeout(),
+        )
+        return GitRemoteResult(
+            action="pull",
+            output=output.strip(),
+            branch=status.branch,
+            upstream=upstream,
+        )
+
+    def push(
+        self,
+        *,
+        confirm: bool = False,
+        force: bool = False,
+        workspace_root: str | Path | None = None,
+    ) -> GitRemoteResult:
+        """推送当前分支到上游：必须显式 confirm，禁止 force，无上游拒绝。"""
+        root = self._root(workspace_root)
+        if force:
+            raise ValidationError(
+                "禁止 force 推送", details={"reason": "force_not_allowed"}
+            )
+        if not confirm:
+            raise ConflictError(
+                "推送需要显式确认（confirm=true）",
+                details={"reason": "confirm_required"},
+            )
+        status = self.status(workspace_root=root)
+        if status.detached or not status.branch:
+            raise ConflictError(
+                "当前处于分离 HEAD 状态，无法推送",
+                details={"reason": "detached_head"},
+            )
+        upstream = self._upstream_of(root)
+        if not upstream:
+            raise ConflictError(
+                f"当前分支 {status.branch} 未设置上游分支，请先设置上游"
+                f"（例如 git push -u origin {status.branch}）后再推送",
+                details={"reason": "no_upstream", "branch": status.branch},
+            )
+        output = self._run(
+            "push",
+            root=root,
+            include_stderr=True,
+            timeout=self._network_timeout(),
+        )
+        return GitRemoteResult(
+            action="push",
+            output=output.strip(),
+            branch=status.branch,
+            upstream=upstream,
+        )
+
+    def clone(
+        self,
+        url: str,
+        directory: str,
+        *,
+        branch: str | None = None,
+        env: dict[str, str] | None = None,
+        workspace_root: str | Path | None = None,
+    ) -> str:
+        """在指定工作区根下克隆仓库到相对目录（目录名经 safe_relative_path 校验）。"""
+        root = self._root(workspace_root)
+        target = safe_relative_path(directory)
+        args = ["clone"]
+        if branch is not None:
+            args += ["--branch", clean_branch_name(branch)]
+        args += ["--", url, target.as_posix()]
+        return self._run(
+            *args,
+            root=root,
+            env=env,
+            include_stderr=True,
+            timeout=self._network_timeout(),
+        )
+
     # --- 内部 ---
+
+    def _network_timeout(self) -> float:
+        return max(self._timeout, _NETWORK_TIMEOUT_SECONDS)
+
+    def _upstream_of(self, root: Path) -> str | None:
+        try:
+            output = self._run(
+                "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", root=root
+            )
+        except NotAGitRepositoryError:
+            raise
+        except GitError:
+            return None
+        return output.strip() or None
 
     def _root(self, override: str | Path | None) -> Path:
         return resolve_workspace_root(override if override is not None else self._configured_root)
@@ -322,8 +688,17 @@ class GitClient:
     def _safe_paths(paths: list[str] | tuple[str, ...] | None) -> list[str]:
         return [str(safe_relative_path(p)) for p in (paths or [])]
 
-    def _run(self, *args: str, root: Path) -> str:
+    def _run(
+        self,
+        *args: str,
+        root: Path,
+        env: dict[str, str] | None = None,
+        timeout: float | None = None,
+        include_stderr: bool = False,
+    ) -> str:
         command = ["git", *_GIT_GLOBAL_ARGS, *args]
+        effective_timeout = timeout if timeout is not None else self._timeout
+        run_env = {**os.environ, **env} if env else None
         try:
             completed = subprocess.run(  # noqa: S603 - 参数列表由本模块构造，不经 shell
                 command,
@@ -334,8 +709,9 @@ class GitClient:
                 # Windows 默认 locale 解码会抛 UnicodeDecodeError，直接打断 Git 集成。
                 encoding="utf-8",
                 errors="replace",
-                timeout=self._timeout,
+                timeout=effective_timeout,
                 check=False,
+                env=run_env,
             )
         except FileNotFoundError as exc:
             raise GitError(
@@ -343,8 +719,8 @@ class GitClient:
             ) from exc
         except subprocess.TimeoutExpired as exc:
             raise GitError(
-                f"git {args[0]} 超时（{self._timeout}s）",
-                details={"args": list(args), "timeout_seconds": self._timeout},
+                f"git {args[0]} 超时（{effective_timeout}s）",
+                details={"args": list(args), "timeout_seconds": effective_timeout},
             ) from exc
         if completed.returncode != 0:
             stderr = (completed.stderr or "").strip()
@@ -359,4 +735,9 @@ class GitClient:
                 f"git {args[0]} 执行失败（exit={completed.returncode}）：{stderr}",
                 details=details,
             )
-        return completed.stdout or ""
+        stdout = completed.stdout or ""
+        if include_stderr:
+            stderr = (completed.stderr or "").strip()
+            if stderr:
+                return f"{stdout.rstrip()}\n{stderr}".strip() if stdout.strip() else stderr
+        return stdout
