@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
@@ -827,7 +829,9 @@ class V2StreamUiTest {
         // 点开摘要后完整时间线恢复，且不会重复计入正文。
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("执行过程", substring = true, useUnmergedTree = true).assertIsDisplayed()
-        rule.onNodeWithText("执行过程", substring = true, useUnmergedTree = true).performClick()
+        // 用语义点击而不是 performClick：后者会先把节点滚进视口，
+        // 把最终答复顶到改动卡片后面，干扰下面的相对位置断言。
+        rule.onNodeWithText("执行过程", substring = true).performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
         rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
