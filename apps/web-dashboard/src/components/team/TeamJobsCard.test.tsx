@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../../api/client";
@@ -9,6 +9,8 @@ vi.mock("../../api/client", () => ({
   api: {
     listTeamJobs: vi.fn(),
     getTask: vi.fn(),
+    listTeamMessages: vi.fn(),
+    steerTeamJob: vi.fn(),
   },
 }));
 
@@ -49,5 +51,24 @@ describe("TeamJobsCard", () => {
     expect(screen.getByText("研究员")).toBeTruthy();
     expect(screen.getByText("整理价格")).toBeTruthy();
     await screen.findByText("已完成 1/2");
+  });
+
+  it("展开后切换到消息板并发送 steer", async () => {
+    vi.mocked(api.listTeamJobs).mockResolvedValue([job]);
+    vi.mocked(api.getTask).mockImplementation(
+      async (id: string) => ({ id, status: "running" }) as never,
+    );
+    vi.mocked(api.listTeamMessages).mockResolvedValue([]);
+    vi.mocked(api.steerTeamJob).mockResolvedValue({ resumed: ["t1"], already_running: [] });
+    render(<TeamJobsCard taskId="p1" />);
+
+    fireEvent.click(await screen.findByText("团队协同 · 2 个子 Agent"));
+    fireEvent.click(screen.getByRole("tab", { name: "消息板" }));
+    const input = await screen.findByPlaceholderText(/给 worker 追加指令/);
+    fireEvent.change(input, { target: { value: "补充要求" } });
+    fireEvent.click(screen.getByText("发送"));
+    await waitFor(() =>
+      expect(api.steerTeamJob).toHaveBeenCalledWith("j1", "补充要求", "all"),
+    );
   });
 });

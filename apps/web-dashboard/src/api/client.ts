@@ -36,7 +36,7 @@ import type {
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
   TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
-  TeamJob, TeamMember, TeamSettings,
+  TeamJob, TeamMember, TeamMessage, TeamSettings,
   TerminalEvent, TerminalSession,
 } from "./types";
 
@@ -295,6 +295,16 @@ export const api = {
   /** 一次对话内的团队协同记录（含子任务快照与汇总） */
   listTeamJobs: (taskId: string) =>
     getData<TeamJob[]>("GET", `/team/tasks/${encodeURIComponent(taskId)}/jobs`),
+  /** Swarm 消息板 */
+  listTeamMessages: (jobId: string) =>
+    getData<TeamMessage[]>("GET", `/team/jobs/${encodeURIComponent(jobId)}/messages`),
+  /** 给 worker 追加指令：写板 + 唤醒目标（all 广播或 member task_id） */
+  steerTeamJob: (jobId: string, instruction: string, target = "all") =>
+    getData<{ resumed: string[]; already_running: string[] }>(
+      "POST",
+      `/team/jobs/${encodeURIComponent(jobId)}/steer`,
+      { instruction, target },
+    ),
   async createTaskHandoff(taskId: string): Promise<TaskHandoff> {
     const handoff = await getData<TaskHandoff>("POST", `/tasks/${encodeURIComponent(taskId)}/handoff`, {});
     if (handoff?.schema_version !== 2) {

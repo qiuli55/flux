@@ -530,6 +530,18 @@ export interface TeamJob {
   summary: string | null;
   finished_at: string | null;
   created_at: string | null;
+  /** 汇总前是否追加 verifier 校验 */
+  verify?: boolean;
+}
+
+/** Swarm 消息板消息（GET /team/jobs/{id}/messages） */
+export interface TeamMessage {
+  id: string;
+  job_id: string;
+  author: "coordinator" | "user" | string;
+  target: string;
+  body: string;
+  created_at: string | null;
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */
