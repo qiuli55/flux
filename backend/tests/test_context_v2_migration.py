@@ -14,7 +14,7 @@ from alembic.config import Config
 from sqlalchemy.engine import Connection
 
 _REVISIONS = ("b2d4f6a8c0e1", "d7e16ca04b32", "a4f7c2096e31")
-_HEAD = "d2c3b4a5f6e7"
+_HEAD = "e3d4c5b6a7f8"
 _MERGE = _REVISIONS[-1]
 
 

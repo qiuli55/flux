@@ -37,7 +37,7 @@ def upgrade() -> None:
         "git_commit_receipts",
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("review_id", sa.Uuid(), nullable=False, index=True),
-        sa.Column("request_id", sa.String(64), nullable=False, index=True),
+        sa.Column("request_id", sa.String(64), nullable=False, index=True, unique=True),
         sa.Column("state", sa.String(16), nullable=False),
         sa.Column("commit_sha", sa.String(64), nullable=True),
         sa.Column("reason", sa.Text(), nullable=True),

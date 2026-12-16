@@ -454,6 +454,20 @@ class GitCommitRequest(BaseModel):
     paths: list[str] = Field(default_factory=list)
 
 
+class GitReviewPreviewRequest(BaseModel):
+    """按审阅记录提交（G2）：为任务冻结一次不可变审阅。"""
+
+    task_id: str = Field(min_length=1, max_length=64)
+
+
+class GitReviewCommitRequest(BaseModel):
+    """按审阅记录提交（G4/G5）：request_id 幂等，重复点击返回同一回执。"""
+
+    review_id: str = Field(min_length=1, max_length=64)
+    request_id: str = Field(min_length=1, max_length=64)
+    message: str = Field(min_length=1, max_length=2000)
+
+
 class ProjectCreateRequest(BaseModel):
     """登记一个项目（⑪ Project Brain 的宿主实体）。"""
 

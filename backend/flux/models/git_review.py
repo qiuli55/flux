@@ -60,7 +60,8 @@ class GitCommitReceipt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "git_commit_receipts"
 
     review_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), index=True)
-    request_id: Mapped[str] = mapped_column(String(64), index=True)
+    #: 幂等键：唯一，重复点击 / 双端同发命中同一行
+    request_id: Mapped[str] = mapped_column(String(64), index=True, unique=True)
     #: committing / committed / rejected
     state: Mapped[str] = mapped_column(String(16), default="committing")
     #: commit-tree 在写引用前就能算出 sha，先记下来，崩溃恢复也能对上

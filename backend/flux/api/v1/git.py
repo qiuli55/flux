@@ -9,12 +9,19 @@ Apply 后测试通过，§7.6），否则报 `invalid_state_transition`。
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
-from flux.schemas.api import GitCheckoutRequest, GitCommitRequest, GitDiffRequest, GitPathsRequest
+from flux.schemas.api import (
+    GitCheckoutRequest,
+    GitCommitRequest,
+    GitDiffRequest,
+    GitPathsRequest,
+    GitReviewCommitRequest,
+    GitReviewPreviewRequest,
+)
 
 router = APIRouter(prefix="/git", tags=["git"])
 
@@ -69,3 +76,35 @@ async def git_commit(
         payload.message, change_ids=payload.change_ids, paths=payload.paths
     )
     return ok(commit.to_dict())
+
+
+@router.post("/review/preview")
+async def git_review_preview(
+    payload: GitReviewPreviewRequest, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """为任务已落盘的改动冻结一份不可变审阅记录（G1/G2）。"""
+    return ok(await container.reviewed_commits.preview(payload.task_id))
+
+
+@router.post("/review/commit")
+async def git_review_commit(
+    payload: GitReviewCommitRequest, container: Container = Depends(get_container)
+) -> dict[str, object]:
+    """按审阅记录提交（G4/G5）：request_id / review_id 幂等。"""
+    receipt = await container.reviewed_commits.confirm(
+        review_id=payload.review_id, request_id=payload.request_id, message=payload.message
+    )
+    return ok(receipt)
+
+
+@router.get("/review/receipt")
+async def git_review_receipt(
+    review_id: str | None = Query(default=None),
+    request_id: str | None = Query(default=None),
+    container: Container = Depends(get_container),
+) -> dict[str, object]:
+    """按 review_id 或 request_id 查询提交回执；尚未提交返回 null。"""
+    receipt = await container.reviewed_commits.receipt(
+        review_id=review_id, request_id=request_id
+    )
+    return ok(receipt)

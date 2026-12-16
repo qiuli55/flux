@@ -17,6 +17,7 @@ from flux.models.connector import ConnectorConfig, ConnectorLog
 from flux.models.context import ContextBlob, ContextStep, ContextStepToken
 from flux.models.context_delivery import ContextHandoffRef, ContextRunInput
 from flux.models.file_library import FileLibraryEntry
+from flux.models.git_review import GitCommitReceipt, GitReview
 from flux.models.group import (
     ChatGroup,
     ChatGroupEpoch,
@@ -48,7 +49,7 @@ from flux.models.supervisor import (
 )
 from flux.models.task import Task, TaskMessage
 from flux.models.task_memory import TaskMemoryCard
-from flux.models.team import TeamJob, TeamSettings
+from flux.models.team import TeamJob, TeamMessage, TeamSettings
 from flux.models.terminal import TerminalEvent, TerminalSession
 from flux.models.usage import UsageRecord, UsageSnapshot
 from flux.models.user import Organization, OrganizationMember, ProviderAccount, User
@@ -80,6 +81,8 @@ __all__ = [
     "ConnectorConfig",
     "ConnectorLog",
     "FileLibraryEntry",
+    "GitCommitReceipt",
+    "GitReview",
     "ContextBlob",
     "ContextHandoffRef",
     "ContextRunInput",
@@ -111,6 +114,7 @@ __all__ = [
     "SupervisorTrigger",
     "Task",
     "TeamJob",
+    "TeamMessage",
     "TeamSettings",
     "TaskMemoryCard",
     "TaskMessage",
