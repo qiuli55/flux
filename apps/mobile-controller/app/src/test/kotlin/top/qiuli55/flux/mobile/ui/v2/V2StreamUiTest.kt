@@ -19,7 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -834,7 +834,7 @@ class V2StreamUiTest {
         // 把最终答复顶到改动卡片后面，干扰下面的相对位置断言。
         rule.onNodeWithText("执行过程", substring = true).performSemanticsAction(SemanticsActions.OnClick)
         // 展开后内容变高，先滚回列表底部，让最终答复回到改动卡片上方。
-        rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performScrollToIndex(1000)
+        rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performTouchInput { swipeUp() }
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()
         rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
         rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
