@@ -283,12 +283,12 @@ internal fun FluxPickerRow(    selected: Boolean,
 internal fun FluxMenuRow(
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
     danger: Boolean = false,
     enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     testTag: String = "",
+    onClick: () -> Unit,
 )
 {
     val interaction = remember { MutableInteractionSource() }
