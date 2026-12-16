@@ -19,8 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +59,7 @@ private val TEAM_TERMINAL = setOf("completed", "failed", "cancelled")
 
 /** 顶栏「更多」菜单项：显示并切换当前对话的团队模式。 */
 @Composable
-internal fun TeamModeMenuItem(conversationId: String) {
+internal fun TeamModeMenuItem(conversationId: String, onDismiss: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf<Boolean?>(null) }
@@ -67,17 +67,13 @@ internal fun TeamModeMenuItem(conversationId: String) {
     LaunchedEffect(conversationId) {
         enabled = runCatching { teamApi().getTask(conversationId).teamMode }.getOrDefault(false)
     }
-    DropdownMenuItem(
-        text = {
-            Label(
-                "团队模式 · ${if (enabled == true) "已开启" else "已关闭"}",
-                12f,
-                if (enabled == true) V2Colors.accent else V2Colors.ink(.88f),
-            )
-        },
+    FluxMenuRow(
+        icon = Icons.Outlined.Groups,
+        label = "团队模式",
         enabled = !busy && enabled != null,
         onClick = {
-            val next = !(enabled ?: return@DropdownMenuItem)
+            val next = !(enabled ?: return@FluxMenuRow)
+            onDismiss()
             scope.launch {
                 busy = true
                 try {
@@ -94,6 +90,18 @@ internal fun TeamModeMenuItem(conversationId: String) {
                     busy = false
                 }
             }
+        },
+        trailing = {
+            Label(
+                when (enabled) {
+                    null -> "加载中"
+                    true -> "已开启"
+                    else -> "已关闭"
+                },
+                11f,
+                if (enabled == true) V2Colors.accent else V2Colors.ink(.45f),
+                maxLines = 1,
+            )
         },
     )
 }
@@ -285,20 +293,27 @@ private fun TeamJobCard(
                             .clickable { targetMenuOpen = true }
                             .padding(horizontal = 8.dp, vertical = 7.dp),
                     )
-                    DropdownMenu(
+                    FluxPickerMenu(
                         expanded = targetMenuOpen,
                         onDismissRequest = { targetMenuOpen = false },
-                        modifier = Modifier.background(V2Colors.surface),
+                        width = 208.dp,
+                        testTag = "v2_team_steer_target_menu",
                     ) {
-                        DropdownMenuItem(
-                            text = { Label("全部 worker", 12f, V2Colors.ink(.88f)) },
+                        FluxPickerRow(
+                            selected = target == "all",
+                            testTag = "v2_team_steer_all",
                             onClick = { targetMenuOpen = false; target = "all" },
-                        )
+                        ) {
+                            Label("全部 worker", 12f, V2Colors.ink(.88f), maxLines = 1)
+                        }
                         job.members.forEach { member ->
-                            DropdownMenuItem(
-                                text = { Label(member.label.ifBlank { member.title }, 12f, V2Colors.ink(.88f)) },
+                            FluxPickerRow(
+                                selected = target == member.taskId,
+                                testTag = "v2_team_steer_${member.taskId}",
                                 onClick = { targetMenuOpen = false; target = member.taskId },
-                            )
+                            ) {
+                                Label(member.label.ifBlank { member.title }, 12f, V2Colors.ink(.88f), maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -489,19 +504,23 @@ private fun TeamMemberEditor(
                         .clickable { agentMenuOpen = true }
                         .padding(horizontal = 10.dp, vertical = 9.dp),
                 )
-                DropdownMenu(
+                FluxPickerMenu(
                     expanded = agentMenuOpen,
                     onDismissRequest = { agentMenuOpen = false },
-                    modifier = Modifier.background(V2Colors.surface),
+                    width = 228.dp,
+                    testTag = "v2_team_agent_menu",
                 ) {
                     agents.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Label(option.spec?.name ?: option.id, 12f, V2Colors.ink(.88f)) },
+                        FluxPickerRow(
+                            selected = member.agentId == option.id,
+                            testTag = "v2_team_agent_${option.id}",
                             onClick = {
                                 agentMenuOpen = false
                                 onChange(member.copy(agentId = option.id, model = "", keyId = ""))
                             },
-                        )
+                        ) {
+                            Label(option.spec?.name ?: option.id, 12.5f, V2Colors.ink(.88f), maxLines = 1)
+                        }
                     }
                 }
             }
@@ -519,35 +538,45 @@ private fun TeamMemberEditor(
                         .clickable { modelMenuOpen = true }
                         .padding(horizontal = 10.dp, vertical = 9.dp),
                 )
-                DropdownMenu(
+                FluxPickerMenu(
                     expanded = modelMenuOpen,
                     onDismissRequest = { modelMenuOpen = false },
-                    modifier = Modifier.background(V2Colors.surface),
+                    width = 228.dp,
+                    testTag = "v2_team_model_menu",
                 ) {
-                    DropdownMenuItem(
-                        text = { Label("默认模型", 12f, V2Colors.ink(.88f)) },
+                    FluxPickerRow(
+                        selected = member.model.isBlank(),
+                        testTag = "v2_team_model_default",
                         onClick = {
                             modelMenuOpen = false
                             onChange(member.copy(model = "", keyId = ""))
                         },
-                    )
+                    ) {
+                        Label("默认模型", 12.5f, V2Colors.ink(.88f), maxLines = 1)
+                    }
                     agent?.spec?.models?.forEach { model ->
-                        DropdownMenuItem(
-                            text = { Label(model, 12f, V2Colors.ink(.88f)) },
+                        FluxPickerRow(
+                            selected = member.model == model && member.keyId.isBlank(),
+                            testTag = "v2_team_model_$model",
                             onClick = {
                                 modelMenuOpen = false
                                 onChange(member.copy(model = model, keyId = ""))
                             },
-                        )
+                        ) {
+                            Label(model, 12.5f, V2Colors.ink(.88f), maxLines = 1)
+                        }
                     }
                     agent?.spec?.keyModels?.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Label("${option.model} · ${option.keyName}", 12f, V2Colors.ink(.88f)) },
+                        FluxPickerRow(
+                            selected = member.model == option.model && member.keyId == option.keyId,
+                            testTag = "v2_team_model_${option.keyId}_${option.model}",
                             onClick = {
                                 modelMenuOpen = false
                                 onChange(member.copy(model = option.model, keyId = option.keyId))
                             },
-                        )
+                        ) {
+                            Label("${option.model} · ${option.keyName}", 12.5f, V2Colors.ink(.88f), maxLines = 1)
+                        }
                     }
                 }
             }

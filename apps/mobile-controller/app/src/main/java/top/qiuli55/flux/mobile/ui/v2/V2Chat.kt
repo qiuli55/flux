@@ -81,15 +81,15 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.ShowChart
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -626,15 +626,18 @@ internal fun V2ChatScreen(
                     iconSize = 18.dp,
                     contentDescription = "更多",
                 )
-                DropdownMenu(
+                FluxPickerMenu(
                     expanded = headerMenuOpen,
                     onDismissRequest = { headerMenuOpen = false },
-                    modifier = Modifier.background(V2Colors.surface),
+                    width = 224.dp,
+                    testTag = "v2_chat_header_menu",
+                    alignToAnchorEnd = true,
                 ) {
                     val board = onOpenAssistantBoard
                     if (board != null) {
-                        DropdownMenuItem(
-                            text = { Label("助理进度", 12f, V2Colors.ink(.88f)) },
+                        FluxMenuRow(
+                            icon = Icons.Outlined.Dashboard,
+                            label = "助理进度",
                             onClick = {
                                 headerMenuOpen = false
                                 board()
@@ -643,8 +646,9 @@ internal fun V2ChatScreen(
                     }
                     val assistantSettings = onOpenAssistantSettings
                     if (assistantSettings != null) {
-                        DropdownMenuItem(
-                            text = { Label("助理设置", 12f, V2Colors.ink(.88f)) },
+                        FluxMenuRow(
+                            icon = Icons.Outlined.Tune,
+                            label = "助理设置",
                             onClick = {
                                 headerMenuOpen = false
                                 assistantSettings()
@@ -652,8 +656,9 @@ internal fun V2ChatScreen(
                         )
                     }
                     if (!chat.isAssistant && canSwitchAgent) {
-                        DropdownMenuItem(
-                            text = { Label("切换 Agent 与模型", 12f, V2Colors.ink(.88f)) },
+                        FluxMenuRow(
+                            icon = Icons.Outlined.SwapHoriz,
+                            label = "切换 Agent 与模型",
                             onClick = {
                                 headerMenuOpen = false
                                 onOpenAgentPicker()
@@ -661,11 +666,16 @@ internal fun V2ChatScreen(
                         )
                     }
                     if (!chat.isAssistant && chat.conversationId != null) {
-                        TeamModeMenuItem(conversationId = chat.conversationId)
+                        TeamModeMenuItem(
+                            conversationId = chat.conversationId,
+                            onDismiss = { headerMenuOpen = false },
+                        )
                     }
                     if (showDelete) {
-                        DropdownMenuItem(
-                            text = { Label("删除对话", 12f, V2Colors.rose) },
+                        FluxMenuRow(
+                            icon = Icons.Outlined.Delete,
+                            label = "删除对话",
+                            danger = true,
                             onClick = {
                                 headerMenuOpen = false
                                 onDelete()
@@ -1182,12 +1192,16 @@ internal fun V2ChatScreen(
                             onClick = { contextInfoOpen = true },
                             diameter = 40.dp,
                         )
-                        DropdownMenu(
+                        FluxPickerMenu(
                             expanded = contextInfoOpen,
                             onDismissRequest = { contextInfoOpen = false },
-                            modifier = Modifier.background(V2Colors.surface),
+                            width = 276.dp,
+                            testTag = "v2_context_info_menu",
+                            alignToAnchorEnd = true,
                         ) {
-                            ContextInfoContent(contextUsage)
+                            Box(Modifier.padding(horizontal = 2.dp, vertical = 2.dp)) {
+                                ContextInfoContent(contextUsage)
+                            }
                         }
                     }
                 }
@@ -2486,56 +2500,42 @@ internal fun AttachmentPickerButton(
                 )
             }
         }
-        DropdownMenu(
+        FluxPickerMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
-            modifier = Modifier.background(V2Colors.surface),
+            width = 200.dp,
+            testTag = "v2_chat_plus_menu",
         ) {
-            PlusMenuItem(Icons.Outlined.PhotoCamera, "相机") {
+            FluxMenuRow(icon = Icons.Outlined.PhotoCamera, label = "相机") {
                 menuOpen = false
                 launchCamera()
             }
-            PlusMenuItem(Icons.Outlined.Image, "图片") {
+            FluxMenuRow(icon = Icons.Outlined.Image, label = "图片") {
                 menuOpen = false
                 imageLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             }
-            PlusMenuItem(Icons.Outlined.FolderOpen, "文件") {
+            FluxMenuRow(icon = Icons.Outlined.FolderOpen, label = "文件") {
                 menuOpen = false
                 fileLauncher.launch(arrayOf("*/*"))
             }
             val pickCreation = onPickCreation
             if (pickCreation != null) {
-                PlusMenuItem(Icons.Outlined.DesignServices, "创作") {
+                FluxMenuRow(icon = Icons.Outlined.DesignServices, label = "创作") {
                     menuOpen = false
                     pickCreation()
                 }
             }
             val pickForward = onPickForwardTask
             if (pickForward != null) {
-                PlusMenuItem(Icons.Outlined.Forum, "转发对话") {
+                FluxMenuRow(icon = Icons.Outlined.Forum, label = "转发对话") {
                     menuOpen = false
                     pickForward()
                 }
             }
         }
     }
-}
-
-@Composable
-private fun PlusMenuItem(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    DropdownMenuItem(
-        text = { Label(label, 11.5f, V2Colors.ink(.82f)) },
-        leadingIcon = {
-            Icon(icon, null, tint = V2Colors.cyan700, modifier = Modifier.size(16.dp))
-        },
-        onClick = onClick,
-    )
 }
 
 /** 从 Flux 设计工作室挑一份设计稿作为附件：选中后由页面导出 SVG 走上传通道。 */

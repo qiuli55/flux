@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -38,14 +40,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValueimport androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -233,8 +235,7 @@ internal fun FluxPickerMenu(
  * 最小高度 46dp，保证触摸目标不小于 44dp。
  */
 @Composable
-internal fun FluxPickerRow(
-    selected: Boolean,
+internal fun FluxPickerRow(    selected: Boolean,
     testTag: String,
     onClick: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -270,6 +271,54 @@ internal fun FluxPickerRow(
                     modifier = Modifier.size(17.dp),
                 )
             }
+        }
+    }
+}
+
+/**
+ * 操作菜单里的一行：图标 + 文字，可带行尾状态（如「已开启」）。
+ * 按下有底色反馈；危险操作（删除等）用玫红，不与普通操作混在一起。
+ */
+@Composable
+internal fun FluxMenuRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    testTag: String = "",
+)
+{
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = RoundedCornerShape(14.dp)
+    val tint = if (danger) V2Colors.rose else V2Colors.ink(.62f)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .testTag(testTag)
+            .clip(shape)
+            .background(if (pressed) V2Colors.ink(.06f) else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Label(
+            label,
+            13f,
+            if (danger) V2Colors.rose else V2Colors.ink(.88f),
+            FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
         }
     }
 }

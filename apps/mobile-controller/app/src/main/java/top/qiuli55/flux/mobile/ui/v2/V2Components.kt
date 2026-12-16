@@ -517,7 +517,7 @@ fun RoundIconButton(
             .clip(CircleShape)
             .background(background)
             .border(1.dp, V2Colors.lineSoft, CircleShape)
-            .clickable(onClick = onClick),
+            .v2Pressable(pressScale = .94f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(iconSize))
