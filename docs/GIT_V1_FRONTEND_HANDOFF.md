@@ -31,8 +31,8 @@ Windows 端负责项目仓库与 Git 执行，平板负责审阅、确认与拿�
     { "path": "src/app.py", "kind": "modify", "blob": "8c1384d825dbbe41309b7dc18ee7991a9085c46e", "mode": "100644" }
   ],
   "change_ids": ["7af50b43-d645-4028-a87a-8c99e295325e"],
-  "test_batch_id": null,
-  "test_exit_code": null,
+  "test_batch_id": "batch-a1",
+  "test_exit_code": 0,
   "workspace_root": "/tmp/tmpx2jumn6x/project",
   "created_at": "2026-12-16T16:39:28.447310",
   "can_commit": true,
@@ -41,8 +41,17 @@ Windows 端负责项目仓库与 Git 执行，平板负责审阅、确认与拿�
 ```
 
 `kind` 取值 `create` / `modify` / `delete`（delete 的 `blob` 为 null）。`can_commit=false` 时 `reason` 是可读原因，
-例如「`src/app.py` 在确认后被改动，请重新审阅差异」。拿不到预览时的典型原因：`no_project`（任务未关联项目）、
-`not_a_git_repo`、`no_applied_changes`（还没有批准并应用的提案）。
+例如「`src/app.py` 在确认后被改动，请重新审阅差异」或「`src/app.py` 缺少测试证据，需要重新运行测试」。
+拿不到预览时的典型原因：`no_project`（任务未关联项目）、`no_workspace_root`（项目没配工作目录，**不回退全局目录**）、
+`workspace_root_unavailable`、`not_a_git_repo`、`no_applied_changes`、`no_pending_changes`（历史改动都已提交）。
+
+**测试证据门禁（2026-12-17 起）**：本次选中的每条变更都必须有 `status=passed` + `exit_code=0` + 未超时的测试批次；
+缺失 / 跳过 / 失败 / 超时 / 退出码非 0 时 `can_commit=false`，`test_exit_code` 为 `null`（不会用 0 兜底），`reason` 点名需要重测的路径。
+`confirm` 也会独立复验，不能绕过预览直接提交。
+
+**同一任务可多次提交**：预览会排除已被 committed 回执覆盖的历史提案，同一路径只显示最新未提交修订；
+第二次预览只包含 `v2 → v3`，`base_head` 是上一次的 `commit_sha`。
+同一路径若存在两条都未提交的已应用提案，仍拒绝并提示合并后重新审阅。
 
 ### 2. 确认提交（幂等）
 
@@ -65,8 +74,14 @@ Windows 端负责项目仓库与 Git 执行，平板负责审阅、确认与拿�
 
 - `request_id` 由客户端生成（UUID），**重试必须复用同一个**，后端据此去重。
 - 同一 `review_id` 被另一台设备用新的 `request_id` 确认时，后端返回同一个 `commit_sha`，不会多出提交。
-- 被拒绝时返回 `conflict`（或 `bad_request`），`data.reason` 可能是 `head_moved`、`content_changed_after_review`、
-  `staged_content_changed`；**HEAD、索引、工作区都保持不变**，前端应提示「文件已变化，请重新审阅」并提供「刷新预览」入口。
+- 被拒绝时返回 `conflict`（或 `bad_request`），`data.reason` 可能是：
+  - `missing_test_evidence`：`data.paths` 列出需要重测的路径（HTTP 409）
+  - `head_moved` / `content_changed_after_review` / `staged_content_changed`：文件或基线已变化，需重新审阅
+  - `ambiguous_revision`（同路径多条未提交提案）、`change_superseded`、`change_not_applied`、`change_scope_changed`
+  - `test_batch_changed`、`workspace_root_changed`、`branch_changed`：审阅记录冻结的事实已变
+
+  以上拒绝时 **HEAD、索引、工作区都保持不变**，前端应提示原因并提供「刷新预览」入口。
+- 幂等返回：同一 `request_id` 或同一 `review_id` 重试，始终拿到同一 `commit_sha`（含进程重启后）。
 
 ### 3. 查询回执
 
@@ -79,11 +94,13 @@ Windows 端负责项目仓库与 Git 执行，平板负责审阅、确认与拿�
 
 1. 任务详情新增入口「本次任务改动」：显示项目、分支、基线 HEAD（短码）、文件增删改列表、逐文件 Diff、提案修订、测试结果（批次与退出码，没有就显示「未关联测试批次」）。
 2. 「生成提交预览」→ 调 preview。`can_commit=false` 时禁用提交按钮，把 `reason` 原文展示，并给出「重新审阅 / 刷新预览」。
+   缺测试证据时额外给出「回到提案重新测试」入口（不要显示成可提交）。
 3. 提交确认框：列出**预览里的文件集合**（提交内容就是确认框里的集合）、提交说明输入框、主按钮「提交已审核改动」。
 4. 提交中按钮进入进行态；**重复点击复用同一 `request_id`**，不要重新生成。
 5. 成功后显示回执：完整 `commit_sha`（可复制）、父提交（`base_head`）、提交时间；任务详情里保留「提交回执」入口，可再次打开。
-6. 失败 / 超时：先用同一 `request_id` 查询回执，查不到再提示重试（重试仍用同一 `request_id`）。
-7. 离线：保留上次看到的预览与回执并标注「离线」；恢复连接后先重新查询回执或预览再允许操作。
+6. **同一任务可以再改一次**：第二次修改后重新预览，只会显示新修订（`base_head` = 上次提交的 SHA），文件集合里不再出现已提交的历史版本。
+7. 失败 / 超时：先用同一 `request_id` 查询回执，查不到再提示重试（重试仍用同一 `request_id`）。
+8. 离线：保留上次看到的预览与回执并标注「离线」；恢复连接后先重新查询回执或预览再允许操作。
 
 ### Web（`apps/web-dashboard`）
 
