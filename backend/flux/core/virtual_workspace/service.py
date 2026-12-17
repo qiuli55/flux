@@ -408,11 +408,21 @@ class VirtualWorkspaceService:
             if current is VirtualChangeStatus.ACCEPTED:
                 continue
             self._assert_transition(change, VirtualChangeStatus.ACCEPTED)
-        accepted: list[VirtualChange] = []
-        for change in changes:
-            if VirtualChangeStatus(change.status) is not VirtualChangeStatus.ACCEPTED:
-                change = await self._transition(change.id, VirtualChangeStatus.ACCEPTED)
-            accepted.append(change)
+        to_accept = [
+            change
+            for change in changes
+            if VirtualChangeStatus(change.status) is not VirtualChangeStatus.ACCEPTED
+        ]
+        if to_accept:
+            # 整批 pending → accepted 也走单事务：中途一条被别的客户端改掉就整批回滚，
+            # 不留下"前两条已批准"的半批状态。
+            accepted = await self._transition_many(
+                [change.id for change in to_accept], VirtualChangeStatus.ACCEPTED
+            )
+            by_id = {str(change.id): change for change in accepted}
+            accepted = [by_id.get(str(change.id), change) for change in changes]
+        else:
+            accepted = changes
 
         # 批 id 先登记进活跃集合、再落库：识别"本进程正在跑的批"与批记录之间不留窗口，
         # 否则并发入口的懒检查可能刚建好批就把它当成崩溃现场去恢复
@@ -427,13 +437,11 @@ class VirtualWorkspaceService:
                     backup_root=BACKUP_RELATIVE_ROOT.as_posix(),
                     phase=PHASE_PREPARED,
                 )
-            # 抢占：只有当前确实是 accepted 才能置 applying（并发第二方在这里被拒）
-            claimed: list[VirtualChange] = []
+            # 抢占：只有当前确实是 accepted 才能置 applying（并发第二方在这里被拒）。
+            # 整批单事务抢占：任一失败整批回滚，不留"部分提案停在 applying"的悬挂状态。
             try:
-                for change in accepted:
-                    claimed.append(await self._repo.claim_applying(change.id))
+                claimed = await self._repo.claim_applying_many([change.id for change in accepted])
             except ConflictError:
-                await self._release_applying(claimed)
                 await self._finish_batch(
                     batch_id,
                     ApplyBatchStatus.FAILED,
@@ -1107,25 +1115,32 @@ class VirtualWorkspaceService:
         *,
         extra: Mapping[str, object] | None = None,
     ) -> list[VirtualChange]:
-        """整批状态跃迁：先确认每一条都合法，再统一执行（P0-03 的"不半途而废"）。"""
+        """整批状态跃迁：单事务写入，要么整批生效、要么整批不动（P0-03）。
+
+        预检（存在性 / 过期 / 状态机）仍在前面一次性做完，但真正的写入不再逐条提交：
+        并发审核时只要有一条的当前状态已经变了，整批回滚并点名那条，
+        不会出现"第一个文件已批准、第二个文件冲突"的半批结果。事件在提交成功后才发。
+        """
         changes = await self._load_many(change_ids, action=str(target))
         if target is not VirtualChangeStatus.EXPIRED:
             await self._guard_expired(changes)
         for change in changes:
             self._assert_transition(change, target)
-        results: list[VirtualChange] = []
         note = (extra or {}).get("reason")
-        for change in changes:
-            current = VirtualChangeStatus(change.status)
-            updated = await self._repo.set_status(
-                change.id,
-                target,
-                expected_status=current,
+        try:
+            updated = await self._repo.set_status_many(
+                [(change, VirtualChangeStatus(change.status), target) for change in changes],
                 rejection_reason=note if isinstance(note, str) else None,
             )
-            await self._publish(updated, previous=current, extra=extra)
-            results.append(updated)
-        return results
+        except ConflictError as exc:
+            details = dict(exc.details) if isinstance(exc.details, dict) else {}
+            raise ConflictError(
+                f"整批未生效：{exc.message}",
+                details={**details, "batch_aborted": True, "target_status": str(target)},
+            ) from exc
+        for change, fresh in zip(changes, updated, strict=True):
+            await self._publish(fresh, previous=VirtualChangeStatus(change.status), extra=extra)
+        return updated
 
     async def _load_many(
         self, change_ids: Sequence[str | uuid.UUID], *, action: str

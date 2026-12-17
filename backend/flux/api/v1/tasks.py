@@ -1603,9 +1603,34 @@ async def choose_decision(
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
     pending = task.pending_decision()
-    if pending is None:
-        raise ConflictError("当前没有等待你决策的问题", details={"task_id": task_id})
-    if pending.get("id") != payload.decision_id:
+    existing = next(
+        (
+            record
+            for record in (task.decisions or [])
+            if isinstance(record, dict) and record.get("id") == payload.decision_id
+        ),
+        None,
+    )
+    if pending is None or pending.get("id") != payload.decision_id:
+        # 该决策点已经不在待决策状态：多半是另一台设备刚处理完（并发落败）或重放旧请求。
+        # 带着当前记录返回 409，前端据此刷新卡片，而不是把它当成"没有待决策项"。
+        if existing is not None and str(existing.get("status") or "") != (
+            DecisionStatus.PENDING.value
+        ):
+            raise ConflictError(
+                "该问题已在另一台设备处理，本次选择未生效",
+                code="decision_already_resolved",
+                details={
+                    "reason": "decision_already_resolved",
+                    "task_id": task_id,
+                    "decision_id": payload.decision_id,
+                    "current_status": str(existing.get("status") or ""),
+                    "current": existing,
+                    "message": "该问题已在另一台设备处理",
+                },
+            )
+        if pending is None:
+            raise ConflictError("当前没有等待你决策的问题", details={"task_id": task_id})
         raise NotFoundError(
             f"决策点 {payload.decision_id} 不是当前待决策项",
             details={"decision_id": payload.decision_id, "pending": pending.get("id")},
@@ -1613,43 +1638,44 @@ async def choose_decision(
 
     if payload.action == "reject":
         record = reject_decision(pending, note=payload.note)
-        task, _ = await container.task_repo.resolve_decision(
-            task_uuid,
-            payload.decision_id,
-            status=DecisionStatus.REJECTED,
-            chosen=None,
-            note=payload.note,
-            resolved_at=str(record["resolved_at"]),
-        )
         content = f"你拒绝了全部候选方案：{payload.note or '请 Agent 重新给出方案'}"
+        status = DecisionStatus.REJECTED
+        chosen = None
     else:
         if not payload.option:
             raise BadRequestError("action=choose 时必须给出 option", details={"field": "option"})
         record = resolve_decision(pending, option=payload.option, note=payload.note)
-        task, _ = await container.task_repo.resolve_decision(
+        content = f"你的选择：{payload.option}" + (f"（{payload.note}）" if payload.note else "")
+        status = DecisionStatus.RESOLVED
+        chosen = payload.option
+
+    # 决策写入 + 任务回 running + 结果消息在同一事务里完成：两台设备同时回答同一个
+    # 问题时只有先落库的那次生效，落败方整笔回滚（409），不会多出一条 decision_result。
+    try:
+        task, record, message = await container.task_repo.resolve_decision_and_resume(
             task_uuid,
             payload.decision_id,
-            status=DecisionStatus.RESOLVED,
-            chosen=payload.option,
+            status=status,
+            chosen=chosen,
             note=payload.note,
             resolved_at=str(record["resolved_at"]),
+            resume_status=TaskStatus.RUNNING,
+            message_factory=lambda resolved: MessageDraft(
+                role=TaskMessageRole.USER.value,
+                kind="decision_result",
+                content=content,
+                payload={"decision": resolved},
+            ),
         )
-        content = f"你的选择：{payload.option}" + (f"（{payload.note}）" if payload.note else "")
-
-    task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
-    message = (
-        await container.task_repo.add_messages(
-            task_uuid,
-            [
-                MessageDraft(
-                    role=TaskMessageRole.USER.value,
-                    kind="decision_result",
-                    content=content,
-                    payload={"decision": record},
-                )
-            ],
-        )
-    )[0]
+    except ConflictError as exc:
+        details = exc.details if isinstance(exc.details, dict) else {}
+        if details.get("reason") != "decision_already_resolved":
+            raise
+        raise ConflictError(
+            "该问题已在另一台设备处理，本次选择未生效",
+            code="decision_already_resolved",
+            details={**details, "message": "该问题已在另一台设备处理"},
+        ) from exc
     return ok(
         {
             "task": task_projection(container, task),

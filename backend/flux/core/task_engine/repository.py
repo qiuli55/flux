@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -29,7 +29,7 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.agent_run import AgentRun
 from flux.models.project import Project
@@ -475,30 +475,141 @@ class TaskRepository:
         note: str | None,
         resolved_at: str,
     ) -> tuple[Task, dict[str, Any]]:
-        """把某条决策点置为终态；返回任务与更新后的记录。决策点不存在时抛 NotFoundError。"""
+        """把某条决策点置为终态；返回任务与更新后的记录。
+
+        决策点不存在时抛 NotFoundError；已处于终态（resolved / rejected / expired /
+        auto_resolved）时抛 ConflictError——这里带状态前置条件（CAS）：两台设备同时回答
+        同一个问题时，只有先落库的那次生效，后到的不会覆盖先到的选择。
+        """
         async with self._session_factory() as session:
-            task = await self._require(session, task_id)
-            records = list(task.decisions or [])
-            updated: dict[str, Any] | None = None
-            for index, record in enumerate(records):
-                if isinstance(record, dict) and record.get("id") == decision_id:
-                    updated = {
-                        **record,
-                        "status": str(status),
-                        "chosen": chosen,
-                        "note": (note or "").strip() or None,
-                        "resolved_at": resolved_at,
-                    }
-                    records[index] = updated
-                    break
-            if updated is None:
-                raise NotFoundError(
-                    f"决策点 {decision_id} 不存在",
-                    details={"task_id": str(task_id), "decision_id": decision_id},
-                )
-            task.decisions = records
+            task, record = await self._resolve_decision_locked(
+                session,
+                task_id,
+                decision_id,
+                status=status,
+                chosen=chosen,
+                note=note,
+                resolved_at=resolved_at,
+            )
             await self._commit(session)
+            return task, record
+
+    async def resolve_decision_and_resume(
+        self,
+        task_id: uuid.UUID,
+        decision_id: str,
+        *,
+        status: DecisionStatus,
+        chosen: str | None,
+        note: str | None,
+        resolved_at: str,
+        resume_status: TaskStatus,
+        message_factory: Callable[[dict[str, Any]], MessageDraft],
+        resume_from: TaskStatus | None = None,
+    ) -> tuple[Task, dict[str, Any], TaskMessage]:
+        """决策写入 + 任务回到 running + 结果消息，在同一事务里完成。
+
+        要么三件事都落库、要么都不落：两台设备并发回答同一个决策点时，落败的一方
+        连消息都写不进去（决策状态 CAS 失败 → 整笔回滚，抛 ConflictError），
+        不会出现"多出一条 decision_result、任务状态却被另一路改掉"的半状态。
+
+        `message_factory` 用落库后的决策记录构造结果消息（消息 payload 里要带终态记录，
+        而记录只有在 CAS 成功后才存在）。
+        `resume_from` 非空时只在任务当前正处该状态才回 running（审批超时收尾用：
+        用户已经手动推进过任务就不要把状态改回去）。
+        """
+        async with self._session_factory() as session:
+            task, record = await self._resolve_decision_locked(
+                session,
+                task_id,
+                decision_id,
+                status=status,
+                chosen=chosen,
+                note=note,
+                resolved_at=resolved_at,
+            )
+            if resume_from is None or task.status == resume_from.value:
+                task.status = resume_status.value
+            written, run_id = await self._add_messages_in_session(
+                session, task_id, (message_factory(record),)
+            )
+            await self._commit(session)
+            for item in written:
+                await session.refresh(item)
+        await self._ingest_messages(task_id, run_id, written)
+        return task, record, written[0]
+
+    async def _begin_write_transaction(self, session: AsyncSession) -> None:
+        """SQLite 上提前取得写锁（BEGIN IMMEDIATE）；其它方言交给行锁。
+
+        SQLite 的默认事务是 DEFERRED：读取不加锁、写入时才升级，两个并发事务会同时
+        读到同一份 pending 记录，后提交的静默覆盖先提交的。BEGIN IMMEDIATE 在第一条
+        语句前就拿写锁，让「读 → 判断 → 写」整段串行（PostgreSQL 用 FOR UPDATE）。
+        """
+        bind = session.get_bind()
+        if bind is None or bind.dialect.name != "sqlite":
+            return
+        if session.in_transaction():
+            # 调用方已经开过语句（事务已隐式开始）：此时不能再发 BEGIN。
+            return
+        await session.execute(text("BEGIN IMMEDIATE"))
+
+    async def _resolve_decision_locked(
+        self,
+        session: AsyncSession,
+        task_id: uuid.UUID,
+        decision_id: str,
+        *,
+        status: DecisionStatus,
+        chosen: str | None,
+        note: str | None,
+        resolved_at: str,
+    ) -> tuple[Task, dict[str, Any]]:
+        """在调用方的事务里读改写决策点，不做提交。
+
+        `decisions` 是 JSON 列，没有可以放进 WHERE 的「该记录是否仍是 pending」表达式，
+        所以 CAS 只能落在「读取 → 判断 → 写入」这一段，必须保证这段不被并发穿插：
+
+        - PostgreSQL：`SELECT ... FOR UPDATE` 锁住任务行，同一任务的并发决策串行化；
+        - SQLite：延迟写锁要等到 flush 才拿，两个事务会同时读到 pending。这里用
+          `BEGIN IMMEDIATE` 在读取前就取得写锁，第二个事务阻塞到第一个提交后重读，
+          才看得到「已 resolved」并拒绝。
+        """
+        await self._begin_write_transaction(session)
+        task = await session.get(Task, task_id, with_for_update=True)
+        if task is None:
+            raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+        records = list(task.decisions or [])
+        for index, record in enumerate(records):
+            if not isinstance(record, dict) or record.get("id") != decision_id:
+                continue
+            current = str(record.get("status") or "")
+            if current != DecisionStatus.PENDING.value:
+                raise ConflictError(
+                    f"决策点 {decision_id} 已处理（当前状态：{current}）",
+                    details={
+                        "reason": "decision_already_resolved",
+                        "task_id": str(task_id),
+                        "decision_id": decision_id,
+                        "current_status": current,
+                        "current": record,
+                    },
+                )
+            updated = {
+                **record,
+                "status": str(status),
+                "chosen": chosen,
+                "note": (note or "").strip() or None,
+                "resolved_at": resolved_at,
+            }
+            records[index] = updated
+            task.decisions = records
+            await session.flush()
             return task, updated
+        raise NotFoundError(
+            f"决策点 {decision_id} 不存在",
+            details={"task_id": str(task_id), "decision_id": decision_id},
+        )
 
     async def _require(self, session: AsyncSession, task_id: uuid.UUID) -> Task:
         task = await session.get(Task, task_id)
@@ -561,6 +672,45 @@ class TaskRepository:
                 await session.refresh(message)
         await self._ingest_messages(task_id, run_id, created)
         return created
+
+    async def _add_messages_in_session(
+        self,
+        session: AsyncSession,
+        task_id: uuid.UUID,
+        drafts: Sequence[MessageDraft],
+    ) -> tuple[list[TaskMessage], str | None]:
+        """在调用方的事务里追加消息，不做提交（供"决策 + 消息"同事务落库复用）。
+
+        seq 由本方法在同一事务里分配；返回落库的消息与任务当前 run_id。
+        """
+        task = await session.get(Task, task_id)
+        if task is None:
+            raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+        run_id = task.run_id
+        last_seq = await session.scalar(
+            select(func.max(TaskMessage.seq)).where(TaskMessage.task_id == task_id)
+        )
+        seq = int(last_seq or 0)
+        created: list[TaskMessage] = []
+        for draft in drafts:
+            seq += 1
+            content = draft.content
+            payload = draft.payload
+            if draft.role == TaskMessageRole.ASSISTANT.value and draft.kind != "screenshot":
+                content, payload = self._sanitize_assistant_fields(content, payload)
+            message = TaskMessage(
+                id=draft.message_id or uuid.uuid4(),
+                task_id=task_id,
+                seq=seq,
+                role=draft.role,
+                kind=draft.kind,
+                content=content,
+                payload=payload,
+            )
+            session.add(message)
+            created.append(message)
+        await session.flush()
+        return created, run_id
 
     async def _ingest_messages(
         self, task_id: uuid.UUID, run_id: str | None, messages: Sequence[TaskMessage]
