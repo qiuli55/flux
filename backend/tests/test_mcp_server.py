@@ -1168,9 +1168,7 @@ def test_identity_falls_back_to_runtime_default_without_a_task_model(
         assert bare["agent"]["runtime_models"] == ["gpt-5.6-luna"]
 
         # 有任务但没有模型/密钥：仍是 runtime 默认模型
-        plain = mcp_client.post(
-            "/api/v1/tasks", json={"description": "普通任务"}
-        ).json()["data"]
+        plain = mcp_client.post("/api/v1/tasks", json={"description": "普通任务"}).json()["data"]
         plain_data = payload(call(mcp_client, token, "flux_context", {"task_id": plain["id"]}))
         assert plain_data["agent"]["model"] == "gpt-5.6-luna"
         assert plain_data["task"]["model"] is None

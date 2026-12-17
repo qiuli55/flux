@@ -48,9 +48,7 @@ def clean_branch_name(target: str, *, label: str = "分支名") -> str:
     name = (target or "").strip()
     if not name:
         raise ValidationError(f"{label}不能为空")
-    if name.startswith("-") or any(
-        ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in name
-    ):
+    if name.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in name):
         raise ValidationError(f"非法的分支名：{target}", details={"target": target})
     return name
 
@@ -376,9 +374,7 @@ class GitClient:
 
     def branches(self, *, workspace_root: str | Path | None = None) -> GitBranches:
         root = self._root(workspace_root)
-        base = parse_branches(
-            self._run("branch", "--format=%(HEAD) %(refname:short)", root=root)
-        )
+        base = parse_branches(self._run("branch", "--format=%(HEAD) %(refname:short)", root=root))
         refs = self._run(
             "for-each-ref",
             "--format=%(refname:short)%1f%(upstream:short)%1f%(upstream:track,nobracket)",
@@ -607,9 +603,7 @@ class GitClient:
         """推送当前分支到上游：必须显式 confirm，禁止 force，无上游拒绝。"""
         root = self._root(workspace_root)
         if force:
-            raise ValidationError(
-                "禁止 force 推送", details={"reason": "force_not_allowed"}
-            )
+            raise ValidationError("禁止 force 推送", details={"reason": "force_not_allowed"})
         if not confirm:
             raise ConflictError(
                 "推送需要显式确认（confirm=true）",

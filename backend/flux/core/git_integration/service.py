@@ -120,9 +120,7 @@ class GitService:
     async def delete_branch(
         self, name: str, *, workspace_root: str | Path | None = None
     ) -> GitBranches:
-        return await asyncio.to_thread(
-            self._git.delete_branch, name, workspace_root=workspace_root
-        )
+        return await asyncio.to_thread(self._git.delete_branch, name, workspace_root=workspace_root)
 
     async def fetch(self, *, workspace_root: str | Path | None = None) -> GitRemoteResult:
         return await asyncio.to_thread(self._git.fetch, workspace_root=workspace_root)
@@ -157,9 +155,7 @@ class GitService:
         按 `change_ids` 提交时会把提交内容绑定到用户审阅过的那份差异：落盘后又被
         手工改过的文件会被拒绝，必须重新审阅后再提交（§7.5）。
         """
-        resolved = await self._paths_from_change_ids(
-            change_ids, workspace_root=workspace_root
-        )
+        resolved = await self._paths_from_change_ids(change_ids, workspace_root=workspace_root)
         target_paths = [*resolved, *(paths or [])]
         commit = await asyncio.to_thread(
             self._git.commit,

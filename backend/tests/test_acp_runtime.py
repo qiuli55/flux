@@ -215,6 +215,7 @@ async def test_acp_vault_channel_keeps_native_session_and_credentials_isolated(
         assert channel.api_key not in content
         assert json.loads(content)["modelProvider"] == "gemini"
     process = await runtime.start(launch)
+
     async def collect() -> None:
         async for _ in runtime.events(process):
             pass

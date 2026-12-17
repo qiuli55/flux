@@ -4,6 +4,12 @@
 
 - 预览时把项目、worktree、分支、基线 HEAD、各路径预期 blob / 模式与测试批次
   冻结成不可变的 GitReview；
+- 只有拿到**可用测试证据**的改动才能进入提交：每条选中提案自己的 verification
+  必须是 `status=passed`、`exit_code=0`、未超时（缺证据 / 跳过 / 失败 / 超时都拒绝，
+  并点名需要重测的路径）；确认时同样复验，拒绝不写任何 git 对象；
+- 同一路径只提交**最新一条未被提交覆盖**的修订：已被 committed 回执对应的审阅
+  记录覆盖的历史提案不再进入本次集合，仍有多条未提交提案时拒绝（不静默挑一条）；
+- 项目根目录与多仓库接口共用 `GitRepoService.resolve_project_root`，不猜默认目录；
 - 确认时先复验 HEAD 与磁盘内容仍等于审阅版，再用**临时索引 + hash-object**
   从审阅内容构造提交树；临时索引以基线 HEAD 为起点（不复制真实索引，避免把
   无关的已暂存改动带进提交），真实索引只在 update-ref 成功后才更新目标路径；
@@ -20,6 +26,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,22 +34,55 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from flux.core.virtual_workspace.apply_engine import (
-    resolve_workspace_root,
-    safe_relative_path,
-)
+from flux.core.virtual_workspace.apply_engine import safe_relative_path
 from flux.core.virtual_workspace.path_guard import resolve_within_root
 from flux.enums import VirtualChangeStatus
-from flux.errors import BadRequestError, ConflictError, NotFoundError, ValidationError
+from flux.errors import (
+    AIOSError,
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from flux.logging import get_logger
 from flux.models.git_review import GitCommitReceipt, GitReview
-from flux.models.project import Project
 
 logger = get_logger(__name__)
 
 _OBJECT_ID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _VALID_KINDS = ("create", "modify", "delete")
 _VALID_MODES = ("100644", "100755")
+
+
+def _path_key(file_path: str | None) -> str:
+    """同一路径的归一化键：只用于"是不是同一个文件"的判断，不做安全校验。"""
+    return (file_path or "").strip().replace("\\", "/")
+
+
+def _evidence_reason(verification: Any) -> str | None:
+    """测试证据不可用的原因；None 表示可用（passed + exit 0 + 未超时）。
+
+    结构见 `VirtualWorkspaceService._verification()`：缺 verification、`skipped`、
+    没有 batch_id、状态失败、超时、退出码非 0 都不能作为"改动已验证"的凭证。
+    """
+    if not isinstance(verification, dict) or not verification:
+        return "缺少测试证据"
+    batch_id = verification.get("batch_id")
+    if not isinstance(batch_id, str) or not batch_id.strip():
+        return "缺少测试批次"
+    status = verification.get("status")
+    if status == "skipped":
+        return "测试被跳过，未实际执行"
+    if status != "passed":
+        return f"测试未通过（status={status}）"
+    if verification.get("timed_out"):
+        return "测试超时"
+    code = verification.get("exit_code")
+    if not isinstance(code, int) or isinstance(code, bool):
+        return "缺少测试退出码"
+    if code != 0:
+        return f"测试退出码为 {code}"
+    return None
 
 
 def _blob_sha(data: bytes) -> str:
@@ -150,9 +190,7 @@ class ReviewedCommitService:
             query = select(GitCommitReceipt)
             for key, value in filters.items():
                 query = query.where(getattr(GitCommitReceipt, key) == value)
-            query = query.order_by(
-                GitCommitReceipt.created_at.desc(), GitCommitReceipt.id.desc()
-            )
+            query = query.order_by(GitCommitReceipt.created_at.desc(), GitCommitReceipt.id.desc())
             return list(await session.scalars(query))
 
     async def _receipt(self, **filters: Any) -> GitCommitReceipt | None:
@@ -181,39 +219,114 @@ class ReviewedCommitService:
     # --- 项目归属（G1） ---
 
     async def _resolve_root(self, task: Any) -> tuple[Path, Any]:
+        """任务所属项目 → worktree 根。
+
+        与多仓库接口共用 `GitRepoService.resolve_project_root`：项目没配
+        `metadata.worktree` / `metadata.path` 就报 `no_workspace_root`，
+        **绝不回退到服务端全局工作目录**（那会把提交落到另一个仓库）。
+        """
         if task.project_id is None:
             raise BadRequestError(
                 "任务未关联项目，无法提交到 Git 仓库", details={"reason": "no_project"}
             )
-        async with self._sessions() as session:
-            project = await session.get(Project, task.project_id)
-        if project is None:
-            raise BadRequestError("项目不存在", details={"reason": "project_missing"})
-        meta = project.meta or {}
-        candidate = (
-            meta.get("worktree")
-            or meta.get("path")
-            or self._container.settings.workspace_root
-        )
-        root = resolve_workspace_root(candidate)
+        return await self._resolve_project_root(task.project_id)
+
+    async def _resolve_project_root(self, project_id: uuid.UUID) -> tuple[Path, Any]:
+        root, project = await self._container.git_repos.resolve_project_root(project_id)
+        self._assert_git_root(root)
+        return root, project
+
+    @staticmethod
+    def _assert_git_root(root: Path) -> None:
         if not (root / ".git").exists():
             raise BadRequestError(
                 f"项目根目录 {root} 不是 Git 仓库（没有 .git）",
-                details={"reason": "not_a_git_repo"},
+                details={"reason": "not_a_git_repo", "workspace_root": str(root)},
             )
         try:
             toplevel = _git(root, "rev-parse", "--show-toplevel")
         except ConflictError as exc:
             raise BadRequestError(
                 f"项目根目录 {root} 不是有效的 Git 仓库",
-                details={"reason": "not_a_git_repo"},
+                details={"reason": "not_a_git_repo", "workspace_root": str(root)},
             ) from exc
         if Path(toplevel).resolve() != root:
             raise BadRequestError(
                 f"项目根目录 {root} 不是 Git 仓库根目录（实际根目录：{toplevel}）",
-                details={"reason": "not_a_git_repo"},
+                details={"reason": "not_a_git_repo", "workspace_root": str(root)},
             )
-        return root, project
+
+    # --- 本次可提交的提案集合（G2） ---
+
+    async def _committed_change_ids(self, task_id: uuid.UUID) -> set[str]:
+        """已被 committed 回执覆盖的提案 ID：这些历史修订不再进入本次提交集合。"""
+        async with self._sessions() as session:
+            review_ids = list(
+                await session.scalars(select(GitReview.id).where(GitReview.task_id == task_id))
+            )
+            if not review_ids:
+                return set()
+            committed_review_ids = set(
+                await session.scalars(
+                    select(GitCommitReceipt.review_id).where(
+                        GitCommitReceipt.review_id.in_(review_ids),
+                        GitCommitReceipt.state == "committed",
+                    )
+                )
+            )
+            if not committed_review_ids:
+                return set()
+            reviews = await session.scalars(
+                select(GitReview).where(GitReview.id.in_(committed_review_ids))
+            )
+            covered: set[str] = set()
+            for review in reviews:
+                covered.update(str(change_id) for change_id in (review.change_ids or []))
+            return covered
+
+    @staticmethod
+    def _revision_key(change: Any) -> tuple[float, str]:
+        """同一路径多条修订的稳定排序键：created_at 优先，同一时间用 id 兜底。"""
+        created = getattr(change, "created_at", None)
+        stamp = created.timestamp() if isinstance(created, datetime) else 0.0
+        return (stamp, str(change.id))
+
+    async def _select_changes(self, task_id: uuid.UUID) -> tuple[list[Any], list[tuple[str, str]]]:
+        """筛出本次提交的提案：去掉已提交覆盖的历史修订，每路径只留最新一条。
+
+        返回 (选中的提案, [(路径, 问题)])。同一路径仍有两条**都未提交**的已应用提案时
+        不挑任何一条：交给用户合并 / 重新审阅，静默选择会让另一条改动永久丢失。
+        """
+        changes = await self._container.proposal_repo.list(
+            task_id=task_id, status=VirtualChangeStatus.APPLIED
+        )
+        if not changes:
+            raise BadRequestError(
+                "该任务没有已批准且已落盘的改动，先审阅并应用提案",
+                details={"reason": "no_applied_changes"},
+            )
+        covered = await self._committed_change_ids(task_id)
+        pending = [change for change in changes if str(change.id) not in covered]
+        if not pending:
+            raise BadRequestError(
+                "该任务已落盘的改动都已提交，没有新的改动可提交",
+                details={"reason": "no_pending_changes"},
+            )
+        by_path: dict[str, list[Any]] = {}
+        for change in pending:
+            by_path.setdefault(_path_key(change.file_path), []).append(change)
+        problems: list[tuple[str, str]] = []
+        latest: dict[str, Any] = {}
+        for key, revisions in by_path.items():
+            latest[key] = max(revisions, key=self._revision_key)
+            if len(revisions) > 1:
+                problems.append(
+                    (key, f"{key} 存在多条未提交的已应用提案，请先合并或重新审阅后再提交")
+                )
+        selected = [
+            change for change in pending if latest.get(_path_key(change.file_path)) is change
+        ]
+        return selected, problems
 
     # --- 预览（G1/G2） ---
 
@@ -226,30 +339,25 @@ class ReviewedCommitService:
             ) from exc
         task = await self._container.task_repo.get(task_uuid)
         root, project = await self._resolve_root(task)
-        changes = await self._container.proposal_repo.list(
-            task_id=task.id, status=VirtualChangeStatus.APPLIED
-        )
-        if not changes:
-            raise BadRequestError(
-                "该任务没有已批准且已落盘的改动，先审阅并应用提案",
-                details={"reason": "no_applied_changes"},
-            )
+        changes, problems = await self._select_changes(task.id)
+        reasons: list[str] = [message for _, message in problems]
         base_head = _git(root, "rev-parse", "HEAD")
         branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
         files: list[dict[str, Any]] = []
-        reasons: list[str] = []
         seen_paths: set[str] = set()
-        test_batch_id: str | None = None
-        test_exit_code: int | None = None
+        unverified: list[tuple[str, str]] = []
+        verified_evidence: list[dict[str, Any]] = []
         for change in changes:
-            verification = change.verification or {}
-            if isinstance(verification, dict) and test_batch_id is None:
-                batch_id = verification.get("batch_id")
-                if batch_id:
-                    test_batch_id = str(batch_id)
-                    code = verification.get("exit_code", verification.get("test_exit_code"))
-                    if isinstance(code, int) and not isinstance(code, bool):
-                        test_exit_code = code
+            problem = _evidence_reason(change.verification)
+            if problem is None:
+                verified_evidence.append(change.verification)
+            else:
+                unverified.append((change.file_path, problem))
+                reasons.append(f"{change.file_path} {problem}，需要重新运行测试")
+        test_batch_id, test_exit_code = self._common_evidence(
+            verified_evidence, complete=not unverified
+        )
+        for change in changes:
             relative = safe_relative_path(change.file_path)
             rel = relative.as_posix()
             kind = (change.kind or "modify").lower()
@@ -323,6 +431,25 @@ class ReviewedCommitService:
         result["can_commit"] = not reasons
         result["reason"] = "；".join(reasons) if reasons else None
         return result
+
+    @staticmethod
+    def _common_evidence(
+        evidence: list[dict[str, Any]], *, complete: bool
+    ) -> tuple[str | None, int | None]:
+        """把本次选中的通过证据汇总成 (test_batch_id, test_exit_code)。
+
+        只要有一条改动缺证据就都不上报：`test_exit_code` 保持 null，
+        绝不用 0 兜底（那会让"没测过"看起来像"测过了"）。
+        """
+        if not complete or not evidence:
+            return None, None
+        batch_id = str(evidence[0]["batch_id"])
+        codes = {item.get("exit_code") for item in evidence}
+        if len(codes) == 1:
+            code = codes.pop()
+            if isinstance(code, int) and not isinstance(code, bool):
+                return batch_id, code
+        return batch_id, None
 
     def _existing_mode(self, root: Path, rel: str) -> str | None:
         entries = self._index_entries(root, rel)
@@ -412,9 +539,7 @@ class ReviewedCommitService:
 
     # --- 确认提交（G3/G4/G5） ---
 
-    async def confirm(
-        self, *, review_id: str, request_id: str, message: str
-    ) -> dict[str, Any]:
+    async def confirm(self, *, review_id: str, request_id: str, message: str) -> dict[str, Any]:
         request_key = (request_id or "").strip()
         if not request_key:
             raise ValidationError(
@@ -479,6 +604,7 @@ class ReviewedCommitService:
                     return stored.to_dict()
                 receipt = stored
             try:
+                await self._revalidate_scope(review)
                 plan = await asyncio.to_thread(self._prepare_commit, review, text)
                 # 先记下 commit-tree 算出的 sha，再写引用：写引用后崩溃也能对账
                 receipt.state = "committing"
@@ -539,6 +665,150 @@ class ReviewedCommitService:
                 if reconciled.state == "committed" and reconciled.commit_sha:
                     return reconciled
         return None
+
+    async def _revalidate_scope(self, review: GitReview) -> None:
+        """确认前复验「同一批证据」：项目目录、worktree、分支、基线与测试证据。
+
+        全部只读：任一条不满足都在写任何 git 对象之前拒绝，HEAD / 索引 / 工作区不变。
+        审阅记录是不可变的，但项目元数据、分支与磁盘内容可能在预览后变化。
+        """
+        root = Path(review.workspace_root)
+        if not root.is_dir():
+            raise ConflictError(
+                f"工作区根目录不存在：{root}", details={"reason": "workspace_missing"}
+            )
+        resolved, project = await self._resolve_project_root(review.project_id)
+        if resolved != root:
+            raise ConflictError(
+                f"项目「{project.name}」的工作目录已变化（审阅时：{root}，现在：{resolved}），"
+                "请重新生成提交预览",
+                details={
+                    "reason": "workspace_root_changed",
+                    "expected": str(root),
+                    "actual": str(resolved),
+                },
+            )
+        current_branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        if (review.branch or "").strip() and current_branch != review.branch.strip():
+            raise ConflictError(
+                f"当前分支 {current_branch} 与审阅时的 {review.branch} 不一致，请重新生成提交预览",
+                details={
+                    "reason": "branch_changed",
+                    "expected": review.branch,
+                    "actual": current_branch,
+                },
+            )
+        head = _git(root, "rev-parse", "HEAD")
+        base_head = (review.base_head or "").strip()
+        if head != base_head:
+            raise ConflictError(
+                "分支 HEAD 已移动，请重新生成提交预览",
+                details={"reason": "head_moved", "expected": base_head, "actual": head},
+            )
+        await self._revalidate_evidence(review)
+
+    async def _revalidate_evidence(self, review: GitReview) -> None:
+        """审阅记录里的每条改动仍须有可用证据，且与当前这条提案是同一条记录。
+
+        预览时冻结的 change_ids 就是"本次选中的提案"：逐条读回它们的 verification，
+        缺失 / 跳过 / 失败 / 超时 / 退出码非 0 一律拒绝并点名路径。
+        """
+        change_ids = [str(change_id) for change_id in (review.change_ids or [])]
+        if not change_ids:
+            raise ConflictError(
+                "审阅记录没有关联的改动，请重新生成提交预览",
+                details={"reason": "missing_test_evidence", "paths": []},
+            )
+        reviewed_paths = {
+            _path_key(item.get("path")) for item in (review.files or []) if isinstance(item, dict)
+        }
+        unverified: list[tuple[str, str]] = []
+        verified_paths: set[str] = set()
+        batch_id: str | None = None
+        for change_id in change_ids:
+            try:
+                change = await self._container.proposal_repo.get(change_id)
+            except NotFoundError as exc:
+                raise ConflictError(
+                    "审阅记录里的改动已不存在，请重新生成提交预览",
+                    details={"reason": "missing_test_evidence", "paths": []},
+                ) from exc
+            if change.status != VirtualChangeStatus.APPLIED.value:
+                raise ConflictError(
+                    f"{change.file_path} 的提案状态已变为 {change.status}，请重新审阅",
+                    details={
+                        "reason": "change_not_applied",
+                        "file_path": change.file_path,
+                        "status": change.status,
+                    },
+                )
+            if _path_key(change.file_path) not in reviewed_paths:
+                raise ConflictError(
+                    f"{change.file_path} 不在本次审阅的文件集合内，请重新生成提交预览",
+                    details={"reason": "change_scope_changed", "file_path": change.file_path},
+                )
+            problem = _evidence_reason(change.verification)
+            if problem is not None:
+                unverified.append((change.file_path, problem))
+                continue
+            verified_paths.add(_path_key(change.file_path))
+            if batch_id is None:
+                batch_id = str(change.verification["batch_id"])
+        # 审阅记录里每个路径都要有一条带证据的提案对应，不能漏（已点名的路径不重复）
+        reported = {_path_key(path) for path, _ in unverified}
+        uncovered = sorted(
+            path for path in reviewed_paths if path not in verified_paths and path not in reported
+        )
+        if uncovered:
+            unverified.extend((path, "缺少对应的已落盘提案或测试证据") for path in uncovered)
+        if unverified:
+            raise ConflictError(
+                "以下文件缺少可用的测试证据，请重新运行测试后再提交："
+                + "、".join(f"{path}（{problem}）" for path, problem in unverified),
+                details={
+                    "reason": "missing_test_evidence",
+                    "paths": [path for path, _ in unverified],
+                },
+            )
+        if review.test_batch_id and batch_id and review.test_batch_id != batch_id:
+            raise ConflictError(
+                "审阅记录里的测试批次已变化，请重新生成提交预览",
+                details={
+                    "reason": "test_batch_changed",
+                    "expected": review.test_batch_id,
+                    "actual": batch_id,
+                },
+            )
+        await self._revalidate_selection(review, change_ids)
+
+    async def _revalidate_selection(self, review: GitReview, change_ids: list[str]) -> None:
+        """确认时重算「本次该提交哪几条提案」：同一路径不能有两条都未提交的修订。
+
+        预览之后可能又落了新修订：同路径两条都未提交时无法判断该提交哪一条，
+        必须拒绝（`ambiguous_revision`）；审阅记录里的提案已被更新的修订取代时同样拒绝。
+        """
+        try:
+            selected, problems = await self._select_changes(review.task_id)
+        except AIOSError as exc:
+            raise ConflictError(
+                "该任务已没有可提交的改动，请重新生成提交预览",
+                details={"reason": "change_scope_changed"},
+            ) from exc
+        if problems:
+            raise ConflictError(
+                "；".join(message for _, message in problems),
+                details={
+                    "reason": "ambiguous_revision",
+                    "paths": [path for path, _ in problems],
+                },
+            )
+        selected_ids = {str(change.id) for change in selected}
+        superseded = [change_id for change_id in change_ids if change_id not in selected_ids]
+        if superseded:
+            raise ConflictError(
+                "审阅记录里的改动已被更新的提案取代，请重新生成提交预览",
+                details={"reason": "change_superseded", "change_ids": superseded},
+            )
 
     def _validate_review(self, review: GitReview) -> list[dict[str, Any]]:
         if not review.files:
@@ -690,9 +960,7 @@ class ReviewedCommitService:
                 written.append((rel, kind, None, mode))
                 continue
             assert data is not None
-            object_sha = _git(
-                root, "hash-object", "-w", "--no-filters", "--stdin", stdin=data
-            )
+            object_sha = _git(root, "hash-object", "-w", "--no-filters", "--stdin", stdin=data)
             if len(object_sha) == len(item["blob"]) and object_sha != item["blob"]:
                 raise ConflictError(
                     f"{rel} 写入的对象与审阅摘要不一致，已拒绝",
@@ -751,9 +1019,8 @@ class ReviewedCommitService:
                 same_content = False
                 try:
                     head_tree = _git(plan.root, "rev-parse", f"{head}^{{tree}}")
-                    same_content = (
-                        head_tree == plan.tree_sha
-                        and _is_ancestor(plan.root, plan.base_head, head)
+                    same_content = head_tree == plan.tree_sha and _is_ancestor(
+                        plan.root, plan.base_head, head
                     )
                 except ConflictError:
                     same_content = False
@@ -796,9 +1063,7 @@ class ReviewedCommitService:
             )
 
     @staticmethod
-    def _update_index(
-        root: Path, lines: list[str], *, env: dict[str, str] | None = None
-    ) -> None:
+    def _update_index(root: Path, lines: list[str], *, env: dict[str, str] | None = None) -> None:
         if not lines:
             return
         payload = "".join(f"{line}\0" for line in lines).encode("utf-8")
@@ -897,9 +1162,7 @@ class ReviewedCommitService:
         committed = await asyncio.to_thread(_is_ancestor, root, record.commit_sha, "HEAD")
         if not committed:
             try:
-                committed = await asyncio.to_thread(
-                    self._resume_commit, review, record.commit_sha
-                )
+                committed = await asyncio.to_thread(self._resume_commit, review, record.commit_sha)
             except Exception:  # noqa: BLE001 - 对账出错保留 committing，下次再试
                 logger.exception(
                     "回执对账异常 request=%s sha=%s",
@@ -933,11 +1196,7 @@ class ReviewedCommitService:
         record: GitCommitReceipt | None = None
         if request_key:
             record = await self._receipt(request_id=request_key)
-            if (
-                record is not None
-                and review_uuid is not None
-                and record.review_id != review_uuid
-            ):
+            if record is not None and review_uuid is not None and record.review_id != review_uuid:
                 return None
         if record is None and review_uuid is not None:
             record = await self._committed_for_review(review_uuid)

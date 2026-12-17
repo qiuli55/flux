@@ -28,6 +28,10 @@ def _run_git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedP
         cwd=cwd,
         capture_output=True,
         text=True,
+        # 中文提交信息 / 文件名在 Windows 默认 locale（GBK）下解码会抛 UnicodeDecodeError，
+        # 读取线程一崩 stdout 就是 None，断言变成 AttributeError。固定按 UTF-8 解码。
+        encoding="utf-8",
+        errors="replace",
         env={**os.environ, **GIT_ENV},
         check=False,
     )
@@ -64,9 +68,7 @@ def _empty_repo(path: Path) -> Path:
 
 
 def _create_project(client: TestClient, *, name: str, meta: dict | None = None) -> str:
-    response = client.post(
-        f"{PREFIX}/projects", json={"name": name, "metadata": meta or {}}
-    )
+    response = client.post(f"{PREFIX}/projects", json={"name": name, "metadata": meta or {}})
     assert response.status_code == 200, response.text
     return response.json()["data"]["id"]
 
@@ -189,15 +191,9 @@ def test_repos_list_local_only_when_github_unbound(
     plain_dir.mkdir()
     missing_dir = tmp_path / "missing-dir"
 
-    clean_id = _create_project(
-        apply_client, name="干净仓库", meta={"worktree": str(clean_repo)}
-    )
-    dirty_id = _create_project(
-        apply_client, name="脏仓库", meta={"path": str(dirty_repo)}
-    )
-    plain_id = _create_project(
-        apply_client, name="普通目录", meta={"worktree": str(plain_dir)}
-    )
+    clean_id = _create_project(apply_client, name="干净仓库", meta={"worktree": str(clean_repo)})
+    dirty_id = _create_project(apply_client, name="脏仓库", meta={"path": str(dirty_repo)})
+    plain_id = _create_project(apply_client, name="普通目录", meta={"worktree": str(plain_dir)})
     missing_id = _create_project(
         apply_client, name="目录不存在", meta={"worktree": str(missing_dir)}
     )
@@ -298,9 +294,7 @@ def test_log_lists_recent_commits_and_filters_by_path(
     _commit_file(repo, "sub/b.txt", "b\n", "feat: 添加 b")
     project_id = _create_project(apply_client, name="日志仓库", meta={"worktree": str(repo)})
 
-    response = apply_client.get(
-        f"{PREFIX}/git/log", params={"project_id": project_id, "limit": 2}
-    )
+    response = apply_client.get(f"{PREFIX}/git/log", params={"project_id": project_id, "limit": 2})
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     entries = data["entries"]
@@ -325,9 +319,7 @@ def test_log_lists_recent_commits_and_filters_by_path(
     assert escaped.status_code == 422
 
     empty_repo = _empty_repo(tmp_path / "empty-log-repo")
-    empty_id = _create_project(
-        apply_client, name="空仓库", meta={"worktree": str(empty_repo)}
-    )
+    empty_id = _create_project(apply_client, name="空仓库", meta={"worktree": str(empty_repo)})
     empty = apply_client.get(f"{PREFIX}/git/log", params={"project_id": empty_id})
     assert empty.status_code == 200, empty.text
     assert empty.json()["data"]["entries"] == []
@@ -336,9 +328,7 @@ def test_log_lists_recent_commits_and_filters_by_path(
 # --- fetch / pull / push ---
 
 
-def test_fetch_pull_push_and_guards(
-    apply_client: TestClient, tmp_path: Path
-) -> None:
+def test_fetch_pull_push_and_guards(apply_client: TestClient, tmp_path: Path) -> None:
     bare, local = _init_origin(tmp_path)
     project_id = _create_project(apply_client, name="本地仓库", meta={"worktree": str(local)})
 
@@ -361,9 +351,7 @@ def test_fetch_pull_push_and_guards(
 
     # 工作区有未提交改动时 pull 拒绝，不自动 stash
     (local / "README.md").write_text("# demo\n本地未提交\n", encoding="utf-8")
-    dirty_pull = apply_client.post(
-        f"{PREFIX}/git/pull", json={"project_id": project_id}
-    )
+    dirty_pull = apply_client.post(f"{PREFIX}/git/pull", json={"project_id": project_id})
     assert dirty_pull.status_code == 409
     assert dirty_pull.json()["code"] == "conflict"
     assert dirty_pull.json()["data"]["reason"] == "dirty_worktree"
@@ -377,9 +365,9 @@ def test_fetch_pull_push_and_guards(
     assert _git(local, "rev-parse", "HEAD").strip() == other_head
     assert "来自 other 的更新" in (local / "README.md").read_text(encoding="utf-8")
 
-    branches = apply_client.get(
-        f"{PREFIX}/git/branches", params={"project_id": project_id}
-    ).json()["data"]
+    branches = apply_client.get(f"{PREFIX}/git/branches", params={"project_id": project_id}).json()[
+        "data"
+    ]
     by_name = {item["name"]: item for item in branches["branches"]}
     assert by_name["main"]["upstream"] == "origin/main"
     assert by_name["main"]["ahead"] == 0
@@ -420,9 +408,7 @@ def test_fetch_pull_push_and_guards(
     assert main_info["behind"] == 0
 
     # 没有 confirm 拒绝
-    missing_confirm = apply_client.post(
-        f"{PREFIX}/git/push", json={"project_id": project_id}
-    )
+    missing_confirm = apply_client.post(f"{PREFIX}/git/push", json={"project_id": project_id})
     assert missing_confirm.status_code == 409
     assert missing_confirm.json()["data"]["reason"] == "confirm_required"
     assert _git(bare, "rev-parse", "refs/heads/main").strip() == other_head
@@ -452,9 +438,7 @@ def test_fetch_pull_push_and_guards(
 # --- 删分支守卫 ---
 
 
-def test_branch_delete_guards_and_success(
-    apply_client: TestClient, tmp_path: Path
-) -> None:
+def test_branch_delete_guards_and_success(apply_client: TestClient, tmp_path: Path) -> None:
     repo = _init_repo(tmp_path / "branch-repo")
     _git(repo, "branch", "feature/keep")
     _git(repo, "branch", "feature/drop")
@@ -503,6 +487,7 @@ def test_branch_delete_guards_and_success(
     assert "feature/drop" not in data["locals"]
     assert "feature/drop" not in _git(repo, "branch", "--format=%(refname:short)")
 
+
 # --- 带 project_id 的 change_ids 提交仍做内容复验 ---
 
 
@@ -510,9 +495,7 @@ def test_commit_with_project_id_revalidates_reviewed_content(
     apply_client: TestClient, tmp_path: Path
 ) -> None:
     repo = _init_repo(tmp_path / "commit-repo")
-    project_id = _create_project(
-        apply_client, name="提交仓库", meta={"worktree": str(repo)}
-    )
+    project_id = _create_project(apply_client, name="提交仓库", meta={"worktree": str(repo)})
     (repo / "app").mkdir()
     (repo / "app" / "main.py").write_text("v2\n", encoding="utf-8")
     container = apply_client.app.state.container

@@ -157,11 +157,14 @@ class TeamService:
             task_id = uuid.uuid4()
             # Swarm 式 brief：每个 worker 有名字、独立上下文、共享目标与同伴名单，
             # 不互相粘贴完整历史；协作信息由主 Agent 通过消息板同步。
-            siblings = "、".join(
-                str(s.get("title") or f"子任务 {i + 1}").strip()
-                for i, s in enumerate(subtasks)
-                if i != index
-            ) or "无"
+            siblings = (
+                "、".join(
+                    str(s.get("title") or f"子任务 {i + 1}").strip()
+                    for i, s in enumerate(subtasks)
+                    if i != index
+                )
+                or "无"
+            )
             shared_goal = (parent_task.description or "").strip().splitlines()[0:1]
             brief = (
                 f"你是团队协同中的 worker「{title}」。\n"
@@ -202,15 +205,11 @@ class TeamService:
             await session.commit()
 
         # 调度与汇总都在后台：spawn 立刻返回，主 Agent 可以继续对话。
-        asyncio.create_task(
-            self._run_members(container, job_id, max(1, settings.max_parallel))
-        )
+        asyncio.create_task(self._run_members(container, job_id, max(1, settings.max_parallel)))
         asyncio.create_task(self._monitor(container, job_id))
         return job
 
-    async def _run_members(
-        self, container: Any, job_id: uuid.UUID, parallel: int
-    ) -> None:
+    async def _run_members(self, container: Any, job_id: uuid.UUID, parallel: int) -> None:
         """Swarm 调度：并发名额从 worker 启动一直持有到任务终态（完成/失败/取消）。
 
         之前的实现只在 `start()` 返回前持有信号量，max_parallel 形同虚设；
@@ -236,13 +235,9 @@ class TeamService:
                 try:
                     await container.task_run_service.start(child)
                 except Exception:  # noqa: BLE001 - 启动失败要落到看板，不能静默
-                    logger.exception(
-                        "worker 启动失败 job=%s child=%s", job_id, child_id
-                    )
+                    logger.exception("worker 启动失败 job=%s child=%s", job_id, child_id)
                     with contextlib.suppress(Exception):
-                        await container.task_repo.set_status(
-                            child_id, TaskStatus.FAILED
-                        )
+                        await container.task_repo.set_status(child_id, TaskStatus.FAILED)
                     return
                 deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS
                 while _utcnow().timestamp() < deadline:
@@ -328,9 +323,7 @@ class TeamService:
         )
         job = await self.job(job_id)
         targets = [
-            m
-            for m in (job.members or [])
-            if target == "all" or str(m.get("task_id")) == target
+            m for m in (job.members or []) if target == "all" or str(m.get("task_id")) == target
         ]
         board = await self.board_context(job_id)
         followup = f"{instruction}\n\n{board}" if board else instruction
@@ -389,9 +382,7 @@ class TeamService:
                 child = await container.task_repo.get(child_id)
                 if child is not None and child.status == TaskStatus.RUNNING:
                     with contextlib.suppress(Exception):
-                        await container.task_repo.set_status(
-                            child_id, TaskStatus.CANCELLED
-                        )
+                        await container.task_repo.set_status(child_id, TaskStatus.CANCELLED)
                         from flux.core.task_engine.repository import MessageDraft
 
                         await container.task_repo.add_messages(
@@ -404,11 +395,7 @@ class TeamService:
                                 )
                             ],
                         )
-            asyncio.create_task(
-                self._run_members(
-                    container, job.id, max(1, settings.max_parallel)
-                )
-            )
+            asyncio.create_task(self._run_members(container, job.id, max(1, settings.max_parallel)))
             asyncio.create_task(self._monitor(container, job.id))
         return len(jobs)
 

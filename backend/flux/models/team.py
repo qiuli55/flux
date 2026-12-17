@@ -60,9 +60,7 @@ class TeamJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     #: 是否在子任务完成后自动追加一个 verifier 校验产出
-    verify: Mapped[bool] = mapped_column(
-        nullable=False, default=False, server_default="0"
-    )
+    verify: Mapped[bool] = mapped_column(nullable=False, default=False, server_default="0")
     #: 验证者给出的结论原文；否定结论（「不通过」开头）会把 job 标成 failed
     verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
 

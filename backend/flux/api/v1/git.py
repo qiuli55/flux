@@ -259,7 +259,5 @@ async def git_review_receipt(
 ) -> dict[str, object]:
     """按 review_id 或 request_id 查询提交回执；尚未提交返回 null。"""
     del project_id
-    receipt = await container.reviewed_commits.receipt(
-        review_id=review_id, request_id=request_id
-    )
+    receipt = await container.reviewed_commits.receipt(review_id=review_id, request_id=request_id)
     return ok(receipt)

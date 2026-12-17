@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from types import SimpleNamespace
 
@@ -16,16 +17,25 @@ def _agent_id() -> str:
 
 
 async def _wait_until(predicate, timeout: float = 2.0) -> bool:
-    """后台调度（名额/汇总）是异步的，测试里轮询到条件成立或超时。"""
-    import asyncio
+    """后台调度（名额/汇总）是异步的，测试里轮询到条件成立或超时。
 
+    `predicate` 可以是同步或异步可调用对象：异步谓词会被真正 await（曾经有调用方
+    传了 async def，协程对象恒为真值，条件其实从未被检查，还留下未 await 的告警）。
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
+
+    async def _check() -> bool:
+        result = predicate()
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
+
     while loop.time() < deadline:
-        if predicate():
+        if await _check():
             return True
         await asyncio.sleep(0.01)
-    return predicate()
+    return await _check()
 
 
 async def test_team_settings_defaults_and_validation(container):
@@ -34,9 +44,7 @@ async def test_team_settings_defaults_and_validation(container):
     assert settings.max_parallel == 4
 
     updated = await container.team.update_settings(
-        members=[
-            {"agent_id": _agent_id(), "model": "gpt-5.5", "label": "研究员", "enabled": True}
-        ],
+        members=[{"agent_id": _agent_id(), "model": "gpt-5.5", "label": "研究员", "enabled": True}],
         max_parallel=99,
     )
     assert len(updated.members) == 1
@@ -84,9 +92,7 @@ def test_team_mode_api_accepts_string_task_id(client):
     assert off.status_code == 200, off.text
     assert off.json()["data"]["team_mode"] is False
 
-    missing = client.post(
-        "/api/v1/team/tasks/not-a-uuid/team-mode", json={"enabled": True}
-    )
+    missing = client.post("/api/v1/team/tasks/not-a-uuid/team-mode", json={"enabled": True})
     assert missing.status_code != 500
 
 
@@ -295,7 +301,10 @@ async def test_spawn_start_failure_marks_child_failed(container, monkeypatch):
         child = await container.task_repo.get(child_id)
         return child.status == TaskStatus.FAILED
 
+    # 子任务真的进入失败态才算通过：轮询到 TaskStatus.FAILED，不靠 sleep 猜
     assert await _wait_until(failed)
+    child = await container.task_repo.get(child_id)
+    assert child.status == TaskStatus.FAILED
 
 
 async def test_parallel_limit_is_global_across_jobs(container, monkeypatch):
@@ -339,9 +348,7 @@ async def test_parallel_limit_is_global_across_jobs(container, monkeypatch):
     assert await _wait_until(lambda: len(started) >= 2)
 
 
-async def test_reconcile_on_startup_marks_interrupted_and_resumes(
-    container, monkeypatch
-) -> None:
+async def test_reconcile_on_startup_marks_interrupted_and_resumes(container, monkeypatch) -> None:
     """T2：重启后 running 成员标记中断并说明原因；待执行成员保持，调度与汇总重启。"""
     parent = await container.task_repo.create(
         task_id=uuid.uuid4(), description="父对话", priority=0, project_id=None, agent_id=None

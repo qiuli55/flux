@@ -43,6 +43,8 @@ def _git(repo: Path, *args: str) -> str:
         cwd=repo,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
         env={**os.environ, **GIT_ENV},
     )

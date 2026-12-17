@@ -372,8 +372,7 @@ def test_acp_model_catalog_and_switch_back_to_native(client: TestClient) -> None
     }
     agents = {a["spec"]["name"]: a["spec"] for a in client.get(f"{PREFIX}/agents").json()["data"]}
     choices = {
-        name: {item["key_id"] for item in agent["key_models"]}
-        for name, agent in agents.items()
+        name: {item["key_id"] for item in agent["key_models"]} for name, agent in agents.items()
     }
     assert choices["antigravity"] == {google["id"]}
     assert choices["copilot"] == {openai["id"]}

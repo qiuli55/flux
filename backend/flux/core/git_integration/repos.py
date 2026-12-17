@@ -80,9 +80,7 @@ class GitRepoService:
             candidate = meta.get("worktree") or meta.get("path")
             if not isinstance(candidate, str) or not candidate.strip():
                 continue
-            items.append(
-                await asyncio.to_thread(self._local_repo_view, project, candidate.strip())
-            )
+            items.append(await asyncio.to_thread(self._local_repo_view, project, candidate.strip()))
         github_items, github_meta = await self._github_repo_views()
         items.extend(github_items)
         return items, github_meta
@@ -150,12 +148,8 @@ class GitRepoService:
                 continue
             owner = repo.get("owner")
             name = repo.get("name")
-            full_name = repo.get("full_name") or (
-                f"{owner}/{name}" if owner and name else None
-            )
-            clone_url = (
-                f"https://github.com/{full_name}.git" if full_name else repo.get("html_url")
-            )
+            full_name = repo.get("full_name") or (f"{owner}/{name}" if owner and name else None)
+            clone_url = f"https://github.com/{full_name}.git" if full_name else repo.get("html_url")
             items.append(
                 {
                     "source": "github",
@@ -251,14 +245,8 @@ class GitRepoService:
     @staticmethod
     def _validate_clone_target(owner: str, repo: str) -> None:
         if not _OWNER_RE.match(owner) or owner in {".", ".."}:
-            raise ValidationError(
-                f"非法的 GitHub 所有者名称：{owner}", details={"param": "owner"}
-            )
-        if (
-            not _REPO_NAME_RE.match(repo)
-            or repo in {".", ".."}
-            or repo.lower() == ".git"
-        ):
+            raise ValidationError(f"非法的 GitHub 所有者名称：{owner}", details={"param": "owner"})
+        if not _REPO_NAME_RE.match(repo) or repo in {".", ".."} or repo.lower() == ".git":
             raise ValidationError(f"非法的仓库名称：{repo}", details={"param": "repo"})
         safe_relative_path(repo)
 
