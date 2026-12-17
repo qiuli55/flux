@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,13 +19,14 @@ class FakeSdk:
         self.resumed = None
         self.options: dict[str, Any] = {}
         self.opened = False
+        self.workspace: Path | None = None
         self.hold = False
         self.status = "finished"
         self.closed = 0
 
     async def launch_bridge(self, *, workspace):
         self.opened = True
-        assert workspace.name == "cursor-plan"
+        self.workspace = workspace
         return self
 
     async def __aenter__(self):
@@ -122,19 +124,45 @@ async def test_text_plan_and_resume_keep_tool_and_workspace_restrictions(
 @pytest.mark.parametrize(
     "override",
     [
-        {"permission_mode": "normal"},
-        {"channel": {"provider": "openai", "api_key": "unused-fixture"}},
         {"session_id": "bc-project"},
         {"state_dir": ""},
     ],
 )
 async def test_rejects_incompatible_route_before_sdk(sdk, request_data, override):
+    """不可续接的会话 id、缺失的隔离目录：在打开 SDK 之前就拒绝。
+
+    `permission_mode=normal` 与 `channel.api_key` 自 2080037a 起已支持
+    （全权限模式 + 通用密钥库），不再是"不兼容路由"，见下面 `test_normal_mode...`。
+    """
+
     async def emit(*_):
         pytest.fail("unexpected event")
 
     with pytest.raises(ValueError, match="Cursor SDK"):
         await cursor.run({**request_data, **override}, emit)
     assert sdk.opened is False
+
+
+async def test_normal_mode_and_channel_key_are_supported(sdk, request_data):
+    """正常模式用 cwd 作工作区、agent mode；channel.api_key 优先于环境变量。"""
+    events = []
+
+    async def emit(kind, payload):
+        events.append((kind, payload))
+
+    run = {
+        **request_data,
+        "permission_mode": "normal",
+        "channel": {"provider": "openai", "api_key": "from-channel"},
+    }
+    result = await cursor.run(run, emit)
+    assert result == {"session_id": AGENT_ID, "text": "first second"}
+    assert events
+    assert sdk.opened is True
+    assert sdk.options["mode"] == "agent"
+    assert "tools" not in sdk.options
+    assert sdk.options["api_key"] == "from-channel"
+    assert sdk.options["local"].cwd == Path(request_data["cwd"])
 
 
 async def test_cancels_pending_run_and_closes_bridge(sdk, request_data):

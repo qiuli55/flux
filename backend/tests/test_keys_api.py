@@ -145,11 +145,26 @@ def test_key_models_are_exposed_per_runtime(client: TestClient) -> None:
     agents = {a["spec"]["name"]: a for a in client.get(f"{PREFIX}/agents").json()["data"]}
     builtin_models = {(m["key_id"], m["model"]) for m in agents["dsh-agent"]["spec"]["key_models"]}
     codex_models = {(m["key_id"], m["model"]) for m in agents["codex-agent"]["spec"]["key_models"]}
-    # dsh 只吃 DeepSeek 协议；codex 同时能看到 DeepSeek 与 OpenAI
+    # 87621c57 起 dsh 的模型通道走 OpenAI 兼容协议（DEEPSEEK_BASE_URL / base_url + api_key），
+    # 所以 OpenAI 官方 key 也对该 Agent 可见；协议层仍不兼容的（如 Anthropic）不出现。
     assert (deepseek["id"], "deepseek-v4-pro") in builtin_models
-    assert (openai["id"], "gpt-5.5") not in builtin_models
+    assert (openai["id"], "gpt-5.5") in builtin_models
     assert (deepseek["id"], "deepseek-v4-pro") in codex_models
     assert (openai["id"], "gpt-5.5") in codex_models
+    # AC-only 的 Anthropic key 两个 runtime 都不能用
+    anthropic = _create_key(
+        client,
+        name="Anthropic 官方",
+        provider="anthropic",
+        base_url="",
+        anthropic_base_url="https://api.anthropic.com",
+        api_key="sk-ant-abcdef12",
+        models=["claude-sonnet-4-5"],
+    )
+    agents = {a["spec"]["name"]: a for a in client.get(f"{PREFIX}/agents").json()["data"]}
+    for name in ("dsh-agent", "codex-agent"):
+        models = {(m["key_id"], m["model"]) for m in agents[name]["spec"]["key_models"]}
+        assert (anthropic["id"], "claude-sonnet-4-5") not in models, name
 
 
 # --- 连通性探测（保存后校验端点/模型是否可用）---

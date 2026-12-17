@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import os
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -38,8 +41,61 @@ from flux.core.page_thumbnail import (
     reset_thumbnail_state,
 )
 
+
+def _chromium_can_capture() -> bool:
+    """Chromium 是否真的能起 headless 并写出 DevToolsActivePort。
+
+    `find_chromium()` 只说明"二进制在"，CI runner 上常出现二进制存在但沙箱 / 缺库
+    导致起不来（表现为 `浏览器调试端口未就绪`）。这类环境不是产品回归，
+    应跳过真实截图用例，而不是把环境问题报成红。
+    """
+    executable = find_chromium()
+    if executable is None:
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp) / "profile"
+        proc = subprocess.Popen(
+            [
+                executable,
+                "--headless",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-dev-shm-usage",
+                "--remote-debugging-port=0",
+                "--remote-debugging-address=127.0.0.1",
+                f"--user-data-dir={profile}",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            port_file = profile / "DevToolsActivePort"
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                if port_file.is_file():
+                    try:
+                        lines = port_file.read_text(encoding="utf-8").splitlines()
+                    except OSError:
+                        lines = []
+                    if len(lines) >= 2 and lines[1].startswith("/"):
+                        return True
+                if proc.poll() is not None:
+                    return False
+                time.sleep(0.05)
+            return False
+        finally:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5)
+
+
 needs_chromium = pytest.mark.skipif(
-    find_chromium() is None, reason="本机没有 Chromium，跳过真实截图用例"
+    not _chromium_can_capture(),
+    reason="本机没有可用的 Chromium（或无法启动 headless 调试端口），跳过真实截图用例",
 )
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"

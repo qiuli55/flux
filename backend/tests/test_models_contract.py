@@ -136,6 +136,13 @@ SPEC_TABLES = {
     # 分层记忆（scope=group 本群 / scope=team 跨群），同属迁移 b7d1a9c4e320。
     "chat_group_member_states",
     "chat_group_memories",
+    # 团队协同（Swarm）：设置 / Job / 消息板。成员子任务仍落 tasks。
+    "team_settings",
+    "team_jobs",
+    "team_messages",
+    # 按审阅记录提交：不可变审阅快照与幂等提交回执（G2 / G5）。
+    "git_reviews",
+    "git_commit_receipts",
 }
 
 

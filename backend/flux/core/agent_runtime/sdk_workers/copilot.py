@@ -157,9 +157,12 @@ async def run(
                 unsubscribe = session.on(receive)
                 emitter = asyncio.create_task(stream())
                 try:
-                    result = await session.send_and_wait(
-                        request["instruction"], agent_mode="plan", timeout=1800.0
-                    )
+                    # 计划模式锁定 SDK 的只读 agent；其他权限模式交给 SDK 默认（可写）agent，
+                    # 由 Flux 的 permissions 决定是否自动放行工具。
+                    turn: dict[str, Any] = {"timeout": 1800.0}
+                    if is_plan:
+                        turn["agent_mode"] = "plan"
+                    result = await session.send_and_wait(request["instruction"], **turn)
                     queue.put_nowait(None)
                     await emitter
                 except asyncio.CancelledError:

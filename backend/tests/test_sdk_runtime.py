@@ -308,7 +308,11 @@ def test_worker_exits_after_terminal_packet_when_host_keeps_stdin_open(tmp_path)
         },
     }
     backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = {key: os.environ[key] for key in ("PATH", "LANG", "PYTHONPATH") if key in os.environ}
+    # Windows 上 asyncio 的 Proactor 事件循环要加载 Winsock（`_overlapped`），它依赖
+    # SYSTEMROOT/SystemRoot 定位系统目录；只传 PATH 会让子进程直接
+    # `OSError: [WinError 10106]` 退出，stdout 为空、断言变成 JSONDecodeError。
+    passthrough = ("PATH", "LANG", "PYTHONPATH", "SYSTEMROOT", "SystemRoot", "COMSPEC")
+    env = {key: os.environ[key] for key in passthrough if key in os.environ}
     env.update(
         HOME=str(state),
         PYTHONPATH=os.pathsep.join(filter(None, (backend, env.get("PYTHONPATH")))),

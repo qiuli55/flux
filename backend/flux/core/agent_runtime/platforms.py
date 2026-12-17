@@ -30,6 +30,9 @@ logger = get_logger(__name__)
 #: 宿主是否为 Windows（唯一平台判定点，便于阅读与测试）
 IS_WINDOWS = os.name == "nt"
 
+#: 进程内缓存当前用户 SID：`whoami` 每次调用约几十毫秒，收权调用很频繁。
+_WINDOWS_SID_CACHE: dict[str, str] = {}
+
 #: POSIX 垫片：先 setsid() 再 execv，使子进程 pid == pgid == sid。
 #: 直接 Popen 的进程与 Flux 同组，`killpg` 会连 uvicorn 一起杀。
 _SETSID_SHIM = (
@@ -220,20 +223,54 @@ def terminate_process_tree(
     return False
 
 
+def _windows_user_sid() -> str:
+    """当前进程令牌的用户 SID（`S-1-5-…`），取不到返回空串。
+
+    必须用 SID 而不是 `USERNAME`：icacls 收到裸用户名会按 `<name>\\<name>` 解析，
+    而本机用户名与计算机名常常不同（例如用户 `qiuli`、域 `QIULI`），解析结果是
+    「域 `qiuli`、账户为空」——`/inheritance:r` 之后再没有一条属于当前用户，
+    文件当场变成谁都打不开，紧接着的 `os.replace` 就是 WinError 5。
+    `*SID` 形式还绕开了 icacls 输出被本地化的问题。
+    """
+    cached = _WINDOWS_SID_CACHE.get("sid")
+    if cached is not None:
+        return cached
+    sid = ""
+    try:
+        completed = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError:
+        completed = None
+    if completed is not None and completed.returncode == 0:
+        # 输出形如 `"qiuli\qiuli","S-1-5-21-…-1001"`：取最后一个 CSV 字段。
+        raw = completed.stdout.strip()
+        candidate = raw.rsplit(",", 1)[-1].strip().strip('"')
+        if candidate.upper().startswith("S-1-"):
+            sid = candidate
+    _WINDOWS_SID_CACHE["sid"] = sid
+    return sid
+
+
 def secure_file(path: str | Path) -> bool:
     """把敏感文件收紧到"仅属主可访问"，返回是否成功收紧。
 
-    POSIX：`chmod 0600`；Windows：`icacls /inheritance:r /grant:r <user>:F`。
+    POSIX：`chmod 0600`；Windows：`icacls /inheritance:r /grant:r *<SID>:F`。
     失败不抛异常——调用方据此记 warning 并把"文件权限弱化"如实告知用户（不静默）。
     """
     target = str(path)
     if IS_WINDOWS:
-        user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-        if not user:
+        sid = _windows_user_sid()
+        if not sid:
             return False
         try:
             completed = subprocess.run(
-                ["icacls", target, "/inheritance:r", "/grant:r", f"{user}:F"],
+                ["icacls", target, "/inheritance:r", "/grant:r", f"*{sid}:F"],
                 capture_output=True,
                 text=True,
                 # 路径含中文时 icacls 输出不是 locale 可解码的：Windows 默认 cp1252 会在

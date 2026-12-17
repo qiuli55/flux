@@ -70,7 +70,13 @@ def test_font_stacks_match_spec(spec: dict[str, Any]) -> None:
 
 def test_line_break_contract_matches_css(spec: dict[str, Any]) -> None:
     rules = spec["lineBreaking"]
-    assert "word-break:break-word" in render._CSS
+    # 44c2a625 为 CJK 逐字断行把 `word-break:break-word` 换成了
+    # `overflow-wrap:break-word; word-break:normal; line-break:strict`：
+    # break-word 会让拉丁词也在任意位置断开，与 spec 的 wrap 描述相反。
+    assert "overflow-wrap:break-word" in render._CSS
+    assert "word-break:normal" in render._CSS
+    assert "word-break:break-word" not in render._CSS
+    assert rules["wrap"].startswith("word-break: normal")
     assert rules["clamp"].startswith("maxLines 缺省 3")
     assert spec["typography"]["textLinesLimit"] == 64
     assert spec["typography"]["autoFitMinScale"] == 0.6

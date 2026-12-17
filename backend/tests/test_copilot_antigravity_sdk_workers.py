@@ -282,9 +282,15 @@ async def test_antigravity_quota_stop_is_failure_after_streamed_text(monkeypatch
 @pytest.mark.parametrize(
     ("worker", "provider"), [(copilot, "openai_compatible"), (antigravity, "gemini")]
 )
-async def test_sdk_worker_rejects_write_modes_and_bad_channel(
+async def test_sdk_worker_rejects_bad_channel_before_calling_sdk(
     monkeypatch, tmp_path, worker, provider
 ):
+    """密钥通道协议不匹配时，必须在调用 SDK 之前就拒绝（不产生任何事件）。
+
+    历史断言曾要求 `full` 模式也被拒绝——那是「SDK 只开放只读计划」时期的契约；
+    2080037a 起 Copilot / Antigravity 已开放全权限模式（`test_sdk_rollout` 的
+    `FULL_CAPABILITY_SDK_RUNTIMES` 同源），所以这里只保留通道校验这一条。
+    """
     seen = {}
     if worker is copilot:
         _install_copilot(monkeypatch, seen)
@@ -295,8 +301,6 @@ async def test_sdk_worker_rejects_write_modes_and_bad_channel(
         pytest.fail("must reject before calling SDK")
 
     req = _request(tmp_path, provider)
-    with pytest.raises(ConfigurationError, match="计划模式"):
-        await worker.run(dict(req, permission_mode="full"), emit)
     req["channel"]["provider"] = "other"
     with pytest.raises(ConfigurationError, match="密钥通道"):
         await worker.run(req, emit)
