@@ -19,7 +19,7 @@ from flux.container import Container
 from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
 from flux.core.context.projection import redact_projection
 from flux.core.group.repository import GroupMessageDraft
-from flux.errors import BadRequestError
+from flux.errors import BadRequestError, ConflictError
 from flux.logging import get_logger
 from flux.models.group import ChatGroup, ChatGroupMember, ChatGroupMessage
 from flux.models.task import Task
@@ -202,6 +202,14 @@ async def update_member(
 
     if payload.model is not None:
         task = await container.task_repo.get(task_uuid)
+        # 群聊已下线：这条老入口只服务自备 / 原生模型。内置来源的付费切换必须走
+        # `/tasks/{id}/model`（带选择版本与来源校验），不能从这里静默改付款方。
+        if str(getattr(task, "model_source", "") or "") == "flux":
+            raise ConflictError(
+                "该对话使用内置模型，请在新版对话页切换模型",
+                code="upgrade_required",
+                details={"task_id": str(task_uuid)},
+            )
         runtime = DEFAULT_RUNTIME
         if task.agent_id is not None:
             agent = container.agents.get(str(task.agent_id))

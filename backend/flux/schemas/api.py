@@ -77,6 +77,18 @@ class TaskCreateRequest(BaseModel):
     # 任务级模型选择：model + key_id。key_id 留空 = 原生模型；两者都留空 = Agent 默认。
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
+    # --- 模型来源（内置模型实施单 §7.1）：native / byok / flux，三者互斥 ---
+    # 缺省时按原契约解释（有 key_id → byok，否则 native），历史请求行为不变。
+    model_source: Literal["native", "byok", "flux"] | None = None
+    # 内置商品与不可变报价版本；只有 flux 允许出现，其它来源带了就拒绝。
+    offer_id: str | None = Field(default=None, max_length=64)
+    price_version: str | None = Field(default=None, max_length=64)
+    # 新建任务从选择版本 1 开始；客户端可显式传，服务端以实际落库版本为准。
+    selection_revision: int | None = Field(default=None, ge=0)
+    # 本条发送授权（只在真正发送时出现；切换与草稿不得携带）。
+    grant_id: str | None = Field(default=None, max_length=128)
+    # 本条消息的业务 ID：重试与节点接收必须保持同一值。
+    client_message_id: str | None = Field(default=None, max_length=64)
     # v2 continuation uses an opaque, server-issued reference. Legacy inputs raise an upgrade error.
     source_ref: str | None = Field(default=None, max_length=64)
     summary: str | None = Field(default=None, max_length=8000, deprecated=True, exclude=True)
@@ -108,6 +120,12 @@ class TaskMessageCreateRequest(BaseModel):
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
     failed_change_id: str | None = Field(default=None, max_length=64)
     request_id: uuid.UUID | None = None
+    # --- 内置模型发送字段（§7.2 续聊示例）---
+    # 消息业务 ID 与 `request_id` 等价；两者同时出现时必须一致。
+    client_message_id: str | None = Field(default=None, max_length=64)
+    model_source: Literal["native", "byok", "flux"] | None = None
+    selection_revision: int | None = Field(default=None, ge=0)
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class SecureInputRequest(BaseModel):
@@ -171,10 +189,19 @@ class TaskModelRequest(BaseModel):
     """切换任务的执行模型：必须是该 Agent runtime 支持的模型。
 
     `key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。
+    `model_source` 显式声明来源（native / byok / flux）；缺省时按原契约解释。
+    内置来源必须带商品与报价，且禁止携带 `key_id` 与授权字段。
     """
 
     model: str = Field(max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
+    model_source: Literal["native", "byok", "flux"] | None = None
+    offer_id: str | None = Field(default=None, max_length=64)
+    price_version: str | None = Field(default=None, max_length=64)
+    #: 客户端看到的旧版本；不一致时 409 `selection_changed` 并返回当前版本。
+    expected_selection_revision: int | None = Field(default=None, ge=0)
+    #: 授权字段在切换阶段一律拒绝（切换不冻结、不授权）。
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class ApiKeyCreateRequest(BaseModel):
@@ -237,6 +264,9 @@ class TaskStartRequest(BaseModel):
     """开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。"""
 
     confirmation: list[ConfirmationItem] | None = None
+    #: 已受理轮次的业务 ID；重复开始同一轮次拿回原结果，禁止无授权启动。
+    client_message_id: str | None = Field(default=None, max_length=64)
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class ChangeIdsRequest(BaseModel):

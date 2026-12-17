@@ -209,6 +209,18 @@ class TeamService:
         asyncio.create_task(self._monitor(container, job_id))
         return job
 
+    async def _ensure_paid_allowed(self, container: Any, task: Any) -> None:
+        """共享启动层拦截：团队派活没有本人授权，不能启动内置付费来源。
+
+        只拦付费来源：原生与自备路径按既有权限照常运行（§7.3 最后一行）。
+        """
+        commerce = getattr(container, "commerce", None)
+        if commerce is None:
+            return
+        if str(getattr(task, "model_source", "") or "") != "flux":
+            return
+        commerce.ensure_paid_start_allowed(origin="team", grant_id=None)
+
     async def _run_members(self, container: Any, job_id: uuid.UUID, parallel: int) -> None:
         """Swarm 调度：并发名额从 worker 启动一直持有到任务终态（完成/失败/取消）。
 
@@ -233,6 +245,7 @@ class TeamService:
                 if child is None or child.status in terminal:
                     return
                 try:
+                    await self._ensure_paid_allowed(container, child)
                     await container.task_run_service.start(child)
                 except Exception:  # noqa: BLE001 - 启动失败要落到看板，不能静默
                     logger.exception("worker 启动失败 job=%s child=%s", job_id, child_id)

@@ -47,7 +47,7 @@ from flux.models.supervisor import (
     SupervisorTicket,
     SupervisorTrigger,
 )
-from flux.models.task import Task, TaskMessage
+from flux.models.task import Task, TaskMessage, TaskTurn, TurnInferenceRef
 from flux.models.task_memory import TaskMemoryCard
 from flux.models.team import TeamJob, TeamMessage, TeamSettings
 from flux.models.terminal import TerminalEvent, TerminalSession
@@ -118,6 +118,8 @@ __all__ = [
     "TeamSettings",
     "TaskMemoryCard",
     "TaskMessage",
+    "TaskTurn",
+    "TurnInferenceRef",
     "TaskRuntimeSession",
     "TerminalEvent",
     "TerminalSession",

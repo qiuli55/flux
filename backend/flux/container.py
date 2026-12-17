@@ -36,12 +36,16 @@ from flux.core.capability_import.repository import ImportedCapabilityRepository
 from flux.core.capability_import.scanners import AgentScanner
 from flux.core.capability_import.service import CapabilityImportService
 from flux.core.code_intelligence.service import CodeIntelligenceService
+from flux.core.commerce.request_store import TurnRequestStore
+from flux.core.commerce.service import CommerceRunRegistry, CommerceService, TurnGrantStore
+from flux.core.commerce.turns import TurnService
 from flux.core.context.assembler import ContextAssembler, render
 from flux.core.context.ingest import ContextIngestor
 from flux.core.context.lifecycle import ContextLifecycle
 from flux.core.context.metrics import BackfillObserver
 from flux.core.context.redact import RedactionStore
 from flux.core.context.repository import ContextStepRepository
+from flux.core.context.secretbox import SecretBox
 from flux.core.context.store import ContentStore
 from flux.core.context.trust import VerificationLedger
 from flux.core.desktop_host import DesktopHostService
@@ -120,7 +124,10 @@ from flux.core.virtual_workspace.batch_repository import ApplyBatchRepository
 from flux.core.virtual_workspace.repository import ProposalRepository
 from flux.core.virtual_workspace.service import VirtualWorkspaceService
 from flux.db.session import create_engine, create_session_factory
-from flux.enums import ModelProvider
+from flux.enums import ModelProvider, TaskStatus, TurnState
+from flux.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -204,6 +211,16 @@ class Container:
     #: 计费与套餐额度（本地账本 + 官方快照对账 + 闸门）；必须容器级单例，
     #: 因为 CliRuntime 每个 Run 新建实例，实例内缓存跨 run 不共享。
     billing: BillingService = field(init=False)
+    #: 内置模型（Flux 付费来源）：能力声明、授权兑换、受限本机适配器
+    commerce: CommerceService = field(init=False)
+    #: 轮次受理器：任务 / 消息 / 附件 / 快照 / 待执行记录同一事务落库
+    turn_repo: TurnService = field(init=False)
+    #: 轮次内的逻辑请求与账务状态关联（已出站即禁止换 Run 重试）
+    turn_requests: TurnRequestStore = field(init=False)
+    #: 授权引用的保护存放（落库只有密文）
+    commerce_grants: TurnGrantStore = field(init=False)
+    #: 进行中的付费 Run → 本机适配器；Run 终态时关闭入口
+    commerce_runs: CommerceRunRegistry = field(init=False)
     task_run_service: TaskRunService = field(init=False)
     # IDE 行内补全（AI_COMPLETION_SPEC）：偏好/当前 Agent 落盘 + 模型解析 + 流式生成
     completion_prefs: CompletionPrefsStore = field(init=False)
@@ -501,6 +518,18 @@ class Container:
         self.task_runs.set_billing(self.billing)
         # ChatGPT 账号登录成功时自动采集一次 Codex 额度（plan + 窗口百分比）
         self.codex_account.set_billing(self.billing)
+        # 内置模型（付费来源）：来源解析、轮次受理、授权、受限本机适配器。
+        # 先于 TaskRunService 装配：启动付费 Run 时要读它的能力与授权服务。
+        self.commerce = CommerceService(
+            self.settings,
+            request_store=TurnRequestStore(self.session_factory),  # type: ignore[attr-defined]
+            # 授权引用复用密钥库主密钥派生信封：懒加载，不读不建文件。
+            box_provider=lambda: SecretBox(self.key_vault.master_key_material()),
+        )
+        self.turn_requests = self.commerce._requests  # noqa: SLF001 - 同容器内的装配引用
+        self.commerce_runs = CommerceRunRegistry()
+        self.turn_repo = TurnService(self.session_factory)  # type: ignore[attr-defined]
+        self.commerce_grants = TurnGrantStore(self.commerce)
         self.task_run_service = TaskRunService(self, cli_adapters=cli_adapters)
         # 团队模式：对话级子 Agent 派活与结果汇总。
         self.team = TeamService(self.session_factory)
@@ -722,13 +751,45 @@ class Container:
         """Run 落终态后，回收它名下派生的终端会话与命令进程（FINDING-1 防泄漏）。"""
         run_id = payload.get("run_id")
         if isinstance(run_id, str):
+            # 内置模型：关闭本机入口并清理临时状态（未打开过时是空操作）
+            await self.commerce_runs.close_run(run_id)
+            # 轮次状态随 Run 收敛：中断的轮次不能一直停在 running，否则再也发不出新消息
+            await self._settle_turn(run_id)
             await self.terminal.stop_run_sessions(run_id)
             # 自动化（R6）：把该 Run 对应的运行历史从 running 收敛到终态。
             await self.automations.record_task_terminal(run_id)
 
+    async def _settle_turn(self, run_id: str) -> None:
+        """把绑定了该 Run 的轮次收敛到终态（失败只记日志，不影响 Run 收尾）。"""
+        try:
+            task = await self.task_repo.get_by_run_id(run_id)
+            if task is None:
+                return
+            turn = await self.task_repo.latest_turn(task.id)
+            if turn is None or turn.run_id != run_id:
+                return
+            terminal = {
+                TaskStatus.COMPLETED.value: TurnState.COMPLETED,
+                TaskStatus.CANCELLED.value: TurnState.CANCELLED,
+                TaskStatus.FAILED.value: TurnState.FAILED,
+            }
+            state = terminal.get(str(task.status))
+            if state is None or turn.state == state.value:
+                return
+            await self.task_repo.set_turn_state(turn.id, state)
+        except Exception:  # noqa: BLE001 - 轮次收尾是旁路，不能连坐 Run 终态
+            logger.warning("轮次状态收敛失败 run=%s", run_id, exc_info=True)
+
     async def _auto_retry_task(self, task: Any) -> None:
-        """自动重试回调：重新读一次任务（取最新状态），只换续跑指令重新起 Run。"""
+        """自动重试回调：重新读一次任务（取最新状态），只换续跑指令重新起 Run。
+
+        内置来源（付费）不走自动重试：重试会换一个 Run，而已出站的推理只能查云端状态
+        （§8.1 第 6 条）。原生与自备路径保持原有自动续跑行为。
+        """
         fresh = await self.task_repo.get(task.id)
+        if str(getattr(fresh, "model_source", "") or "") == "flux":
+            logger.info("内置模型任务不自动重试 task=%s", getattr(fresh, "id", ""))
+            return
         await self.task_run_service.start(fresh, followup=AUTO_RETRY_FOLLOWUP)
 
     def _resolve_default_provider(self) -> ModelProvider:
@@ -754,6 +815,14 @@ class Container:
             from flux.core.agent_runtime.runtimes.cli import shutdown_cli_process_pool
 
             await shutdown_cli_process_pool()
+            # 内置模型：关闭仍在打开的本机入口，再释放 commerce 客户端连接池。
+            # 两者都是可选资源（测试替身 / 老容器可能没有），缺失时跳过，不影响其余清理。
+            commerce_runs = getattr(self, "commerce_runs", None)
+            if commerce_runs is not None:
+                await commerce_runs.aclose()
+            commerce = getattr(self, "commerce", None)
+            if commerce is not None:
+                await commerce.aclose()
             # 出站通道持有 httpx 连接池，退出时一并释放
             for channel in self.supervisor_channels.values():
                 await channel.aclose()

@@ -39,6 +39,66 @@ class TaskStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ModelSource(StrEnum):
+    """一次 Run 的模型来源（内置模型实施单 §7.1）。三者互斥，缺省不推导为付费。
+
+    - NATIVE：沿用 Agent 的原生配置（已登录的官方账号等），不需要密钥库凭据；
+    - BYOK：密钥库里的自备 Key（`tasks.api_key_id`），走原有 `key_vault` 路径；
+    - FLUX：Flux 内置商品（`offer_id` / `price_version`），只经本机受限适配器执行。
+    """
+
+    NATIVE = "native"
+    BYOK = "byok"
+    FLUX = "flux"
+
+
+class SelectionState(StrEnum):
+    """任务当前模型选择的可执行状态（内置模型实施单 §5.3 / §7.1）。
+
+    - READY：选择完整且可用；
+    - NEEDS_RESELECTION：原选择已失效（Key 被删 / 停用、商品下架），必须由用户重选，
+      绝不自动回落成其它来源（尤其不能变成 `flux` 付费）；
+    - UPGRADE_REQUIRED：历史记录缺少来源信息，且当前二进制无法安全解释；
+    - UNSETTLED：来源字段齐全但版本信息缺失，需客户端补齐后才可启动。
+    """
+
+    READY = "ready"
+    NEEDS_RESELECTION = "needs_reselection"
+    UPGRADE_REQUIRED = "upgrade_required"
+    UNSETTLED = "unsettled"
+
+
+class TurnState(StrEnum):
+    """一条用户消息（轮次）的受理与执行状态（内置模型实施单 §7.4）。
+
+    accepted 表示事务已提交、可以出队；draft 表示只存了草稿（`start=false`）。
+    """
+
+    DRAFT = "draft"
+    ACCEPTED = "accepted"
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    #: 授权过期 / 报价变化：保留原消息，等用户重新确认（不产生第二条用户消息）
+    NEEDS_RECONFIRM = "needs_reconfirm"
+
+
+class TurnRetryState(StrEnum):
+    """轮次重试状态：决定是否允许换 Run 重试。
+
+    `not_started` 才能安全重来；`inference_started` 表示已有推理出站，
+    只能查云端请求状态，禁止换 Run 重试（实施单 §8.1 第 6 条）。
+    """
+
+    NONE = "none"
+    NOT_STARTED = "not_started"
+    INFERENCE_STARTED = "inference_started"
+    UNKNOWN = "unknown"
+
+
 class TaskOrigin(StrEnum):
     """对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。
 

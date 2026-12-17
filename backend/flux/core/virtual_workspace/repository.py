@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -169,6 +169,106 @@ class ProposalRepository:
                 f"提案 {change_id} 当前状态为 {actual.status}，无法更新为 {status.value}",
                 details={"change_id": str(change_id), "status": actual.status},
             )
+
+    async def set_status_many(
+        self,
+        changes: Sequence[tuple[VirtualChange, VirtualChangeStatus, VirtualChangeStatus]],
+        *,
+        rejection_reason: str | None = None,
+    ) -> list[VirtualChange]:
+        """整批条件更新（单事务）：每项是 (提案, 期望当前状态, 目标状态)。
+
+        任何一条的 CAS 不成立（当前状态已不是期望值）就整批回滚，错误里点名失败的
+        那条与它现在的真实状态——不会出现"前两条已改、第三条冲突"的半批状态。
+        """
+        if not changes:
+            return []
+        updated: list[VirtualChange] = []
+        async with self._session_factory() as session:
+            # SQLite 默认 DEFERRED：两个并发批次会同时读到旧状态，后写者要么静默覆盖
+            # 要么撞 database is locked。先取写锁，让「条件更新 + 回滚判定」整段串行，
+            # 竞争失败稳定落成 ConflictError（409）而不是数据库异常（500）。
+            if session.get_bind() is not None and session.get_bind().dialect.name == "sqlite":
+                await session.execute(text("BEGIN IMMEDIATE"))
+            for change, expected, target in changes:
+                values: dict[str, object] = {"status": target.value}
+                if target is VirtualChangeStatus.REJECTED:
+                    values["rejection_reason"] = rejection_reason
+                result = await session.scalar(
+                    update(VirtualChange)
+                    .where(
+                        VirtualChange.id == change.id,
+                        VirtualChange.status == expected.value,
+                    )
+                    .values(**values)
+                    .returning(VirtualChange)
+                )
+                if result is None:
+                    actual = await session.get(VirtualChange, change.id)
+                    actual_status = None if actual is None else str(actual.status)
+                    await session.rollback()
+                    if actual_status is None:
+                        raise NotFoundError(
+                            f"虚拟改动 {change.id} 不存在",
+                            details={"change_id": str(change.id)},
+                        )
+                    raise ConflictError(
+                        f"提案 {change.id} 当前状态为 {actual_status}，无法更新为 {target.value}",
+                        details={
+                            "change_id": str(change.id),
+                            "status": actual_status,
+                            "expected_status": expected.value,
+                            "target_status": target.value,
+                        },
+                    )
+                updated.append(result)
+            await self._commit(session)
+        return updated
+
+    async def claim_applying_many(
+        self, change_ids: Sequence[str | uuid.UUID]
+    ) -> list[VirtualChange]:
+        """整批抢占 applying（单事务）：全部当前都是 accepted 才一起置 applying。
+
+        任一抢占失败整批回滚并抛 ConflictError，不留"部分提案停在 applying"的悬挂状态。
+        """
+        if not change_ids:
+            return []
+        claimed: list[VirtualChange] = []
+        async with self._session_factory() as session:
+            # 同 set_status_many：SQLite 下先取写锁，抢占竞争稳定落成 409
+            if session.get_bind() is not None and session.get_bind().dialect.name == "sqlite":
+                await session.execute(text("BEGIN IMMEDIATE"))
+            for raw in change_ids:
+                key = self._as_uuid(raw)
+                result = await session.scalar(
+                    update(VirtualChange)
+                    .where(
+                        VirtualChange.id == key,
+                        VirtualChange.status == VirtualChangeStatus.ACCEPTED.value,
+                    )
+                    .values(status=VirtualChangeStatus.APPLYING.value)
+                    .returning(VirtualChange)
+                )
+                if result is None:
+                    actual = await session.get(VirtualChange, key)
+                    actual_status = None if actual is None else str(actual.status)
+                    await session.rollback()
+                    if actual_status is None:
+                        raise NotFoundError(
+                            f"虚拟改动 {raw} 不存在", details={"change_id": str(raw)}
+                        )
+                    raise ConflictError(
+                        f"提案 {raw} 当前状态为 {actual_status}，无法抢占应用",
+                        details={
+                            "change_id": str(raw),
+                            "status": actual_status,
+                            "expected_status": VirtualChangeStatus.ACCEPTED.value,
+                        },
+                    )
+                claimed.append(result)
+            await self._commit(session)
+        return claimed
 
     async def set_expires_at(
         self, change_id: str | uuid.UUID, expires_at: datetime | None

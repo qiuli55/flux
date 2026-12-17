@@ -279,6 +279,22 @@ class Settings(BaseSettings):
     # 关闭后对话只留在本机（无设备凭据时同样自动跳过）。
     context_cloud_sync: bool = True
 
+    # --- 内置模型（Flux 付费商品，实施单 §12.1）---
+    # 总开关：关闭时拒绝新的付费发送，已发生的账务核查与自备模型不受影响。
+    commerce_enabled: bool = False
+    # 能力接口是否声明 flux 来源；关闭时客户端不展示付费发送入口。
+    commerce_catalog_enabled: bool = False
+    # 云端 commerce 接口走模拟数据（本地联调 / 单测）；接真实账号云前必须置 False。
+    commerce_cloud_mock: bool = True
+    # commerce 接口超时（秒）
+    commerce_timeout_seconds: float = 30.0
+    # 本机设备签名密钥文件；留空 = ~/.flux/commerce-device.json
+    commerce_device_key_file: str | None = None
+    # 设备标识（与账号云绑定的节点 id）；留空 = 从设备凭据文件读取
+    commerce_device_id: str = ""
+    # 本轮默认费用上限（微元，整数字符串）；由云端目录下发的上限优先
+    commerce_max_charge_mu: str = "500000"
+
     # --- Supervisor（助理）运行期参数 ---
     # 准入模式与计划上限落库（supervisor_settings），这里只放不属于业务策略的运维参数。
     # 后台判断 worker 开关：测试里关掉，避免与用例的事件入队断言抢时序。
@@ -443,6 +459,15 @@ class Settings(BaseSettings):
             path = Path(raw).expanduser()
             return path if path.is_absolute() else (REPO_ROOT / path)
         return Path.home() / ".flux" / "billing-sync.json"
+
+    @property
+    def commerce_device_key_path(self) -> Path:
+        """本机设备签名密钥文件路径（0600）。"""
+        raw = (self.commerce_device_key_file or "").strip()
+        if raw:
+            path = Path(raw).expanduser()
+            return path if path.is_absolute() else (REPO_ROOT / path)
+        return Path.home() / ".flux" / "commerce-device.json"
 
     @property
     def memory_prefs_path(self) -> Path:

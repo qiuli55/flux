@@ -25,12 +25,14 @@ from flux.core.agent_runtime.runtimes.cli import build_cli_runtime
 from flux.core.agent_runtime.runtimes.dsh_runtime import DshRuntime
 from flux.core.agent_runtime.runtimes.routing import sdk_enabled_for
 from flux.core.agent_runtime.runtimes.sdk import SdkRuntime, require_sdk
+from flux.core.commerce import selection as selection_module
+from flux.core.commerce.service import PaidRunContext
 from flux.core.context.assembler import render
 from flux.core.context.redact import redact
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.permissions.modes import normalize_mode
 from flux.core.task_engine.assistant import validate_confirmation_items
-from flux.enums import AgentInstallStatus, MemoryLayer, TaskStatus
+from flux.enums import AgentInstallStatus, MemoryLayer, ModelSource, TaskStatus
 from flux.errors import AIOSError, BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.task import Task
@@ -39,6 +41,9 @@ if TYPE_CHECKING:
     from flux.container import Container
 
 logger = get_logger(__name__)
+
+#: 这些来源没有「用户刚刚点了发送」的事实，不能启动付费来源（§7.3）
+_UNAUTHORIZED_PAID_ORIGINS = frozenset({"automation", "assistant", "supervisor"})
 
 
 @dataclass(slots=True)
@@ -91,7 +96,36 @@ class TaskRunService:
             action="running",
             sdk_only=sdk_enabled_for(container.settings, runtime_id),
         )
+        # 来源解析（内置模型实施单 §7.1 / §8.1）：显式分支，绝不"空通道走默认配置"。
+        # 放在 SDK 就绪检查之前：未授权的付费启动必须先被拒，而不是先报"没装 SDK"。
+        source = selection_module.legacy_source_of(task)
+        if source is ModelSource.FLUX:
+            selection_module.ensure_selection_ready(task)
+            # 共享启动层的最后一道闸门：没有本人授权的入口（团队 / 自动化 / 后台修复）
+            # 在这里统一被拒，不能只靠调用方自觉（§7.3 最后一行、验收 F09）。
+            if getattr(task, "origin", None) in _UNAUTHORIZED_PAID_ORIGINS:
+                commerce = getattr(container, "commerce", None)
+                if commerce is not None:
+                    commerce.ensure_paid_start_allowed(
+                        origin=str(getattr(task, "origin", "")), grant_id=None
+                    )
         await self.require_ready(runtime_id)
+        if source is ModelSource.FLUX:
+            commerce = getattr(container, "commerce", None)
+            if commerce is None or not commerce.flux_allowed_for_runtime(
+                permission_mode=getattr(task, "permission_mode", "normal")
+            ):
+                raise ConflictError(
+                    "本节点当前不能执行内置模型，请改用自己的模型",
+                    code="unsupported_route",
+                    details={"model_source": source.value},
+                )
+            if not sdk_enabled_for(container.settings, runtime_id):
+                raise ConflictError(
+                    "内置模型只支持官方 SDK 执行后端",
+                    code="unsupported_route",
+                    details={"runtime": runtime_id},
+                )
         package, instruction = await self.context_instruction(
             task, followup=followup, failed_change_id=failed_change_id
         )
@@ -110,12 +144,20 @@ class TaskRunService:
         await container.context_assembler.persist(run_id, task_uuid, package, instruction)
         previous_status = task.status
         task = await container.task_repo.set_run_id(task_uuid, run_id)
+        paid: PaidRunContext | None = None
         try:
             task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
             # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
             container.task_stream.bind_run(run_id, str(task_uuid))
-            # 任务级模型通道（密钥库）：没有 key 覆盖时为 None，runtime 用原生配置
-            channel = await container.key_vault.channel_for_task(task)
+            if source is ModelSource.FLUX:
+                # 付费路径：兑换授权 + 打开本机受限入口。通道里只有回环地址与本轮临时认证，
+                # 用户令牌 / 长期平台密钥 / 设备私钥 / 完整授权都不会进入 ModelChannel。
+                paid, channel = await self._paid_channel(
+                    task=task, run_id=run_id, runtime_id=runtime_id
+                )
+            else:
+                # 任务级模型通道（密钥库）：没有 key 覆盖时为 None，runtime 用原生配置
+                channel = await container.key_vault.channel_for_task(task)
             launch = await runtime.prepare(
                 task=task, agent=agent, run_id=run_id, instruction=instruction, channel=channel
             )
@@ -124,6 +166,7 @@ class TaskRunService:
             # 起 Run 失败（未启用 / 令牌签发失败 / patch 写不出 / 装配不齐）时撤回预登记：
             # 否则任务卡在"看起来在跑"，用户既看不到 Agent 也再也点不动「开始执行」。
             container.task_stream.unbind_run(run_id)
+            await self._abandon_paid_run(task_uuid, run_id, paid)
             await container.task_repo.set_run_id(task_uuid, None)
             task = await container.task_repo.set_status(task_uuid, TaskStatus(previous_status))
             raise
@@ -134,12 +177,18 @@ class TaskRunService:
             # 任务强行改成失败。收尾失败也不能吞掉取消，最后仍重新抛出。
             container.task_stream.unbind_run(run_id)
             with contextlib.suppress(Exception):
+                await self._abandon_paid_run(task_uuid, run_id, paid)
+            with contextlib.suppress(Exception):
                 fresh = await container.task_repo.get(task_uuid)
                 if TaskStatus(getattr(fresh, "status", "")) is TaskStatus.RUNNING:
                     await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
                 else:
                     await container.task_repo.set_run_id(task_uuid, None)
             raise
+
+        if paid is not None:
+            # Run 结束 / 取消 / 超时都要关闭本机入口并清理临时状态（§8.1 第 6 条）
+            self._bind_adapter_teardown(run_id, paid)
 
         await container.task_stream.publish(
             task_uuid,
@@ -196,6 +245,101 @@ class TaskRunService:
         return (await self.context_instruction(task))[1]
 
     # --- runtime 解析 ---
+
+    async def _paid_channel(self, *, task: Task, run_id: str, runtime_id: str) -> tuple[Any, Any]:
+        """为内置来源构造本轮受限通道；任何一步失败都抛错，绝不返回空通道。
+
+        `turn_id` / `client_message_id` 必须来自已持久化的轮次：Run 重试不得重新生成，
+        也不能在没有轮次记录的情况下凭空兑换授权。
+        """
+        container = self._container
+        commerce = getattr(container, "commerce", None)
+        if commerce is None:
+            raise ConflictError("本节点当前不能执行内置模型", code="unsupported_route", details={})
+        turn = await container.task_repo.latest_accepted(task.id)
+        if turn is None:
+            raise ConflictError(
+                "内置模型必须来自已受理的消息",
+                code="upgrade_required",
+                details={"task_id": str(task.id)},
+            )
+        grant_ref = getattr(container, "commerce_grants", None)
+        grant = grant_ref.read(turn) if grant_ref is not None else None
+        if not grant:
+            raise ConflictError(
+                "内置模型缺少本条发送授权",
+                code="grant_denied",
+                details={"turn_id": str(turn.id)},
+            )
+        snapshot = dict(turn.selection_snapshot or {})
+        runtime_id = (
+            _runtime_of(agent) if (agent := self._agent(task)) is not None else DEFAULT_RUNTIME
+        )
+        wire_api = str(snapshot.get("wire_api") or "") or commerce.wire_api_for(runtime_id)
+        if not wire_api:
+            raise ConflictError(
+                "该执行 Agent 尚未验证可用于内置模型",
+                code="unsupported_route",
+                details={"runtime": runtime_id},
+            )
+        context = await commerce.open_paid_run(
+            run_id=run_id,
+            task=task,
+            turn_id=turn.id,
+            client_message_id=turn.client_message_id,
+            model=str(task.model or snapshot.get("model") or ""),
+            wire_api=wire_api,
+            permission_mode=str(task.permission_mode or "normal"),
+            offer_id=str(task.offer_id or snapshot.get("offer_id") or ""),
+            price_version=str(task.price_version or snapshot.get("price_version") or ""),
+            selection_revision=task.selection_revision,
+            grant_id=grant,
+            content_commitment=str(snapshot.get("content_commitment") or ""),
+        )
+        await container.task_repo.attach_run(turn.id, run_id)
+        return context, context.channel
+
+    async def _abandon_paid_run(self, task_uuid: uuid.UUID, run_id: str, paid: Any) -> None:
+        """启动失败收尾：已出站只查云端状态，未出站撤销未用授权。"""
+        if paid is None:
+            return
+        container = self._container
+        dispatched = bool(getattr(paid.adapter, "dispatched", frozenset()))
+        with contextlib.suppress(Exception):
+            await paid.close()
+        commerce = getattr(container, "commerce", None)
+        if commerce is not None:
+            with contextlib.suppress(Exception):
+                await commerce.cancel_turn(
+                    grant_id=getattr(paid, "grant_id", None),
+                    run_id=run_id,
+                    dispatched=dispatched,
+                    reason="start_failed",
+                )
+        store = getattr(container, "turn_requests", None)
+        if store is not None:
+            with contextlib.suppress(Exception):
+                for logical_request_id in getattr(paid.adapter, "dispatched", ()):
+                    status = await commerce.client.request_status(
+                        device_id=commerce.device_id,
+                        run_id=run_id,
+                        logical_request_id=logical_request_id,
+                        grant_ref=getattr(paid, "grant_id", "") or "",
+                    )
+                    await store.mark_billing(
+                        turn_id=paid.turn_id,
+                        logical_request_id=logical_request_id,
+                        billing_state=status.billing_state or status.status,
+                    )
+        logger.info("内置模型启动失败 task=%s run=%s dispatched=%s", task_uuid, run_id, dispatched)
+
+    def _bind_adapter_teardown(self, run_id: str, paid: Any) -> None:
+        """把适配器收尾挂到 Run 终态：关闭入口、清理临时状态，重复调用幂等。"""
+        container = self._container
+        pending = getattr(container, "commerce_runs", None)
+        if pending is None:
+            return
+        pending.add(run_id, paid)
 
     def _agent(self, task: Task) -> Any:
         if not task.agent_id:

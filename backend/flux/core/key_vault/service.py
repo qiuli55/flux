@@ -375,9 +375,17 @@ class KeyVaultService:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
             if row.provider in SUBSCRIPTION_RUNTIMES:
                 raise BadRequestError("请在「订阅与账号」管理该登录态")
-            # fail-safe：引用该 key 的任务回到 Agent 默认模型，避免下一次 Run 用不存在的凭据
+            # fail-safe：引用该 key 的任务回到 Agent 默认模型，避免下一次 Run 用不存在的凭据。
+            # 来源保留 byok 且标为需重选：付费任务绝不能因为 Key 被删就自动变成别的来源。
             await session.execute(
-                update(Task).where(Task.api_key_id == key_uuid).values(model=None, api_key_id=None)
+                update(Task)
+                .where(Task.api_key_id == key_uuid)
+                .values(
+                    model=None,
+                    api_key_id=None,
+                    model_source="byok",
+                    selection_state="needs_reselection",
+                )
             )
             await session.delete(row)
             await session.commit()
@@ -478,6 +486,10 @@ class KeyVaultService:
             if self._box is None:
                 self._box = SecretBox(self._master_key())
             return self._box
+
+    def master_key_material(self) -> str:
+        """密钥库主密钥原文（供同进程内的其它本地加密用途派生信封，不对外暴露）。"""
+        return self._master_key()
 
     def _master_key(self) -> str:
         configured = (self._settings.key_vault_secret or "").strip()

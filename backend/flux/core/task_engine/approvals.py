@@ -38,7 +38,7 @@ from flux.enums import (
     TaskOrigin,
     TaskStatus,
 )
-from flux.errors import AIOSError, PermissionDeniedError
+from flux.errors import AIOSError, ConflictError, PermissionDeniedError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -224,39 +224,60 @@ async def wait_for_approval(
                 return "cancelled"
 
         if asyncio.get_running_loop().time() >= deadline:
-            await _expire(container, task_id=task_id, decision_id=decision_id, run_id=run_id)
+            expired = await _expire(
+                container, task_id=task_id, decision_id=decision_id, run_id=run_id
+            )
+            if not expired:
+                # 用户在超时收尾前一刻处理了这个决策点：以用户的选择为准
+                latest = await container.task_repo.get(task_id)
+                decided = _find_record(latest.decisions, decision_id) or {}
+                status = str(decided.get("status") or "")
+                if status == DecisionStatus.RESOLVED.value:
+                    return "allowed" if decided.get("chosen") == APPROVAL_ALLOW else "denied"
+                if status == DecisionStatus.REJECTED.value:
+                    return "denied"
             return "timeout"
         await asyncio.sleep(_POLL_INTERVAL_SECONDS)
 
 
 async def _expire(
     container: Any, *, task_id: uuid.UUID, decision_id: str, run_id: str | None
-) -> None:
-    """超时收尾：记录置 expired、任务恢复 running、写一条结果消息让卡片显示「已超时」。"""
+) -> bool:
+    """超时收尾：记录置 expired、任务恢复 running、写一条结果消息让卡片显示「已超时」。
+
+    与用户操作并发时以用户为准：决策点已被处理（resolved / rejected / expired）
+    就静默让路——不抛给后台任务、不写第二条结果消息、不改任务状态，返回 False；
+    真正收尾成功返回 True。
+    """
     now = datetime.now(timezone.utc).isoformat()
-    task, record = await container.task_repo.resolve_decision(
-        task_id,
-        decision_id,
-        status=DecisionStatus.EXPIRED,
-        chosen=None,
-        note="审批超时（10 分钟），命令未执行",
-        resolved_at=now,
-    )
-    if task.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
-        await container.task_repo.set_status(task_id, TaskStatus.RUNNING)
-    message = (
-        await container.task_repo.add_messages(
+    try:
+        _task, _record, message = await container.task_repo.resolve_decision_and_resume(
             task_id,
-            [
-                MessageDraft(
-                    role=TaskMessageRole.ASSISTANT.value,
-                    kind="decision_result",
-                    content="审批超时（10 分钟）：命令未执行。需要时我会重新征询。",
-                    payload={"decision": record, "expired": True},
-                )
-            ],
+            decision_id,
+            status=DecisionStatus.EXPIRED,
+            chosen=None,
+            note="审批超时（10 分钟），命令未执行",
+            resolved_at=now,
+            resume_status=TaskStatus.RUNNING,
+            resume_from=TaskStatus.WAITING_FOR_USER_DECISION,
+            message_factory=lambda record: MessageDraft(
+                role=TaskMessageRole.ASSISTANT.value,
+                kind="decision_result",
+                content="审批超时（10 分钟）：命令未执行。需要时我会重新征询。",
+                payload={"decision": record, "expired": True},
+            ),
         )
-    )[0]
+    except ConflictError as exc:
+        details = exc.details if isinstance(exc.details, dict) else {}
+        if details.get("reason") != "decision_already_resolved":
+            raise
+        logger.info(
+            "approval.timeout.skipped task=%s decision=%s reason=already_handled status=%s",
+            task_id,
+            decision_id,
+            details.get("current_status"),
+        )
+        return False
     await container.task_stream.publish(
         task_id, "assistant_message", {"message": redacted_message(container, message)}
     )
@@ -274,6 +295,7 @@ async def _expire(
         ),
     )
     logger.warning("approval.timeout task=%s run=%s decision=%s", task_id, run_id, decision_id)
+    return True
 
 
 def _find_record(records: Any, decision_id: str) -> dict[str, Any] | None:
