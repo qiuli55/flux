@@ -3181,6 +3181,18 @@
             ],
             "title": "Bot Name"
           },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
           "client_request_id": {
             "anyOf": [
               {
@@ -3201,6 +3213,18 @@
             "minLength": 1,
             "title": "Description",
             "type": "string"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
           },
           "key_id": {
             "anyOf": [
@@ -3226,6 +3250,34 @@
             ],
             "title": "Model"
           },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
           "origin": {
             "$ref": "#/components/schemas/TaskOrigin",
             "default": "chat"
@@ -3233,6 +3285,18 @@
           "permission_mode": {
             "$ref": "#/components/schemas/PermissionMode",
             "default": "normal"
+          },
+          "price_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Version"
           },
           "priority": {
             "default": 100,
@@ -3249,6 +3313,18 @@
               }
             ],
             "title": "Project Id"
+          },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
           },
           "source_ref": {
             "anyOf": [
@@ -3322,6 +3398,18 @@
             "title": "Attachment Ids",
             "type": "array"
           },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
           "content": {
             "default": "",
             "maxLength": 8000,
@@ -3340,6 +3428,34 @@
             ],
             "title": "Failed Change Id"
           },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
           "request_id": {
             "anyOf": [
               {
@@ -3351,14 +3467,50 @@
               }
             ],
             "title": "Request Id"
+          },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
           }
         },
         "title": "TaskMessageCreateRequest",
         "type": "object"
       },
       "TaskModelRequest": {
-        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。",
+        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。\n`model_source` 显式声明来源（native / byok / flux）；缺省时按原契约解释。\n内置来源必须带商品与报价，且禁止携带 `key_id` 与授权字段。",
         "properties": {
+          "expected_selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Revision"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
           "key_id": {
             "anyOf": [
               {
@@ -3375,6 +3527,46 @@
             "maxLength": 128,
             "title": "Model",
             "type": "string"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
+          "price_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Version"
           }
         },
         "required": [
@@ -3396,6 +3588,18 @@
       "TaskStartRequest": {
         "description": "开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。",
         "properties": {
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
           "confirmation": {
             "anyOf": [
               {
@@ -3409,6 +3613,18 @@
               }
             ],
             "title": "Confirmation"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
           }
         },
         "title": "TaskStartRequest",
@@ -7482,6 +7698,35 @@
         "summary": "Create Profile",
         "tags": [
           "codex-account"
+        ]
+      }
+    },
+    "/api/v1/commerce/capabilities": {
+      "get": {
+        "description": "本机任务契约能力；字段与主文档 §7.1 一致。",
+        "operationId": "capabilities_api_v1_commerce_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Capabilities Api V1 Commerce Capabilities Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Capabilities",
+        "tags": [
+          "commerce"
         ]
       }
     },
@@ -15415,6 +15660,7 @@
         ]
       },
       "post": {
+        "description": "新建任务；`start=true` 时同一事务里受理首条消息（内置模型实施单 §7.2）。\n\n受理器（`TurnService`）负责：版本与状态条件检查 → 创建或取回任务 → 保存唯一用户消息\n→ 关联附件 → 写轮次快照与待执行记录。提交之后才发事件、唤醒执行。",
         "operationId": "create_task_api_v1_tasks_post",
         "requestBody": {
           "content": {
@@ -15723,6 +15969,7 @@
     },
     "/api/v1/tasks/{task_id}/cancel": {
       "post": {
+        "description": "取消任务；内置来源按轮次处理授权与停止意图（§7.3）。\n\n- 未出站轮次：取消并撤销未用授权；\n- 已出站：只传停止意图，云端结算由 B 机继续；\n- 重复取消幂等：终态任务再次取消直接返回当前状态。",
         "operationId": "cancel_task_api_v1_tasks__task_id__cancel_post",
         "parameters": [
           {
@@ -15999,7 +16246,7 @@
     },
     "/api/v1/tasks/{task_id}/continue": {
       "post": {
-        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。",
+        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。\n\n内置模型（§7.2）：`request_id` 就是本地消息幂等键，必须等于授权里的\n`client_message_id`；同号同参取回原结果，异参 409，不重复落库、不重复起 Run。",
         "operationId": "continue_task_api_v1_tasks__task_id__continue_post",
         "parameters": [
           {
@@ -16531,7 +16778,7 @@
     },
     "/api/v1/tasks/{task_id}/model": {
       "post": {
-        "description": "切换任务的执行模型（移动端对话页 Agent 名称旁的下拉）。\n\n只接受该 Agent runtime 的模型目录里的 id；正在执行时不允许切换。\n切换 Agent 时会清掉本覆盖，回到新 Agent 的默认模型。\n终态对话同样允许切换，理由与切换 Agent 一致：只影响下一次续聊的模型。",
+        "description": "切换任务的执行模型（移动端对话页 Agent 名称旁的下拉）。\n\n内置模型（§7.1 / §7.4）：三来源互斥，`expected_selection_revision` 做条件更新；\n两个写请求同时到达时只有一个成功，另一个 409 `selection_changed` 并拿到当前版本。\n运行中拒绝切换。切换本身不授权、不推理、不冻结。",
         "operationId": "switch_task_model_api_v1_tasks__task_id__model_post",
         "parameters": [
           {
