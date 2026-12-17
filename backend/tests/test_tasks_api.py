@@ -52,6 +52,12 @@ _RESPONSE_KEYS = {
     "avatar_color",
     # 对话级团队模式（team.spawn 开关）
     "team_mode",
+    # 模型来源与选择版本（内置模型实施单 §5.3）：native / byok / flux 三来源与条件更新
+    "model_source",
+    "offer_id",
+    "price_version",
+    "selection_revision",
+    "selection_state",
 }
 
 

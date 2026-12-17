@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import shutil
 import uuid
@@ -37,6 +38,8 @@ from flux.core.agent_runtime.thinking import (
 from flux.core.agent_runtime.trace import summarize_trace
 from flux.core.attachment_store import UploadedFile, resolve_uploads, save_upload, size_label
 from flux.core.automations.service import permission_cannot_exceed
+from flux.core.commerce import selection as selection_module
+from flux.core.commerce.turns import TurnRequest
 from flux.core.context.assembler import VERSION as CONTEXT_VERSION
 from flux.core.context.assembler import render
 from flux.core.context.budget import history_message_limit
@@ -72,6 +75,7 @@ from flux.enums import (
     TaskMessageRole,
     TaskOrigin,
     TaskStatus,
+    TurnState,
 )
 from flux.errors import (
     AIOSError,
@@ -136,6 +140,121 @@ async def _require_open_task(container: Container, task_uuid: uuid.UUID, task_id
             details={"task_id": task_id, "status": task.status},
         )
     return task
+
+
+def _account_scope(container: Container) -> str:
+    """本机账号域：付费轮次的幂等键按账号隔离，跨账号不能取回别人的任务。"""
+    settings = container.settings
+    owner = str(getattr(settings, "assistant_cloud_owner_id", "") or "").strip()
+    if owner:
+        return owner
+    secret = str(getattr(settings, "cloud_secret_key", "") or "").strip()
+    if secret:
+        # 共享密钥存在但没有 owner 时，用密钥摘要做域标识，避免把密钥原文写进库
+        return "key:" + uuid.uuid5(uuid.NAMESPACE_OID, secret).hex[:16]
+    return "local"
+
+
+def _device_scope(container: Container) -> str:
+    commerce = getattr(container, "commerce", None)
+    if commerce is not None:
+        device_id = str(getattr(commerce, "device_id", "") or "")
+        if device_id:
+            return device_id
+    return "local"
+
+
+def _client_message_id(payload: Any, *, fallback_seed: str) -> str:
+    """消息业务 ID：`client_message_id` 优先，兼容 `request_id`；都没有时按内容派生。"""
+    explicit = str(getattr(payload, "client_message_id", "") or "").strip()
+    request_id = getattr(payload, "request_id", None)
+    if explicit and request_id is not None and explicit != str(request_id):
+        raise BadRequestError(
+            "client_message_id 与 request_id 必须一致",
+            code="request_conflict",
+            details={"client_message_id": explicit, "request_id": str(request_id)},
+        )
+    if explicit:
+        return explicit[:64]
+    if request_id is not None:
+        return str(request_id)[:64]
+    # 老客户端不带业务 ID：按内容派生一个稳定值，保证重放不会重复落库。
+    return "auto-" + hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()[:32]
+
+
+async def _store_grant_ref(container: Container, turn: Any, grant_id: str) -> None:
+    """把授权引用封成密文写进轮次；落库失败就不能继续付费发送。"""
+    store = getattr(container, "commerce_grants", None)
+    if store is None:
+        return
+    sealed = store.seal(grant_id)
+    if sealed is None:
+        return
+    async with container.session_factory() as session:  # type: ignore[attr-defined]
+        row = await session.get(type(turn), turn.id)
+        if row is None:
+            raise NotFoundError("轮次不存在", details={"turn_id": str(turn.id)})
+        row.grant_ref = sealed
+        await session.commit()
+
+
+def _wire_api_for(container: Container, runtime: str) -> str:
+    """该 runtime 已验证的协议；没有就返回空串（启动时会被拒绝，不会猜一个）。"""
+    commerce = getattr(container, "commerce", None)
+    if commerce is None:
+        return ""
+    return str(commerce.wire_api_for(runtime) or "")
+
+
+def _selection_input(payload: Any) -> selection_module.SelectionInput:
+    return selection_module.SelectionInput(
+        model=str(getattr(payload, "model", "") or ""),
+        model_source=getattr(payload, "model_source", None),
+        key_id=getattr(payload, "key_id", None),
+        offer_id=getattr(payload, "offer_id", None),
+        price_version=getattr(payload, "price_version", None),
+        grant_id=getattr(payload, "grant_id", None),
+        expected_selection_revision=getattr(payload, "expected_selection_revision", None),
+        selection_revision=getattr(payload, "selection_revision", None),
+    )
+
+
+async def _resolve_task_selection(
+    container: Container, payload: Any, *, runtime: str
+) -> tuple[selection_module.ModelSource, str | None, uuid.UUID | None, dict[str, Any]]:
+    """解析建任务 / 切换的模型来源，返回 (来源, 模型, key UUID, 商品信息)。
+
+    三种来源的参数混用在 `resolve_source` 里就被拒绝；`flux` 还要求商品在当前目录可用。
+    """
+    parsed = _selection_input(payload)
+    source = selection_module.resolve_source(parsed)
+    offer: dict[str, Any] = {}
+    if source is selection_module.ModelSource.FLUX:
+        commerce = getattr(container, "commerce", None)
+        # 内置模型只支持已验证的官方 SDK 执行后端：DSH / CLI 路径没有受限适配器。
+        if (
+            commerce is None
+            or not commerce.flux_allowed_for_runtime(
+                permission_mode=str(getattr(payload, "permission_mode", "normal"))
+            )
+            or runtime not in commerce.verified_runtimes()
+        ):
+            raise ConflictError(
+                "本节点当前不能执行内置模型",
+                code="unsupported_route",
+                details={"model_source": source.value, "runtime": runtime},
+            )
+        offer = await commerce.ensure_offer(
+            offer_id=str(parsed.offer_id),
+            price_version=str(parsed.price_version),
+            model=str(parsed.model),
+        )
+        model = str(offer.get("model_id") or parsed.model)
+        return source, model, None, offer
+    model, key_id = await container.key_vault.resolve_selection(
+        runtime=runtime, model=str(parsed.model), key_id=parsed.key_id
+    )
+    return source, model, key_id, offer
 
 
 class _StreamingDeltaRedactor:
@@ -214,10 +333,26 @@ async def _record_attachments(
     files: list[UploadedFile],
     *,
     message_id: uuid.UUID | None = None,
+    skip_if_recorded: bool = False,
 ) -> None:
-    """把本轮附件记成一条 kind=attachments 的消息：刷新/换设备后仍能看到发过哪些文件。"""
+    """把本轮附件记成一条 kind=attachments 的消息：刷新/换设备后仍能看到发过哪些文件。
+
+    `skip_if_recorded=True` 用于受理器已经写好附件消息的路径（同一事务里落的），
+    避免同一条附件消息落两遍。
+    """
     if not files or (message_id and await container.task_repo.get_message(task_uuid, message_id)):
         return
+    if skip_if_recorded:
+        existing = await container.task_repo.messages_of_kind(task_uuid, "attachments")
+        wanted = [item.path for item in files]
+        for message in existing:
+            recorded = [
+                str(item.get("path"))
+                for item in ((message.payload or {}).get("files") or [])
+                if isinstance(item, dict)
+            ]
+            if recorded == wanted:
+                return
     message = (
         await container.task_repo.add_messages(
             task_uuid,
@@ -298,10 +433,16 @@ def _task_runtime(container: Container, task: Task) -> str:
 async def create_task(
     payload: TaskCreateRequest, request: Request, container: Container = Depends(get_container)
 ) -> dict[str, object]:
+    """新建任务；`start=true` 时同一事务里受理首条消息（内置模型实施单 §7.2）。
+
+    受理器（`TurnService`）负责：版本与状态条件检查 → 创建或取回任务 → 保存唯一用户消息
+    → 关联附件 → 写轮次快照与待执行记录。提交之后才发事件、唤醒执行。
+    """
     raw_idempotency = payload.client_request_id or request.headers.get("Idempotency-Key")
     client_request_id = (raw_idempotency or "").strip()[:64] or None
-    if client_request_id is not None:
+    if client_request_id is not None and not (payload.client_message_id or "").strip():
         existing = await container.task_repo.get_by_client_request_id(client_request_id)
+        # 老客户端（不带消息 ID）的重试仍按原契约返回原任务；带消息 ID 的走受理器比较摘要。
         if existing is not None:
             return ok(task_projection(container, existing))
     project_id = _parse_uuid(payload.project_id, field="project_id") if payload.project_id else None
@@ -330,6 +471,10 @@ async def create_task(
                 "agent_id": None,
                 "model": None,
                 "key_id": None,
+                "model_source": None,
+                "offer_id": None,
+                "price_version": None,
+                "grant_id": None,
                 "start": False,
                 "permission_mode": PermissionMode.NORMAL,
                 "thinking_level": "none",
@@ -353,8 +498,9 @@ async def create_task(
         action="setting",
         sdk_only=sdk_enabled_for(container.settings, runtime),
     )
-    model, key_id = await container.key_vault.resolve_selection(
-        runtime=runtime, model=payload.model or "", key_id=payload.key_id
+    # 来源解析（§7.1）：三来源互斥，参数混用在边界即拒绝；缺来源按原契约解释。
+    source, model, key_id, offer = await _resolve_task_selection(
+        container, payload, runtime=runtime
     )
     # 思考档位同样由当前 runtime + 模型判定；不支持时中文拒绝，不静默改成「关闭」。
     thinking_level = ensure_thinking_level_supported(
@@ -364,44 +510,77 @@ async def create_task(
     # R5：会话启动时快照当前 Agent 的附加能力；关闭「弹选择题」时新会话强制 auto，
     # 不把用户挂在一条永远不会出现的决策卡上。
     agent_capabilities = await container.agent_capabilities.snapshot_for(runtime)
+    # R5：关闭「弹选择题」时新会话强制 auto，不把用户挂在一条永远不会出现的决策卡上。
     decision_mode = (
         DecisionMode.AUTO if not agent_capabilities["pop_choices"] else payload.decision_mode
     )
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
-    task, created = await container.task_repo.create_idempotent(
+    client_message_id = _client_message_id(
+        payload,
+        fallback_seed=f"{client_request_id or ''}|{payload.description}|{payload.model or ''}",
+    )
+    turn_request = TurnRequest(
+        account_scope=_account_scope(container),
+        device_id=_device_scope(container),
+        client_message_id=client_message_id,
         client_request_id=client_request_id,
-        task_id=uuid.uuid4(),
         description=payload.description,
-        priority=payload.priority,
+        content=payload.description,
+        attachment_ids=tuple(payload.attachment_ids),
+        files=tuple(item.to_dict() for item in files),
         project_id=project_id,
         agent_id=agent_id,
-        decision_mode=decision_mode,
-        permission_mode=payload.permission_mode,
+        priority=payload.priority,
+        permission_mode=payload.permission_mode.value,
+        decision_mode=decision_mode.value,
         thinking_level=thinking_level,
-        model=model,
-        api_key_id=key_id,
-        origin=payload.origin,
+        origin=payload.origin.value,
         bot_name=payload.bot_name,
         avatar_shape=avatar_shape,
         avatar_color=avatar_color,
         agent_capabilities=agent_capabilities,
         context_source_id=source_id,
+        runtime=runtime,
+        wire_api=_wire_api_for(container, runtime)
+        if source is selection_module.ModelSource.FLUX
+        else "",
+        model_source=source,
+        model=str(model or ""),
+        key_id=key_id,
+        offer_id=str(offer.get("offer_id") or "") or None,
+        price_version=str(offer.get("price_version") or "") or None,
+        selection_revision=payload.selection_revision or 1,
+        expected_selection_revision=payload.selection_revision,
+        grant_id=payload.grant_id,
+        start=bool(payload.start),
+        # 老契约：`description` 是任务需求，不落成一条用户消息；`start=true` 才产生 Run。
+        record_message=False,
     )
-    if not created:
+    acceptance = await container.turn_repo.accept(turn_request)
+    task = acceptance.task
+    if not acceptance.created and not acceptance.replayed:
         return ok(task_projection(container, task))
-    await _record_attachments(container, task.id, files)
+    if acceptance.replayed:
+        return ok(task_projection(container, task))
+    # 授权引用只保护存放，任务投影永不返回（§5.3 第 2 条）
+    if payload.grant_id:
+        await _store_grant_ref(container, acceptance.turn, payload.grant_id)
+    await _record_attachments(container, task.id, files, message_id=None, skip_if_recorded=True)
     # 建 bot 时只落对话、不启动执行：否则会拿 bot 名字当需求直接跑 Agent。
     if payload.start and source_id:
         task = (await container.task_run_service.start(task)).task
-    elif payload.start:
+    elif payload.start and source is not selection_module.ModelSource.FLUX:
         container.scheduler.submit(
             str(task.id),
             task.description,
             priority=task.priority,
             agent_id=str(agent_id) if agent_id is not None else None,
         )
+    elif payload.start:
+        # 内置来源必须走受限通道，不能进进程内调度队列（那条路没有授权与适配器）。
+        task = (await container.task_run_service.start(task)).task
     result = task_projection(container, task)
     await container.bus.publish(Events.TASK_CREATED, result)
     return ok(result)
@@ -1183,6 +1362,9 @@ async def continue_task(
 
     与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，
     让同一个对话接着执行（历史消息、项目关联与标题都保留）。
+
+    内置模型（§7.2）：`request_id` 就是本地消息幂等键，必须等于授权里的
+    `client_message_id`；同号同参取回原结果，异参 409，不重复落库、不重复起 Run。
     """
     require_assistant_owner(request, container.settings)
     task_uuid = _task_id(task_id)
@@ -1194,33 +1376,136 @@ async def continue_task(
         if payload.failed_change_id
         else None
     )
-    if failed_change_id:
-        await container.context_assembler.build(
-            task_uuid, purpose="failure_repair", failed_change_id=failed_change_id
-        )
     content = payload.content.strip() or ("继续修复失败提案" if failed_change_id else "")
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
             "消息内容不能为空", details={"task_id": task_id, "attachments": len(files)}
         )
+    client_message_id = _client_message_id(
+        payload, fallback_seed=f"{task_id}|{content}|{','.join(payload.attachment_ids)}"
+    )
+    # 幂等优先：同一消息 ID 的重放要先于"仍在进行中"判断——首条续聊已经把对话重开成
+    # pending，重放若先撞状态门就会变成 409，客户端拿不到原结果。
+    replay_turn = await container.task_repo.find_turn(
+        account_scope=_account_scope(container),
+        device_id=_device_scope(container),
+        client_message_id=client_message_id,
+    )
+    if replay_turn is not None:
+        replayed = await container.turn_repo.accept(
+            TurnRequest(
+                account_scope=_account_scope(container),
+                device_id=_device_scope(container),
+                client_message_id=client_message_id,
+                task_id=task_uuid,
+                content=content,
+                attachment_ids=tuple(payload.attachment_ids),
+                files=tuple(item.to_dict() for item in files),
+                failed_change_id=str(failed_change_id) if failed_change_id else None,
+                permission_mode=task.permission_mode or "normal",
+                thinking_level=task.thinking_level or "none",
+                runtime=_task_runtime(container, task),
+                wire_api=_wire_api_for(container, _task_runtime(container, task)),
+                model_source=selection_module.legacy_source_of(task),
+                model=str(task.model or ""),
+                key_id=task.api_key_id,
+                offer_id=task.offer_id,
+                price_version=task.price_version,
+                selection_revision=task.selection_revision,
+                expected_selection_revision=payload.selection_revision,
+                grant_id=payload.grant_id,
+                start=True,
+            )
+        )
+        return ok(
+            {
+                "task": task_projection(container, replayed.task),
+                "messages": (
+                    [redacted_message(container, replayed.message)]
+                    if replayed.message is not None
+                    else []
+                ),
+                "replayed": True,
+            }
+        )
     if task.status not in _FINAL_STATUSES:
         raise ConflictError(
             f"对话 {task_id} 仍在进行中，直接追加消息即可，不需要续跑",
             details={"task_id": task_id, "status": task.status},
         )
-    previous_status = task.status
-    task = await container.task_repo.reopen(task_uuid)
-    user_message = (
-        await container.task_repo.add_messages(
-            task_uuid,
-            [MessageDraft(role=TaskMessageRole.USER.value, content=content)],
+    # 内置来源的续聊必须带本轮的来源与版本；缺字段的老请求按原契约解释（native / byok）。
+    source = selection_module.resolve_source(
+        selection_module.SelectionInput(
+            model_source=payload.model_source,
+            grant_id=payload.grant_id,
+            key_id=(str(task.api_key_id) if task.api_key_id is not None else None),
+            offer_id=task.offer_id,
+            price_version=task.price_version,
+        ),
+        allow_grant=True,
+    )
+    if source is selection_module.ModelSource.FLUX:
+        selection_module.ensure_selection_ready(task)
+        if (
+            payload.selection_revision is not None
+            and task.selection_revision is not None
+            and int(payload.selection_revision) != int(task.selection_revision)
+        ):
+            raise selection_module.selection_changed(selection_module.current_selection(task))
+        if not (payload.grant_id or "").strip():
+            raise ConflictError(
+                "内置模型续聊必须携带本条发送授权",
+                code="grant_denied",
+                details={"reason": "grant_required"},
+            )
+    if failed_change_id:
+        await container.context_assembler.build(
+            task_uuid, purpose="failure_repair", failed_change_id=failed_change_id
         )
-    )[0]
+    previous_status = task.status
+    acceptance = await container.turn_repo.accept(
+        TurnRequest(
+            account_scope=_account_scope(container),
+            device_id=_device_scope(container),
+            client_message_id=client_message_id,
+            task_id=task_uuid,
+            content=content,
+            attachment_ids=tuple(payload.attachment_ids),
+            files=tuple(item.to_dict() for item in files),
+            failed_change_id=str(failed_change_id) if failed_change_id else None,
+            permission_mode=task.permission_mode or "normal",
+            thinking_level=task.thinking_level or "none",
+            runtime=_task_runtime(container, task),
+            wire_api=_wire_api_for(container, _task_runtime(container, task)),
+            model_source=source,
+            model=str(task.model or ""),
+            key_id=task.api_key_id,
+            offer_id=task.offer_id,
+            price_version=task.price_version,
+            selection_revision=task.selection_revision,
+            expected_selection_revision=payload.selection_revision,
+            grant_id=payload.grant_id,
+            start=True,
+        )
+    )
+    task = acceptance.task
+    if acceptance.replayed:
+        # 同号同参：返回原结果，不新增消息、不新增 Run
+        return ok(
+            {
+                "task": task_projection(container, task),
+                "messages": [redacted_message(container, acceptance.message)],
+                "replayed": True,
+            }
+        )
+    if payload.grant_id:
+        await _store_grant_ref(container, acceptance.turn, payload.grant_id)
+    user_message = acceptance.message
     await container.task_stream.publish(
         task_uuid, "user_message", {"message": redacted_message(container, user_message)}
     )
-    await _record_attachments(container, task_uuid, files)
+    await _record_attachments(container, task_uuid, files, skip_if_recorded=True)
     followup = content or _attachments_brief(files)
     try:
         result = await container.task_run_service.start(
@@ -1441,17 +1726,21 @@ async def switch_task_model(
 ) -> dict[str, object]:
     """切换任务的执行模型（移动端对话页 Agent 名称旁的下拉）。
 
-    只接受该 Agent runtime 的模型目录里的 id；正在执行时不允许切换。
-    切换 Agent 时会清掉本覆盖，回到新 Agent 的默认模型。
-    终态对话同样允许切换，理由与切换 Agent 一致：只影响下一次续聊的模型。
+    内置模型（§7.1 / §7.4）：三来源互斥，`expected_selection_revision` 做条件更新；
+    两个写请求同时到达时只有一个成功，另一个 409 `selection_changed` 并拿到当前版本。
+    运行中拒绝切换。切换本身不授权、不推理、不冻结。
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
     if task.origin == TaskOrigin.ASSISTANT.value:
         raise BadRequestError("助理的模型和派发偏好由助理设置管理")
-    if task.status == TaskStatus.RUNNING.value:
+    if task.status in {
+        TaskStatus.RUNNING.value,
+        TaskStatus.WAITING_FOR_USER_DECISION.value,
+    }:
         raise ConflictError(
             f"任务 {task_id} 正在执行，先停止 Agent 再切换模型",
+            code="turn_busy",
             details={"task_id": task_id, "status": task.status},
         )
     runtime = DEFAULT_RUNTIME
@@ -1463,10 +1752,19 @@ async def switch_task_model(
                 details={"agent_id": str(task.agent_id), "kind": agent.spec.kind},
             )
         runtime = getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME)
-    model, key_id = await container.key_vault.resolve_selection(
-        runtime=runtime, model=payload.model, key_id=payload.key_id
+    # 切换阶段不允许携带授权：授权只在真正发送时兑换（§3 第 2 条）。
+    source, model, key_id, offer = await _resolve_task_selection(
+        container, payload, runtime=runtime
     )
-    task = await container.task_repo.set_model(task_uuid, model, key_id)
+    task = await container.task_repo.switch_selection(
+        task_uuid,
+        expected_selection_revision=payload.expected_selection_revision,
+        model_source=source.value,
+        model=model,
+        api_key_id=key_id,
+        offer_id=str(offer.get("offer_id") or "") or None,
+        price_version=str(offer.get("price_version") or "") or None,
+    )
     return ok(task_projection(container, task))
 
 
@@ -1494,6 +1792,29 @@ async def start_task(
             f"任务 {task_id} 已开始执行，不能重复触发",
             details={"task_id": task_id, "run_id": task.run_id},
         )
+    # 内置来源（§7.1）：显式启动也必须带本轮授权；无授权不启动，绝不回落成原生配置。
+    if selection_module.legacy_source_of(task) is selection_module.ModelSource.FLUX:
+        selection_module.ensure_selection_ready(task)
+        if not (payload.grant_id or "").strip():
+            raise ConflictError(
+                "内置模型启动必须携带本条发送授权",
+                code="grant_denied",
+                details={"reason": "grant_required"},
+            )
+        turn = await container.task_repo.latest_accepted(task_uuid)
+        if turn is None:
+            raise ConflictError(
+                "内置模型必须来自已受理的消息",
+                code="upgrade_required",
+                details={"task_id": task_id},
+            )
+        if payload.client_message_id and payload.client_message_id != turn.client_message_id:
+            raise ConflictError(
+                "该轮次已绑定另一条消息，禁止无授权启动",
+                code="request_pending",
+                details={"turn_id": str(turn.id)},
+            )
+        await _store_grant_ref(container, turn, payload.grant_id)
     if task.status == TaskStatus.WAITING_FOR_USER_DECISION.value:
         raise ConflictError(
             f"任务 {task_id} 正在等待你做出决策，请先完成选择",
@@ -1689,13 +2010,23 @@ async def choose_decision(
 async def cancel_task(
     task_id: str, container: Container = Depends(get_container)
 ) -> dict[str, object]:
+    """取消任务；内置来源按轮次处理授权与停止意图（§7.3）。
+
+    - 未出站轮次：取消并撤销未用授权；
+    - 已出站：只传停止意图，云端结算由 B 机继续；
+    - 重复取消幂等：终态任务再次取消直接返回当前状态。
+    """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
     if task.status in _FINAL_STATUSES:
+        if str(getattr(task, "model_source", "") or "") == "flux":
+            # 重复取消幂等：不报错、不再撤销授权
+            return ok(task_projection(container, task))
         raise ConflictError(
             f"任务 {task_id} 已处于终态 {task.status}，无法取消",
             details={"task_id": task_id, "status": task.status},
         )
+    cancelled_turn = await _cancel_paid_turn(container, task)
     # 队列是进程内的易失结构，数据库才是任务状态的权威：
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
     with contextlib.suppress(NotFoundError):
@@ -1714,6 +2045,8 @@ async def cancel_task(
             task = await container.task_repo.set_status(task_uuid, TaskStatus.FAILED)
             return ok(task_projection(container, task))
     task = await container.task_repo.set_status(task_uuid, TaskStatus.CANCELLED)
+    if cancelled_turn is not None:
+        await container.task_repo.set_turn_state(cancelled_turn.id, TurnState.CANCELLED)
     return ok(task_projection(container, task))
 
 
@@ -1793,6 +2126,38 @@ async def delete_task(
         sessions,
     )
     return ok({"id": task_id, "deleted": True, "messages": messages, "runs": runs})
+
+
+async def _cancel_paid_turn(container: Container, task: Task) -> Any:
+    """取消内置来源的当前轮次：未出站撤销授权，已出站只传停止意图。
+
+    账务终态由云端裁决：这里不指定扣款、不释放在途冻结（§6.2 close 语义）。
+    """
+    if selection_module.legacy_source_of(task) is not selection_module.ModelSource.FLUX:
+        return None
+    turn = await container.task_repo.latest_turn(task.id)
+    if turn is None:
+        return None
+    store = getattr(container, "commerce_grants", None)
+    grant_id = store.read(turn) if store is not None else None
+    dispatched = False
+    requests = getattr(container, "turn_requests", None)
+    if requests is not None:
+        verdict = await requests.can_retry(turn.id)
+        dispatched = not verdict.allowed
+    commerce = getattr(container, "commerce", None)
+    if commerce is not None:
+        with contextlib.suppress(Exception):
+            await commerce.cancel_turn(
+                grant_id=grant_id,
+                run_id=turn.run_id,
+                dispatched=dispatched,
+                reason="cancelled",
+            )
+    if turn.run_id:
+        with contextlib.suppress(Exception):
+            await container.commerce_runs.close_run(turn.run_id)
+    return turn
 
 
 async def _cancel_run(container: Container, run_id: str) -> DshRunStatus | None:

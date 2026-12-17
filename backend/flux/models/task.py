@@ -13,8 +13,10 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     false,
 )
@@ -110,6 +112,17 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     client_request_id: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, index=True
     )
+    # --- 模型来源与选择版本（内置模型实施单 §5.3 / §7.1）---
+    # 取值见 flux.enums.ModelSource：native / byok / flux。三来源互斥，只有 flux 允许内置商品。
+    # 历史记录升级时由迁移按 api_key_id 是否为空回填 byok / native，绝不回填 flux。
+    model_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 内置商品与不可变报价版本；只有 flux 允许非空，byok / native 必须为空。
+    offer_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    price_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 选择版本：切换模型时 +1，客户端用 expected_selection_revision 做条件更新。
+    selection_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 取值见 flux.enums.SelectionState：ready / needs_reselection / upgrade_required / unsettled。
+    selection_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     def pending_decision(self) -> dict | None:
         """当前正等用户选择的那条决策点记录；没有则返回 None。"""
@@ -153,6 +166,11 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "bot_name": self.bot_name,
             "avatar_shape": self.avatar_shape or "circle",
             "avatar_color": self.avatar_color or "violet",
+            "model_source": self.model_source,
+            "offer_id": self.offer_id,
+            "price_version": self.price_version,
+            "selection_revision": self.selection_revision,
+            "selection_state": self.selection_state,
         }
 
 
@@ -198,4 +216,106 @@ class TaskMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "content": self.content,
             "payload": self.payload,
             "created_at": self.created_at.isoformat() if self.created_at is not None else None,
+        }
+
+
+class TaskTurn(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """一条已受理的用户轮次（内置模型实施单 §5.3 第 2 条 / §7.4）。
+
+    受理器在**同一事务**里写入任务、消息、附件、轮次快照与待执行记录；这张表就是
+    「待执行记录」本身：`state=accepted` 才允许出队，`draft` 只是草稿。
+
+    `(account_scope, device_id, client_message_id)` 唯一——同一条消息的重试只会取回
+    原记录，绝不会多出一条用户消息或一个 Run。
+
+    `selection_snapshot` 是本轮不可变的选择快照（来源、模型、商品、报价、选择版本）；
+    `grant_ref` 只保护存放（本地加密），任务投影绝不返回。
+    """
+
+    __tablename__ = "task_turns"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_scope",
+            "device_id",
+            "client_message_id",
+            name="uq_task_turns_scope_device_message",
+        ),
+    )
+
+    #: 账号域：本机以云账号 id 或设备凭据标识填充；空串 = 未登录的本机单一账号
+    account_scope: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="", server_default=""
+    )
+    device_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, default="", server_default=""
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    client_message_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: 受理摘要（消息正文、附件清单、选择、权限、失败提案引用与上限），排除签名时间与随机数
+    payload_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: 本轮不可变选择快照（不含任何密钥 / 授权原文）
+    selection_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: 授权引用：只保护存放，任务投影不返回（SecretBox 信封密文）
+    grant_ref: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    #: 取值见 flux.enums.TurnState
+    state: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="accepted", server_default="accepted", index=True
+    )
+    #: 取值见 flux.enums.TurnRetryState：inference_started 时禁止换 Run 重试
+    retry_state: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="none", server_default="none"
+    )
+    #: 受理器写入的补充事实（失败原因、幂等来源等），不含密钥
+    extra: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "task_id": str(self.task_id),
+            "client_message_id": self.client_message_id,
+            "state": self.state,
+            "retry_state": self.retry_state,
+            "run_id": self.run_id,
+            "selection_snapshot": self.selection_snapshot,
+            "created_at": self.created_at.isoformat() if self.created_at is not None else None,
+        }
+
+
+class TurnInferenceRef(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """轮次里的一次逻辑推理与账务状态的本地关联（实施单 §5.3 第 3 条）。
+
+    账本金额只在云端有写权限：这里只记录请求号、步骤、是否已出站与最近一次账务状态，
+    供断线恢复时判断「是否允许重试」——已出站的请求必须查云端状态，不能换 Run 重试。
+    """
+
+    __tablename__ = "turn_inference_refs"
+    __table_args__ = (
+        UniqueConstraint("turn_id", "logical_request_id", name="uq_turn_inference_logical"),
+    )
+
+    turn_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("task_turns.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    logical_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    step_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: 是否已真正发往云端推理接口：True 之后禁止换 Run 重试
+    dispatched: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    #: 最近一次已知账务状态：held / settled / released / pending_reconcile / reversed
+    billing_state: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "turn_id": str(self.turn_id),
+            "run_id": self.run_id,
+            "logical_request_id": self.logical_request_id,
+            "step_index": self.step_index,
+            "dispatched": bool(self.dispatched),
+            "billing_state": self.billing_state,
         }

@@ -24,19 +24,59 @@ from flux.core.context.projection import (
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
+    ModelSource,
     PermissionMode,
+    SelectionState,
     TaskMessageRole,
     TaskOrigin,
     TaskStatus,
+    TurnState,
 )
 from flux.errors import BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.agent_run import AgentRun
 from flux.models.project import Project
 from flux.models.run_trace import RunTraceItem
-from flux.models.task import Task, TaskMessage
+from flux.models.task import Task, TaskMessage, TaskTurn, TurnInferenceRef
 
 logger = get_logger(__name__)
+
+#: 切换模型时必须拒绝的任务状态：运行中与启动阶段都不允许改当前轮的付款方
+_SELECTION_LOCKED_STATUSES = frozenset(
+    {TaskStatus.RUNNING.value, TaskStatus.WAITING_FOR_USER_DECISION.value}
+)
+
+
+def _reset_selection(task: Task) -> None:
+    """换 Agent 时清掉任务级模型覆盖。
+
+    付费任务不能被静默改回原生配置（那等于换了一个付款方）：来源保留 `flux`，
+    但状态标为需重选，用户必须重新确认商品与报价后才会再执行。
+    """
+    paid = task.model_source == ModelSource.FLUX.value
+    task.model = None
+    task.api_key_id = None
+    task.offer_id = None
+    task.price_version = None
+    if paid:
+        task.selection_state = SelectionState.NEEDS_RESELECTION.value
+        return
+    task.model_source = ModelSource.NATIVE.value
+    task.selection_state = SelectionState.READY.value
+    task.selection_revision = int(task.selection_revision or 0) + 1
+
+
+def _selection_projection(task: Task) -> dict[str, Any]:
+    """当前选择投影（冲突响应携带；不含任何密钥）。"""
+    return {
+        "model_source": task.model_source or ("byok" if task.api_key_id is not None else "native"),
+        "model": task.model,
+        "key_id": str(task.api_key_id) if task.api_key_id is not None else None,
+        "offer_id": task.offer_id,
+        "price_version": task.price_version,
+        "selection_revision": task.selection_revision,
+        "selection_state": task.selection_state or SelectionState.READY.value,
+    }
 
 
 @dataclass(frozen=True)
@@ -152,6 +192,12 @@ class TaskRepository:
                 thinking_level=str(thinking_level),
                 model=(model or "").strip() or None,
                 api_key_id=api_key_id,
+                # 来源显式落库：有 key → byok，否则 native。历史空值由迁移回填，绝不推导成 flux。
+                model_source=(
+                    ModelSource.BYOK.value if api_key_id is not None else ModelSource.NATIVE.value
+                ),
+                selection_revision=1,
+                selection_state=SelectionState.READY.value,
                 origin=str(origin),
                 bot_name=(bot_name or "").strip()[:64] or None,
                 avatar_shape=avatar_shape,
@@ -354,8 +400,7 @@ class TaskRepository:
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
             task.agent_id = agent_id
-            task.model = None
-            task.api_key_id = None
+            _reset_selection(task)
             task.pending_agent_id = None
             await self._commit(session)
             return task
@@ -389,8 +434,7 @@ class TaskRepository:
                 return task, None
             task.agent_id = pending
             task.pending_agent_id = None
-            task.model = None
-            task.api_key_id = None
+            _reset_selection(task)
             await self._commit(session)
             return task, pending
 
@@ -405,8 +449,89 @@ class TaskRepository:
             task = await self._require(session, task_id)
             task.model = (model or "").strip() or None
             task.api_key_id = api_key_id if task.model else None
+            # 旧契约（model + key_id）只会产出 native / byok：付费来源必须先显式切换。
+            task.model_source = (
+                ModelSource.BYOK.value if task.api_key_id is not None else ModelSource.NATIVE.value
+            )
+            task.offer_id = None
+            task.price_version = None
+            task.selection_state = SelectionState.READY.value
+            task.selection_revision = int(task.selection_revision or 0) + 1
             await self._commit(session)
             return task
+
+    async def switch_selection(
+        self,
+        task_id: uuid.UUID,
+        *,
+        expected_selection_revision: int | None,
+        model_source: str,
+        model: str | None,
+        api_key_id: uuid.UUID | None,
+        offer_id: str | None,
+        price_version: str | None,
+    ) -> Task:
+        """条件更新一次模型选择（内置模型实施单 §7.1 / §7.4）。
+
+        同一事务内检查当前版本、执行状态与占用关系：
+
+        - 运行中 / 启动阶段的切换一律拒绝（不能中途把本轮交给另一个付款方）；
+        - `expected_selection_revision` 与库内版本不一致时 409 `selection_changed`，
+          并返回当前版本供客户端刷新；
+        - 切换必须显式清空另一来源的专用字段，不允许"旧价 + 新来源"混合。
+        """
+        async with self._session_factory() as session:
+            await self._begin_write_transaction(session)
+            task = await session.get(Task, task_id, with_for_update=True)
+            if task is None:
+                raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
+            if task.status in _SELECTION_LOCKED_STATUSES:
+                raise ConflictError(
+                    "任务正在执行，本轮结束后再切换模型",
+                    code="turn_busy",
+                    details={"task_id": str(task_id), "status": task.status},
+                )
+            current = task.selection_revision
+            if (
+                expected_selection_revision is not None
+                and current is not None
+                and int(expected_selection_revision) != int(current)
+            ):
+                raise ConflictError(
+                    "模型选择已被另一处修改，请刷新后重新确认",
+                    code="selection_changed",
+                    details={"current_selection": _selection_projection(task)},
+                )
+            task.model_source = model_source
+            task.model = (model or "").strip() or None
+            task.api_key_id = api_key_id
+            task.offer_id = offer_id
+            task.price_version = price_version
+            task.selection_revision = int(current or 0) + 1
+            task.selection_state = SelectionState.READY.value
+            await self._commit(session)
+            await session.refresh(task)
+            return task
+
+    async def mark_selection_invalid(self, task_id: uuid.UUID, state: SelectionState) -> Task:
+        """把选择标为失效（Key 被删 / 停用、商品下架）：要求用户重选，绝不自动换来源。"""
+        async with self._session_factory() as session:
+            task = await self._require(session, task_id)
+            task.selection_state = state.value
+            await self._commit(session)
+            return task
+
+    async def list_stale_key_selections(self) -> list[Task]:
+        """找出引用了不存在 Key 的任务（历史库升级后的巡检用）。"""
+        from flux.models.api_key import ApiKey
+
+        async with self._session_factory() as session:
+            statement = (
+                select(Task)
+                .outerjoin(ApiKey, ApiKey.id == Task.api_key_id)
+                .where(Task.api_key_id.is_not(None), ApiKey.id.is_(None))
+            )
+            return list(await session.scalars(statement))
 
     async def set_confirmation(self, task_id: uuid.UUID, confirmation: dict[str, Any]) -> Task:
         """写入需求确认（P0-06）。整体覆盖：确认卡的权威副本就是最后一次写入的那份。
@@ -449,6 +574,99 @@ class TaskRepository:
         """按 DSH Run 反查任务；没有对应任务时返回 None（Run 可以是独立发起的）。"""
         async with self._session_factory() as session:
             return await session.scalar(select(Task).where(Task.run_id == run_id))
+
+    # --- 轮次（内置模型实施单 §5.3 / §7.4）---
+
+    async def find_turn(
+        self, *, account_scope: str, device_id: str, client_message_id: str
+    ) -> TaskTurn | None:
+        """按（账号域, 节点, 消息 ID）查已受理轮次：幂等重放的第一道查找。"""
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(TaskTurn).where(
+                    TaskTurn.account_scope == account_scope,
+                    TaskTurn.device_id == device_id,
+                    TaskTurn.client_message_id == client_message_id,
+                )
+            )
+
+    async def get_turn(self, turn_id: uuid.UUID) -> TaskTurn:
+        async with self._session_factory() as session:
+            turn = await session.get(TaskTurn, turn_id)
+            if turn is None:
+                raise NotFoundError(f"轮次 {turn_id} 不存在", details={"turn_id": str(turn_id)})
+            return turn
+
+    async def latest_accepted(self, task_id: uuid.UUID) -> TaskTurn | None:
+        """任务最近一条已受理轮次（执行与取消都以它为准）。"""
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(TaskTurn)
+                .where(
+                    TaskTurn.task_id == task_id,
+                    TaskTurn.state.in_(
+                        (
+                            TurnState.ACCEPTED.value,
+                            TurnState.QUEUED.value,
+                            TurnState.STARTING.value,
+                            TurnState.RUNNING.value,
+                        )
+                    ),
+                )
+                .order_by(TaskTurn.created_at.desc())
+                .limit(1)
+            )
+
+    async def latest_turn(self, task_id: uuid.UUID) -> TaskTurn | None:
+        """任务最近一条轮次（不论状态；取消已出站轮次时用）。"""
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(TaskTurn)
+                .where(TaskTurn.task_id == task_id)
+                .order_by(TaskTurn.created_at.desc())
+                .limit(1)
+            )
+
+    async def list_turns(self, task_id: uuid.UUID, *, limit: int = 20) -> list[TaskTurn]:
+        async with self._session_factory() as session:
+            rows = await session.scalars(
+                select(TaskTurn)
+                .where(TaskTurn.task_id == task_id)
+                .order_by(TaskTurn.created_at.desc())
+                .limit(limit)
+            )
+            return list(rows)
+
+    async def attach_run(self, turn_id: uuid.UUID, run_id: str) -> TaskTurn:
+        """把本轮绑定到 Run（只写一次；重试不得换成另一个 Run）。"""
+        async with self._session_factory() as session:
+            turn = await session.get(TaskTurn, turn_id)
+            if turn is None:
+                raise NotFoundError(f"轮次 {turn_id} 不存在", details={"turn_id": str(turn_id)})
+            if turn.run_id and turn.run_id != run_id:
+                raise ConflictError(
+                    "该轮次已绑定另一个 Run，禁止换 Run 重试",
+                    code="request_pending",
+                    details={"turn_id": str(turn_id), "run_id": turn.run_id},
+                )
+            turn.run_id = run_id
+            if turn.state in {TurnState.ACCEPTED.value, TurnState.QUEUED.value}:
+                turn.state = TurnState.STARTING.value
+            await self._commit(session)
+            return turn
+
+    async def set_turn_state(
+        self, turn_id: uuid.UUID, state: TurnState, *, retry_state: str | None = None
+    ) -> TaskTurn:
+        async with self._session_factory() as session:
+            turn = await session.get(TaskTurn, turn_id)
+            if turn is None:
+                raise NotFoundError(f"轮次 {turn_id} 不存在", details={"turn_id": str(turn_id)})
+            turn.state = state.value
+            if retry_state is not None:
+                turn.retry_state = retry_state
+            await self._commit(session)
+            return turn
 
     # --- 决策点（文档 §5）---
 
@@ -886,6 +1104,15 @@ class TaskRepository:
             runs = await session.execute(delete(AgentRun).where(AgentRun.task_id == task_id))
             # 执行轨迹（思考/命令/输出）是对话内容的一部分，随对话一起删除
             await session.execute(delete(RunTraceItem).where(RunTraceItem.task_id == task_id))
+            # 轮次与推理关联：授权引用与逻辑请求号属于对话内容，一并清除
+            turn_ids = list(
+                await session.scalars(select(TaskTurn.id).where(TaskTurn.task_id == task_id))
+            )
+            if turn_ids:
+                await session.execute(
+                    delete(TurnInferenceRef).where(TurnInferenceRef.turn_id.in_(tuple(turn_ids)))
+                )
+            await session.execute(delete(TaskTurn).where(TaskTurn.task_id == task_id))
             await session.delete(task)
             await self._commit(session)
             return int(messages.rowcount or 0), int(runs.rowcount or 0)

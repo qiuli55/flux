@@ -13,6 +13,7 @@ from flux.api.v1 import (
     capabilities,
     claude_account,
     codex_account,
+    commerce,
     connectors,
     deliveries,
     designs,
@@ -60,6 +61,7 @@ api_v1_router.include_router(models.router)
 api_v1_router.include_router(connectors.router)
 api_v1_router.include_router(dsh.router)
 api_v1_router.include_router(capabilities.router)
+api_v1_router.include_router(commerce.router)
 api_v1_router.include_router(designs.router)
 api_v1_router.include_router(artifacts.router)
 api_v1_router.include_router(automations.router)

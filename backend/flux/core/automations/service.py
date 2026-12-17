@@ -444,8 +444,22 @@ class AutomationService:
                 finished_at=datetime.now(timezone.utc),
             )
 
+    async def _ensure_paid_allowed(self, task: Task) -> None:
+        """共享启动层拦截：自动化没有本人授权，不能启动内置付费来源。
+
+        关闭付费来源时自备与原生路径照常运行；命中付费来源且无授权时抛
+        `grant_denied`，由 `_execute` 落成失败历史（用户能在运行记录里看到原因）。
+        """
+        commerce = getattr(self._container, "commerce", None)
+        if commerce is None:
+            return
+        if str(getattr(task, "model_source", "") or "") != "flux":
+            return
+        commerce.ensure_paid_start_allowed(origin="automation", grant_id=None)
+
     async def _execute(self, task: Task, history: AutomationRun) -> None:
         try:
+            await self._ensure_paid_allowed(task)
             await self.run_task(task)
         except asyncio.CancelledError:
             # CancelledError 在 3.8+ 不是 Exception 子类：不显式收尾的话历史会一直停在

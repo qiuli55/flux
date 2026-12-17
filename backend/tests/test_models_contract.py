@@ -143,6 +143,9 @@ SPEC_TABLES = {
     # 按审阅记录提交：不可变审阅快照与幂等提交回执（G2 / G5）。
     "git_reviews",
     "git_commit_receipts",
+    # 内置模型（实施单 §5.3）：轮次快照与待执行记录 + 逻辑请求与账务状态关联。
+    "task_turns",
+    "turn_inference_refs",
 }
 
 
