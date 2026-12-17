@@ -164,8 +164,12 @@ def _device_scope(container: Container) -> str:
     return "local"
 
 
-def _client_message_id(payload: Any, *, fallback_seed: str) -> str:
-    """消息业务 ID：`client_message_id` 优先，兼容 `request_id`；都没有时按内容派生。"""
+def _client_message_id(payload: Any, *, fallback_seed: str, stable: bool = True) -> str:
+    """消息业务 ID：`client_message_id` 优先，兼容 `request_id`；都没有时按内容派生。
+
+    `stable=False`（没有任何幂等键的老请求）时生成随机 ID：两条内容完全相同的
+    「新建任务」是两次真实发送，不能因为派生值相同被判成重放冲突。
+    """
     explicit = str(getattr(payload, "client_message_id", "") or "").strip()
     request_id = getattr(payload, "request_id", None)
     if explicit and request_id is not None and explicit != str(request_id):
@@ -178,7 +182,9 @@ def _client_message_id(payload: Any, *, fallback_seed: str) -> str:
         return explicit[:64]
     if request_id is not None:
         return str(request_id)[:64]
-    # 老客户端不带业务 ID：按内容派生一个稳定值，保证重放不会重复落库。
+    if not stable:
+        return f"auto-{uuid.uuid4().hex}"
+    # 有幂等键的老客户端：按内容派生稳定值，重试不会重复落库。
     return "auto-" + hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()[:32]
 
 
@@ -338,39 +344,60 @@ async def _record_attachments(
     """把本轮附件记成一条 kind=attachments 的消息：刷新/换设备后仍能看到发过哪些文件。
 
     `skip_if_recorded=True` 用于受理器已经写好附件消息的路径（同一事务里落的），
-    避免同一条附件消息落两遍。
+    避免同一条附件消息落两遍。此时仍要做文件库索引——受理器只负责落库，索引是附件
+    消息的副作用，不能因为消息已存在就被跳过。
     """
-    if not files or (message_id and await container.task_repo.get_message(task_uuid, message_id)):
+    if not files:
         return
-    if skip_if_recorded:
-        existing = await container.task_repo.messages_of_kind(task_uuid, "attachments")
-        wanted = [item.path for item in files]
-        for message in existing:
-            recorded = [
-                str(item.get("path"))
-                for item in ((message.payload or {}).get("files") or [])
-                if isinstance(item, dict)
-            ]
-            if recorded == wanted:
-                return
-    message = (
-        await container.task_repo.add_messages(
-            task_uuid,
-            [
-                MessageDraft(
-                    role=TaskMessageRole.USER.value,
-                    kind="attachments",
-                    content="、".join(item.name for item in files),
-                    payload={"files": [item.to_dict() for item in files]},
-                    message_id=message_id,
-                )
-            ],
+    recorded = bool(message_id and await container.task_repo.get_message(task_uuid, message_id))
+    if not recorded and skip_if_recorded:
+        recorded = await _attachments_already_recorded(container, task_uuid, files)
+    if not recorded:
+        message = (
+            await container.task_repo.add_messages(
+                task_uuid,
+                [
+                    MessageDraft(
+                        role=TaskMessageRole.USER.value,
+                        kind="attachments",
+                        content="、".join(item.name for item in files),
+                        payload={"files": [item.to_dict() for item in files]},
+                        message_id=message_id,
+                    )
+                ],
+            )
+        )[0]
+        await container.task_stream.publish(
+            task_uuid, "user_message", {"message": redacted_message(container, message)}
         )
-    )[0]
-    await container.task_stream.publish(
-        task_uuid, "user_message", {"message": redacted_message(container, message)}
-    )
-    # R7：用户上传的文档 / 媒体进入只读文件库；只记录路径与来源，不移动 / 复制文件。
+    await _index_library_files(container, task_uuid, files)
+
+
+async def _attachments_already_recorded(
+    container: Container, task_uuid: uuid.UUID, files: list[UploadedFile]
+) -> bool:
+    """受理器是否已在同一事务里落过这批附件消息（按路径清单比对）。"""
+    wanted = [item.path for item in files]
+    for message in await container.task_repo.messages_of_kind(task_uuid, "attachments"):
+        recorded = [
+            str(item.get("path"))
+            for item in ((message.payload or {}).get("files") or [])
+            if isinstance(item, dict)
+        ]
+        if recorded == wanted:
+            return True
+    return False
+
+
+async def _index_library_files(
+    container: Container, task_uuid: uuid.UUID, files: list[UploadedFile]
+) -> None:
+    """R7：用户上传的文档 / 媒体进入只读文件库；只记录路径与来源，不移动 / 复制文件。
+
+    索引失败只记日志：附件消息本身已经落库，不能因为索引失败把它一起丢掉。
+    """
+    if not files:
+        return
     try:
         task = await container.task_repo.get(task_uuid)
         runtime = _task_runtime(container, task)
@@ -517,9 +544,12 @@ async def create_task(
 
     # 附件先校验：不合格就别把任务建出来，免得留下一条空对话
     files = resolve_uploads(container.settings, payload.attachment_ids)
+    # 老客户端既没 client_request_id 也没消息 ID 时，两次相同内容的「新建」是两次真实
+    # 发送；只有带幂等键的请求才用内容派生稳定 ID（重试取回原任务）。
     client_message_id = _client_message_id(
         payload,
         fallback_seed=f"{client_request_id or ''}|{payload.description}|{payload.model or ''}",
+        stable=client_request_id is not None,
     )
     turn_request = TurnRequest(
         account_scope=_account_scope(container),

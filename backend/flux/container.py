@@ -815,9 +815,14 @@ class Container:
             from flux.core.agent_runtime.runtimes.cli import shutdown_cli_process_pool
 
             await shutdown_cli_process_pool()
-            # 内置模型：关闭仍在打开的本机入口，再释放 commerce 客户端连接池
-            await self.commerce_runs.aclose()
-            await self.commerce.aclose()
+            # 内置模型：关闭仍在打开的本机入口，再释放 commerce 客户端连接池。
+            # 两者都是可选资源（测试替身 / 老容器可能没有），缺失时跳过，不影响其余清理。
+            commerce_runs = getattr(self, "commerce_runs", None)
+            if commerce_runs is not None:
+                await commerce_runs.aclose()
+            commerce = getattr(self, "commerce", None)
+            if commerce is not None:
+                await commerce.aclose()
             # 出站通道持有 httpx 连接池，退出时一并释放
             for channel in self.supervisor_channels.values():
                 await channel.aclose()
