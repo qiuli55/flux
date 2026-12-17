@@ -209,7 +209,10 @@ async def test_acp_vault_channel_keeps_native_session_and_credentials_isolated(
         task=task, agent=agent, run_id=f"vault-{name}", instruction="Review", channel=channel
     )
     assert launch.run_dir is not None
-    assert Path(launch.env["HOME"]).parent == launch.run_dir
+    # Windows 日志里 HOME 可能不存在（只有 USERPROFILE），按平台取隔离目录变量
+    isolated_home = launch.env.get("HOME") or launch.env.get("USERPROFILE")
+    assert isolated_home is not None
+    assert Path(isolated_home).parent == launch.run_dir
     for path in launch.run_dir.rglob("settings.json"):
         content = path.read_text(encoding="utf-8")
         assert channel.api_key not in content
@@ -231,7 +234,10 @@ async def test_acp_vault_channel_keeps_native_session_and_credentials_isolated(
         task=task, agent=agent, run_id=f"native-{name}", instruction="Next"
     )
     assert "COPILOT_PROVIDER_API_KEY" not in native.env
-    assert native.env["HOME"] != launch.env["HOME"]
+    # 原生会话不应复用隔离 home：两个变量都取到再比，Windows 上 HOME 可能不存在
+    native_home = native.env.get("HOME") or native.env.get("USERPROFILE")
+    launch_home = launch.env.get("HOME") or launch.env.get("USERPROFILE")
+    assert native_home != launch_home
     if name == "copilot":
         assert native.env["GITHUB_TOKEN"] == "native-github"
     else:
