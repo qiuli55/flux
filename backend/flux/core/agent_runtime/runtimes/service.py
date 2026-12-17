@@ -322,9 +322,9 @@ class TaskRunService:
                 for logical_request_id in getattr(paid.adapter, "dispatched", ()):
                     status = await commerce.client.request_status(
                         device_id=commerce.device_id,
-                        device_headers={},
                         run_id=run_id,
                         logical_request_id=logical_request_id,
+                        grant_ref=getattr(paid, "grant_id", "") or "",
                     )
                     await store.mark_billing(
                         turn_id=paid.turn_id,

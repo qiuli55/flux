@@ -94,7 +94,7 @@ class CommerceService:
         box_provider: Any = None,
     ) -> None:
         self._settings = settings
-        self._client = client or CommerceCloudClient(settings)
+        self._client = client or CommerceCloudClient(settings, signer=self._sign_request)
         self._requests = request_store
         self._box = box
         #: 懒加载的信封来源：密钥库主密钥文件在首次使用时才生成
@@ -143,6 +143,25 @@ class CommerceService:
 
     def set_request_store(self, store: TurnRequestStore) -> None:
         self._requests = store
+
+    def _sign_request(
+        self,
+        *,
+        method: str,
+        url: str,
+        body: bytes,
+        authorization_ref: str,
+        logical_request_id: str,
+    ) -> dict[str, str]:
+        """给云端客户端用的签名器：每次出站换新 nonce（重试也不能复用）。"""
+        return sign_headers(
+            self.device_key(),
+            method=method,
+            url=url,
+            body=body,
+            authorization_ref=authorization_ref,
+            logical_request_id=logical_request_id,
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -266,13 +285,6 @@ class CommerceService:
             permission_mode=permission_mode,
             model=model,
             wire_api=wire_api,
-            device_headers=sign_headers(
-                key,
-                method="POST",
-                uri=f"/api/devices/{key.device_id}/commerce/runs",
-                authorization_ref=grant_id,
-                logical_request_id=run_id,
-            ),
         )
         scope = AdapterScope(
             run_id=binding.run_id,
@@ -308,6 +320,9 @@ class CommerceService:
             device_key=key,
             scope=scope,
             authorization_ref=binding.authorization_ref,
+            # `x-flux-grant` 放用户授权引用；短期 `authorization_ref` 只用于
+            # `X-Flux-Authorization` 业务头，两者不能混用
+            grant_ref=grant_id,
             on_dispatch=_record_dispatch,
         )
         try:
@@ -383,15 +398,9 @@ class CommerceService:
                 key = self.device_key()
                 closing = self._client.close_run(
                     device_id=key.device_id,
-                    device_headers=sign_headers(
-                        key,
-                        method="POST",
-                        uri=(f"/api/devices/{key.device_id}/commerce/runs/{run_id}/close"),
-                        authorization_ref=grant_id or "",
-                        logical_request_id=run_id,
-                    ),
                     run_id=run_id,
                     reason=reason,
+                    grant_ref=grant_id or "",
                 )
                 try:
                     result["close"] = await closing

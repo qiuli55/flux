@@ -115,7 +115,6 @@ class GrantService:
         permission_mode: str,
         model: str,
         wire_api: str,
-        device_headers: dict[str, str],
     ) -> RunBinding:
         """把授权兑换成本轮 Run 的短期引用（一次授权最多绑定一个 Run）。"""
         if not grant_id:
@@ -126,7 +125,6 @@ class GrantService:
             )
         return await self._client.exchange_run(
             device_id=self._device_id,
-            device_headers=device_headers,
             grant_id=grant_id,
             run_id=run_id,
             turn_id=turn_id,

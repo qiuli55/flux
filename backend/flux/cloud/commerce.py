@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from flux.core.commerce.device_keys import json_body
 from flux.errors import ConfigurationError, ProviderError
 from flux.logging import get_logger
 
@@ -254,7 +255,6 @@ class CommerceCloudClient:
         self,
         *,
         device_id: str,
-        device_headers: dict[str, str],
         grant_id: str,
         run_id: str,
         turn_id: str,
@@ -266,6 +266,16 @@ class CommerceCloudClient:
         model: str,
         wire_api: str,
     ) -> RunBinding:
+        if self._mock:
+            return RunBinding(
+                run_id=run_id,
+                authorization_ref=f"auth_mock_{secrets.token_hex(12)}",
+                expires_at=time.time() + 300.0,
+                wire_api=wire_api,
+                max_charge_mu="500000",
+                model=model,
+            )
+        path = f"/api/devices/{device_id}/commerce/runs"
         body = {
             "grant_id": grant_id,
             "run_id": run_id,
@@ -278,20 +288,16 @@ class CommerceCloudClient:
             "model": model,
             "wire_api": wire_api,
         }
-        if self._mock:
-            return RunBinding(
-                run_id=run_id,
-                authorization_ref=f"auth_mock_{secrets.token_hex(12)}",
-                expires_at=time.time() + 300.0,
-                wire_api=wire_api,
-                max_charge_mu="500000",
-                model=model,
-            )
+        # 先序列化再签名，然后把同一份字节原样发出：`Content-Digest` 必须对得上
+        encoded = json_body(body)
+        headers = self._signed_headers(
+            "POST", path, encoded, grant_ref=grant_id, logical_request_id=run_id
+        )
         payload = await self._request(
             "POST",
-            f"/api/devices/{device_id}/commerce/runs",
-            json=body,
-            headers=device_headers,
+            path,
+            content=encoded,
+            headers=headers,
             no_store=True,
         )
         return RunBinding(
@@ -303,6 +309,36 @@ class CommerceCloudClient:
             model=str(payload.get("model") or model),
         )
 
+    def _signed_headers(
+        self,
+        method: str,
+        path: str,
+        body: bytes,
+        *,
+        grant_ref: str,
+        logical_request_id: str,
+    ) -> dict[str, str]:
+        """按真实路径与真实字节生成签名头；没有签名器时返回空头。"""
+        if self._signer is None:
+            return {}
+        return self._signer(
+            method=method,
+            url=self.target_uri(path),
+            body=body,
+            authorization_ref=grant_ref,
+            logical_request_id=logical_request_id,
+        )
+
+    def target_uri(self, path: str) -> str:
+        """拼出 `@target-uri` 用的绝对地址；签名必须覆盖真实请求的目标。
+
+        模拟模式没有真实云端地址，用固定的测试入口，保证同一组输入生成同样的头。
+        """
+        base = self._base_url or ("https://cloud.flux.test" if self._mock else "")
+        if not base:
+            raise ConfigurationError("未配置账号云地址，内置模型不可用")
+        return f"{base.rstrip('/')}{path if path.startswith('/') else '/' + path}"
+
     async def stream_inference(
         self,
         *,
@@ -311,32 +347,37 @@ class CommerceCloudClient:
         run_id: str,
         authorization_ref: str,
         payload: dict[str, Any],
+        body: bytes | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """一次模型步骤的结构化事件流（§8.3）。
 
         事件类型：`accepted / text_delta / tool_call_delta / tool_call_ready /
         usage_final / billing_state / completed / cancelled / failed`。
+
+        `device_headers` 由本机适配器签好（它持有设备私钥，也知道真实字节）；
+        `body` 是**已签名的那份字节**，真实请求必须原样发送它，不能再让 httpx
+        按 `json=` 重新序列化，否则 `Content-Digest` 与正文对不上。
         """
         if self._mock:
             async for event in self._mock_stream(payload):
                 yield event
             return
-        async for event in self._real_stream(
-            device_id=device_id,
-            device_headers=device_headers,
-            run_id=run_id,
-            authorization_ref=authorization_ref,
-            payload=payload,
-        ):
+        encoded = body if body is not None else json_body(payload)
+        path = f"/api/devices/{device_id}/commerce/runs/{run_id}/inferences"
+        headers = {**device_headers}
+        if authorization_ref:
+            # 短期兑换引用走业务头；`x-flux-grant`（已参与签名）放的是用户授权引用
+            headers["X-Flux-Authorization"] = authorization_ref
+        async for event in self._real_stream(path=path, headers=headers, payload=encoded):
             yield event
 
     async def request_status(
         self,
         *,
         device_id: str,
-        device_headers: dict[str, str],
         run_id: str,
         logical_request_id: str,
+        grant_ref: str = "",
     ) -> RequestStatus:
         if self._mock:
             return RequestStatus(
@@ -345,11 +386,11 @@ class CommerceCloudClient:
                 billing_state="settled",
                 charge_mu="1000",
             )
-        payload = await self._request(
-            "GET",
-            f"/api/devices/{device_id}/commerce/runs/{run_id}/requests/{logical_request_id}",
-            headers=device_headers,
+        path = f"/api/devices/{device_id}/commerce/runs/{run_id}/requests/{logical_request_id}"
+        headers = self._signed_headers(
+            "GET", path, b"", grant_ref=grant_ref, logical_request_id=logical_request_id
         )
+        payload = await self._request("GET", path, headers=headers)
         return RequestStatus(
             logical_request_id=str(payload.get("logical_request_id") or logical_request_id),
             status=str(payload.get("status") or "unknown"),
@@ -361,19 +402,19 @@ class CommerceCloudClient:
         self,
         *,
         device_id: str,
-        device_headers: dict[str, str],
         run_id: str,
         reason: str,
+        grant_ref: str = "",
     ) -> dict[str, Any]:
         """记录本轮结束或取消并阻止新请求；不指定扣款、不释放在途冻结。"""
         if self._mock:
             return {"run_id": run_id, "closed": True, "reason": reason}
-        return await self._request(
-            "POST",
-            f"/api/devices/{device_id}/commerce/runs/{run_id}/close",
-            json={"reason": reason},
-            headers=device_headers,
+        path = f"/api/devices/{device_id}/commerce/runs/{run_id}/close"
+        encoded = json_body({"reason": reason})
+        headers = self._signed_headers(
+            "POST", path, encoded, grant_ref=grant_ref, logical_request_id=run_id
         )
+        return await self._request("POST", path, content=encoded, headers=headers)
 
     # --- 模拟事件流 ---
 
@@ -411,23 +452,21 @@ class CommerceCloudClient:
     async def _real_stream(
         self,
         *,
-        device_id: str,
-        device_headers: dict[str, str],
-        run_id: str,
-        authorization_ref: str,
-        payload: dict[str, Any],
+        path: str,
+        headers: dict[str, str],
+        payload: bytes,
     ) -> AsyncIterator[dict[str, Any]]:
-        headers = {
-            **device_headers,
+        request_headers = {
+            **headers,
             "Accept": "text/event-stream",
-            "X-Flux-Authorization": authorization_ref,
+            "Content-Type": "application/json",
             "Cache-Control": "no-store",
         }
-        url = f"{self._base_url}/api/devices/{device_id}/commerce/runs/{run_id}/inferences"
+        url = f"{self._base_url}{path}"
         timeout = httpx.Timeout(self._timeout, read=STREAM_IDLE_TIMEOUT)
         async with (
             httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
-            client.stream("POST", url, json=payload, headers=headers) as response,
+            client.stream("POST", url, content=payload, headers=request_headers) as response,
         ):
             if response.status_code >= 400:
                 body = await response.aread()
@@ -447,6 +486,7 @@ class CommerceCloudClient:
         path: str,
         *,
         json: Any = None,
+        content: bytes | None = None,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         no_store: bool = False,
@@ -454,6 +494,9 @@ class CommerceCloudClient:
         if not self._base_url:
             raise ConfigurationError("未配置账号云地址，内置模型不可用")
         request_headers = {"Accept": "application/json", **(headers or {})}
+        if content is not None:
+            # 已签名的字节原样发出，不能再让 httpx 重新序列化
+            request_headers["Content-Type"] = "application/json"
         if no_store:
             request_headers["Cache-Control"] = "no-store"
         client = self._client
@@ -463,7 +506,12 @@ class CommerceCloudClient:
             )
             self._client = client
         response = await client.request(
-            method, path, json=json, params=params, headers=request_headers
+            method,
+            path,
+            json=json if content is None else None,
+            content=content,
+            params=params,
+            headers=request_headers,
         )
         if response.status_code >= 400:
             raise ProviderError(
@@ -489,8 +537,15 @@ def _chunks(text: str, size: int = 8) -> list[str]:
 
 
 async def _iter_sse_events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
-    """把云端 SSE 解析成事件字典；`[DONE]` 结束，忽略空行与注释。"""
+    """把云端 SSE 解析成**扁平**事件字典；`[DONE]` 结束，忽略空行与注释。
+
+    B 的帧形如 `event: tool_call_ready` + `data: {"gateway_request_id":…,"seq":…,"data":{…}}`：
+    真正的事件字段在 `data` 信封里，事件名在 `event:` 行。这里统一摊平成
+    `{"type": <事件名>, **<字段>}`，并按 `(gateway_request_id, seq)` 去重——重连补发
+    不会把同一段文本追加两次，也不会让同一个工具调用重复生效。
+    """
     event_name = ""
+    seen: set[tuple[str, int]] = set()
     async for line in response.aiter_lines():
         if not line:
             event_name = ""
@@ -512,9 +567,30 @@ async def _iter_sse_events(response: httpx.Response) -> AsyncIterator[dict[str, 
             continue
         if not isinstance(body, dict):
             continue
-        if event_name and "type" not in body:
-            body["type"] = event_name
-        yield body
+        event = _flatten_event(body, event_name)
+        request_id = str(body.get("gateway_request_id") or "")
+        seq = body.get("seq")
+        if request_id and isinstance(seq, int):
+            if (request_id, seq) in seen:
+                continue
+            seen.add((request_id, seq))
+        yield event
+
+
+def _flatten_event(body: dict[str, Any], event_name: str) -> dict[str, Any]:
+    """把 B 的 `{gateway_request_id, seq, data}` 信封摊平成带 `type` 的事件。"""
+    inner = body.get("data")
+    if isinstance(inner, dict) and ("seq" in body or "gateway_request_id" in body):
+        event = dict(inner)
+        if isinstance(body.get("seq"), int):
+            event.setdefault("seq", body["seq"])
+        if body.get("gateway_request_id"):
+            event.setdefault("gateway_request_id", body["gateway_request_id"])
+    else:
+        event = dict(body)
+    if event_name and "type" not in event:
+        event["type"] = event_name
+    return event
 
 
 def _parse_iso(value: Any) -> float:

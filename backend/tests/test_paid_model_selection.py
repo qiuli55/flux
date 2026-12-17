@@ -602,7 +602,7 @@ def test_shared_start_layer_blocks_unauthorized_paid_run(tmp_path: Path) -> None
 
 def test_restricted_channel_carries_no_secrets(tmp_path: Path) -> None:
     """`ModelChannel` 序列化结果不含任何密钥 / 授权原文（§8.1 第 2 条）。"""
-    key = DeviceKey(device_id="device_demo", key_id="k1", secret=b"secret-material" * 2)
+    key = DeviceKey(device_id="device_demo", key_id="k1", secret=b"secret-material" * 2 + b"!!")
     binding = AdapterBinding(
         base_url="http://127.0.0.1:45123/v1",
         api_key="ephemeral-token-value",
@@ -629,10 +629,15 @@ def test_restricted_channel_carries_no_secrets(tmp_path: Path) -> None:
 
     # 签名头是给云端用的，不进入通道对象
     headers = sign_headers(
-        key, method="POST", uri="/api/devices/device_demo/commerce/runs", authorization_ref="g"
+        key,
+        method="POST",
+        url="https://cloud.flux.test/api/devices/device_demo/commerce/runs",
+        authorization_ref="g",
+        logical_request_id="req_demo_01",
     )
-    assert headers["X-Flux-Signature"] not in serialized
-    assert headers["X-Flux-Nonce"] not in serialized
+    assert headers["Signature"] not in serialized
+    assert headers["Signature-Input"] not in serialized
+    assert headers["Content-Digest"] not in serialized
 
 
 def test_channel_guard_rejects_non_loopback_and_identity() -> None:
