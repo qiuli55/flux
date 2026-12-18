@@ -1051,7 +1051,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftText = next
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
-                                    modelOptions = previewChoices(active.agentId, active.permissionMode,
+                                    modelOptions = personalModelChoices(active.agentId, active.permissionMode,
                                         !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey) + modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,

@@ -8,7 +8,7 @@ import kotlinx.coroutines.CancellationException
 import top.qiuli55.flux.mobile.data.FluxEnv
 
 @Composable
-internal fun previewChoices(agentId: String, mode: String, enabled: Boolean, account: Any?, node: Any?): List<V2ModelOption> {
+internal fun personalModelChoices(agentId: String, mode: String, enabled: Boolean, account: Any?, node: Any?): List<V2ModelOption> {
     if (!enabled || mode != "normal" || demoAgent(agentId).runtime != "opencode") return emptyList()
     return key(account, node, agentId) {
         val options by produceState<List<V2ModelOption>>(emptyList()) {

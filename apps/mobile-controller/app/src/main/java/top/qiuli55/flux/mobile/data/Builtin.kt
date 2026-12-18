@@ -10,7 +10,7 @@ data class BuiltinOffer(
     @SerialName("price_version") val version: String,
     @SerialName("display_name") val label: String = "",
 ) {
-    val selector get() = "flux:$offer"
+    val selector get() = "flux:newapi"
 }
 
 @Serializable
