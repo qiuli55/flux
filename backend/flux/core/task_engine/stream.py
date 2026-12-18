@@ -653,7 +653,9 @@ def _event_payload(
             return {}
         # 状态缺失时按事件语义兜底：收尾事件不能还标成 running，
         # 否则「命令组」要等整个 Run 结束才收起。
-        if not fields.get("status"):
+        if body.get("is_error") is True:
+            fields["status"] = "failed"
+        elif not fields.get("status"):
             fields["status"] = "completed" if _is_result_event(event_type) else "running"
         return {"kind": kind, **fields}
 

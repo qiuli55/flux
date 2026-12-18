@@ -189,3 +189,28 @@ async def test_failed_terminal_state_does_not_become_success(sdk, request_data):
 
     with pytest.raises(RuntimeError, match="Cursor SDK 执行失败"):
         await cursor.run(request_data, emit)
+
+
+async def test_cursor_unified_tool_stream():
+    async def stream():
+        for status in ("running", "completed"):
+            yield SimpleNamespace(
+                type="tool_call",
+                call_id="c",
+                name="Read",
+                status=status,
+                args={"path": "app.kt", "content": "private"},
+            )
+        yield SimpleNamespace(
+            type="assistant", message=SimpleNamespace(content=[SimpleNamespace(text="ok")])
+        )
+
+    events = []
+
+    async def emit(kind, data):
+        events.append((kind, data))
+
+    assert [text async for text in cursor._stream(SimpleNamespace(stream=stream), emit)] == ["ok"]
+    assert [kind for kind, _ in events] == ["tool_call", "tool_result"]
+    assert events[1][1]["status"] == "completed"
+    assert "private" not in repr(events)

@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from flux.core.agent_runtime.sdk_workers.tool_events import activity
 from flux.errors import AIOSError, ConfigurationError
 
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -235,6 +236,7 @@ async def run(
             ResultMessage,
             SystemMessage,
             TextBlock,
+            UserMessage,
         )
         from claude_agent_sdk.types import StreamEvent
     except ImportError:
@@ -314,6 +316,7 @@ async def run(
             try:
                 await client.query(_prompt(instruction))
                 streamed_message = False
+                tools: dict[str, str] = {}
                 async for message in client.receive_response():
                     if isinstance(message, SystemMessage):
                         failure = _retry_failure(message)
@@ -344,15 +347,31 @@ async def run(
                             ):
                                 tool_name = str(getattr(block, "name", "") or "")
                                 if tool_name:
+                                    call_id = str(getattr(block, "id", "") or "")
+                                    if call_id:
+                                        tools[call_id] = tool_name
                                     await emit(
                                         "tool_call",
                                         {
-                                            "call_id": str(getattr(block, "id", "") or ""),
-                                            "name": tool_name,
+                                            **activity(
+                                                call_id, tool_name, getattr(block, "input", None)
+                                            )[1],
                                             "input": str(getattr(block, "input", "") or "")[:600],
                                         },
                                     )
                         streamed_message = False
+                    elif isinstance(message, UserMessage) and not message.parent_tool_use_id:
+                        if isinstance(message.content, list):
+                            for block in message.content:
+                                tool_id = getattr(block, "tool_use_id", None)
+                                if tool_id in tools:
+                                    await emit(
+                                        *activity(
+                                            tool_id,
+                                            tools.pop(tool_id),
+                                            failed=bool(getattr(block, "is_error", False)),
+                                        )
+                                    )
                     elif isinstance(message, ResultMessage):
                         usage = getattr(message, "usage", None)
                         if isinstance(usage, dict):

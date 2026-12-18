@@ -219,6 +219,7 @@ internal fun StreamTimeline(
     loading: Boolean = true,
     /** 本轮是否还在执行：结束后过程行自动折叠成摘要（TRAE 式节点自动折叠）。 */
     live: Boolean = true,
+    foldCompleted: Boolean = true,
 ) {
     val reduceMotion = FluxTheme.reduceMotion
     val spineColor = FluxTheme.colors.edge.copy(alpha = .42f)
@@ -232,7 +233,7 @@ internal fun StreamTimeline(
     }
     var manualOpen by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(live) { if (live) manualOpen = null }
-    val collapsible = !live && rows.size > 2
+    val collapsible = foldCompleted && !live && rows.size > 2
     val folded = collapsible && manualOpen != true
     Column(
         modifier.fillMaxWidth(),
@@ -623,7 +624,7 @@ private fun Modifier.timelineRail(): Modifier = drawBehind {
  * 点开才看参数与完整输出。
  */
 @Composable
-private fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
+internal fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
     var open by rememberSaveable(step.id) { mutableStateOf(false) }
     val command = step.category == "command"
     val title = toolStepTitle(step)
@@ -876,7 +877,7 @@ private fun StreamWaitingTips() {
  * 不用无限动画，避免测试时钟一直有待处理帧。
  */
 @Composable
-private fun rememberTicker(active: Boolean): Long {
+internal fun rememberTicker(active: Boolean): Long {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(active) {
         if (active) {
@@ -890,7 +891,7 @@ private fun rememberTicker(active: Boolean): Long {
 }
 
 @Composable
-private fun StreamErrorRow(line: StreamErrorLine) {
+internal fun StreamErrorRow(line: StreamErrorLine) {
     Row(
         Modifier
             .fillMaxWidth()

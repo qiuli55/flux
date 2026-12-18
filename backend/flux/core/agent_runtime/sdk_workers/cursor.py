@@ -10,6 +10,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from flux.core.agent_runtime.sdk_workers.tool_events import activity
+
 Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 _LOCAL_AGENT = re.compile(
     r"agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
@@ -28,6 +30,29 @@ def _plan_workspace(state_dir: str) -> Path:
     if (workspace / ".cursor").exists() or (workspace / ".cursor").is_symlink():
         raise ValueError("Cursor SDK 的计划目录含有外部配置")
     return workspace
+
+
+async def _stream(sdk_run: Any, emit: Emit):
+    if not callable(getattr(sdk_run, "stream", None)):
+        async for delta in sdk_run.iter_text():
+            yield delta
+        return
+    # Cursor iter_text() consumes this same iterator and discards non-text packets.
+    async for item in sdk_run.stream():
+        if item.type == "assistant":
+            for block in item.message.content:
+                if text := getattr(block, "text", ""):
+                    yield text
+        elif item.type == "tool_call" and item.call_id:
+            terminal = item.status in ("completed", "error", "failed")
+            await emit(
+                *activity(
+                    item.call_id,
+                    item.name,
+                    item.args,
+                    failed=item.status != "completed" if terminal else None,
+                )
+            )
 
 
 async def run(request: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -95,7 +120,7 @@ async def run(request: dict[str, Any], emit: Emit) -> dict[str, Any]:
                 sdk_run = await agent.send(request["instruction"])
                 chunks = []
                 try:
-                    async for delta in sdk_run.iter_text():
+                    async for delta in _stream(sdk_run, emit):
                         chunks.append(delta)
                         await emit("message", {"delta": delta})
                     result = await sdk_run.wait()

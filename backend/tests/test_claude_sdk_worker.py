@@ -297,3 +297,24 @@ async def test_cancellation_interrupts_and_closes_sdk_client(tmp_path: Path, stu
         await task
     assert stub.interrupted and stub.closed
     assert not (tmp_path / "claude" / "flux-sdk-session").exists()
+
+
+async def test_claude_tool_end_matches_start(tmp_path, stubbed_sdk):
+    import claude_agent_sdk as sdk
+
+    stub, _ = stubbed_sdk
+    stub.system_messages = [
+        sdk.AssistantMessage(
+            content=[sdk.ToolUseBlock(id="x", name="Read", input={"path": "app.py"})], model="test"
+        ),
+        sdk.UserMessage(content=[sdk.ToolResultBlock(tool_use_id="x", is_error=True)]),
+    ]
+    events = []
+
+    async def emit(kind, data):
+        events.append((kind, data))
+
+    await run(_request(tmp_path), emit)
+    assert events[0][1]["detail"] == "app.py"
+    assert events[1][0] == "tool_result"
+    assert events[1][1]["call_id"] == "x" and events[1][1]["status"] == "failed"

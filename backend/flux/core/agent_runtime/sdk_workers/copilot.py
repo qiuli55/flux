@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
+from flux.core.agent_runtime.sdk_workers.tool_events import activity
 from flux.errors import ConfigurationError
 
 SDK_MODULE = "copilot"
@@ -83,6 +84,8 @@ async def run(
             AssistantMessageDeltaData,
             AssistantReasoningDeltaData,
             SessionErrorData,
+            ToolExecutionCompleteData,
+            ToolExecutionStartData,
         )
     except ImportError:
         raise ConfigurationError(f"工作节点需要安装 {SDK_REQUIREMENT}") from None
@@ -133,7 +136,8 @@ async def run(
                 ) as client,
                 await client.create_session(**session_kwargs) as session,
             ):
-                queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+                queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+                names: dict[str, str] = {}
                 chunks: list[str] = []
                 failed = False
 
@@ -144,16 +148,23 @@ async def run(
                     data = event.data
                     if isinstance(data, AssistantMessageDeltaData) and data.delta_content:
                         chunks.append(data.delta_content)
-                        queue.put_nowait(("message", data.delta_content))
+                        queue.put_nowait(("message", {"delta": data.delta_content}))
                     elif isinstance(data, AssistantReasoningDeltaData) and data.delta_content:
-                        queue.put_nowait(("thinking", data.delta_content))
+                        queue.put_nowait(("thinking", {"delta": data.delta_content}))
+                    elif isinstance(data, ToolExecutionStartData):
+                        names[data.tool_call_id] = data.tool_name
+                        queue.put_nowait(
+                            activity(data.tool_call_id, data.tool_name, data.arguments)
+                        )
+                    elif isinstance(data, ToolExecutionCompleteData):
+                        name = names.pop(data.tool_call_id, "tool")
+                        queue.put_nowait(activity(data.tool_call_id, name, failed=not data.success))
                     elif isinstance(data, SessionErrorData):
                         failed = True
 
                 async def stream() -> None:
                     while (item := await queue.get()) is not None:
-                        event_type, delta = item
-                        await emit(event_type, {"delta": delta})
+                        await emit(*item)
 
                 unsubscribe = session.on(receive)
                 emitter = asyncio.create_task(stream())

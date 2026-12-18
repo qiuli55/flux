@@ -808,17 +808,18 @@ class V2StreamUiTest {
         val progressNode = rule.onNodeWithText(progress, useUnmergedTree = true)
         val thoughts = rule.onAllNodesWithTag(V2StreamTags.REASONING, useUnmergedTree = true)
         progressNode.assertIsDisplayed()
-        // 两段思考各占一行，同一条时间线
-        thoughts.assertCountEquals(2)
-        // 进行中的命令组默认展开：命令行直接跟在组头下面，stdout 才能实时跟进
-        rule.onNodeWithTag(V2StreamTags.groupToggle("group-1"), useUnmergedTree = true).assertIsDisplayed()
-        command.assertIsDisplayed()
+        // 聚合模式只显示当前操作，手动展开后可查看原来的思考和命令卡片。
+        thoughts.assertCountEquals(0)
+        command.assertDoesNotExist()
+        val phase = rule.onNodeWithTag("phase-thought-2", useUnmergedTree = true)
+        rule.onNodeWithText("正在运行", substring = true, useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER, useUnmergedTree = true).assertDoesNotExist()
-        rule.onAllNodesWithText("正在运行命令", substring = true, useUnmergedTree = true).assertCountEquals(1)
         assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top <
-            thoughts[1].fetchSemanticsNode().boundsInRoot.top)
-        // 用户手动收起后，后续刷新不会把组重新顶开
-        rule.onNodeWithTag(V2StreamTags.groupToggle("group-1"), useUnmergedTree = true).performClick()
+            phase.fetchSemanticsNode().boundsInRoot.top)
+        phase.performSemanticsAction(SemanticsActions.OnClick)
+        command.assertIsDisplayed()
+        rule.onAllNodesWithTag(V2StreamTags.REASONING, useUnmergedTree = true).assertCountEquals(1)
+        phase.performSemanticsAction(SemanticsActions.OnClick)
         command.assertDoesNotExist()
 
         rule.runOnIdle {
@@ -826,13 +827,10 @@ class V2StreamUiTest {
             stream = finished.copy(revision = 6)
         }
         command.assertDoesNotExist()
-        // 本轮结束后过程行自动折叠成摘要（TRAE 式），阶段文本先不可见；
-        // 点开摘要后完整时间线恢复，且不会重复计入正文。
+        // 收尾后阶段正文继续可见，用户可以切换到详细模式回看原始顺序。
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
-        rule.onNodeWithText("执行过程", substring = true, useUnmergedTree = true).assertIsDisplayed()
-        // 用语义点击而不是 performClick：后者会先把节点滚进视口，
-        // 把最终答复顶到改动卡片后面，干扰下面的相对位置断言。
-        rule.onNodeWithText("执行过程", substring = true).performSemanticsAction(SemanticsActions.OnClick)
+        progressNode.assertIsDisplayed()
+        rule.onNodeWithText("详细").performSemanticsAction(SemanticsActions.OnClick)
         // 展开后内容变高，先滚回列表底部，让最终答复回到改动卡片上方。
         rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performTouchInput { swipeUp() }
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()

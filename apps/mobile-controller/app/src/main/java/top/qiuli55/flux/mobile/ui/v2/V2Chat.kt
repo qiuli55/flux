@@ -802,7 +802,8 @@ internal fun V2ChatScreen(
                         // 思考 / 正文 / 命令全部在同一条连续工作流里：一个 item 包住整条时间线，
                         // 视觉上是过程记录而不是「执行过程」消息块。
                         item(key = "stream-timeline") {
-                            StreamTimeline(
+                            ConversationFlow(
+                                runId = stream.runId,
                                 rows = timeline,
                                 errorLines = process.errorLines,
                                 currentStageId = currentStageId,

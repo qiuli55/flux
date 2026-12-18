@@ -571,3 +571,12 @@ def test_openai_compatible_stream_reports_upstream_error() -> None:
         assert "429" in str(exc)
     else:  # pragma: no cover - 没有抛出就是行为变了
         raise AssertionError("上游 429 必须抛出 ProviderError")
+
+
+def test_native_tool_failure_is_not_a_success():
+    from flux.core.task_engine.stream import _event_payload
+
+    payload = _event_payload(
+        {"is_error": True, "call_id": "id", "name": "commandExecution"}, "tool_result"
+    )
+    assert payload["status"] == "failed"

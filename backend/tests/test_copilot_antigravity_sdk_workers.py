@@ -46,6 +46,14 @@ class _Thought(_Value):
     pass
 
 
+class _ToolStart(_Value):
+    pass
+
+
+class _ToolEnd(_Value):
+    pass
+
+
 class _Failure(_Value):
     pass
 
@@ -71,6 +79,8 @@ def _install_copilot(monkeypatch, seen, *, fail=False, idle=None):
         async def send_and_wait(self, prompt, **kwargs):
             seen["prompt"] = prompt
             seen["turn"] = kwargs
+            for data in seen.get("tools", []):
+                self.receive(SimpleNamespace(agent_id=None, data=data))
             for data in (_Thought("先想"), _Delta("拟定"), _Delta("计划")):
                 self.receive(SimpleNamespace(agent_id=None, data=data))
             self.receive(SimpleNamespace(agent_id="subagent", data=_Delta("不应混入主回答")))
@@ -117,6 +127,8 @@ def _install_copilot(monkeypatch, seen, *, fail=False, idle=None):
             AssistantMessageDeltaData=_Delta,
             AssistantReasoningDeltaData=_Thought,
             SessionErrorData=_Failure,
+            ToolExecutionStartData=_ToolStart,
+            ToolExecutionCompleteData=_ToolEnd,
         ),
     )
 
@@ -203,6 +215,8 @@ def _install_google(monkeypatch, seen, *, stop_reason="UNSPECIFIED"):
     class Response:
         @property
         async def chunks(self):
+            for chunk in seen.get("tools", []):
+                yield chunk
             yield _Thought("考虑")
             yield _Delta("只读计划")
 
@@ -233,6 +247,8 @@ def _install_google(monkeypatch, seen, *, stop_reason="UNSPECIFIED"):
                 BuiltinTools=SimpleNamespace(read_only=lambda: ["read_file"]),
                 Text=_Delta,
                 Thought=_Thought,
+                ToolCall=_ToolStart,
+                ToolResult=_ToolEnd,
                 StopReason=SimpleNamespace(UNSPECIFIED="UNSPECIFIED"),
             ),
         ),
@@ -342,3 +358,37 @@ async def test_copilot_normal_explicit_flux_tools(monkeypatch, tmp_path):
     await copilot.run(req, emit)
     assert seen["session"]["tools"] == {"available_tools": ["mcp:*"]}
     assert list(seen["session"]["mcp"]["servers"]) == ["flux"]
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai_compatible"])
+async def test_stream_tool_pairs(monkeypatch, tmp_path, provider):
+    args = {"path": "main.py", "token": _SECRET}
+    if provider == "gemini":
+        seen = {
+            "tools": [
+                _ToolStart(name="read_file", id="x", args=args),
+                _ToolEnd(name="read_file", id="x", error="failed", exception=None),
+            ]
+        }
+        _install_google(monkeypatch, seen)
+        worker = antigravity
+    else:
+        seen = {
+            "tools": [
+                _ToolStart(tool_call_id="x", tool_name="read_file", arguments=args),
+                _ToolEnd(tool_call_id="x", success=False),
+            ]
+        }
+        _install_copilot(monkeypatch, seen)
+        worker = copilot
+    events = []
+
+    async def emit(kind, data):
+        events.append((kind, data))
+
+    await worker.run(_request(tmp_path, provider), emit)
+    assert [kind for kind, _ in events[:2]] == ["tool_call", "tool_result"]
+    assert events[0][1]["detail"] == "main.py"
+    assert events[0][1]["call_id"] == events[1][1]["call_id"] == "x"
+    assert events[1][1]["status"] == "failed"
+    assert _SECRET not in repr(events)

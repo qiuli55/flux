@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
 
+from flux.core.agent_runtime.sdk_workers.tool_events import activity
 from flux.errors import ConfigurationError
 
 SDK_MODULE = "google.antigravity"
@@ -116,6 +117,26 @@ async def run(
                         if isinstance(chunk, types.Text) and chunk.text:
                             chunks.append(chunk.text)
                             await emit("message", {"delta": chunk.text})
+                        elif isinstance(chunk, getattr(types, "ToolCall", ())) and (
+                            chunk.id or chunk.step_id
+                        ):
+                            await emit(
+                                *activity(
+                                    chunk.id or chunk.step_id,
+                                    str(getattr(chunk.name, "value", chunk.name)),
+                                    chunk.args,
+                                )
+                            )
+                        elif isinstance(chunk, getattr(types, "ToolResult", ())) and (
+                            chunk.id or chunk.step_id
+                        ):
+                            await emit(
+                                *activity(
+                                    chunk.id or chunk.step_id,
+                                    str(getattr(chunk.name, "value", chunk.name)),
+                                    failed=bool(chunk.error or chunk.exception),
+                                )
+                            )
                         elif isinstance(chunk, types.Thought) and chunk.text:
                             await emit("thinking", {"delta": chunk.text})
                 except asyncio.CancelledError:
