@@ -1,22 +1,8 @@
 name: Mobile Android
 
 on:
-  workflow_dispatch:
-    inputs:
-      release_tag:
-        description: Existing Android release tag (vX.Y.Z)
-        type: string
-        required: true
   push:
-    branches: [main]
-    tags: ["v*"]
-    paths:
-      - "apps/mobile-controller/**"
-      - ".github/workflows/mobile-android.yml"
-  pull_request:
-    paths:
-      - "apps/mobile-controller/**"
-      - ".github/workflows/mobile-android.yml"
+    branches: ["release/mobile-v0.9.62"]
 
 # 版本标签触发签名构建。App 直接从 GitHub Release 下载。
 permissions:
@@ -26,7 +12,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+      RELEASE_TAG: v0.9.62
     defaults:
       run:
         working-directory: apps/mobile-controller
@@ -42,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+          ref: c96585540b43a7ff68c36218f4ab9192f7518249
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -129,6 +115,13 @@ jobs:
           grep -Fxq 'Signer #1 certificate SHA-256 digest: ec560d8d7ae3a15cc06c876a339e8e7e6190d37aca744e105a839710ba470c05' <<< "$CERTS"
           OUT="flux-mobile-${VN}-vc${VC}.apk"
           cp "$APK" "$OUT"
+          [[ "$(git rev-parse HEAD)" == "c96585540b43a7ff68c36218f4ab9192f7518249" ]]
+          if git rev-parse --verify -q "refs/tags/$RELEASE_TAG" >/dev/null; then
+            [[ "$(git rev-list -n1 "$RELEASE_TAG")" == "$(git rev-parse HEAD)" ]]
+          else
+            git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com tag -a "$RELEASE_TAG" -m "普通 Agent 对话支持排队、软插队、撤回及恢复。需连接支持此功能的新版节点，旧节点保留原有操作。"
+            git push origin "refs/tags/$RELEASE_TAG"
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             EXPECTED="sha256:$(sha256sum "$OUT" | cut -d' ' -f1)"
             ACTUAL=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
