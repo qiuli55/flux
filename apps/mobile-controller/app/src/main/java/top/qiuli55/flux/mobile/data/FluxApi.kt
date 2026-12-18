@@ -28,6 +28,12 @@ import java.io.InputStream
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+@kotlinx.serialization.Serializable
+data class ConversationQueue(val supported: Boolean = false, val items: List<WaitingMessage> = emptyList())
+
+@kotlinx.serialization.Serializable
+data class WaitingMessage(val seq: Long, val mode: String, val state: String, val withdrawable: Boolean = false)
+
 class FluxApi(
     private val config: ConnectionConfig,
     private val renewDeviceAccess: (suspend (ConnectionConfig) -> String?)? = null,
@@ -150,6 +156,21 @@ class FluxApi(
         }
         return post("api/v1/tasks", body)
     }
+
+    suspend fun pending(taskId: String): ConversationQueue = get("api/v1/tasks/$taskId/pending")
+
+    suspend fun enqueue(taskId: String, text: String, files: List<String>, id: String, mode: String): JsonElement =
+        post("api/v1/tasks/$taskId/pending", buildJsonObject {
+            put("content", text)
+            put("client_message_id", id)
+            put("mode", mode)
+            putAttachmentIds(files)
+        })
+
+    suspend fun withdraw(taskId: String, seq: Long): JsonElement = delete("api/v1/tasks/$taskId/pending/$seq")
+
+    suspend fun resumeQueue(taskId: String): JsonElement =
+        post("api/v1/tasks/$taskId/pending/resume", buildJsonObject {})
 
     suspend fun getTask(taskId: String): Task = get("api/v1/tasks/$taskId")
 

@@ -103,6 +103,7 @@ class TaskRunBridge:
         trace: Any = None,
         literals: Sequence[str] = (),
     ) -> None:
+        self.pending_container = None
         self._tasks = tasks
         # 用户可读的 Run 结果与执行流使用相同的脱敏清单。
         self._literals = tuple(literals)
@@ -244,31 +245,44 @@ class TaskRunBridge:
         if self._trace is not None:
             # 先落轨迹再写结果消息：手机端收到 run_finished 后立刻拉详情也能读全
             await self._trace.flush(run_id)
+        if self.pending_container is not None and event == Events.DSH_RUN_FAILED:
+            from flux.core.task_engine import pending
+
+            await pending.edit(self.pending_container, task.id, pause=True)
         if await self._maybe_auto_retry(event, body, run_id, task):
             return
         status = _STATUS_BY_EVENT[event]
-        await self._tasks.set_status(task.id, status)
-        # 失败链已收尾：下一轮用户再发起时重新获得一次自动重试机会
         self._retry_budget.pop(str(task.id), None)
-        message = (
-            await self._tasks.add_messages(
-                task.id,
-                [
-                    MessageDraft(
-                        role=TaskMessageRole.ASSISTANT.value,
-                        kind="run_finished",
-                        content=_summary(status, body, literals=self._literals),
-                        payload={
-                            "run_id": run_id,
-                            "status": str(status),
-                            "finish_reason": body.get("finish_reason"),
-                            "timeout_kind": body.get("timeout_kind"),
-                            "error": body.get("error"),
-                        },
-                    )
-                ],
-            )
-        )[0]
+        draft = MessageDraft(
+            role=TaskMessageRole.ASSISTANT.value,
+            kind="run_finished",
+            content=_summary(status, body, literals=self._literals),
+            payload={
+                "run_id": run_id,
+                "status": str(status),
+                "finish_reason": body.get("finish_reason"),
+                "timeout_kind": body.get("timeout_kind"),
+                "error": body.get("error"),
+            },
+        )
+        if self.pending_container is None:
+            await self._tasks.set_status(task.id, status)
+            message = (await self._tasks.add_messages(task.id, [draft]))[0]
+        else:
+            from flux.core.task_engine import pending
+
+            async with pending.locked(self.pending_container, task.id) as (session, current, rows):
+                if current.run_id != run_id or current.status != "running":
+                    return
+                current.status = status.value
+                messages, _ = await self._tasks._add_messages_in_session(session, task.id, [draft])
+                message = messages[0]
+                for item in rows:
+                    if item.run_id == run_id:
+                        item.state = "started"
+                    elif status != TaskStatus.COMPLETED and item.state in pending.WAIT:
+                        item.state = "paused"
+            await self._tasks._ingest_messages(task.id, run_id, messages)
         if self._stream is not None:
             # 对话页据此收掉"执行中"气泡并立即展示结果，不必等下一次轮询
             await self._stream.publish(
@@ -285,6 +299,11 @@ class TaskRunBridge:
             self._stream.unbind_run(run_id)
         # 无感切换：本轮已真实收尾，排队中的 Agent 切换此刻生效并生成交接卡
         await self._apply_pending_switch(task, run_id, status)
+
+        if self.pending_container is not None and rows:
+            await pending.notify(self.pending_container, task.id)
+            if status == TaskStatus.COMPLETED:
+                pending.schedule(self.pending_container, task.id)
 
     async def _apply_pending_switch(
         self, task: Any, run_id: str | None, status: TaskStatus

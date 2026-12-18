@@ -319,3 +319,22 @@ class TurnInferenceRef(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "dispatched": bool(self.dispatched),
             "billing_state": self.billing_state,
         }
+
+
+class PendingMessage(Base):
+    __tablename__ = "task_pending_messages"
+    __table_args__ = (UniqueConstraint("task_id", "client_message_id", name="uq_pending_client"),)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tasks.id", ondelete="CASCADE"), index=True
+    )
+    client_message_id: Mapped[str] = mapped_column(String(64))
+    launch_key: Mapped[str] = mapped_column(String(32), unique=True)
+    content: Mapped[str] = mapped_column(Text)
+    attachments: Mapped[list] = mapped_column(JSON)
+    priority: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(20))
+    preparation: Mapped[dict] = mapped_column(JSON, default=dict)
+    deadline: Mapped[float] = mapped_column(Float, default=0)
+    predecessor: Mapped[str | None] = mapped_column(String(64))
+    run_id: Mapped[str | None] = mapped_column(String(64), unique=True)

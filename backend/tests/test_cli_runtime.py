@@ -1427,3 +1427,37 @@ def test_codex_pool_reuses_the_app_server_process(
             os.environ.pop("FAKE_CODEX_SPAWN_LOG", None)
         else:
             os.environ["FAKE_CODEX_SPAWN_LOG"] = previous
+
+
+def test_pending_cli_handoff(settings: Settings, tmp_path: Path, db_schema: None) -> None:
+    """Use the real runtime and subprocess protocol, with a deterministic model stub."""
+    script = _COMPLETED_SCRIPT.replace(
+        'elif method == "thread/start":', 'elif method in ("thread/start", "thread/resume"):'
+    ).replace(
+        'elif method == "turn/start":',
+        'elif method == "turn/start":\n        import time; time.sleep(0.5)',
+    )
+    binary = _write_script(tmp_path / "queue-codex", script)
+    with _cli_app(settings, tmp_path, binary) as client:
+        container = client.app.state.container
+        _mark_ready(container, RUNTIME_CODEX)
+        started = _start_task(client, _create_cli_agent(client, RUNTIME_CODEX))
+        task = started["task"]
+        url = f"{PREFIX}/tasks/{task['id']}"
+        for name, mode in (("B", "queue"), ("C", "soft_priority")):
+            result = client.post(
+                url + "/pending", json=dict(content=name, mode=mode, client_message_id=name)
+            )
+            assert result.status_code == 200, result.text
+            assert client.get(url).json()["data"]["run_id"] == task["run_id"]
+        seen = [task["run_id"]]
+        for _ in range(180):
+            current = client.get(url).json()["data"]
+            if current["run_id"] and current["run_id"] not in seen:
+                seen.append(current["run_id"])
+            if len(seen) == 3 and current["status"] == "completed":
+                break
+            time.sleep(0.04)
+        assert len(seen) == 3 and current["status"] == "completed", current
+        messages = client.get(url + "/messages").json()["data"]
+        assert [m["content"] for m in messages if m["role"] == "user"][-2:] == ["C", "B"]

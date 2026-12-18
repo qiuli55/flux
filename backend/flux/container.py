@@ -479,6 +479,8 @@ class Container:
             trace=self.run_trace,
             literals=self.settings.redaction_literal_list,
         )
+        self.pending_jobs = set()
+        self.task_runs.pending_container = self
         self.task_runs.attach(self.bus)
         # 上下文闭环：提案 applied 后刷新项目 Brain 快照（同项目节流，失败不阻塞 Apply）
         self.brain_refresher = BrainRefresher(

@@ -72,6 +72,7 @@ class TaskRunService:
         confirmation_request: Any = None,
         *,
         followup: str | None = None,
+        launch_key: str | None = None,
         failed_change_id: uuid.UUID | None = None,
     ) -> RunStartResult:
         if getattr(task, "origin", None) == "assistant":
@@ -140,13 +141,23 @@ class TaskRunService:
 
         # 先登记 run_id 与 running，再真正起 Run：倒过来的话，Run 结束事件可能先于登记到达，
         # 任务就永远收不到自己的终态（P0-05）。
-        run_id = uuid.uuid4().hex
+        run_id = launch_key or uuid.uuid4().hex
         await container.context_assembler.persist(run_id, task_uuid, package, instruction)
         previous_status = task.status
-        task = await container.task_repo.set_run_id(task_uuid, run_id)
+        if launch_key:
+            from flux.core.task_engine.pending import reserve
+
+            task = await reserve(container, task_uuid, launch_key)
+        elif hasattr(container, "pending_jobs"):
+            from flux.core.task_engine.pending import reserve_foreground
+
+            task = await reserve_foreground(container, task, run_id)
+        else:
+            task = await container.task_repo.set_run_id(task_uuid, run_id)
         paid: PaidRunContext | None = None
         try:
-            task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
+            if not launch_key and not hasattr(container, "pending_jobs"):
+                task = await container.task_repo.set_status(task_uuid, TaskStatus.RUNNING)
             # 先建立 run → 对话 的映射：CLI runtime 可能在 start() 返回前就开始吐事件
             container.task_stream.bind_run(run_id, str(task_uuid))
             if source is ModelSource.FLUX:
@@ -163,6 +174,9 @@ class TaskRunService:
             )
             proc = await runtime.start(launch)
         except AIOSError:
+            if launch_key and await container.run_repo.get(run_id):
+                # Runtime persisted the run before reporting an ambiguous outcome.
+                raise
             # 起 Run 失败（未启用 / 令牌签发失败 / patch 写不出 / 装配不齐）时撤回预登记：
             # 否则任务卡在"看起来在跑"，用户既看不到 Agent 也再也点不动「开始执行」。
             container.task_stream.unbind_run(run_id)

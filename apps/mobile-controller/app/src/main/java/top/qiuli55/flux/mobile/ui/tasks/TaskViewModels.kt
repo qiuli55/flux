@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.sse.EventSource
+import top.qiuli55.flux.mobile.data.ConversationQueue
 import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
@@ -127,6 +128,7 @@ class TaskListViewModel : FluxViewModel() {
 // ---------------------------------------------------------------- 任务详情
 
 data class TaskDetailUiState(
+    val queue: ConversationQueue = ConversationQueue(),
     val loading: Boolean = true,
     val task: Task? = null,
     val messages: List<TaskMessage> = emptyList(),
@@ -612,6 +614,11 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             try {
                 val api = api()
                 val task = api.getTask(taskId)
+                val pending = async {
+                    if (task.origin == "chat" && task.modelSource != "flux") {
+                        runCatching { api.pending(taskId) }.getOrNull()
+                    } else null
+                }
                 val messagesDeferred = async { api.listMessages(taskId, limit = 60) }
                 val changesDeferred = async { api.listChanges(taskId = taskId) }
                 val contextDeferred = async {
@@ -626,6 +633,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     runCatching { api.listTaskRuns(taskId) }.getOrDefault(emptyList())
                 }
                 val finished = task.isFinished
+                val queue = pending.await() ?: ConversationQueue()
+                _state.value = _state.value.copy(queue = queue)
                 val messages = messagesDeferred.await()
                 val changes = changesDeferred.await()
                 val contextUsage = contextDeferred.await()
@@ -932,7 +941,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 )
             }
 
-            StreamApply.IGNORED -> if (event.type == "workspace_changed") {
+            StreamApply.IGNORED -> if (event.type == "pending_changed") {
+                refresh()
+            } else if (event.type == "workspace_changed") {
                 // SSE 只提供变更状态提示；卡片的详情始终从经过验证的工作区接口读取。
                 workspaceRefreshJob?.cancel()
                 workspaceRefreshJob = viewModelScope.launch {
@@ -955,7 +966,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         when (event.type) {
             "assistant_message", "run_started", "run_status" -> refresh(quiet = true)
             // 结果事件在任务与消息写入后发布，避免之前尚在执行中的刷新覆盖终态。
-            "run_finished" -> refresh()
+            "pending_changed", "run_finished" -> refresh()
             "assistant_error" -> {
                 val reason = streamString(event, "error").ifBlank { "回复中断" }
                 Log.w(
@@ -1011,6 +1022,47 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val attachments: List<String>,
         val id: String = UUID.randomUUID().toString(),
     )
+
+    private var queueRetry: Pair<String, AssistantSend>? = null
+
+    fun enqueue(text: String, priority: Boolean) {
+        val current = _state.value
+        if (!current.queue.supported || current.sending || current.uploading || current.busyAction != null) return
+        val files = current.pendingAttachments.map { it.id }
+        val mode = if (priority) "soft_priority" else "queue"
+        val request = queueRetry?.takeIf { (previous, body) ->
+            previous == mode && body.content == text && body.attachments == files
+        }?.second ?: AssistantSend(text, files)
+        queueRetry = mode to request
+        _state.value = current.copy(sending = true, sendError = null)
+        viewModelScope.launch {
+            try {
+                api().enqueue(taskId, text, files, request.id, mode)
+                queueRetry = null
+                _state.value = _state.value.copy(sending = false, draft = "", pendingAttachments = emptyList())
+                persistDraftState("", emptyList())
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(sending = false, sendError = e.message ?: "排队未确认")
+                refresh()
+            }
+        }
+    }
+
+    fun changeQueue(seq: Long?) {
+        viewModelScope.launch {
+            try {
+                if (seq == null) api().resumeQueue(taskId) else api().withdraw(taskId, seq)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(notice = e.message ?: "队列已变化")
+            }
+            refresh()
+        }
+    }
 
     fun send() {
         val current = _state.value

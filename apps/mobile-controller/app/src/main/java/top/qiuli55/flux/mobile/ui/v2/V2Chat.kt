@@ -263,6 +263,9 @@ internal fun V2ChatScreen(
     /** 下拉刷新：真实任务对话 = 重新拉取任务与消息；null 时不启用该手势。 */
     onRefresh: (suspend () -> Unit)? = null,
     /** 任务正在执行：输入区主按钮就地变成停止。 */
+    queue: top.qiuli55.flux.mobile.data.ConversationQueue = top.qiuli55.flux.mobile.data.ConversationQueue(),
+    onEnqueue: (String, Boolean) -> Unit = { _, _ -> },
+    onChangeQueue: (Long?) -> Unit = {},
     taskRunning: Boolean = false,
     /** 停止请求已发出、等服务端确认。 */
     stopping: Boolean = false,
@@ -334,6 +337,7 @@ internal fun V2ChatScreen(
     val pendingApproval = messages.lastOrNull {
         it.kind == "decision" && it.approvalCard?.status == "pending" && it.approvalCard.expired != true
     }?.approvalCard
+    val canQueue = queue.supported && taskRunning && !chat.isAssistant && pendingApproval == null
     val inputEnabled = !locked && !sending
     // Plan 模式只读：不允许挂附件（附件通常会触发写盘与执行）
     val canPickFiles = inputEnabled && !uploading && chat.permissionMode != "plan"
@@ -359,7 +363,7 @@ internal fun V2ChatScreen(
                 "send accepted len=${text.length} attachments=${attachments.size} " +
                     "conversationId=${chat.conversationId}",
             )
-            onSend(text)
+            if (canQueue) onEnqueue(text, false) else onSend(text)
         } else {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -964,6 +968,37 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(4.dp))
         }
 
+        if (queue.supported && (canQueue || queue.items.isNotEmpty())) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                if (canQueue) {
+                    val enabled = hasDraft && inputEnabled && !uploading && !sendBlocked
+                    androidx.compose.material3.TextButton(enabled = enabled, onClick = { requestSend(input.trim()) }) {
+                        androidx.compose.material3.Text("排队")
+                    }
+                    androidx.compose.material3.TextButton(enabled = enabled, onClick = {
+                        if (sendGuard.tryAccept(SystemClock.elapsedRealtime())) onEnqueue(input.trim(), true)
+                    }) { androidx.compose.material3.Text("软插队") }
+                }
+                if (!taskRunning && pendingApproval == null && queue.items.any { it.state == "paused" }) {
+                    androidx.compose.material3.TextButton(onClick = { onChangeQueue(null) }) {
+                        androidx.compose.material3.Text("恢复队列")
+                    }
+                }
+                queue.items.forEach { item ->
+                    val label = when (item.state) {
+                        "preparing" -> "后台准备中"
+                        "paused" -> "已暂停"
+                        "queued" -> "已排队"
+                        else -> "待接棒"
+                    }
+                    val withdraw = item.withdrawable
+                    androidx.compose.material3.TextButton(enabled = withdraw, onClick = { onChangeQueue(item.seq) }) {
+                        androidx.compose.material3.Text("#${item.seq} $label" + if (withdraw) " · 撤回" else "")
+                    }
+                }
+            }
+        }
+
         // Codex 式状态行：Working… 扫光 + 耗时 + 停止；运行结束立即消失。
         // 只在时间线之后、输入框正上方出现，不占消息块。
         StreamWorkingBar(
@@ -1209,7 +1244,7 @@ internal fun V2ChatScreen(
                 val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
                 // 发送 / 停止共用同一个圆钮：执行中就地变成停止
                 ChatSendButton(
-                    running = taskRunning && !chat.isAssistant,
+                    running = taskRunning && !chat.isAssistant && !canQueue,
                     sendEnabled = enabled,
                     stopping = stopping,
                     onSend = {

@@ -93,6 +93,7 @@ class TurnRequest:
     start: bool = True
     #: 是否把本条正文落成一条用户消息：老客户端只传 description 的路径保持原行为
     record_message: bool = True
+    launch_key: str | None = None
 
     def digest_payload(self) -> dict[str, Any]:
         """参与受理摘要的字段：排除签名时间、随机数与任何密钥。"""
@@ -226,11 +227,15 @@ class TurnService:
         """取回或创建任务；`client_request_id` 幂等，异参 409。"""
         task: Task | None = None
         if request.task_id is not None:
-            task = await session.get(Task, request.task_id)
+            task = await session.get(Task, request.task_id, with_for_update=True)
             if task is None:
                 raise NotFoundError(
                     f"任务 {request.task_id} 不存在", details={"task_id": str(request.task_id)}
                 )
+            if request.start:
+                from flux.core.task_engine.pending import claim
+
+                await claim(session, task, request.launch_key)
             return task, False
         client_request_id = (request.client_request_id or "").strip()[:64] or None
         if client_request_id is not None:

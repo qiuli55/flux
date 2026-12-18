@@ -100,7 +100,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app_settings.automation_scheduler_enabled:
             await container.automation_scheduler.on_startup_reconcile()
             container.automation_scheduler.start()
+        from flux.core.task_engine.pending import recover
+
+        await recover(container)
         yield
+        for job in list(container.pending_jobs):
+            job.cancel()
+        await asyncio.gather(*container.pending_jobs, return_exceptions=True)
         if log_upload_task is not None and not log_upload_task.done():
             log_upload_task.cancel()
         if memory_sync_task is not None and not memory_sync_task.done():

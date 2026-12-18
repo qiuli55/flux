@@ -17,10 +17,11 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
+from pydantic import Field
 
 from flux.api.auth import require_assistant_owner
 from flux.api.deps import get_container
@@ -58,6 +59,7 @@ from flux.core.file_library import index_file
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
+from flux.core.task_engine import pending
 from flux.core.task_engine.assistant import validate_confirmation_items
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
@@ -1379,6 +1381,83 @@ async def poll_task_events(
     )
 
 
+class PendingRequest(TaskMessageCreateRequest):
+    mode: Literal["queue", "soft_priority"]
+    client_message_id: str = Field(min_length=1, max_length=64)
+
+
+@router.get("/{task_id}/pending")
+async def pending_list(
+    task_id: str, request: Request, container: Container = Depends(get_container)
+):
+    require_assistant_owner(request, container.settings)
+    tid = _task_id(task_id)
+    await container.task_repo.get(tid)
+    return ok(await pending.snapshot(container, tid))
+
+
+@router.post("/{task_id}/pending")
+async def pending_create(
+    task_id: str,
+    payload: PendingRequest,
+    request: Request,
+    container: Container = Depends(get_container),
+):
+    require_assistant_owner(request, container.settings)
+    tid = _task_id(task_id)
+    await container.task_repo.get(tid)
+    if (
+        not payload.client_message_id.strip()
+        or payload.grant_id
+        or payload.failed_change_id
+        or payload.model_source
+        or payload.selection_revision is not None
+    ):
+        raise BadRequestError("排队只接受普通消息")
+    _client_message_id(payload, fallback_seed="", stable=False)
+    files = resolve_uploads(container.settings, payload.attachment_ids)
+    if not payload.content.strip() and not files:
+        raise ValidationError("消息内容不能为空")
+    return ok({"seq": await pending.edit(container, tid, payload=payload)})
+
+
+@router.delete("/{task_id}/pending/{seq}")
+async def pending_withdraw(
+    task_id: str, seq: int, request: Request, container: Container = Depends(get_container)
+):
+    require_assistant_owner(request, container.settings)
+    await pending.edit(container, _task_id(task_id), withdraw=seq)
+    return ok({"withdrawn": True})
+
+
+@router.post("/{task_id}/pending/resume")
+async def pending_resume(
+    task_id: str, request: Request, container: Container = Depends(get_container)
+):
+    require_assistant_owner(request, container.settings)
+    await pending.edit(container, _task_id(task_id), resume=True)
+    return ok({"resumed": True})
+
+
+async def launch_pending(container, task, row, context):
+    payload = TaskMessageCreateRequest(
+        content=row.content, attachment_ids=row.attachments, client_message_id=row.launch_key
+    )
+    if row.state == "claimed":
+        return await start_pending(container, task, payload, context)
+    return await _continue(task, payload, container, row.launch_key, context)
+
+
+async def start_pending(container, task, payload, context):
+    files = resolve_uploads(container.settings, payload.attachment_ids)
+    followup = payload.content or _attachments_brief(files)
+    key = payload.client_message_id
+    await container.task_run_service.start(
+        task, followup=context + "\n本轮用户消息：" + followup, launch_key=key
+    )
+    await pending.dispatched(container, task.id, key)
+
+
 @router.post("/{task_id}/continue")
 async def continue_task(
     task_id: str,
@@ -1399,6 +1478,12 @@ async def continue_task(
     task = await container.task_repo.get(task_uuid)
     if task.origin == TaskOrigin.ASSISTANT.value:
         raise BadRequestError("请在助理创建的独立任务中开始执行")
+    return await _continue(task, payload, container)
+
+
+async def _continue(task, payload, container, launch_key=None, context=""):
+    task_uuid = task.id
+    task_id = str(task_uuid)
     failed_change_id = (
         _parse_uuid(payload.failed_change_id, field="failed_change_id")
         if payload.failed_change_id
@@ -1513,6 +1598,7 @@ async def continue_task(
             expected_selection_revision=payload.selection_revision,
             grant_ref=_seal_grant(container, payload.grant_id),
             start=True,
+            launch_key=launch_key,
         )
     )
     task = acceptance.task
@@ -1530,6 +1616,8 @@ async def continue_task(
         task_uuid, "user_message", {"message": redacted_message(container, user_message)}
     )
     await _record_attachments(container, task_uuid, files, skip_if_recorded=True)
+    if launch_key:
+        return await start_pending(container, task, payload, context)
     followup = content or _attachments_brief(files)
     try:
         result = await container.task_run_service.start(
@@ -2068,6 +2156,7 @@ async def cancel_task(
             f"任务 {task_id} 已处于终态 {task.status}，无法取消",
             details={"task_id": task_id, "status": task.status},
         )
+    await pending.edit(container, task_uuid, pause=True)
     cancelled_turn = await _cancel_paid_turn(container, task)
     # 队列是进程内的易失结构，数据库才是任务状态的权威：
     # 任务在库中但不在队列里（进程重启过、或已被 next() 取出）时取消仍必须成功。
