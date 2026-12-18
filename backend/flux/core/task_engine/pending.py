@@ -185,7 +185,11 @@ async def reserve_foreground(c, task, run_id):
     return current
 
 
-async def reserve(c, tid, key):
+class AlreadyReserved(ConflictError):
+    """Another worker owns the only permitted dispatch."""
+
+
+async def reserve(c, tid, key, run_input=None):
     async with locked(c, tid) as (s, t, rows):
         row = next((x for x in rows if x.launch_key == key), None)
         if (
@@ -195,12 +199,14 @@ async def reserve(c, tid, key):
             or t.status != "pending"
             or t.run_id
         ):
-            raise ConflictError("该轮已领取或停止")
+            raise AlreadyReserved("该轮已领取或停止")
         turn = await s.scalar(
             select(TaskTurn).where(TaskTurn.task_id == tid, TaskTurn.client_message_id == key)
         )
         if not turn or turn.run_id:
-            raise ConflictError("该轮已启动")
+            raise AlreadyReserved("该轮已启动")
+        if run_input is not None:
+            s.add(run_input)
         turn.run_id = row.run_id = t.run_id = key
         t.status = "running"
         row.state = "dispatching"
@@ -255,7 +261,8 @@ async def step(c, tid):
             or c.settings.dsh_workspace
         )
         if t.status == "running":
-            if any(x.state == "preparing" for x in rows):
+            preparing = next((x for x in rows if x.state == "preparing"), None)
+            if preparing:
                 return
             row = next((x for x in rows if x.priority and x.state == "queued"), None)
             if not row:
@@ -312,6 +319,8 @@ async def step(c, tid):
             pass
     try:
         await launch_pending(c, t, row, context)
+    except AlreadyReserved:
+        return
     except Exception:
         async with locked(c, tid) as (session, current, items):
             for x in items:

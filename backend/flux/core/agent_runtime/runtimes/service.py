@@ -142,12 +142,18 @@ class TaskRunService:
         # 先登记 run_id 与 running，再真正起 Run：倒过来的话，Run 结束事件可能先于登记到达，
         # 任务就永远收不到自己的终态（P0-05）。
         run_id = launch_key or uuid.uuid4().hex
-        await container.context_assembler.persist(run_id, task_uuid, package, instruction)
+        if not launch_key:
+            await container.context_assembler.persist(run_id, task_uuid, package, instruction)
         previous_status = task.status
         if launch_key:
             from flux.core.task_engine.pending import reserve
 
-            task = await reserve(container, task_uuid, launch_key)
+            task = await reserve(
+                container,
+                task_uuid,
+                launch_key,
+                container.context_assembler.run_input(run_id, task_uuid, package, instruction),
+            )
         elif hasattr(container, "pending_jobs"):
             from flux.core.task_engine.pending import reserve_foreground
 

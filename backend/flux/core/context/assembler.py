@@ -109,19 +109,21 @@ class ContextAssembler:
                 raise NotFoundError("交接来源不可用，请从原任务重新生成")
             return entry.task_id
 
+    @staticmethod
+    def run_input(run_id: str, task_id: UUID, package: dict, instruction: str) -> ContextRunInput:
+        return ContextRunInput(
+            run_id=run_id,
+            task_id=task_id,
+            package={
+                **package,
+                "instruction_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
+                "instruction_chars": len(instruction),
+            },
+        )
+
     async def persist(self, run_id: str, task_id: UUID, package: dict, instruction: str) -> None:
         async with self.sessions() as session, session.begin():
-            session.add(
-                ContextRunInput(
-                    run_id=run_id,
-                    task_id=task_id,
-                    package={
-                        **package,
-                        "instruction_sha256": hashlib.sha256(instruction.encode()).hexdigest(),
-                        "instruction_chars": len(instruction),
-                    },
-                )
-            )
+            session.add(self.run_input(run_id, task_id, package, instruction))
 
     async def build(
         self,
