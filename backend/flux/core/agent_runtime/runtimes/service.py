@@ -276,7 +276,11 @@ class TaskRunService:
             _runtime_of(agent) if (agent := self._agent(task)) is not None else DEFAULT_RUNTIME
         )
         wire_api = str(snapshot.get("wire_api") or "") or commerce.wire_api_for(runtime_id)
-        if not wire_api:
+        if (
+            not wire_api
+            or wire_api != commerce.wire_api_for(runtime_id)
+            or runtime_id not in commerce.verified_runtimes()
+        ):
             raise ConflictError(
                 "该执行 Agent 尚未验证可用于内置模型",
                 code="unsupported_route",

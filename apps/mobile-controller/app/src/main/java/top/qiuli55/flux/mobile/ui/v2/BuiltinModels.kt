@@ -9,11 +9,12 @@ import top.qiuli55.flux.mobile.data.FluxEnv
 
 @Composable
 internal fun personalModelChoices(agentId: String, mode: String, enabled: Boolean, account: Any?, node: Any?): List<V2ModelOption> {
-    if (!enabled || mode != "normal" || demoAgent(agentId).runtime != "opencode") return emptyList()
-    return key(account, node, agentId) {
+    if (!enabled || mode != "normal") return emptyList()
+    val runtime = demoAgent(agentId).runtime
+    return key(account, node, agentId, runtime) {
         val options by produceState<List<V2ModelOption>>(emptyList()) {
             try {
-                value = FluxEnv.api(FluxEnv.configWithFreshToken()).personalModels().map {
+                value = FluxEnv.api(FluxEnv.configWithFreshToken()).personalModels(runtime).map {
                     V2ModelOption(it.model, it.label.ifBlank { it.model }, it.selector,
                         "Flux 内置 · New API", "消耗个人网关额度", it)
                 }

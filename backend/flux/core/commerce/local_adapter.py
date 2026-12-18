@@ -353,7 +353,7 @@ class LocalModelAdapter:
             await _respond(writer, 400, {"error": "bad_request"})
             return
         method, path, headers = head
-        if path not in _ALLOWED_PATHS:
+        if not self._allowed_path(path):
             await _respond(writer, 404, {"error": "not_found"})
             return
         if method == "GET" and path == "/healthz":
@@ -386,6 +386,9 @@ class LocalModelAdapter:
             await _respond(writer, 400, {"error": "bad_body"})
             return
         await self._relay(writer, payload)
+
+    def _allowed_path(self, path: str) -> bool:
+        return path in _ALLOWED_PATHS
 
     def _authorized(self, headers: dict[str, str]) -> bool:
         header = headers.get("authorization", "")

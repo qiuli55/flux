@@ -57,6 +57,8 @@ logger = get_logger(__name__)
 VERIFIED_RUNTIMES: tuple[str, ...] = (RUNTIME_OPENCODE, RUNTIME_CODEX, RUNTIME_CLAUDE_CODE)
 #: 已验证的协议组合：Codex 只验过 Responses，OpenCode 验过 chat，Claude Code 验过 messages
 _RUNTIME_WIRE_APIS: dict[str, tuple[str, ...]] = {
+    "copilot": ("chat",),
+    "antigravity": ("gemini",),
     RUNTIME_OPENCODE: ("chat",),
     RUNTIME_CODEX: ("responses",),
     RUNTIME_CLAUDE_CODE: ("messages",),
@@ -182,7 +184,11 @@ class CommerceService:
         """本节点真正会走官方 SDK、且协议组合已验证的 runtime。"""
         return tuple(
             runtime
-            for runtime in VERIFIED_RUNTIMES
+            for runtime in (
+                _RUNTIME_WIRE_APIS
+                if getattr(self._settings, "commerce_personal_gateway", False)
+                else VERIFIED_RUNTIMES
+            )
             if sdk_enabled_for(self._settings, runtime)
             and execution_backend_for(self._settings, runtime) == "sdk"
         )
@@ -285,12 +291,16 @@ class CommerceService:
             if (
                 not grant_id.startswith("na_")
                 or not offer_id.startswith("na_")
-                or wire_api != "chat"
+                or wire_api not in self.supported_wire_apis()
                 or permission_mode != "normal"
             ):
                 raise PermissionDeniedError("个人网关授权与所选模型不符", code="grant_denied")
             binding = RunBinding(
-                run_id=run_id, authorization_ref=grant_id, expires_at=time.time() + 120, model=model
+                run_id=run_id,
+                authorization_ref=grant_id,
+                expires_at=time.time() + 120,
+                model=model,
+                wire_api=wire_api,
             )
         else:
             binding = await grants.exchange(
@@ -391,9 +401,12 @@ class CommerceService:
         if self._settings.commerce_personal_gateway:
             from flux.core.commerce.personal import personal_catalog
 
-            if runtime != "opencode" or mode != "normal" or self.client.mock:
+            if mode != "normal" or self.client.mock:
                 return []
-            return await personal_catalog(self._settings)
+            return [
+                dict(item, wire_api=self.wire_api_for(runtime))
+                for item in await personal_catalog(self._settings)
+            ]
         catalog = await self._client.catalog(device_id=self.device_id, runtime=runtime, mode=mode)
         if not isinstance(catalog, dict):
             raise ConfigurationError("内置模型目录不可用")

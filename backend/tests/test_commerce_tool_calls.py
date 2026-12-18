@@ -777,3 +777,83 @@ def test_personal_gateway_stream(tmp_path, monkeypatch, complete: bool) -> None:
             await adapter.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "wire,path,header,terminal",
+    [
+        ("messages", "/v1/messages", "x-api-key", {"type": "message_stop"}),
+        ("responses", "/responses", "authorization", {"type": "response.completed"}),
+        (
+            "gemini",
+            "/v1beta/models/demo-code:streamGenerateContent?alt=sse",
+            "x-goog-api-key",
+            {"candidates": [{"finishReason": "STOP"}]},
+        ),
+    ],
+)
+@pytest.mark.parametrize("complete", [True, False])
+def test_personal_native_stream(tmp_path, monkeypatch, wire, path, header, terminal, complete):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from flux.core.commerce import personal
+
+    config = SimpleNamespace(
+        device_credentials_path=tmp_path / "cred", cloud_base_url="https://account.test"
+    )
+    config.device_credentials_path.write_text(
+        "FLUX_DEVICE_ID=test-device\nFLUX_DEVICE_TOKEN=device-ticket\n"
+    )
+
+    def reply(request):
+        assert request.headers["x-flux-wire"] == wire
+        assert json.loads(request.content)["model"] == "demo-code"
+        data = json.dumps(terminal) if complete else '{"type":"ping"}'
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=f"data: {data}\n\n".encode()
+        )
+
+    monkeypatch.setattr(
+        personal,
+        "httpx",
+        SimpleNamespace(
+            AsyncClient=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(reply), **kw),
+            HTTPError=httpx.HTTPError,
+        ),
+    )
+
+    async def run():
+        adapter = personal.PersonalAdapter(
+            settings=config,
+            client=_FakeClient([]),
+            device_key=_device_key(),
+            scope=_scope(wire_api=wire),
+            authorization_ref="na_test",
+        )
+        binding = await adapter.open()
+        try:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                headers = {
+                    header: ("Bearer " if header == "authorization" else "") + binding.api_key
+                }
+                body = (
+                    {"contents": []}
+                    if wire == "gemini"
+                    else {"model": "demo-code", "stream": True, "messages": []}
+                )
+                assert (
+                    await client.post(
+                        binding.base_url + "/chat/completions", headers=headers, json=body
+                    )
+                ).status_code == 404
+                response = await client.post(binding.base_url + path, headers=headers, json=body)
+                assert response.status_code == 200
+                assert ("interrupted" in response.text) != complete
+                if complete:
+                    assert json.dumps(terminal) in response.text
+        finally:
+            await adapter.close()
+
+    asyncio.run(run())

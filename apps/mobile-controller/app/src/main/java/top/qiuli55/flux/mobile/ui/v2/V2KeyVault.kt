@@ -615,7 +615,7 @@ private fun PersonalGatewayCard() {
         Label("Flux 内置 · New API", 16f, V2Colors.ink, FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Label(when (bound) {
-            true -> "已绑定 · 在 OpenCode 正常模式下选择模型，使用个人网关额度"
+            true -> "已绑定 · 在支持的 Agent 正常模式下选择内置模型，使用个人网关额度"
             false -> "绑定自己的模型令牌，额度由 New API 管理"
             null -> "正在获取绑定状态"
         }, 13f, V2Colors.ink(.70f))

@@ -83,9 +83,9 @@ class FluxApi(
     /** 官方 API 价目表（每 100 万 token，用于成本估算）。 */
     suspend fun billingPrices(): BillingPrices = get("api/v1/billing/prices")
 
-    suspend fun personalModels(): List<BuiltinOffer> {
-        if (!config.isRelay) return emptyList()
-        val catalog = get<BuiltinCatalog>("api/v1/commerce/catalog?runtime=opencode&mode=normal")
+    suspend fun personalModels(runtime: String): List<BuiltinOffer> {
+        if (!config.isRelay || !runtime.matches(Regex("[a-z0-9_-]+"))) return emptyList()
+        val catalog = get<BuiltinCatalog>("api/v1/commerce/catalog?runtime=$runtime&mode=normal")
         return catalog.items.filter {
             catalog.personal && !catalog.mock && it.offer.startsWith("na_") && it.version.isNotBlank()
         }

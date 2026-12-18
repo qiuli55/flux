@@ -1,7 +1,9 @@
 """Relay user-funded New API runs through the authenticated account cloud."""
 
 import asyncio
+import hmac
 import json
+import re
 import uuid
 
 import httpx
@@ -40,13 +42,48 @@ class PersonalAdapter(LocalModelAdapter):
         super().__init__(**kwargs)
         self._settings = settings
 
+    async def open(self):
+        binding = await super().open()
+        if self._scope.wire_api in {"messages", "gemini"}:
+            binding.base_url = binding.base_url.removesuffix("/v1")
+            binding.provider = "anthropic" if self._scope.wire_api == "messages" else "gemini"
+        return binding
+
+    def _allowed_path(self, path):
+        wire = self._scope.wire_api
+        if path == "/healthz":
+            return True
+        if wire == "gemini":
+            model = self._scope.model
+            return bool(re.fullmatch(r"[a-zA-Z0-9_.-]+", model)) and path in {
+                f"/{api}/models/{model}:streamGenerateContent" for api in ("v1beta", "v1")
+            }
+        return path == {
+            "messages": "/v1/messages",
+            "responses": "/v1/responses",
+            "chat": "/v1/chat/completions",
+        }.get(wire)
+
+    def _authorized(self, headers):
+        name = {"messages": "x-api-key", "gemini": "x-goog-api-key"}.get(self._scope.wire_api)
+        if name and name in headers:
+            return bool(self._token) and hmac.compare_digest(
+                headers[name].encode(), self._token.encode()
+            )
+        return super()._authorized(headers)
+
     async def _relay(self, writer: asyncio.StreamWriter, payload: dict) -> None:
+        wire = self._scope.wire_api
+        if wire == "gemini":
+            payload.setdefault("model", self._scope.model)
+            payload.setdefault("stream", True)
         if payload.get("model") != self._scope.model or payload.get("stream") is not True:
             await _respond(writer, 400, {"error": "model_or_stream_mismatch"})
             return
         url, headers = connection(self._settings)
         headers.update(
             {
+                "X-Flux-Wire": wire,
                 "X-Flux-Permit": self._grant_ref,
                 "X-Flux-Run": self._scope.run_id,
                 "X-Flux-Message": self._scope.client_message_id,
@@ -91,6 +128,30 @@ class PersonalAdapter(LocalModelAdapter):
                     chunk = json.loads(data)
                     if not isinstance(chunk, dict) or chunk.get("error"):
                         break
+                    if wire != "chat":
+                        event = chunk.get("type", "")
+                        if wire == "gemini":
+                            terminal = any(
+                                c.get("finishReason")
+                                for c in chunk.get("candidates", [])
+                                if isinstance(c, dict)
+                            )
+                            prefix = ""
+                        else:
+                            if (
+                                not isinstance(event, str)
+                                or not re.fullmatch("[a-zA-Z0-9_.-]+", event)
+                                or event in {"error", "response.failed", "response.incomplete"}
+                            ):
+                                break
+                            terminal = event == (
+                                "message_stop" if wire == "messages" else "response.completed"
+                            )
+                            prefix = f"event: {event}\n"
+                        await _write_raw(writer, (prefix + "data: " + data + "\n\n").encode())
+                        if terminal:
+                            return
+                        continue
                     if any(
                         c.get("finish_reason") in ("stop", "tool_calls", "length", "content_filter")
                         for c in chunk.get("choices") or []
@@ -100,6 +161,6 @@ class PersonalAdapter(LocalModelAdapter):
         except (httpx.HTTPError, ValueError):
             pass
         if started:
-            await self._stream_error(writer, "chat", "interrupted")
+            await self._stream_error(writer, wire, "interrupted")
         else:
             await _respond(writer, 502, {"error": {"message": "网关连接失败"}})
