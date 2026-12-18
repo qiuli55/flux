@@ -25,7 +25,32 @@ import top.qiuli55.flux.mobile.ui.v2.V2Colors
 
 /** Flux 纸间移动端入口。 */
 class MainActivity : ComponentActivity() {
+    private fun mark(phase: LocalCrash.Phase) {
+        (application as? FluxApp)?.recorder?.phase = phase
+    }
+
+    override fun onResume() {
+        mark(LocalCrash.Phase.RESUMING)
+        super.onResume()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        mark(LocalCrash.Phase.ACTIVE)
+    }
+
+    override fun onPause() {
+        mark(LocalCrash.Phase.PAUSED)
+        super.onPause()
+    }
+
+    override fun onStop() {
+        mark(LocalCrash.Phase.BACKGROUND)
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        mark(if (savedInstanceState == null) LocalCrash.Phase.CREATING else LocalCrash.Phase.RESTORING)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.statusBarColor = Color.TRANSPARENT
