@@ -112,7 +112,7 @@ def _legacy_source(payload: SelectionInput, *, allow_grant: bool) -> ModelSource
 
 def _ensure_exclusive(source: ModelSource, payload: SelectionInput, *, allow_grant: bool) -> None:
     conflicts: list[str] = []
-    if not allow_grant and (payload.grant_id or "").strip():
+    if (not allow_grant or source is not ModelSource.FLUX) and (payload.grant_id or "").strip():
         conflicts.append("grant_id")
     if source is ModelSource.FLUX:
         if (payload.key_id or "").strip():

@@ -996,3 +996,69 @@ def test_paid_start_without_turn_is_rejected(tmp_path: Path) -> None:
             assert getattr(error.value, "code", "") == "upgrade_required"
 
         asyncio.run(_run())
+
+
+def test_send_paid_first_or_start_draft_once(tmp_path: Path) -> None:
+    from flux.core.agent_runtime.runtimes.service import RunStartResult
+
+    with _client(_commerce_settings(tmp_path)) as client:
+        container = client.app.state.container
+        starts = []
+
+        async def start(task, *args):
+            turn = await container.task_repo.latest_accepted(task.id)
+            assert container.commerce_grants.read(turn) == "grant_once"
+            starts.append(task.id)
+            return RunStartResult(task=task, run={"run_id": "fake"})
+
+        container.task_run_service.start = start
+        draft = _flux_task(client, "草稿")
+        body = {**OFFER, "agent_id": draft["agent_id"], "description": "直接发送", "start": True}
+        assert client.post(f"{PREFIX}/tasks", json=body).json()["code"] == "grant_denied"
+        body.update(grant_id="grant_once", client_message_id=str(uuid.uuid4()))
+        assert client.post(f"{PREFIX}/tasks", json={**body, "start": False}).status_code == 400
+        for _ in range(2):
+            result = client.post(f"{PREFIX}/tasks", json=body)
+            assert result.status_code == 200, result.text
+        url = f"{PREFIX}/tasks/{draft['id']}/start"
+        result = client.post(url, json={"grant_id": "grant_once"})
+        assert result.status_code == 200, result.text
+        assert client.post(url, json={"grant_id": "grant_other"}).status_code == 409
+        assert len(starts) == 2
+
+
+def test_continue_same_text_without_request_id_is_a_new_turn(tmp_path: Path) -> None:
+    from flux.core.agent_runtime.runtimes.service import RunStartResult
+
+    with _client(_commerce_settings(tmp_path)) as client:
+        container = client.app.state.container
+        starts = []
+
+        async def start(task, *args, **kwargs):
+            starts.append(task.id)
+            return RunStartResult(task=task, run={"run_id": "fake"})
+
+        container.task_run_service.start = start
+        task_id = _terminal_flux_task(client, "首条")
+        for index in range(2):
+            asyncio.run(container.task_repo.set_status(uuid.UUID(task_id), TaskStatus.CANCELLED))
+            result = client.post(
+                f"{PREFIX}/tasks/{task_id}/continue",
+                json={
+                    "content": "继续",
+                    "model_source": "flux",
+                    "selection_revision": 1,
+                    "grant_id": f"grant_{index}",
+                },
+            )
+            assert result.status_code == 200, result.text
+        assert len(starts) == 2
+
+
+def test_preview_catalog_is_scoped(tmp_path: Path) -> None:
+    with _client(_commerce_settings(tmp_path)) as client:
+        url = f"{PREFIX}/commerce/catalog"
+        assert not client.get(url + "?runtime=codex").json()["data"]["items"]
+        assert not client.get(url + "?runtime=opencode&mode=full").json()["data"]["items"]
+        data = client.get(url + "?runtime=opencode").json()["data"]
+        assert data["mock"] and data["items"][0]["model_id"] == "demo-code"

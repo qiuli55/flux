@@ -39,3 +39,26 @@ async def capabilities(container: Container = Depends(get_container)) -> dict[st
 
 
 __all__ = ["router"]
+
+
+@router.get("/catalog")
+async def catalog(
+    runtime: str, mode: str = "normal", container: Container = Depends(get_container)
+):
+    """仅返回当前节点、执行器与权限组合可用的目录。"""
+    commerce = container.commerce
+    items = await commerce.offers(runtime, mode)
+    return ok(
+        {
+            "mock": commerce.client.mock,
+            "personal": container.settings.commerce_personal_gateway,
+            "items": [
+                {
+                    key: item[key]
+                    for key in ("model_id", "offer_id", "price_version", "display_name")
+                    if key in item
+                }
+                for item in items
+            ],
+        }
+    )

@@ -466,7 +466,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             current.decisionMode,
             current.permissionMode,
             current.model,
-            current.modelKeyId,
+            current.modelKeyId.takeIf { current.builtin == null },
+            builtin = current.builtin,
             sourceRef = current.handoff?.sourceRef,
             attachmentIds = if (current.isAssistant) emptyList() else attachmentIds,
             origin = if (current.isAssistant) "assistant" else "chat",
@@ -1050,7 +1051,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftText = next
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
-                                    modelOptions = modelsForAgent(
+                                    modelOptions = previewChoices(active.agentId, active.permissionMode,
+                                        !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey) + modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
                                     ),
@@ -1064,13 +1066,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             permissionMode = if (modes == listOf("plan")) "plan" else active.permissionMode,
                                             permissionModes = modes,
                                             model = firstModel?.model.orEmpty(),
-                                            modelKeyId = firstModel?.keyId,
+                                            modelKeyId = firstModel?.keyId, builtin = null,
                                         )
                                     },
                                     onSwitchModel = { option ->
                                         chat = chat?.copy(
                                             model = option.model,
-                                            modelKeyId = option.keyId,
+                                            modelKeyId = option.keyId, builtin = option.builtin,
                                         )
                                     },
                                     onDecisionModeChange = { mode -> chat = chat?.copy(decisionMode = mode) },
@@ -1466,7 +1468,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                 chat = currentChat.copy(
                                     agentId = agentId,
                                     model = model.model,
-                                    modelKeyId = model.keyId,
+                                    modelKeyId = model.keyId, builtin = model.builtin,
                                 )
                                 agentPickerOpen = false
                             },

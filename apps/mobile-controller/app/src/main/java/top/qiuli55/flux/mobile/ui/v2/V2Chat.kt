@@ -153,6 +153,7 @@ data class V2ChatState(
     val model: String,
     /** 模型来自哪条 key 库条目；null = 原生模型。 */
     val modelKeyId: String? = null,
+    val builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
     /** 新建任务时的决策方式：auto = AI 自己定，manual = 停下来问我。 */
     val decisionMode: String = "auto",
     /** 对话权限模式：plan = 只读 + 计划文档；normal = 高风险命令才问；full = 跳过逐步审批。 */

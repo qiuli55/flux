@@ -1018,7 +1018,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val attachmentIds = current.pendingAttachments.map { it.id }
         if (current.sending || current.busyAction != null || current.uploading) return
         if (content.isEmpty() && attachmentIds.isEmpty()) return
-        val assistantSend = if (current.task?.origin == "assistant") {
+        val assistantSend = if (current.task?.origin == "assistant" || current.task?.isFinished == true) {
             pendingAssistantSend?.takeIf { it.content == content && it.attachments == attachmentIds }
                 ?: AssistantSend(content, attachmentIds).also { pendingAssistantSend = it }
         } else {
@@ -1034,8 +1034,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 // 已结束的对话：新消息走续跑，重开任务并起新一轮 Agent Run；
                 // 进行中的对话：仍走追加消息由助手回话。
                 val outcome = if (current.task?.isFinished == true && current.task.origin != "assistant") {
-                    api.continueTask(taskId, content, attachmentIds)
+                    api.continueTask(taskId, content, attachmentIds, task = current.task, messageId = requireNotNull(assistantSend).id)
                 } else {
+                    check(current.task?.modelSource != "flux") { "本轮结束后再发" }
                     api.sendMessage(taskId, content, attachmentIds, assistantSend?.id)
                 }
                 pendingAssistantSend = null
@@ -1078,7 +1079,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         runAction("repair-proposal") { api ->
             cancelledByUser = false
             applyStreamSnapshot(streamReducer.resetActivity())
-            val outcome = api.continueTask(taskId, "", failedChangeId = changeId)
+            val outcome = api.continueTask(taskId, "", failedChangeId = changeId, task = _state.value.task, messageId = UUID.randomUUID().toString())
             _state.value = _state.value.copy(
                 task = outcome.task,
                 messages = (_state.value.messages + outcome.messages).distinctBy { it.id },
@@ -1169,8 +1170,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     }
 
     /** 对话页切换模型：必须是当前 Agent 支持的模型，后续 Run 用它执行；keyId 非空表示来自密钥库。 */
-    fun switchModel(model: String, keyId: String? = null) = runAction("switch-model") { api ->
-        val task = api.setTaskModel(taskId, model, keyId)
+    fun switchModel(model: String, keyId: String? = null, builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null) = runAction("switch-model") { api ->
+        val task = api.setTaskModel(taskId, model, keyId, builtin, _state.value.task?.selectionRevision)
         // 较早发起的刷新可能读到旧来源，切换成功后只接收新请求的数据。
         refreshJob?.cancel()
         _state.value = _state.value.copy(task = task, notice = "已切换模型：$model")

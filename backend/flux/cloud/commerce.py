@@ -72,7 +72,7 @@ MOCK_OFFER: dict[str, Any] = {
         "output": "8000000",
     },
     "availability": "available",
-    "valid_until": "2026-12-18T12:00:00Z",
+    "valid_until": None,
 }
 
 

@@ -1,0 +1,105 @@
+"""Relay user-funded New API runs through the authenticated account cloud."""
+
+import asyncio
+import json
+import uuid
+
+import httpx
+
+from flux.cloud.memory_sync import load_device_credentials
+from flux.core.commerce.local_adapter import LocalModelAdapter, _respond, _sse_head, _write_raw
+from flux.errors import ConfigurationError, ProviderError
+
+
+def connection(settings):
+    credentials = load_device_credentials(settings.device_credentials_path)
+    cloud = str(settings.cloud_base_url).rstrip("/")
+    if not credentials or not cloud.startswith("https://"):
+        raise ConfigurationError("个人网关需要已绑定的 HTTPS 账号云")
+    return (
+        f"{cloud}/api/devices/{credentials.device_id}/newapi",
+        {"Authorization": "Bearer " + credentials.token},
+    )
+
+
+async def personal_catalog(settings):
+    url, headers = connection(settings)
+    try:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            response = await client.get(url + "/models", headers=headers)
+            response.raise_for_status()
+            return response.json()["items"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise ProviderError("网关模型目录不可用，请检查账号绑定") from None
+
+
+class PersonalAdapter(LocalModelAdapter):
+    """Only the node sees the device credential. The SDK gets a disposable local bearer."""
+
+    def __init__(self, *, settings, **kwargs):
+        super().__init__(**kwargs)
+        self._settings = settings
+
+    async def _relay(self, writer: asyncio.StreamWriter, payload: dict) -> None:
+        if payload.get("model") != self._scope.model or payload.get("stream") is not True:
+            await _respond(writer, 400, {"error": "model_or_stream_mismatch"})
+            return
+        url, headers = connection(self._settings)
+        headers.update(
+            {
+                "X-Flux-Permit": self._grant_ref,
+                "X-Flux-Run": self._scope.run_id,
+                "X-Flux-Message": self._scope.client_message_id,
+            }
+        )
+        logical_id = "req_" + uuid.uuid4().hex
+        self._step += 1
+        if self._on_dispatch:
+            await self._on_dispatch(logical_id, self._step)
+        self._dispatched.add(logical_id)
+        started = finished = False
+        try:
+            async with (
+                httpx.AsyncClient(timeout=250, trust_env=False) as client,
+                client.stream("POST", url + "/chat", headers=headers, json=payload) as response,
+            ):
+                if response.status_code != 200 or not response.headers.get(
+                    "content-type", ""
+                ).startswith("text/event-stream"):
+                    status = (
+                        response.status_code
+                        if response.status_code in (401, 402, 403, 429)
+                        else 502
+                    )
+                    await _respond(
+                        writer, status, {"error": {"message": "网关请求失败，请检查个人绑定和额度"}}
+                    )
+                    return
+                await _write_raw(writer, _sse_head())
+                started = True
+                async for line in response.aiter_lines():
+                    if self._closed:
+                        return
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        if finished:
+                            await _write_raw(writer, b"data: [DONE]\n\n")
+                            return
+                        break
+                    chunk = json.loads(data)
+                    if not isinstance(chunk, dict) or chunk.get("error"):
+                        break
+                    if any(
+                        c.get("finish_reason") in ("stop", "tool_calls", "length", "content_filter")
+                        for c in chunk.get("choices") or []
+                    ):
+                        finished = True
+                    await _write_raw(writer, ("data: " + data + "\n\n").encode())
+        except (httpx.HTTPError, ValueError):
+            pass
+        if started:
+            await self._stream_error(writer, "chat", "interrupted")
+        else:
+            await _respond(writer, 502, {"error": {"message": "网关连接失败"}})

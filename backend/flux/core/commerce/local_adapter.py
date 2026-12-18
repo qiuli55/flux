@@ -436,10 +436,21 @@ class LocalModelAdapter:
         )
         try:
             await self._write_stream(writer, stream, payload)
-        except ProviderError as exc:
-            await _respond(writer, 502, {"error": "channel_unavailable", "detail": exc.message})
-        except (ConnectionError, TimeoutError):
-            await _respond(writer, 504, {"error": "channel_unavailable"})
+        except (ProviderError, ConnectionError, TimeoutError) as exc:
+            if payload.get("stream", True):
+                await self._stream_error(writer, self._scope.wire_api, "channel_unavailable")
+            else:
+                await _respond(
+                    writer,
+                    502 if isinstance(exc, ProviderError) else 504,
+                    {"error": "channel_unavailable"},
+                )
+
+    @staticmethod
+    async def _stream_error(writer: asyncio.StreamWriter, wire: str, reason: str) -> None:
+        error = {"type": "error", "error": {"type": "api_error", "message": reason}}
+        prefix = "" if wire == "chat" else "event: error\n"
+        await _write_raw(writer, f"{prefix}data: {json.dumps(error)}\n\n".encode())
 
     def _build_request(
         self,
@@ -449,7 +460,51 @@ class LocalModelAdapter:
         parent_step_id: str | None,
     ) -> dict[str, Any]:
         """把兼容协议的请求压成云端推理契约（§8.2 白名单字段）。"""
-        messages = payload.get("messages") or []
+        messages = payload.get("input", payload.get("messages", []))
+        if isinstance(messages, str):
+            messages = [{"role": "user", "content": messages}]
+        normalized = []
+        instructions = payload.get("instructions") or payload.get("system")
+        if instructions:
+            normalized.append({"role": "system", "content": instructions})
+        for msg in messages if isinstance(messages, list) else []:
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("type") == "function_call_output":
+                normalized.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.get("call_id"),
+                        "content": msg.get("output"),
+                    }
+                )
+                continue
+            content = msg.get("content")
+            if not isinstance(content, list):
+                normalized.append(msg)
+                continue
+            parts = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    normalized.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": block.get("tool_use_id"),
+                            "content": block.get("content"),
+                            "is_error": block.get("is_error"),
+                        }
+                    )
+                elif isinstance(block, dict) and block.get("type") in {
+                    "text",
+                    "input_text",
+                    "output_text",
+                }:
+                    parts.append(str(block.get("text", "")))
+                else:
+                    parts.append(json.dumps(block, ensure_ascii=False))
+            if parts:
+                normalized.append({**msg, "content": "".join(parts)})
+        messages = normalized
         current_user = ""
         history: list[dict[str, Any]] = []
         tool_results: list[dict[str, Any]] = []
@@ -482,7 +537,10 @@ class LocalModelAdapter:
             },
             "tools": _normalize_tools(payload.get("tools")),
             "max_output_tokens": int(
-                payload.get("max_tokens") or self._scope.max_output_tokens or 2048
+                payload.get("max_output_tokens")
+                or payload.get("max_tokens")
+                or self._scope.max_output_tokens
+                or 2048
             ),
             "stream": bool(payload.get("stream", True)),
         }
@@ -522,7 +580,7 @@ class LocalModelAdapter:
             await _write_raw(writer, _sse_head())
         text_parts: list[str] = []
         tool_calls: list[IssuedToolCall] = []
-        finish_reason = "stop"
+        finish_reason = "interrupted"
         async for event in stream:
             kind = str(event.get("type") or "")
             if kind == "text_delta":
@@ -541,8 +599,16 @@ class LocalModelAdapter:
                     tool_calls.append(record)
             elif kind in {"cancelled", "failed"}:
                 finish_reason = kind
+                break
             elif kind == "completed":
                 finish_reason = str(event.get("finish_reason") or "stop")
+        if finish_reason in {"failed", "cancelled", "interrupted"}:
+            error = {"type": "error", "error": {"type": "api_error", "message": finish_reason}}
+            if not stream_mode:
+                await _respond(writer, 502, error)
+            else:
+                await self._stream_error(writer, wire, finish_reason)
+            return
         if tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
         if stream_mode:

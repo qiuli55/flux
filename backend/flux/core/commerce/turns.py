@@ -87,7 +87,8 @@ class TurnRequest:
     price_version: str | None = None
     selection_revision: int | None = None
     expected_selection_revision: int | None = None
-    grant_id: str | None = None
+    grant_id: str | None = field(default=None, repr=False)
+    grant_ref: bytes | None = field(default=None, repr=False)
     #: 是否立即执行；False 只存草稿（不兑换授权、不启动调度）
     start: bool = True
     #: 是否把本条正文落成一条用户消息：老客户端只传 description 的路径保持原行为
@@ -164,6 +165,7 @@ class TurnService:
                 client_message_id=request.client_message_id,
                 payload_digest=digest,
                 selection_snapshot=_snapshot(task, request),
+                grant_ref=request.grant_ref,
                 state=TurnState.DRAFT.value if not request.start else TurnState.ACCEPTED.value,
                 retry_state="not_started",
                 extra={

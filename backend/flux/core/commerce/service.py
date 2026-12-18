@@ -271,21 +271,40 @@ class CommerceService:
                 code="grant_denied",
                 details={"reason": "grant_required"},
             )
+        if not self.client.mock and grant_id.startswith("grant_mock_"):
+            raise PermissionDeniedError("模拟授权不能用于真实消费", code="grant_denied")
         key = self.device_key()
         grants = self.grant_service()
         task_id = str(getattr(task, "id", "") or "")
-        binding = await grants.exchange(
-            grant_id=grant_id,
-            run_id=run_id,
-            turn_id=str(turn_id),
-            task_id=task_id,
-            client_message_id=client_message_id,
-            content_commitment=content_commitment,
-            runtime=str(getattr(task, "agent_runtime", "") or ""),
-            permission_mode=permission_mode,
-            model=model,
-            wire_api=wire_api,
-        )
+        personal = self._settings.commerce_personal_gateway
+        if personal:
+            import time
+
+            from flux.cloud.commerce import RunBinding
+
+            if (
+                not grant_id.startswith("na_")
+                or not offer_id.startswith("na_")
+                or wire_api != "chat"
+                or permission_mode != "normal"
+            ):
+                raise PermissionDeniedError("个人网关授权与所选模型不符", code="grant_denied")
+            binding = RunBinding(
+                run_id=run_id, authorization_ref=grant_id, expires_at=time.time() + 120, model=model
+            )
+        else:
+            binding = await grants.exchange(
+                grant_id=grant_id,
+                run_id=run_id,
+                turn_id=str(turn_id),
+                task_id=task_id,
+                client_message_id=client_message_id,
+                content_commitment=content_commitment,
+                runtime=str(getattr(task, "agent_runtime", "") or ""),
+                permission_mode=permission_mode,
+                model=model,
+                wire_api=wire_api,
+            )
         scope = AdapterScope(
             run_id=binding.run_id,
             task_id=task_id,
@@ -312,10 +331,15 @@ class CommerceService:
                     step_index=step_index,
                     dispatched=True,
                 )
-            except Exception:  # noqa: BLE001 - 落库失败不能挡住本轮推理
-                logger.warning("登记内置推理请求失败 turn=%s", turn_id, exc_info=True)
+            except Exception:
+                logger.error("登记内置推理请求失败 turn=%s", turn_id)
+                raise
 
-        adapter = LocalModelAdapter(
+        from flux.core.commerce.personal import PersonalAdapter
+
+        adapter_type = PersonalAdapter if personal else LocalModelAdapter
+        adapter = adapter_type(
+            **({"settings": self._settings} if personal else {}),
             client=self._client,
             device_key=key,
             scope=scope,
@@ -330,7 +354,8 @@ class CommerceService:
         except Exception:
             # 打开失败：撤销未用授权并清理，避免留下一个没人用的付费入口
             await adapter.close()
-            await self._safe_revoke(grants, grant_id)
+            if not personal:
+                await self._safe_revoke(grants, grant_id)
             raise
         channel = build_restricted_channel(adapter_binding)
         assert_channel_is_restricted(channel)
@@ -357,16 +382,52 @@ class CommerceService:
 
     # --- 任务选择 ---
 
-    async def ensure_offer(
-        self, *, offer_id: str, price_version: str, model: str
-    ) -> dict[str, Any]:
-        """确认商品与报价在当前目录里可用；不可用就拒绝（不自动换成别的商品）。"""
-        offer = await self._client.catalog(device_id=self.device_id, runtime="", mode="")
-        if not isinstance(offer, dict):
+    async def offers(self, runtime: str, mode: str) -> list[dict[str, Any]]:
+        if (
+            not self.flux_allowed_for_runtime(permission_mode=mode)
+            or runtime not in self.verified_runtimes()
+        ):
+            return []
+        if self._settings.commerce_personal_gateway:
+            from flux.core.commerce.personal import personal_catalog
+
+            if runtime != "opencode" or mode != "normal" or self.client.mock:
+                return []
+            return await personal_catalog(self._settings)
+        catalog = await self._client.catalog(device_id=self.device_id, runtime=runtime, mode=mode)
+        if not isinstance(catalog, dict):
             raise ConfigurationError("内置模型目录不可用")
-        if str(offer.get("offer_id") or "") != offer_id:
+        items = catalog.get("items", [catalog])
+        return [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and item.get("availability") == "available"
+            and item.get("wire_api") == self.wire_api_for(runtime)
+            and item.get("model_id")
+            and item.get("offer_id")
+            and item.get("price_version")
+            and (
+                not item.get("routes")
+                or any(
+                    route.get("runtime") == runtime
+                    and route.get("backend") == "sdk"
+                    and mode in route.get("modes", [])
+                    for route in item["routes"]
+                )
+            )
+        ]
+
+    async def ensure_offer(
+        self, *, offer_id: str, price_version: str, model: str, runtime: str, mode: str
+    ) -> dict[str, Any]:
+        offers = await self.offers(runtime, mode)
+        offer = next(
+            (it for it in offers if it["offer_id"] == offer_id and it["model_id"] == model), None
+        )
+        if offer is None:
             raise NotFoundError(
-                "内置模型商品不存在或已下架",
+                "内置模型不可用，请刷新目录",
                 code="unsupported_route",
                 details={"offer_id": offer_id},
             )
@@ -393,6 +454,8 @@ class CommerceService:
     ) -> dict[str, Any]:
         """未出站：撤销未用授权；已出站：只传停止意图，保留云端结算。"""
         result: dict[str, Any] = {"grant_revoked": False, "stop_intent": False}
+        if self._settings.commerce_personal_gateway:
+            return result
         if dispatched:
             if run_id:
                 key = self.device_key()

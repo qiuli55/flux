@@ -657,3 +657,123 @@ def test_inference_headers_carry_grant_ref_not_short_lived_ref() -> None:
     params = parse_signature_input(headers["Signature-Input"])
     assert params["alg"] == "ed25519"
     assert headers[LOGICAL_ID_HEADER] == client.payloads[0]["logical_request_id"]
+
+
+@pytest.mark.parametrize("wire", ["responses", "messages", "chat"])
+@pytest.mark.parametrize("terminal", [None, "failed", "cancelled"])
+def test_stream_error_and_native_inputs(wire: str, terminal: str | None) -> None:
+    events = [{"type": "text_delta", "text": "partial"}]
+    if terminal:
+        events.append({"type": terminal})
+    client = _FakeClient(events)
+
+    async def run():
+        adapter = LocalModelAdapter(
+            client=client,
+            device_key=_device_key(),
+            scope=_scope(wire_api=wire),
+            authorization_ref="auth_tool",
+        )
+        binding = await adapter.open()
+        try:
+            path = "/v1/" + ("chat/completions" if wire == "chat" else wire)
+            if wire == "responses":
+                body = {
+                    "input": [
+                        {"role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+                        {"type": "function_call_output", "call_id": "old", "output": "ok"},
+                    ]
+                }
+            elif wire == "messages":
+                body = {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "hello"},
+                                {"type": "tool_result", "tool_use_id": "old", "content": "ok"},
+                            ],
+                        }
+                    ]
+                }
+            else:
+                body = {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {"role": "tool", "tool_call_id": "old", "content": "ok"},
+                    ]
+                }
+            status, raw = await _post(binding, path, {**body, "stream": True})
+            assert status == 200
+            assert "error" in str(raw) and "completed" not in str(raw)
+            assert "message_stop" not in str(raw) and "[DONE]" not in str(raw)
+            sent = client.payloads[0]["input"]
+            assert sent["current_user"] == "hello"
+            assert sent["tool_results"] == [
+                {"tool_call_id": "old", "output": "ok", "is_error": False}
+            ]
+            status, _ = await _post(binding, path, {**body, "stream": False})
+            assert status == 502
+        finally:
+            await adapter.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_personal_gateway_stream(tmp_path, monkeypatch, complete: bool) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from flux.core.commerce import personal
+
+    credentials = tmp_path / "credentials"
+    credentials.write_text("FLUX_DEVICE_ID=test-device\nFLUX_DEVICE_TOKEN=device-ticket\n")
+    config = SimpleNamespace(
+        device_credentials_path=credentials, cloud_base_url="https://account.test"
+    )
+    seen = []
+
+    def reply(request):
+        assert request.url.path == "/api/devices/test-device/newapi/chat"
+        assert request.headers["authorization"] == "Bearer device-ticket"
+        assert request.headers["x-flux-permit"] == "na_test"
+        assert request.headers["x-flux-message"] == "msg_tool_01"
+        seen.append(request)
+        stream = b'data: {"choices":[{"delta":{"content":"test"}}]}\n\n'
+        if complete:
+            stream += b'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=stream)
+
+    def client(**kwargs):
+        return httpx.AsyncClient(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(
+        personal, "httpx", SimpleNamespace(AsyncClient=client, HTTPError=httpx.HTTPError)
+    )
+
+    async def run():
+        adapter = personal.PersonalAdapter(
+            settings=config,
+            client=_FakeClient([]),
+            device_key=_device_key(),
+            scope=_scope(),
+            authorization_ref="na_test",
+        )
+        binding = await adapter.open()
+        try:
+            status, raw = await _post(
+                binding,
+                "/v1/chat/completions",
+                {"model": "demo-code", "stream": True, "messages": []},
+            )
+            assert status == 200
+            assert (b"[DONE]" in raw) == complete
+            assert (b"interrupted" in raw) != complete
+            assert b"device-ticket" not in raw and b"na_test" not in raw
+            assert len(seen) == 1
+        finally:
+            await adapter.close()
+
+    asyncio.run(run())

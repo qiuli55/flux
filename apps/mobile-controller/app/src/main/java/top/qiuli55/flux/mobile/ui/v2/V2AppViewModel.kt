@@ -494,6 +494,7 @@ class V2AppViewModel : FluxViewModel() {
         attachmentIds: List<String> = emptyList(),
         origin: String = "chat",
         clientRequestId: String? = null,
+        builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
         /** 建任务失败：调用方用它在本地回滚乐观气泡，并保留草稿让用户直接重试。 */
         onFailed: (String) -> Unit = {},
         onCreated: (String) -> Unit,
@@ -518,6 +519,7 @@ class V2AppViewModel : FluxViewModel() {
                     permissionMode,
                     model.takeIf { it.isNotBlank() },
                     keyId?.takeIf { it.isNotBlank() },
+                    builtin = builtin,
                     sourceRef = sourceRef,
                     attachmentIds = attachmentIds,
                     origin = origin,

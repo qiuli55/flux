@@ -141,6 +141,10 @@ data class TaskMessage(
 
 @Serializable
 data class Task(
+    @SerialName("model_source") val modelSource: String? = null,
+    @SerialName("offer_id") val offerId: String? = null,
+    @SerialName("price_version") val priceVersion: String? = null,
+    @SerialName("selection_revision") val selectionRevision: Int? = null,
     val id: String = "",
     val description: String = "",
     val status: String = "",

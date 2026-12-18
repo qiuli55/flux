@@ -282,6 +282,7 @@ class Settings(BaseSettings):
     # --- 内置模型（Flux 付费商品，实施单 §12.1）---
     # 总开关：关闭时拒绝新的付费发送，已发生的账务核查与自备模型不受影响。
     commerce_enabled: bool = False
+    commerce_personal_gateway: bool = False
     # 能力接口是否声明 flux 来源；关闭时客户端不展示付费发送入口。
     commerce_catalog_enabled: bool = False
     # 云端 commerce 接口走模拟数据（本地联调 / 单测）；接真实账号云前必须置 False。

@@ -29,6 +29,7 @@ data class V2ModelOption(
     val keyId: String? = null,
     val sourceLabel: String = "默认通道",
     val sourceKind: String = "",
+    val builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
 )
 
 data class V2DeviceAgent(val agentId: String, val models: List<V2ModelOption>)

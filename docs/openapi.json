@@ -7730,6 +7730,62 @@
         ]
       }
     },
+    "/api/v1/commerce/catalog": {
+      "get": {
+        "description": "仅返回当前节点、执行器与权限组合可用的目录。",
+        "operationId": "catalog_api_v1_commerce_catalog_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "runtime",
+            "required": true,
+            "schema": {
+              "title": "Runtime",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "normal",
+              "title": "Mode",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Catalog",
+        "tags": [
+          "commerce"
+        ]
+      }
+    },
     "/api/v1/connectors/execute": {
       "post": {
         "operationId": "execute_connector_api_v1_connectors_execute_post",

@@ -345,6 +345,38 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
             "&code_challenge_method=S256"
     }
 
+    private suspend fun gateway(method: String, session: AccountSession, body: String? = null): String =
+        withContext(Dispatchers.IO) {
+            require(baseUrl.startsWith("https://") && session.cloudUrl == baseUrl && session.isSignedIn)
+            val request = Request.Builder().url("${baseUrl.trimEnd('/')}/api/me/newapi$method")
+                .header("Authorization", "Bearer ${session.accessToken}")
+            if (body != null) request.post(body.toRequestBody("application/json".toMediaType()))
+            client.newBuilder().followRedirects(false).retryOnConnectionFailure(false).build()
+                .newCall(request.build()).execute().use { response ->
+                    check(response.isSuccessful) { "网关请求失败（${response.code}），请检查绑定、额度和模型权限" }
+                    response.body?.string().orEmpty()
+                }
+        }
+
+    suspend fun personalBinding(session: AccountSession, token: String? = null): Boolean {
+        val result = when {
+            token == null -> gateway("", session)
+            token.isEmpty() -> gateway("/unbind", session, "{}")
+            else -> gateway("", session, buildJsonObject { put("token", token) }.toString())
+        }
+        return json.decodeFromString<PersonalStatus>(result).bound
+    }
+
+    suspend fun permit(session: AccountSession, offer: BuiltinOffer, message: String): String {
+        val result = gateway("/permit", session, buildJsonObject {
+            put("device_id", session.deviceId)
+            put("model", offer.model)
+            put("client_message_id", message)
+            put("price_version", offer.version)
+        }.toString())
+        return json.decodeFromString<PersonalGrant>(result).id.also { require(it.startsWith("na_")) }
+    }
+
     private fun toSession(text: String): AccountSession {
         val dto = json.decodeFromString<CloudTokenResponse>(text)
         if (dto.accessToken.isBlank()) throw CloudApiException("invalid_response", "账号云未返回有效会话")

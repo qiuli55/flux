@@ -83,6 +83,23 @@ class FluxApi(
     /** 官方 API 价目表（每 100 万 token，用于成本估算）。 */
     suspend fun billingPrices(): BillingPrices = get("api/v1/billing/prices")
 
+    suspend fun personalModels(): List<BuiltinOffer> {
+        if (!config.isRelay) return emptyList()
+        val catalog = get<BuiltinCatalog>("api/v1/commerce/catalog?runtime=opencode&mode=normal")
+        return catalog.items.filter {
+            catalog.personal && !catalog.mock && it.offer.startsWith("na_") && it.version.isNotBlank()
+        }
+    }
+
+    private suspend fun personalGrant(offer: BuiltinOffer, id: String): String {
+        val session = FluxEnv.currentAccount()
+        check(session != null && session.hasDevice && session.proxyBaseUrl == config.baseUrl &&
+            session.accessToken == config.token && offer.offer.startsWith("na_")) {
+            "账号或设备已改变，请重新选择模型"
+        }
+        return CloudApi(session.cloudUrl).permit(session, offer, id)
+    }
+
     suspend fun createTask(
         description: String,
         agentId: String?,
@@ -98,8 +115,25 @@ class FluxApi(
         origin: String = "chat",
         /** 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。 */
         clientRequestId: String? = null,
+        builtin: BuiltinOffer? = null,
     ): Task {
+        val grant = builtin?.let {
+            require(model == it.model && keyId == null && permissionMode == "normal" &&
+                origin == "chat" && sourceRef == null && attachmentIds.isEmpty()) {
+                "个人网关模型仅支持正常模式下的文字对话"
+            }
+            personalGrant(it, requireNotNull(clientRequestId))
+        }
         val body = buildJsonObject {
+            if (builtin != null) {
+                put("model_source", "flux")
+                put("offer_id", builtin.offer)
+                put("price_version", builtin.version)
+                put("selection_revision", 1)
+                put("grant_id", requireNotNull(grant))
+                put("client_message_id", requireNotNull(clientRequestId))
+                put("start", true)
+            }
             put("description", description.trim())
             if (!agentId.isNullOrBlank()) put("agent_id", agentId)
             put("decision_mode", decisionMode)
@@ -214,10 +248,25 @@ class FluxApi(
         content: String,
         attachmentIds: List<String> = emptyList(),
         failedChangeId: String? = null,
+        task: Task? = null,
+        messageId: String? = null,
     ): TaskReplyOutcome = try {
+        val grant = if (task?.modelSource == "flux") {
+            require(task.id == taskId && task.permissionMode == "normal" && attachmentIds.isEmpty()) {
+                "个人网关模型仅支持正常模式下的文字对话"
+            }
+            personalGrant(BuiltinOffer(requireNotNull(task.model), requireNotNull(task.offerId),
+                requireNotNull(task.priceVersion)), requireNotNull(messageId))
+        } else null
         post(
             "api/v1/tasks/$taskId/continue",
             buildJsonObject {
+                if (messageId != null) put("client_message_id", messageId)
+                if (grant != null) {
+                    put("model_source", "flux")
+                    put("selection_revision", requireNotNull(task?.selectionRevision))
+                    put("grant_id", grant)
+                }
                 put("content", content)
                 putAttachmentIds(attachmentIds)
                 if (failedChangeId != null) put("failed_change_id", failedChangeId)
@@ -312,10 +361,17 @@ class FluxApi(
         )
 
     /** 切换任务的执行模型：必须是当前 Agent runtime 支持的模型；keyId 非空表示来自密钥库。 */
-    suspend fun setTaskModel(taskId: String, model: String, keyId: String? = null): Task =
+    suspend fun setTaskModel(taskId: String, model: String, keyId: String? = null, builtin: BuiltinOffer? = null, revision: Int? = null): Task =
         post(
             "api/v1/tasks/$taskId/model",
             buildJsonObject {
+                if (revision != null) put("expected_selection_revision", revision)
+                if (builtin != null) {
+                    require(keyId == null && model == builtin.model)
+                    put("model_source", "flux")
+                    put("offer_id", builtin.offer)
+                    put("price_version", builtin.version)
+                }
                 put("model", model)
                 if (!keyId.isNullOrBlank()) put("key_id", keyId)
             },
