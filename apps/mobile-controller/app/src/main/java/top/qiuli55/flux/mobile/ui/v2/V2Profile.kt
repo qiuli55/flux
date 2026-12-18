@@ -64,6 +64,7 @@ fun V2ProfileScreen(
     val currentMode by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
     val scope = rememberCoroutineScope()
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
     var teamOpen by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -96,6 +97,7 @@ fun V2ProfileScreen(
         )
         FluxSettingRow(FluxIcons.key, "模型与密钥", onOpenKeys, subtitle = "管理密钥与连通性检查")
         FluxSettingRow(FluxIcons.person, "团队模式", { teamOpen = true }, subtitle = "子 Agent 池与并发上限")
+        FluxSettingRow(FluxIcons.shield, "诊断与日志", { diagnosticsOpen = true }, subtitle = "仅保留本机最近一次崩溃，不自动上传")
         FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
         FluxSettingRow(
             FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
@@ -113,6 +115,7 @@ fun V2ProfileScreen(
         )
     }
 
+    if (diagnosticsOpen) LocalDiagnosticsDialog { diagnosticsOpen = false }
     if (teamOpen) {
         TeamSettingsSheet(onDismiss = { teamOpen = false })
     }
