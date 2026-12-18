@@ -229,6 +229,8 @@ def _install_google(monkeypatch, seen, *, stop_reason="UNSPECIFIED"):
             ModelTarget=SimpleNamespace,
             types=SimpleNamespace(
                 CapabilitiesConfig=SimpleNamespace,
+                McpStreamableHttpServer=SimpleNamespace,
+                BuiltinTools=SimpleNamespace(read_only=lambda: ["read_file"]),
                 Text=_Delta,
                 Thought=_Thought,
                 StopReason=SimpleNamespace(UNSPECIFIED="UNSPECIFIED"),
@@ -238,7 +240,12 @@ def _install_google(monkeypatch, seen, *, stop_reason="UNSPECIFIED"):
     monkeypatch.setitem(
         sys.modules,
         "google.antigravity.hooks",
-        SimpleNamespace(policy=SimpleNamespace(deny=lambda pattern: ("deny", pattern))),
+        SimpleNamespace(
+            policy=SimpleNamespace(
+                deny=lambda pattern: ("deny", pattern),
+                allow=lambda x: [("allow", x.name)] if hasattr(x, "name") else ("allow", x),
+            )
+        ),
     )
 
 
@@ -305,3 +312,33 @@ async def test_sdk_worker_rejects_bad_channel_before_calling_sdk(
     with pytest.raises(ConfigurationError, match="密钥通道"):
         await worker.run(req, emit)
     assert not seen
+
+
+@pytest.mark.asyncio
+async def test_antigravity_normal_scopes_tools_to_reads_and_flux(monkeypatch, tmp_path):
+    seen = {}
+    _install_google(monkeypatch, seen)
+
+    async def emit(*args):
+        pass
+
+    req = dict(
+        _request(tmp_path, "gemini"), permission_mode="normal", mcp_url="http://127.0.0.1:9999/mcp"
+    )
+    await antigravity.run(req, emit)
+    assert seen["config"].policies == [("deny", "*"), ("allow", "read_file"), ("allow", "flux")]
+
+
+async def test_copilot_normal_explicit_flux_tools(monkeypatch, tmp_path):
+    seen = {}
+    _install_copilot(monkeypatch, seen)
+
+    async def emit(*args):
+        pass
+
+    req = dict(
+        _request(tmp_path, "openai"), permission_mode="normal", mcp_url="http://127.0.0.1:9999/mcp"
+    )
+    await copilot.run(req, emit)
+    assert seen["session"]["tools"] == {"available_tools": ["mcp:*"]}
+    assert list(seen["session"]["mcp"]["servers"]) == ["flux"]

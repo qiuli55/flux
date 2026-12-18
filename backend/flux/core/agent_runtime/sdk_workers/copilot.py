@@ -121,6 +121,7 @@ async def run(
                 session_kwargs["permissions"] = {"mode": "manual", "on_request": deny_tool}
                 session_kwargs["tools"] = {"available_tools": []}
             else:
+                session_kwargs["tools"] = {"available_tools": ["mcp:*"] if mcp_servers else []}
                 session_kwargs["permissions"] = {
                     "mode": "auto" if mode in {"full", "unattended"} else "manual"
                 }

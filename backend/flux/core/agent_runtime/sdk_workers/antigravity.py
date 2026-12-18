@@ -76,7 +76,7 @@ async def run(
     mcp_servers: list[Any] = []
     if not is_plan and mcp_url:
         headers = {"Authorization": f"Bearer {mcp_token}"} if mcp_token else {}
-        mcp_servers.append({"name": "flux", "url": mcp_url, "headers": headers})
+        mcp_servers.append(types.McpStreamableHttpServer(name="flux", url=mcp_url, headers=headers))
 
     try:
         with TemporaryDirectory(prefix="flux-antigravity-sdk-") as profile:
@@ -86,7 +86,11 @@ async def run(
                 if is_plan
                 else types.CapabilitiesConfig(enable_subagents=False)
             )
-            policies = [policy.deny("*")] if is_plan else []
+            policies = [policy.deny("*")]
+            if not is_plan:
+                policies.extend(policy.allow(tool) for tool in types.BuiltinTools.read_only())
+                for server in mcp_servers:
+                    policies.extend(policy.allow(server))
             config = LocalAgentConfig(
                 model=ModelTarget(
                     name=model.removeprefix("models/"),
