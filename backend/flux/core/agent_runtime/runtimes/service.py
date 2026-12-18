@@ -120,9 +120,9 @@ class TaskRunService:
                     code="unsupported_route",
                     details={"model_source": source.value},
                 )
-            if not sdk_enabled_for(container.settings, runtime_id):
+            if runtime_id not in commerce.verified_runtimes():
                 raise ConflictError(
-                    "内置模型只支持官方 SDK 执行后端",
+                    "当前执行引擎不支持该内置模型",
                     code="unsupported_route",
                     details={"runtime": runtime_id},
                 )
@@ -287,6 +287,7 @@ class TaskRunService:
                 details={"runtime": runtime_id},
             )
         context = await commerce.open_paid_run(
+            runtime_id=runtime_id,
             run_id=run_id,
             task=task,
             turn_id=turn.id,

@@ -231,7 +231,7 @@ async def _resolve_task_selection(
     offer: dict[str, Any] = {}
     if source is selection_module.ModelSource.FLUX:
         commerce = getattr(container, "commerce", None)
-        # 内置模型只支持已验证的官方 SDK 执行后端：DSH / CLI 路径没有受限适配器。
+        # 按节点开放的受限通道校验，禁止回退到 CLI。
         if (
             commerce is None
             or not commerce.flux_allowed_for_runtime(

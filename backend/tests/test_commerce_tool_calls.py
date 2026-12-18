@@ -857,3 +857,36 @@ def test_personal_native_stream(tmp_path, monkeypatch, wire, path, header, termi
             await adapter.close()
 
     asyncio.run(run())
+
+
+def test_personal_runtime_catalog(monkeypatch):
+    from types import SimpleNamespace
+
+    from flux.core.commerce import personal
+    from flux.core.commerce.service import CommerceService
+
+    async def catalog(_):
+        return [{"model_id": "DeepSeek-V4-Pro"}, {"model_id": "alternate"}]
+
+    config = SimpleNamespace(
+        commerce_personal_gateway=True, dsh_enabled=True, sdk_enabled_runtimes="*"
+    )
+    service = CommerceService(config, client=SimpleNamespace(mock=False))
+    monkeypatch.setattr(service, "flux_available", lambda: True)
+    monkeypatch.setattr(personal, "personal_catalog", catalog)
+    for runtime, wire in {
+        "dsh": "chat",
+        "opencode": "chat",
+        "copilot": "chat",
+        "antigravity": "gemini",
+        "claude-code": "messages",
+        "codex": "responses",
+    }.items():
+        offers = asyncio.run(service.offers(runtime, "normal"))
+        assert len(offers) == (1 if runtime == "dsh" else 2)
+        assert all(o["wire_api"] == wire for o in offers)
+        assert not asyncio.run(service.offers(runtime, "plan"))
+    config.dsh_enabled = False
+    config.sdk_enabled_runtimes = "codex"
+    for runtime in ("cursor", "dsh", "copilot", "unknown"):
+        assert not asyncio.run(service.offers(runtime, "normal"))

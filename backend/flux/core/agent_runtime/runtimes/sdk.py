@@ -153,6 +153,8 @@ def _working_environment(
     state_dir: Path, provider: SdkProvider, channel: ModelChannel | None
 ) -> dict[str, str]:
     env = {key: os.environ[key] for key in _SYSTEM_ENV if key in os.environ}
+    if provider.module == "copilot" and os.environ.get("FLUX_COPILOT_RUNTIME_DIR"):
+        env["COPILOT_CLI_EXTRACT_DIR"] = os.environ["FLUX_COPILOT_RUNTIME_DIR"]
     if channel is None:
         env.update({key: os.environ[key] for key in provider.environment if key in os.environ})
     env.update(

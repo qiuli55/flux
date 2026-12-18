@@ -57,6 +57,7 @@ logger = get_logger(__name__)
 VERIFIED_RUNTIMES: tuple[str, ...] = (RUNTIME_OPENCODE, RUNTIME_CODEX, RUNTIME_CLAUDE_CODE)
 #: 已验证的协议组合：Codex 只验过 Responses，OpenCode 验过 chat，Claude Code 验过 messages
 _RUNTIME_WIRE_APIS: dict[str, tuple[str, ...]] = {
+    "dsh": ("chat",),
     "copilot": ("chat",),
     "antigravity": ("gemini",),
     RUNTIME_OPENCODE: ("chat",),
@@ -189,8 +190,11 @@ class CommerceService:
                 if getattr(self._settings, "commerce_personal_gateway", False)
                 else VERIFIED_RUNTIMES
             )
-            if sdk_enabled_for(self._settings, runtime)
-            and execution_backend_for(self._settings, runtime) == "sdk"
+            if (runtime == "dsh" and getattr(self._settings, "dsh_enabled", False))
+            or (
+                sdk_enabled_for(self._settings, runtime)
+                and execution_backend_for(self._settings, runtime) == "sdk"
+            )
         )
 
     def wire_api_for(self, runtime: str) -> str:
@@ -267,6 +271,7 @@ class CommerceService:
         grant_id: str,
         content_commitment: str = "",
         max_output_tokens: int = 4096,
+        runtime_id: str = "",
     ) -> PaidRunContext:
         """兑换授权并打开本轮受限入口；任何一步失败都抛错（绝不返回空通道）。"""
         if not self.flux_allowed_for_runtime(permission_mode=permission_mode):
@@ -291,7 +296,9 @@ class CommerceService:
             if (
                 not grant_id.startswith("na_")
                 or not offer_id.startswith("na_")
-                or wire_api not in self.supported_wire_apis()
+                or runtime_id not in self.verified_runtimes()
+                or wire_api != self.wire_api_for(runtime_id)
+                or (runtime_id == "dsh" and not model.lower().startswith("deepseek-"))
                 or permission_mode != "normal"
             ):
                 raise PermissionDeniedError("个人网关授权与所选模型不符", code="grant_denied")
@@ -361,6 +368,8 @@ class CommerceService:
         )
         try:
             adapter_binding = await adapter.open()
+            if personal and runtime_id == "dsh":
+                adapter_binding.provider = "deepseek"
         except Exception:
             # 打开失败：撤销未用授权并清理，避免留下一个没人用的付费入口
             await adapter.close()
@@ -406,6 +415,7 @@ class CommerceService:
             return [
                 dict(item, wire_api=self.wire_api_for(runtime))
                 for item in await personal_catalog(self._settings)
+                if runtime != "dsh" or item["model_id"].lower().startswith("deepseek-")
             ]
         catalog = await self._client.catalog(device_id=self.device_id, runtime=runtime, mode=mode)
         if not isinstance(catalog, dict):
