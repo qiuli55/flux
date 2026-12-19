@@ -105,7 +105,7 @@ fun BillingSheet(
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Label(if (loading) "正在读取额度…" else "还没有额度数据", 12.5f, V2Colors.ink(.80f), FontWeight.Medium)
                         Label(
-                            "有官方额度：OpenCode Go、火山 Agent Plan、Codex 订阅（在「我的 → 订阅与账号」登录 ChatGPT 后自动采集）。",
+                            "有官方额度：OpenCode Go、火山 Agent Plan、Codex 订阅（在桌面端登录 ChatGPT 后自动采集）。",
                             10.5f,
                             V2Colors.ink(.46f),
                         )

@@ -423,13 +423,13 @@ internal fun FluxModelMenu(
     LaunchedEffect(sources, source) {
         if (source != null && sources.none { it.keyId.orEmpty() == source }) source = null
     }
-    val visible = remember(options, source, query) {
+    val visible = remember(options, source, query, currentModelKeyId, currentModel) {
         val term = query.trim()
         options.filter { option ->
             (source == null || option.keyId.orEmpty() == source) &&
                 listOf(option.model, option.label, option.sourceLabel, option.sourceKind)
                     .any { it.contains(term, ignoreCase = true) }
-        }
+        }.sortedByDescending { it.keyId.orEmpty() == currentModelKeyId.orEmpty() && it.model == currentModel }
     }
     SheetFrame(onDismiss = onDismissRequest, maxHeightFraction = if (keyboardVisible) .96f else .78f) {
         Column(Modifier.fillMaxWidth().testTag(V2ComposerTags.MODEL_MENU).padding(horizontal = 20.dp)) {
@@ -477,7 +477,7 @@ internal fun FluxModelMenu(
             if (visible.isEmpty()) {
                 item { Label("没有符合条件的模型", 14f, V2Colors.ink(.55f), modifier = Modifier.padding(14.dp)) }
             }
-            items(visible, key = { it.keyId.orEmpty() to it.model }) { option ->
+            items(visible.distinctBy { it.keyId.orEmpty() to it.model }, key = { "${it.keyId.orEmpty()}|${it.model}" }) { option ->
                 val selected = option.model == currentModel && option.keyId.orEmpty() == currentModelKeyId.orEmpty()
                 FluxPickerRow(
                     selected = selected,

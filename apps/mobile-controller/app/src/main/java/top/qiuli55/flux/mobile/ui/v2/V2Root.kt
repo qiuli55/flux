@@ -92,7 +92,7 @@ private sealed interface V2Route {
     data object Profile : V2Route
     /** 「我的」二级页：连接器（GitHub + 自定义 MCP）。 */
     data object Connectors : V2Route
-    /** 「我的」二级页：统一订阅登录入口（ChatGPT / Claude Code）。 */
+    /** 「我的」二级页：远程订阅状态（ChatGPT / Claude Code）。 */
     data object Subscriptions : V2Route
     data object DesignCanvas : V2Route
 
@@ -306,6 +306,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     vm.loadGitHubAccount()
                 }
                 V2Route.Subscriptions -> {
+                    vm.loadSubscriptionProfiles()
                     vm.loadCodexAccount()
                     vm.loadClaudeAccount()
                 }
@@ -418,6 +419,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         )
         val current = chat ?: run {
             Log.w(FLUX_UX_LOG_TAG, "send ignored: no active chat")
+            return
+        }
+        if (current.builtin != null && current.permissionMode != "normal") {
+            draftAttachmentError = "内置网关仅支持正常模式，请切回正常模式或选择其他来源"
             return
         }
         if (draftUploading) {
@@ -826,11 +831,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
 
                         V2Route.Subscriptions -> SubscriptionsScreen(
                             codexAccount = app.codexAccount,
-                            codexLogin = app.codexLogin,
-                            codexLoading = app.codexLoading,
                             claudeAccount = app.claudeAccount,
-                            claudeLogin = app.claudeLogin,
-                            claudeLoading = app.claudeLoading,
                             extraTop = extraTop,
                             showBack = showBack,
                             onBack = { route = V2Route.Profile },
@@ -839,20 +840,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                 vm.loadCodexAccount()
                                 vm.loadClaudeAccount()
                             },
-                            onCodexLogin = { vm.startCodexLogin() },
-                            onCodexLogout = { vm.logoutCodexAccount() },
-                            onOpenCodexUrl = { openInternalBrowser(it) },
-                            onClaudeLogin = { vm.startClaudeLogin() },
-                            onClaudeLogout = { vm.logoutClaudeAccount() },
-                            onSubmitClaudeCode = { loginId, code, onResult ->
-                                vm.submitClaudeLoginCode(loginId, code, onResult)
-                            },
-                            onOpenClaudeUrl = { openInternalBrowser(it) },
                             profiles = app.subscriptionProfiles,
-                            codexProfileId = app.codexProfileId,
-                            claudeProfileId = app.claudeProfileId,
-                            onSelectProfile = vm::selectSubscriptionProfile,
-                            onCreateProfile = vm::createSubscriptionProfile,
                         )
 
                         V2Route.DesignCanvas -> DesignCanvasScreen(
