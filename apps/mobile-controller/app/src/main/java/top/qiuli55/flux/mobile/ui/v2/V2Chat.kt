@@ -2780,7 +2780,7 @@ private fun ForwardTaskPickSheet(
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .76f) {
         SheetHeader(
             title = "转发对话",
-            subtitle = "",
+            subtitle = "生成脱敏记录附件，供 Agent 按需查阅。发送前请确认分享范围。",
             onClose = onDismiss,
         )
         Column(

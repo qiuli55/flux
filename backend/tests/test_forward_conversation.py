@@ -131,3 +131,30 @@ def test_all_runtimes_support_key_vault_models() -> None:
     assert supports_key(
         "copilot", PROVIDER_OPENAI_COMPATIBLE, base_url="https://api.example.com/v1"
     )
+
+
+def test_forward_whole_history_has_seekable_sections(client):
+    import re
+
+    task_id = client.post(
+        f"{PREFIX}/tasks", json={"description": "旧记录\n早期细节", "start": False}
+    ).json()["data"]["id"]
+    container = client.app.state.container
+    asyncio.run(
+        container.task_repo.add_messages(
+            uuid.UUID(task_id),
+            [MessageDraft(role="user", content=f"历史记录 {i:04d}\n下一行") for i in range(521)],
+        )
+    )
+    upload = client.post(f"{PREFIX}/tasks/{task_id}/forward-upload").json()["data"]
+    stored = resolve_upload(container.settings, upload["id"])
+    text = Path(stored.path).read_text(encoding="utf8")
+    assert "早期细节" in text
+    index, body = text.split("## 对话记录\n", 1)
+    assert re.findall(r"历史记录 (\d+)", body) == [f"{i:04d}" for i in range(521)]
+    lines = text.splitlines()
+    ranges = re.findall(r"#(\d+)–#(\d+) · L(\d+)–L(\d+)", index)
+    assert len(ranges) >= 14
+    for first, last, start, end in ranges:
+        assert lines[int(start) - 1].endswith(f"(#{first})")
+        assert f"(#{last})" in "\n".join(lines[int(start) - 1 : int(end)])
