@@ -922,7 +922,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         chat = null
                                         chatMessages.clear()
                                         draftAttachments.clear()
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         route = V2Route.Home
                                     },
                                     onDelete = {
@@ -931,7 +931,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         chatMessages.clear()
                                         draftText = ""
                                         draftAttachments.clear()
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         route = V2Route.Home
                                     },
                                     onOpenAgentPicker = { agentPickerOpen = true },
@@ -976,7 +976,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     designsLoading = designState.loading,
                                     onRequestDesigns = { designVm.loadDesigns(quiet = true) },
                                     onPickDesign = { design ->
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         draftUploading = true
                                         vm.uploadDraftDesign(
                                             designId = design.id,
@@ -993,7 +993,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     creationsLoading = artifactsState.loading,
                                     onRequestCreations = { artifactsVm.load(quiet = true) },
                                     onPickCreation = { artifact ->
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         draftUploading = true
                                         vm.uploadDraftCreation(
                                             artifact = artifact,
@@ -1007,7 +1007,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     },
                                     forwardTaskOptions = app.tasks,
                                     onPickForwardTask = { target ->
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         draftUploading = true
                                         vm.uploadDraftForwardedTask(
                                             sourceTaskId = target.id,
@@ -1024,7 +1024,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     // 只有建任务/发送失败才保留草稿；附件上传提示不算。
                                     sendError = app.error,
                                     onDismissNotice = {
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        draftAttachmentError = null
                                         vm.clearMessages()
                                     },
                                     // 新建对话不是从设备接续的历史会话，不需要接续横幅。
@@ -1058,6 +1058,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         )
                                     },
                                     onSwitchModel = { option ->
+                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
                                         chat = chat?.copy(
                                             model = option.model,
                                             modelKeyId = option.keyId, builtin = option.builtin,
