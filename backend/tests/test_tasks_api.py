@@ -52,6 +52,7 @@ _RESPONSE_KEYS = {
     "avatar_color",
     # 对话级团队模式（team.spawn 开关）
     "team_mode",
+    "team_worker",
     # 模型来源与选择版本（内置模型实施单 §5.3）：native / byok / flux 三来源与条件更新
     "model_source",
     "offer_id",
@@ -88,6 +89,7 @@ def test_create_then_get_reads_back_same_task(client: TestClient) -> None:
     assert created.status_code == 200
     task = created.json()["data"]
     assert set(task) == _RESPONSE_KEYS
+    assert task["team_worker"] is False
     assert task["status"] == "pending"
     assert task["priority"] == 5
     # created_at 来自数据库（server_default）而不是请求体，必须是非空时间串
