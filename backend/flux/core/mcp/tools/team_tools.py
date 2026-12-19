@@ -54,6 +54,7 @@ async def team_spawn(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]
             {
                 "title": str(item.get("title") or f"子任务 {index + 1}").strip(),
                 "instruction": str(item.get("instruction") or "").strip(),
+                "write_paths": item.get("write_paths", []),
             }
         )
     verify = bool(params.get("verify", False))
@@ -68,7 +69,7 @@ async def team_spawn(ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]
         "members": job.members or [],
         "verify": bool(job.verify),
         "message": (
-            f"已派出 {len(job.members or [])} 个子任务，结果完成后会自动汇总回本对话。"
+            f"已派出 {len(job.members or [])} 个子任务，逐个回传，无须等待。"
             "需要补充或纠偏时用 team.steer 唤醒对应 worker；job_id 见本返回。"
         ),
     }
@@ -119,8 +120,8 @@ def team_tools() -> tuple[ToolSpec, ...]:
             description=(
                 "团队模式：把可并行的子任务派给配置好的子 Agent（各自可指定 Agent 与模型）。\n"
                 "仅在对话开启「团队模式」时可用；每个 worker 有独立上下文与明确 brief，"
-                "全部完成后结果自动汇总回本对话，再由你基于结果继续回答。"
-                "subtasks 每项包含 title 与 instruction；"
+                "每个子任务完成后独立通知你，继续其他工作或正常收尾即可，无需轮询或等待。"
+                "subtasks 含 title、instruction，写文件用 write_paths 声明相对路径。"
                 "verify=true 会在汇总前追加一个 verifier 校验产出。"
             ),
             input_schema={
@@ -129,12 +130,17 @@ def team_tools() -> tuple[ToolSpec, ...]:
                     "subtasks": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 8,
+                        "maxItems": 15,
                         "items": {
                             "type": "object",
                             "properties": {
                                 "title": {"type": "string"},
                                 "instruction": {"type": "string"},
+                                "write_paths": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "maxItems": 64,
+                                },
                             },
                             "required": ["title", "instruction"],
                             "additionalProperties": False,

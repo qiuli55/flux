@@ -24,6 +24,7 @@ OPEN = (*WAIT, "held", "paused", "claimed", "dispatching", "unknown")
 def supported(task):
     return (
         task.origin == "chat"
+        and not getattr(task, "team_job_id", None)
         and task.model_source in (None, "native", "byok")
         and not task.offer_id
     )

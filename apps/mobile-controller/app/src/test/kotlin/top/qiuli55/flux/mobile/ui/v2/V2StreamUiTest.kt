@@ -638,6 +638,32 @@ class V2StreamUiTest {
     // ------------------------------------------------------------ 收尾 / 崩溃回归
 
     @Test
+    fun `automatic continuation leaves no event bubble in restored history`() {
+        val messages = listOf("text", "team_report", "wake_event", "run_started", "text").mapIndexedNotNull { index, kind ->
+            top.qiuli55.flux.mobile.data.TaskMessage(
+                id = "message-$index", seq = index + 1, role = "assistant",
+                kind = kind, content = "会话进度$index",
+            ).toV2Message()
+        }
+        assertEquals(listOf("会话进度0", "会话进度4"), messages.map { it.text })
+        rule.setContent {
+            V2ChatScreen(
+                chat = chatState(),
+                messages = messages,
+                extraTop = 0.dp,
+                showBack = false,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = {},
+                onSend = {},
+            )
+        }
+
+        rule.onNodeWithText("会话进度4").assertExists()
+        (1..3).forEach { rule.onNodeWithText("会话进度$it").assertDoesNotExist() }
+    }
+
+    @Test
     fun `duplicate message ids do not crash the lazy list`() {
         val duplicate = V2Message(
             role = V2MessageRole.AGENT,

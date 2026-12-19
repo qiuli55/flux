@@ -228,14 +228,15 @@ class TaskRunService:
         container = self._container
         attachments = await _latest_attachments(container, task.id)
         lines = ["## 执行约束", *_mode_constraints(normalize_mode(mode or task.permission_mode))]
-        route_source = followup or (task.description or "").strip()
+        continuation = (followup or "").startswith("【延续当前工作】")
+        route_source = (None if continuation else followup) or (task.description or "").strip()
         route_hint = delivery_route_instruction(route_source)
         if route_hint:
             lines += ["", "## 交付分区路由（严禁串区）", f"- {route_hint}"]
         if followup:
             lines += [
                 "",
-                "## 本轮用户指令",
+                "## 延续工作" if continuation else "## 本轮用户指令",
                 redact(followup, literals=container.settings.redaction_literal_list).text,
             ]
         position = len(lines) + 1
@@ -245,6 +246,14 @@ class TaskRunService:
             lines += [
                 "",
                 redact(preferences, literals=container.settings.redaction_literal_list).text,
+            ]
+        if getattr(task, "team_mode", False) and not getattr(task, "team_job_id", None):
+            lines += [
+                "",
+                "## 团队协作",
+                "按需用 team.spawn。共享工作区，文件职责不可重叠。并发上限不是配额。"
+                "如用户要求的数量明显过多，先说明理由与建议数量并等用户确认。"
+                "派发后可继续工作或正常收尾。每个子任务回传时从最新进度继续，核对工作区，无需重复汇报已完成内容。",
             ]
         if (getattr(task, "wake_policy", None) or {}).get("file_signal"):
             from pathlib import Path

@@ -1045,7 +1045,7 @@ data class TeamMember(
 @Serializable
 data class TeamSettings(
     val members: List<TeamMember> = emptyList(),
-    @SerialName("max_parallel") val maxParallel: Int = 4,
+    @SerialName("max_parallel") val maxParallel: Int = 5,
 )
 
 @Serializable
@@ -1100,6 +1100,7 @@ data class WakeStatus(
     val supported: Boolean = false,
     val count: Int = 0,
     val signal: String = "",
+    @SerialName("analyze_events") val analyzeEvents: Boolean = false,
     @SerialName("file_signal") val fileSignal: Boolean = false,
     val error: String = "",
     val token: String? = null,

@@ -849,8 +849,8 @@ fun V2TaskChatScreen(
     }
 }
 
-private fun TaskMessage.toV2Message(): V2Message? {
-    if (kind == "summary") return null
+internal fun TaskMessage.toV2Message(): V2Message? {
+    if (kind in setOf("summary", "team_report", "wake_event")) return null
     // 「已开始执行」气泡已经下线：旧对话里残留的同 kind 消息不再展示
     if (kind == "run_started") return null
     // 密钥保存回执只用来把对应卡片切成「已存储」，本身不占一条气泡

@@ -323,6 +323,11 @@ internal fun V2ChatScreen(
         if (!modelSelectionEnabled) modelMenuOpen = false
     }
     var contextInfoOpen by remember { mutableStateOf(false) }
+    val swarmId = chat.conversationId?.takeUnless { chat.isAssistant }
+    var swarm by remember(swarmId) { mutableStateOf(false) }
+    LaunchedEffect(swarmId) {
+        if (swarmId != null) swarm = runCatching { teamApi().getTask(swarmId).teamMode }.getOrDefault(false)
+    }
     var headerMenuOpen by remember { mutableStateOf(false) }
     var showWake by remember(chat.conversationId) { mutableStateOf(false) }
     if (showWake) chat.conversationId?.let { id ->
@@ -681,12 +686,6 @@ internal fun V2ChatScreen(
                             },
                         )
                     }
-                    if (!chat.isAssistant && chat.conversationId != null) {
-                        TeamModeMenuItem(
-                            conversationId = chat.conversationId,
-                            onDismiss = { headerMenuOpen = false },
-                        )
-                    }
                     if (showDelete) {
                         FluxMenuRow(
                             icon = Icons.Outlined.Delete,
@@ -776,10 +775,12 @@ internal fun V2ChatScreen(
                 ) { _, entry ->
                     val message = entry.first
                     // 不做入场动画：像微信一样，消息直接出现。
-                    // 待审批卡已固定在输入框上方，列表里不再重复渲染（避免两处按钮）。
-                    val pinned = message.kind == "decision" &&
-                        message.approvalCard?.id == pendingApproval?.id
-                    if (pinned) return@itemsIndexed
+                    if (message.kind == "decision" && pendingApproval != null && message.approvalCard?.id == pendingApproval.id) {
+                        ApprovalCardMessage(pendingApproval, message.time,
+                            { if (!approvalBusy) onAllowApproval(it) },
+                            { if (!approvalBusy) onDenyApproval(it) })
+                        return@itemsIndexed
+                    }
                     MessageRow(
                         message = message,
                         run = runSummaries[message.runId],
@@ -795,6 +796,13 @@ internal fun V2ChatScreen(
                     )
                     AssistantReferences(message, onOpenDelegatedTask, onOpenConversationSource, Modifier.padding(start = 30.dp))
                 }
+                if (!chat.isAssistant && chat.conversationId != null) {
+                    item(key = "team-jobs") {
+                        TeamJobsCard(chat.conversationId, Modifier.padding(start = 30.dp)) {
+                            stopConfirmOpen = true
+                        }
+                    }
+                }
                 if (showStreamTurn) {
                     item(key = "stream-author") {
                         ChatAgentHeader(authorName, savedReply?.let { message ->
@@ -802,13 +810,6 @@ internal fun V2ChatScreen(
                         })
                     }
                     val contentInset = Modifier.padding(start = 30.dp)
-                    val teamConversationId = chat.conversationId
-                    if (!chat.isAssistant && teamConversationId != null) {
-                        // 团队协同进度：真实子任务状态，没有任何协同时不渲染。
-                        item(key = "team-jobs") {
-                            TeamJobsCard(conversationId = teamConversationId, modifier = contentInset)
-                        }
-                    }
                     if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) {
                         // 思考 / 正文 / 命令全部在同一条连续工作流里：一个 item 包住整条时间线，
                         // 视觉上是过程记录而不是「执行过程」消息块。
@@ -969,18 +970,7 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        // 待审批：固定在输入框上方，AI 输出再长也不用拉回去点同意
-        if (pendingApproval != null) {
-            ApprovalDock(
-                card = pendingApproval,
-                busy = approvalBusy,
-                onAllow = onAllowApproval,
-                onDeny = onDenyApproval,
-            )
-            Spacer(Modifier.height(4.dp))
-        }
-
-        if (queue.supported && (canQueue || queue.items.isNotEmpty())) {
+        if (queue.supported && (canQueue || queue.items.any { it.state == "paused" || it.mode !in setOf("team_report", "wake") })) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 if (canQueue) {
                     val enabled = hasDraft && inputEnabled && !uploading && !sendBlocked
@@ -996,7 +986,7 @@ internal fun V2ChatScreen(
                         androidx.compose.material3.Text("恢复队列")
                     }
                 }
-                queue.items.forEach { item ->
+                queue.items.filterNot { it.mode == "team_report" || it.mode == "wake" }.forEach { item ->
                     val label = when (item.state) {
                         "preparing" -> "后台准备中"
                         "paused" -> "已暂停"
@@ -1133,6 +1123,8 @@ internal fun V2ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AttachmentPickerButton(
+                    swarmId = swarmId,
+                    onSwarm = { swarm = it },
                     enabled = canPickFiles,
                     onPicked = onAddAttachments,
                     onPickCreation = when {
@@ -1156,6 +1148,7 @@ internal fun V2ChatScreen(
                         null
                     },
                 )
+                if (swarm) Label("Swarm", 10f, V2Colors.accent, FontWeight.Medium)
                 if (!chat.isAssistant) {
                     // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
                     // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。
@@ -1966,7 +1959,7 @@ private fun MessageRow(
         return
     }
     if (message.kind == "decision" && message.approvalCard != null) {
-        // 待审批卡固定在输入框上方（ApprovalDock）；列表里只保留已有结论的历史行
+        // 当前待处理的审批已由时间线渲染。
         ApprovalResultRow(message.approvalCard, message.time)
         return
     }
@@ -2483,6 +2476,8 @@ internal fun AttachmentPickerButton(
     onPickCreation: (() -> Unit)? = null,
     /** 非空时菜单里出现「转发对话」，由页面弹出对话列表选择转发上下文。 */
     onPickForwardTask: (() -> Unit)? = null,
+    swarmId: String? = null,
+    onSwarm: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -2554,6 +2549,7 @@ internal fun AttachmentPickerButton(
             width = 200.dp,
             testTag = "v2_chat_plus_menu",
         ) {
+            swarmId?.let { TeamModeMenuItem(it, onSwarm) { menuOpen = false } }
             FluxMenuRow(icon = Icons.Outlined.PhotoCamera, label = "相机") {
                 menuOpen = false
                 launchCamera()

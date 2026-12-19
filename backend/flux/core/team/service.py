@@ -139,6 +139,7 @@ class TeamService:
                 f"一次最多派 {MAX_SUBTASKS} 个子任务", details={"param": "subtasks"}
             )
 
+        assignments = lifecycle.assignments(subtasks)
         job_id = uuid.uuid4()
         snapshot: list[dict[str, Any]] = []
 
@@ -170,6 +171,12 @@ class TeamService:
                 "需要协作信息时等待主 Agent 通过团队消息板同步。\n\n"
                 f"子任务说明：\n{instruction}"
             )
+            if assignments[index]:
+                brief += (
+                    "\n负责修改的文件范围："
+                    + "、".join(assignments[index])
+                    + "。范围外的修改请先汇报主 Agent。"
+                )
             await container.task_repo.create(
                 task_id=task_id,
                 description=f"{title}\n\n{brief}",
@@ -186,6 +193,7 @@ class TeamService:
             snapshot.append(
                 {
                     "task_id": str(task_id),
+                    "write_paths": assignments[index],
                     "agent_id": member["agent_id"],
                     "model": member.get("model") or "",
                     "label": member.get("label") or "",
@@ -413,7 +421,7 @@ class TeamService:
     ) -> None:
         async with self._session_factory() as session:
             job = await session.get(TeamJob, job_id)
-            if job is None:
+            if job is None or job.status != "running":
                 return
             job.status = status
             job.summary = summary
@@ -452,6 +460,7 @@ class TeamService:
                 ),
                 priority=100,
                 project_id=parent_task.project_id,
+                team_job_id=job.id,
                 permission_mode=parent_task.permission_mode,
                 decision_mode=parent_task.decision_mode,
                 workspace_root=parent_task.workspace_root,
@@ -459,8 +468,17 @@ class TeamService:
                 model=(member.get("model") or None),
                 api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
             )
-            with contextlib.suppress(Exception):
-                await container.task_run_service.start(task)
+            while True:
+                action = await lifecycle.acquire(container, job, task_id)
+                if action == "skip":
+                    await container.task_repo.set_status(task_id, TaskStatus.CANCELLED)
+                    return ""
+                if action == "start":
+                    break
+                await asyncio.sleep(_POLL_SECONDS)
+            task = await container.task_repo.get(task_id)
+            await self._ensure_paid_allowed(container, task)
+            await container.task_run_service.start(task)
             deadline = _utcnow().timestamp() + 300.0
             terminal = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
             while _utcnow().timestamp() < deadline:
@@ -472,7 +490,7 @@ class TeamService:
             for message in reversed(messages):
                 if (
                     message.role == "assistant"
-                    and message.kind == "text"
+                    and message.kind in ("text", "run_finished")
                     and message.content.strip()
                 ):
                     return message.content.strip()[:2000]
@@ -531,7 +549,7 @@ class TeamService:
                 for message in reversed(messages):
                     if (
                         message.role == "assistant"
-                        and message.kind == "text"
+                        and message.kind in ("text", "run_finished")
                         and message.content.strip()
                     ):
                         answer = message.content.strip()

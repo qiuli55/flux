@@ -219,10 +219,11 @@ class FluxApi(
     /** 对话上下文占用：用于「上下文快满」提醒。 */
     suspend fun wakeStatus(id: String): WakeStatus = get("api/v1/tasks/$id/wake")
 
-    suspend fun changeWake(id: String, enabled: Boolean, fileSignal: Boolean, rotate: Boolean): WakeStatus =
+    suspend fun changeWake(id: String, enabled: Boolean, fileSignal: Boolean, rotate: Boolean, analyzeEvents: Boolean = false): WakeStatus =
         post("api/v1/tasks/$id/wake", buildJsonObject {
             put("enabled", enabled)
             put("file_signal", fileSignal)
+            put("analyze_events", analyzeEvents)
             put("rotate", rotate)
         })
 

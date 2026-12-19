@@ -343,6 +343,10 @@ def test_webhook_starts_second_run_in_same_chat(settings, tmp_path, db_schema):
         assert _take(client.get(url))["run_id"] != before
         assert client.post(url + "/wake/events", headers=headers).json()["duplicate"]
         msgs = _take(client.get(url + "/messages"))
-        assert [m["role"] for m in msgs if m["kind"] == "wake_event"] == ["assistant"]
+        assert not any(m["kind"] == "wake_event" for m in msgs)
+        records, _ = client.portal.call(
+            client.app.state.container.task_repo.list_messages, uuid.UUID(tid)
+        )
+        assert [m.role for m in records if m.kind == "wake_event"] == ["assistant"]
         assert client.post(url + "/cancel").status_code == 200
         assert client.post(url + "/wake/events", headers=headers).status_code == 401

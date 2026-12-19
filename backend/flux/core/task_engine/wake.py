@@ -26,6 +26,7 @@ class Policy(BaseModel):
     enabled: bool
     rotate: bool = False
     file_signal: bool = False
+    analyze_events: bool = False
 
 
 def signal_name(tid):
@@ -61,6 +62,7 @@ def view(t):
     policy = t.wake_policy or {}
     return dict(
         file_signal=bool(policy.get("file_signal")),
+        analyze_events=bool(policy.get("analyze_events")),
         enabled=bool(policy),
         supported=supported(t),
         signal="" if t.origin == "assistant" else signal_name(t.id),
@@ -70,7 +72,7 @@ def view(t):
     )
 
 
-async def configure(c, tid, enabled, rotate=False, file_signal=False):
+async def configure(c, tid, enabled, rotate=False, file_signal=False, analyze_events=False):
     secret = None
     async with pending.locked(c, tid) as (_, t, rows):
         if enabled and not supported(t):
@@ -87,7 +89,8 @@ async def configure(c, tid, enabled, rotate=False, file_signal=False):
                 count=0,
                 last=0,
                 states={},
-                file_signal=file_signal,
+                file_signal=file_signal and t.origin != "assistant",
+                analyze_events=analyze_events and t.origin == "assistant",
                 hook=hashlib.sha256(secret.encode()).hexdigest(),
             )
         if not enabled:
@@ -136,7 +139,7 @@ async def digest(c, s, t, p):
             state in ("waiting_for_user_decision", "failed", "quiet", "completed")
             and previous.get(key) != token
         ):
-            if previous or state != "completed":
+            if "digest" in p or state != "completed":
                 changed.append((item, state))
         elif daily and state in (
             "pending",
@@ -190,6 +193,7 @@ def enqueue(s, t, rows, key):
 
 
 async def check(c, tid):
+    analyze = False
     message = None
     dispatch = False
     async with pending.locked(c, tid) as (s, t, rows):
@@ -197,7 +201,10 @@ async def check(c, tid):
             return
         p = dict(t.wake_policy)
         if t.origin == "assistant":
-            message = await digest(c, s, t, p)
+            if p.get("analysis"):
+                analyze = True
+            else:
+                message = await digest(c, s, t, p)
         else:
             try:
                 marker = (
@@ -227,8 +234,12 @@ async def check(c, tid):
             p.update(count=p["count"] + 1, last=int(time.time()))
         if p != t.wake_policy:
             t.wake_policy = p
+    if analyze:
+        job = asyncio.create_task(analyze_event(c, tid))
+        c.pending_jobs.add(job)
+        job.add_done_callback(c.pending_jobs.discard)
     if message:
-        from flux.api.v1.tasks import redacted_message
+        from flux.core.context.projection import redacted_message
 
         await c.task_stream.publish(
             tid, "assistant_message", {"message": redacted_message(c, message)}
@@ -255,3 +266,103 @@ async def worker(c):
         except Exception:
             log.exception("Conversation wake poll failed")
         await asyncio.sleep(15)
+
+
+def schedule_check(c, tid):
+    job = asyncio.create_task(check(c, tid))
+    c.pending_jobs.add(job)
+    job.add_done_callback(c.pending_jobs.discard)
+
+
+async def analyze_event(c, tid):
+    """Serialize with interactive assistant replies. Never delegate or approve from callbacks."""
+    import json
+
+    from flux.core.context.projection import redacted_message
+    from flux.core.model_gateway.base import ChatMessage
+
+    service = c.assistant_coordinator
+    lock = service.conversation_lock(tid)
+    if lock.locked():
+        return
+    async with lock:
+        async with pending.locked(c, tid) as (_, t, _rows):
+            p = dict(t.wake_policy or {})
+            event = p.get("analysis")
+            if not event or not p.get("analyze_events"):
+                return
+            if p.get("started"):
+                if time.time() - p["started"] > 180:
+                    p.pop("analysis", None)
+                    p.pop("started", None)
+                    t.wake_policy = {**p, "error": "上次分析中断，未重复调用模型"}
+                return
+            t.wake_policy = {**p, "started": time.time()}
+        error = ""
+        reply = ""
+        sources = []
+        try:
+            history, _ = await c.task_repo.list_messages(tid, limit=20, visible_only=True)
+            prompt = next(
+                (m.content for m in reversed(history) if m.role == "user" and m.kind == "text"), ""
+            )
+            prior = [
+                ref["task_id"]
+                for m in reversed(history)
+                if m.role == "assistant"
+                for ref in (m.payload or {}).get("conversation_sources", [])
+                if isinstance(ref, dict) and ref.get("task_id")
+            ][:4]
+            context = await service.context(t, redact_text(c, prompt), {}, prior)
+            provider = await service.provider(service.preferences())
+            turn = await asyncio.wait_for(
+                c.assistant.respond(
+                    description=redact_text(c, t.description),
+                    message="继续跟进之前约定的监控目标。只汇报可核实的变化、阻塞或下一步。"
+                    "不要描述触发过程，不能创建任务、审批或代替用户授权。"
+                    "没有可靠新信息只回复 NO_UPDATE。",
+                    context=json.dumps(context, ensure_ascii=False),
+                    coordinator=True,
+                    provider=provider,
+                    history=[
+                        ChatMessage(role=m.role, content=redact_text(c, m.content)[:1800])
+                        for m in history
+                        if m.kind == "text" and m.role in ("user", "assistant")
+                    ],
+                ),
+                90,
+            )
+            reply = redact_text(c, turn.reply).strip()
+            sources = [
+                {"task_id": x["id"], "title": x["title"]}
+                for x in context["conversations"]
+                if x["id"] in turn.source_ids
+            ][:5]
+        except Exception:
+            error = "分析失败，请检查助理模型设置和连接"
+            log.warning("Assistant follow-up failed task=%s", tid)
+        message = None
+        async with pending.locked(c, tid) as (s, t, _rows):
+            p = dict(t.wake_policy or {})
+            if p.get("analysis") != event:
+                return
+            p.pop("analysis")
+            p.pop("started", None)
+            t.wake_policy = {**p, "error": error}
+            if reply and reply != "NO_UPDATE":
+                messages, _ = await c.task_repo._add_messages_in_session(
+                    s,
+                    tid,
+                    [
+                        MessageDraft(
+                            role="assistant",
+                            content=reply,
+                            payload={"conversation_sources": sources, "proactive": True},
+                        )
+                    ],
+                )
+                message = messages[0]
+        if message:
+            await c.task_stream.publish(
+                tid, "assistant_message", {"message": redacted_message(c, message)}
+            )

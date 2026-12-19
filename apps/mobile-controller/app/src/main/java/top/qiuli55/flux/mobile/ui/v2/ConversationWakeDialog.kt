@@ -18,15 +18,17 @@ internal fun ConversationWakeDialog(id: String, assistant: Boolean, close: () ->
     var info by remember(id) { mutableStateOf<WakeStatus?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var analyze by remember { mutableStateOf(false) }
     var local by remember { mutableStateOf(false) }
     suspend fun update(enable: Boolean? = null, rotate: Boolean = false) {
         busy = true
         error = ""
         try {
             val api = FluxEnv.api(FluxEnv.configWithFreshToken())
-            val result = if (enable == null) api.wakeStatus(id) else api.changeWake(id, enable, local, rotate)
+            val result = if (enable == null) api.wakeStatus(id) else api.changeWake(id, enable, local, rotate, analyze)
             info = result
             local = result.fileSignal
+            analyze = result.analyzeEvents
             error = if (!result.supported) "此对话暂不支持后台唤醒" else result.error
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -59,7 +61,12 @@ internal fun ConversationWakeDialog(id: String, assistant: Boolean, close: () ->
                         if (value.token == null) TextButton(enabled = !busy, onClick = { scope.launch { update(true, true) } }) {
                             Text("重置令牌并停用旧令牌")
                         }
-                    } else if (!assistant) {
+                    } else if (assistant) {
+                        Row {
+                            Checkbox(checked = analyze, onCheckedChange = { analyze = it })
+                            Text("Webhook 到达时使用助理模型分析当前记录，可能产生费用。关闭时仅刷新任务汇总。")
+                        }
+                    } else {
                         Row {
                             Checkbox(checked = local, onCheckedChange = { local = it })
                             Text("也允许本机脚本更新专属文件来唤醒")

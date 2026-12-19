@@ -263,7 +263,12 @@ class TaskRepository:
         limit: int = 50,
     ) -> list[Task]:
         """按创建时间倒序列出任务；project_id / status / origin 为可选过滤条件（列表页用）。"""
-        statement = select(Task).order_by(Task.created_at.desc(), Task.id.desc()).limit(limit)
+        statement = (
+            select(Task)
+            .where(Task.team_job_id.is_(None))
+            .order_by(Task.created_at.desc(), Task.id.desc())
+            .limit(limit)
+        )
         if project_id is not None:
             statement = statement.where(Task.project_id == project_id)
         if status is not None:
@@ -296,6 +301,7 @@ class TaskRepository:
                 func.count(TaskMessage.id).label("message_count"),
                 func.max(TaskMessage.seq).label("last_seq"),
             )
+            .where(TaskMessage.kind.not_in(("team_report", "wake_event")))
             .group_by(TaskMessage.task_id)
             .subquery()
         )
@@ -307,6 +313,7 @@ class TaskRepository:
                 last.created_at,
                 last.content,
             )
+            .where(Task.team_job_id.is_(None))
             .outerjoin(stats, stats.c.task_id == Task.id)
             .outerjoin(last, and_(last.task_id == Task.id, last.seq == stats.c.last_seq))
             .order_by(func.coalesce(last.created_at, Task.created_at).desc(), Task.id.desc())
@@ -945,7 +952,12 @@ class TaskRepository:
             logger.warning("消息上下文摄入失败 task=%s", task_id, exc_info=True)
 
     async def list_messages(
-        self, task_id: uuid.UUID, *, limit: int = 30, before: int | None = None
+        self,
+        task_id: uuid.UUID,
+        *,
+        limit: int = 30,
+        before: int | None = None,
+        visible_only: bool = False,
     ) -> tuple[list[TaskMessage], bool]:
         """按 seq 升序返回一段消息，以及"是否还有更早的消息"。
 
@@ -956,6 +968,8 @@ class TaskRepository:
             if await session.get(Task, task_id) is None:
                 raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
             statement = select(TaskMessage).where(TaskMessage.task_id == task_id)
+            if visible_only:
+                statement = statement.where(TaskMessage.kind.not_in(("team_report", "wake_event")))
             if before is not None:
                 statement = statement.where(TaskMessage.seq < before)
             rows = list(

@@ -53,13 +53,13 @@ import top.qiuli55.flux.mobile.data.TeamMessage
  * 与 ViewModel 同口径：每次操作都经 FluxEnv 取最新配置构造 api，
  * 不做本地伪造数据；没有协同记录时进度卡片不渲染。
  */
-private suspend fun teamApi(): FluxApi = FluxEnv.api(FluxEnv.configWithFreshToken())
+internal suspend fun teamApi(): FluxApi = FluxEnv.api(FluxEnv.configWithFreshToken())
 
 private val TEAM_TERMINAL = setOf("completed", "failed", "cancelled")
 
 /** 顶栏「更多」菜单项：显示并切换当前对话的团队模式。 */
 @Composable
-internal fun TeamModeMenuItem(conversationId: String, onDismiss: () -> Unit = {}) {
+internal fun TeamModeMenuItem(conversationId: String, onChanged: (Boolean) -> Unit, onDismiss: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var enabled by remember { mutableStateOf<Boolean?>(null) }
@@ -69,16 +69,17 @@ internal fun TeamModeMenuItem(conversationId: String, onDismiss: () -> Unit = {}
     }
     FluxMenuRow(
         icon = Icons.Outlined.Groups,
-        label = "团队模式",
+        label = "Swarm 团队模式",
         enabled = !busy && enabled != null,
         onClick = {
             val next = !(enabled ?: return@FluxMenuRow)
-            onDismiss()
             scope.launch {
                 busy = true
                 try {
                     val outcome = teamApi().setTeamMode(conversationId, next)
                     enabled = outcome.teamMode
+                    onChanged(outcome.teamMode)
+                    onDismiss()
                     Toast.makeText(
                         context,
                         if (outcome.teamMode) "团队模式已开启：这个对话可以启动多个子 Agent 协同" else "团队模式已关闭",
@@ -106,9 +107,9 @@ internal fun TeamModeMenuItem(conversationId: String, onDismiss: () -> Unit = {}
     )
 }
 
-/** 聊天内的 Swarm 协同卡片：Members / Board 双视图，可直接 steer 唤醒 worker。 */
+/** 聊天内的 Swarm 协同卡片：Members / Board 双视图，仅查看子任务与审批。 */
 @Composable
-internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier) {
+internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier, onStop: () -> Unit = {}) {
     var jobs by remember { mutableStateOf<List<TeamJob>>(emptyList()) }
     var statuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var expandedJob by remember { mutableStateOf<String?>(null) }
@@ -145,6 +146,10 @@ internal fun TeamJobsCard(conversationId: String, modifier: Modifier = Modifier)
     }
     if (jobs.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (jobs.any { it.status == "running" }) {
+            Label("停止主任务及所有子 Agent", 11f, V2Colors.rose,
+                modifier = Modifier.clickable(onClick = onStop).padding(vertical = 6.dp))
+        }
         jobs.forEach { job ->
             TeamJobCard(
                 job = job,
@@ -168,12 +173,8 @@ private fun TeamJobCard(
     val running = job.status == "running"
     val doneCount = job.members.count { TEAM_TERMINAL.contains(statuses[it.taskId]) }
     var tab by remember { mutableStateOf("members") }
-    var draft by remember { mutableStateOf("") }
-    var target by remember { mutableStateOf("all") }
-    var targetMenuOpen by remember { mutableStateOf(false) }
-    var sending by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    var detail by remember(job.id) { mutableStateOf<String?>(null) }
+    detail?.let { id -> WorkerActivity(id) { detail = null } }
     Column(
         Modifier
             .fillMaxWidth()
@@ -195,7 +196,7 @@ private fun TeamJobCard(
             Label("团队协同 · ${job.members.size} 个子 Agent", 12.5f, V2Colors.ink(.88f), FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             Label(
-                if (running) "并行运行中" else if (job.status == "completed") "已完成" else "有子任务失败",
+                if (job.status == "cancelled") "已停止" else if (running) "并行运行中" else if (job.status == "completed") "已完成" else "有子任务失败",
                 10.5f,
                 if (running) V2Colors.accent else V2Colors.ink(.50f),
             )
@@ -204,7 +205,7 @@ private fun TeamJobCard(
         }
         Spacer(Modifier.height(3.dp))
         Label(
-            (if (running) "已完成 $doneCount/${job.members.size}" else "结果已汇总到当前对话") +
+            (if (running) "已完成 $doneCount/${job.members.size}" else if (job.status == "cancelled") "已停止后续汇报" else "子任务已结束") +
                 (if (job.verify) " · 含验证者" else "") +
                 (if (!running && !job.verify) " · 未请求复核" else ""),
             10.5f,
@@ -245,18 +246,25 @@ private fun TeamJobCard(
         }
         if (!expanded || tab == "members") {
             job.members.forEach { member ->
-                val status = if (running) statuses[member.taskId] else if (job.status == "completed") "completed" else statuses[member.taskId]
+                val status = if (running) statuses[member.taskId] else if (job.status == "completed") "completed" else statuses[member.taskId] ?: job.status
+                if (status == "waiting_for_user_decision") {
+                    androidx.compose.runtime.key(member.taskId) { WorkerApproval(member.taskId, member.title) }
+                }
                 val (text, color) = when (status) {
                     "completed" -> "完成" to V2Colors.ink(.50f)
-                    "failed", "cancelled" -> "失败" to V2Colors.rose
+                    "failed" -> "失败" to V2Colors.rose
+                    "cancelled" -> "已停止" to V2Colors.ink(.45f)
+                    "waiting_for_user_decision" -> "待审批" to V2Colors.amber
                     "running" -> "运行中" to V2Colors.accent
                     else -> "排队中" to V2Colors.ink(.40f)
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    Modifier.fillMaxWidth().clickable { detail = member.taskId }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(5.dp).background(color, CircleShape))
+                    if (status == "running") androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp), color = color, strokeWidth = 1.5.dp,
+                    ) else Box(Modifier.size(5.dp).background(color, CircleShape))
                     Spacer(Modifier.width(7.dp))
                     Label(
                         member.label.ifBlank { member.title },
@@ -297,77 +305,6 @@ private fun TeamJobCard(
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Label(
-                        if (target == "all") "全部 worker" else job.members.firstOrNull { it.taskId == target }?.label?.ifBlank { "单个 worker" } ?: "单个 worker",
-                        10.5f,
-                        V2Colors.ink(.60f),
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(V2Colors.ink(.05f))
-                            .clickable { targetMenuOpen = true }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                    )
-                    FluxPickerMenu(
-                        expanded = targetMenuOpen,
-                        onDismissRequest = { targetMenuOpen = false },
-                        width = 208.dp,
-                        testTag = "v2_team_steer_target_menu",
-                    ) {
-                        FluxPickerRow(
-                            selected = target == "all",
-                            testTag = "v2_team_steer_all",
-                            onClick = { targetMenuOpen = false; target = "all" },
-                        ) {
-                            Label("全部 worker", 12f, V2Colors.ink(.88f), maxLines = 1)
-                        }
-                        job.members.forEach { member ->
-                            FluxPickerRow(
-                                selected = target == member.taskId,
-                                testTag = "v2_team_steer_${member.taskId}",
-                                onClick = { targetMenuOpen = false; target = member.taskId },
-                            ) {
-                                Label(member.label.ifBlank { member.title }, 12f, V2Colors.ink(.88f), maxLines = 1)
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    placeholder = { Text("给 worker 追加指令…") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(6.dp))
-                Label(
-                    if (sending) "…" else "发送",
-                    12f,
-                    if (draft.isBlank() || sending) V2Colors.ink(.30f) else V2Colors.accent,
-                    FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = draft.isNotBlank() && !sending) {
-                            scope.launch {
-                                sending = true
-                                try {
-                                    teamApi().steerTeamJob(job.id, draft.trim(), target)
-                                    draft = ""
-                                    Toast.makeText(context, "已写入消息板并唤醒 worker", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "发送失败：${e.message}", Toast.LENGTH_SHORT).show()
-                                } finally {
-                                    sending = false
-                                }
-                            }
-                        }
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                )
-            }
         }
     }
 }
@@ -379,7 +316,7 @@ internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var members by remember { mutableStateOf<List<TeamMember>?>(null) }
     var agents by remember { mutableStateOf<List<Agent>>(emptyList()) }
-    var maxParallel by remember { mutableIntStateOf(4) }
+    var maxParallel by remember { mutableIntStateOf(5) }
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -422,7 +359,7 @@ internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
             Text("团队模式", style = FluxTheme.type.titleL, color = FluxTheme.colors.ink)
             Spacer(Modifier.height(6.dp))
             Text(
-                "在对话右上角「更多」里打开后，主 Agent 会把可并行的子任务派给这些成员，结果汇总回当前对话。",
+                "在对话加号里开启 Swarm。成员留空时跟随主对话的 Agent 和模型。默认最多同时运行 5 个，按需分配，最高 15 个。",
                 style = FluxTheme.type.caption,
                 color = FluxTheme.colors.secondary,
             )
@@ -464,7 +401,7 @@ internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
                 }.padding(horizontal = 10.dp, vertical = 4.dp))
                 Label("$maxParallel", 13f, V2Colors.ink(.90f), FontWeight.SemiBold)
                 Label("+", 15f, V2Colors.ink(.60f), modifier = Modifier.clickable {
-                    maxParallel = (maxParallel + 1).coerceAtMost(8)
+                    maxParallel = (maxParallel + 1).coerceAtMost(15)
                 }.padding(horizontal = 10.dp, vertical = 4.dp))
                 Spacer(Modifier.weight(1f))
                 Label(
@@ -617,4 +554,64 @@ private fun TeamMemberEditor(
             )
         }
     }
+}
+
+@Composable
+private fun WorkerActivity(id: String, dismiss: () -> Unit) {
+    var items by remember(id) { mutableStateOf<List<top.qiuli55.flux.mobile.data.TaskMessage>>(emptyList()) }
+    var error by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        while (true) {
+            runCatching { teamApi().listMessages(id, 100) }.onSuccess { items = it; error = false }
+                .onFailure { error = true }
+            delay(3000)
+        }
+    }
+    SheetFrame(onDismiss = dismiss, maxHeightFraction = .8f) {
+        SheetHeader(title = "子 Agent 动态", subtitle = "只读 · 最近 100 条记录", onClose = dismiss)
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (error) Label("连接中断，正在重试", 12f, V2Colors.rose)
+            if (items.isEmpty()) Label("等待执行记录", 12f, V2Colors.ink(.55f))
+            items.asReversed().filter { it.kind !in setOf("secure_input", "secure_input_result", "handoff") }.forEach {
+                if (it.content.isNotBlank()) {
+                    Label("#${it.seq} · ${it.kind}", 10f, V2Colors.ink(.45f))
+                    Text(it.content, color = V2Colors.ink(.85f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkerApproval(id: String, title: String) {
+    var card by remember(id) { mutableStateOf<V2ApprovalCard?>(null) }
+    var busy by remember(id) { mutableStateOf(false) }
+    var error by remember(id) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(id) {
+        while (true) {
+            runCatching {
+                val api = teamApi()
+                val current = api.getTask(id).pendingDecision?.id
+                card = if (current == null) null else api.listMessages(id).asReversed()
+                    .mapNotNull { parseApprovalCard(it.payload) }.firstOrNull { it.id == current && it.status == "pending" }
+            }
+            delay(3000)
+        }
+    }
+    fun decide(key: String, allow: Boolean) {
+        if (busy || key != card?.id) return
+        busy = true
+        scope.launch {
+            try {
+                teamApi().chooseDecision(id, key, if (allow) "choose" else "reject", if (allow) "允许" else null, null)
+                card = null
+            } catch (e: Exception) {
+                error = e.message ?: "审批失败"
+            } finally { busy = false }
+        }
+    }
+    card?.let { ApprovalCardMessage(it, title, { key -> decide(key, true) }, { key -> decide(key, false) }) }
+    if (error.isNotBlank()) Label(error, 11f, V2Colors.rose)
 }
