@@ -163,6 +163,7 @@ class TaskRepository:
         agent_capabilities: dict[str, Any] | None = None,
         workspace_root: str | None = None,
         automation_id: uuid.UUID | None = None,
+        team_job_id: uuid.UUID | None = None,
         context_source_id: uuid.UUID | None = None,
         client_request_id: str | None = None,
     ) -> Task:
@@ -205,6 +206,7 @@ class TaskRepository:
                 agent_capabilities=agent_capabilities,
                 workspace_root=workspace_root,
                 automation_id=automation_id,
+                team_job_id=team_job_id,
                 context_source_id=context_source_id,
                 client_request_id=(client_request_id or "").strip()[:64] or None,
             )

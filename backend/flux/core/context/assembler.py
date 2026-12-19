@@ -131,9 +131,12 @@ class ContextAssembler:
         *,
         purpose: str = "execute",
         budget: int = DEFAULT_BUDGET_CHARS,
+        token_counter=None,
         failed_change_id: UUID | None = None,
     ) -> dict:
-        if purpose not in PURPOSES or not 0 < budget <= MAX_BUDGET:
+        measure = token_counter.count if token_counter else len
+        unit = "tokens" if token_counter else "characters"
+        if purpose not in PURPOSES or budget <= 0 or (not token_counter and budget > MAX_BUDGET):
             raise ValidationError("上下文用途或字符预算无效")
         async with self._snapshot() as session:
             task = await session.get(Task, task_id)
@@ -154,38 +157,63 @@ class ContextAssembler:
                 "unverified_claims": [],
                 "open_questions": [],
                 "refs": [],
-                "budget": {"unit": "characters", "limit": budget},
+                "budget": {"unit": unit, "limit": budget},
             }
         for section, item in required:
             package[section].append(item)
             package["refs"].append(item["ref"])
-        required_chars = len(render(package))
+        if token_counter:
+            package["budget"].update(
+                estimated=token_counter.encoding is None, window=token_counter.window
+            )
+        required_chars = measure(render(package))
         if required_chars > budget:
             raise ValidationError(
-                "必需的上下文超出字符预算",
+                f"必需上下文需要 {required_chars:,} Token，可用 {budget:,}"
+                if token_counter
+                else "必需的上下文超出字符预算",
                 details={
                     "budget": budget,
                     "required_chars": required_chars,
                     "options": ["提高预算", "缩小当前任务范围"],
                 },
             )
+        if token_counter:
+            # Typical case fits in one pass. Fall back to priority packing on overflow.
+            trial = {
+                key: list(value) if isinstance(value, list) else value
+                for key, value in package.items()
+            }
+            seen = set(trial["refs"])
+            for section, item in candidates:
+                if item["ref"] in seen:
+                    continue
+                seen.add(item["ref"])
+                trial["refs"].append(item["ref"])
+                if section:
+                    trial[section].append(item)
+            if measure(render(trial)) <= budget:
+                package = trial
+        seen = set(package["refs"])
         for section, item in candidates:
-            if item["ref"] in package["refs"]:
+            if item["ref"] in seen:
                 continue
             package["refs"].append(item["ref"])
             if section:
                 package[section].append(item)
-            if len(render(package)) > budget:
+            if measure(render(package)) > budget:
                 if section:
                     package[section].pop()
-                if len(render(package)) > budget:
+                if measure(render(package)) > budget:
                     package["refs"].pop()
+                    continue
+            seen.add(item["ref"])
         included_count = sum(
             len(package[key])
             for key in ("confirmed_decisions", "evidence", "unverified_claims", "open_questions")
         )
         package["budget"].update(
-            used=len(render(package)),
+            used=measure(render(package)),
             required=required_chars,
             omitted=max(0, len(required) + len(candidates) - included_count),
         )
@@ -305,6 +333,26 @@ class ContextAssembler:
             .limit(20)
         )
         for index, msg in enumerate(messages):
+            if (
+                include_runs
+                and index
+                and task.context_compact_seq
+                and msg.seq <= task.context_compact_seq
+            ):
+                # Keep original revisions fetchable. Redact before excerpting.
+                clean = self._clean(msg.content)
+                excerpt = (
+                    clean
+                    if len(clean) <= 240
+                    else clean[:140] + " … [节选，按引用取回原文] … " + clean[-80:]
+                )
+                candidates.append(
+                    (
+                        "evidence" if index <= 5 else None,
+                        self._record("message", msg.id, excerpt, anchor=msg.content),
+                    )
+                )
+                continue
             item = ("evidence", self._record("message", msg.id, msg.content))
             # 长对话里仅本轮原话必留。旧消息仍按原文引用并优先装入较新的记录。
             if include_runs and index == 0:

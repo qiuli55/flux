@@ -43,6 +43,7 @@ SPEC_TABLES = {
     # §11.2 之外的新增表：Solo 任务执行中心的对话消息（任务消息/步骤落库）。
     # 会话数据依附于任务，删除任务即级联清理，同样受本文件全部约束。
     "task_messages",
+    "task_pending_messages",
     # §11.2 之外的新增表：Artifacts 页面 / 文档成品（默认私有，设计稿仍由 Luma 持有）。
     # 与 task_messages 分离：成品有自己的版本与正文，对话里只落一张引用卡片。
     "artifacts",
@@ -156,6 +157,13 @@ def test_metadata_matches_spec_table_list() -> None:
 def test_every_table_has_uuid_pk_and_timestamps() -> None:
     """§11.5：主键一律 UUID，每张表必须有 created_at / updated_at。"""
     for name, table in Base.metadata.tables.items():
+        if name == "task_pending_messages":
+            # Sequence doubles as the durable FIFO key (including SQLite rowid).
+            assert list(table.primary_key.columns.keys()) == ["seq"]
+            assert table.c.seq.type.python_type is int
+            assert table.c.launch_key.unique and table.c.run_id.unique
+            assert not table.c.task_id.nullable
+            continue
         if name in {"context_run_inputs", "agent_runs", "context_steps", "context_blobs"}:
             assert tuple(table.primary_key.columns)
             continue

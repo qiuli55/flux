@@ -582,10 +582,31 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         persistDraftState(_state.value.draft, updated)
     }
 
-    /** 「继续聊」：同一占用等级不再打扰；涨到下一档（full）会再提醒一次。 */
     fun continueInCurrentChat() {
-        val level = _state.value.contextUsage?.level ?: return
-        _state.value = _state.value.copy(contextDismissedLevel = level)
+        val before = _state.value.contextUsage ?: return
+        if (_state.value.handoffBusy) return
+        if (before.windowTokens <= 0) {
+            _state.value = _state.value.copy(contextDismissedLevel = before.level)
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(handoffBusy = true)
+            try {
+                val after = api().compactTaskContext(taskId)
+                val prefix = if (after.estimated) "预计" else ""
+                _state.value = _state.value.copy(contextUsage = after,
+                    contextDismissedLevel = null,
+                    notice = if (after.usedTokens < before.usedTokens)
+                        "下一轮输入$prefix ${before.usedTokens} → ${after.usedTokens} Token，原消息已保留"
+                    else "没有可进一步压缩的历史，原消息已保留")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(notice = e.message ?: "压缩失败，请重试")
+            } finally {
+                _state.value = _state.value.copy(handoffBusy = false)
+            }
+        }
     }
 
     /** 在源对话中获取交接引用。失败时保留当前页面。 */

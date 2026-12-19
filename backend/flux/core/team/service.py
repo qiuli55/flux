@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from flux.core.team import lifecycle
 from flux.enums import TaskStatus
 from flux.errors import BadRequestError, NotFoundError, ValidationError
 from flux.models.team import TeamJob, TeamMessage, TeamSettings
@@ -19,7 +20,7 @@ from flux.models.team import TeamJob, TeamMessage, TeamSettings
 logger = logging.getLogger(__name__)
 
 #: 一次 spawn 最多派多少子任务（防止模型给出爆炸式拆分）
-MAX_SUBTASKS = 8
+MAX_SUBTASKS = 15
 #: 结果汇总轮询间隔 / 最长等待
 _POLL_SECONDS = 2.0
 _MAX_WAIT_SECONDS = 1800.0
@@ -43,29 +44,6 @@ class TeamService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
         # 全后端共享的并发名额：同一份单例团队设置约束所有 Job（含并发创建的多个 Job）。
-        self._slot_lock = asyncio.Lock()
-        self._slots: asyncio.Semaphore | None = None
-        self._slots_parallel = 0
-        self._active_members = 0
-
-    async def _acquire_slot(self, parallel: int) -> asyncio.Semaphore:
-        """领取一个运行名额；设置变更时在没有活跃成员后按新值重建信号量。"""
-        async with self._slot_lock:
-            if self._slots is None or (
-                self._slots_parallel != parallel and self._active_members == 0
-            ):
-                self._slots = asyncio.Semaphore(parallel)
-                self._slots_parallel = parallel
-            slots = self._slots
-        await slots.acquire()
-        async with self._slot_lock:
-            self._active_members += 1
-        return slots
-
-    async def _release_slot(self, slots: asyncio.Semaphore) -> None:
-        async with self._slot_lock:
-            self._active_members -= 1
-        slots.release()
 
     # --- 配置 ---
 
@@ -73,7 +51,7 @@ class TeamService:
         async with self._session_factory() as session:
             row = await session.scalar(select(TeamSettings).where(TeamSettings.singleton == 1))
             if row is None:
-                row = TeamSettings(id=uuid.uuid4(), singleton=1, members=[], max_parallel=4)
+                row = TeamSettings(id=uuid.uuid4(), singleton=1, members=[], max_parallel=5)
                 session.add(row)
                 await session.commit()
                 await session.refresh(row)
@@ -104,7 +82,7 @@ class TeamService:
             raise ValidationError(
                 "max_parallel 必须是整数", details={"param": "max_parallel"}
             ) from exc
-        parallel = max(1, min(8, parallel))
+        parallel = max(1, min(15, parallel))
         async with self._session_factory() as session:
             row = await session.scalar(select(TeamSettings).where(TeamSettings.singleton == 1))
             if row is None:
@@ -130,7 +108,25 @@ class TeamService:
         verify: bool = False,
     ) -> TeamJob:
         settings = await self.settings()
+        parent_task = await container.task_repo.get(parent_task.id)
+        if parent_task.team_job_id or not parent_task.team_mode:
+            raise BadRequestError("仅开启团队模式的主对话可派发")
         members = self.enabled_members(settings)
+        if not settings.members and parent_task.agent_id and parent_task.model_source != "flux":
+            members = [
+                dict(
+                    agent_id=str(parent_task.agent_id),
+                    model=parent_task.model,
+                    key_id=str(parent_task.api_key_id or ""),
+                    label="",
+                )
+            ]
+        identities = {
+            (str(x.get("title", "")).strip(), str(x.get("instruction", "")).strip())
+            for x in subtasks
+        }
+        if len(identities) != len(subtasks) or any(not body for _, body in identities):
+            raise ValidationError("请去除重复子任务并明确各自职责")
         if not members:
             raise BadRequestError(
                 "团队模式还没有配置子 Agent；请先在设置里添加团队成员",
@@ -179,6 +175,10 @@ class TeamService:
                 description=f"{title}\n\n{brief}",
                 priority=100,
                 project_id=parent_task.project_id,
+                team_job_id=job_id,
+                permission_mode=parent_task.permission_mode,
+                decision_mode=parent_task.decision_mode,
+                workspace_root=parent_task.workspace_root,
                 agent_id=uuid.UUID(str(member["agent_id"])),
                 model=(member.get("model") or None),
                 api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
@@ -231,35 +231,28 @@ class TeamService:
         job = await self.job(job_id)
         if job is None:
             return
-        terminal = {
-            TaskStatus.COMPLETED,
-            TaskStatus.FAILED,
-            TaskStatus.CANCELLED,
-        }
 
         async def run_one(member: dict[str, Any]) -> None:
             child_id = uuid.UUID(str(member["task_id"]))
-            slots = await self._acquire_slot(parallel)
+            while True:
+                action = await lifecycle.acquire(container, job, child_id)
+                if action == "skip":
+                    return
+                if action == "start":
+                    break
+                await asyncio.sleep(min(_POLL_SECONDS, 0.3))
+            child = await container.task_repo.get(child_id)
+            if child.status != "pending":
+                return
             try:
-                child = await container.task_repo.get(child_id)
-                if child is None or child.status in terminal:
-                    return
-                try:
-                    await self._ensure_paid_allowed(container, child)
-                    await container.task_run_service.start(child)
-                except Exception:  # noqa: BLE001 - 启动失败要落到看板，不能静默
-                    logger.exception("worker 启动失败 job=%s child=%s", job_id, child_id)
-                    with contextlib.suppress(Exception):
-                        await container.task_repo.set_status(child_id, TaskStatus.FAILED)
-                    return
-                deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS
-                while _utcnow().timestamp() < deadline:
-                    current = await container.task_repo.get(child_id)
-                    if current is None or current.status in terminal:
-                        return
-                    await asyncio.sleep(_POLL_SECONDS)
-            finally:
-                await self._release_slot(slots)
+                await self._ensure_paid_allowed(container, child)
+                await container.task_run_service.start(child)
+            except Exception:
+                logger.exception("worker 启动失败 job=%s child=%s", job_id, child_id)
+                current = await container.task_repo.get(child_id)
+                if current.status == "pending" and not current.run_id:
+                    await container.task_repo.set_status(child_id, TaskStatus.FAILED)
+                    await lifecycle.report(container, job_id, child_id)
 
         await asyncio.gather(
             *(run_one(member) for member in (job.members or [])),
@@ -347,11 +340,14 @@ class TeamService:
             child = await container.task_repo.get(child_id)
             if child is None:
                 continue
-            if child.status == TaskStatus.RUNNING:
+            if await lifecycle.acquire(container, job, child_id, resume=True) != "start":
                 already_running.append(str(child_id))
                 continue
             with contextlib.suppress(Exception):
+                child = await container.task_repo.get(child_id)
+                await self._ensure_paid_allowed(container, child)
                 await container.task_run_service.start(child, followup=followup)
+                asyncio.create_task(self._monitor(container, job_id))
                 resumed.append(str(child_id))
         return {
             "message": message.to_dict(),
@@ -393,7 +389,7 @@ class TeamService:
             for member in job.members or []:
                 child_id = uuid.UUID(str(member["task_id"]))
                 child = await container.task_repo.get(child_id)
-                if child is not None and child.status == TaskStatus.RUNNING:
+                if child is not None and child.status == TaskStatus.RUNNING and not child.run_id:
                     with contextlib.suppress(Exception):
                         await container.task_repo.set_status(child_id, TaskStatus.CANCELLED)
                         from flux.core.task_engine.repository import MessageDraft
@@ -428,7 +424,19 @@ class TeamService:
     async def _run_verifier(self, container: Any, job: TeamJob, summary: str) -> str:
         """spawn(verify=true) 时追加的验证者：审一遍团队产出，给出结论与必须修正的点。"""
         settings = await self.settings()
+        parent_task = await container.task_repo.get(job.parent_task_id)
+        if parent_task.team_job_id or not parent_task.team_mode:
+            raise BadRequestError("仅开启团队模式的主对话可派发")
         members = self.enabled_members(settings)
+        if not settings.members and parent_task.agent_id and parent_task.model_source != "flux":
+            members = [
+                dict(
+                    agent_id=str(parent_task.agent_id),
+                    model=parent_task.model,
+                    key_id=str(parent_task.api_key_id or ""),
+                    label="",
+                )
+            ]
         if not members:
             return ""
         member = members[0]
@@ -443,7 +451,10 @@ class TeamService:
                     f"{summary}"
                 ),
                 priority=100,
-                project_id=None,
+                project_id=parent_task.project_id,
+                permission_mode=parent_task.permission_mode,
+                decision_mode=parent_task.decision_mode,
+                workspace_root=parent_task.workspace_root,
                 agent_id=uuid.UUID(str(member["agent_id"])),
                 model=(member.get("model") or None),
                 api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
@@ -482,11 +493,15 @@ class TeamService:
             child_ids = [uuid.UUID(str(m["task_id"])) for m in (job.members or [])]
             deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS
             while True:
+                if (await self.job(job_id)).status != "running":
+                    return
                 tasks = []
                 for child_id in child_ids:
                     task = await container.task_repo.get(child_id)
                     if task is not None:
                         tasks.append(task)
+                        if task.team_job_id and task.status in ("completed", "failed"):
+                            await lifecycle.report(container, job_id, task.id)
                 terminal = {
                     TaskStatus.COMPLETED,
                     TaskStatus.FAILED,
@@ -494,6 +509,8 @@ class TeamService:
                 }
                 if len(tasks) == len(child_ids) and all(task.status in terminal for task in tasks):
                     break
+                if any(t.status == "waiting_for_user_decision" for t in tasks):
+                    deadline = _utcnow().timestamp() + _MAX_WAIT_SECONDS
                 if _utcnow().timestamp() > deadline:
                     await self._finish(job_id, "failed", "等待子 Agent 超时")
                     return
@@ -538,27 +555,15 @@ class TeamService:
             verdict_failed = bool(verdict) and verdict.lstrip().startswith("不通过")
             status = "completed" if failures == 0 and not verdict_failed else "failed"
 
-            # 团队报告落回父对话（用户在同一个对话里看到每个子 Agent 的产出）
-            from flux.core.task_engine.repository import MessageDraft
-            from flux.enums import TaskMessageRole
+            # A board summary never triggers an additional Run.
+            if not any(t.team_job_id for t in tasks):
+                from flux.core.task_engine.repository import MessageDraft
 
-            await container.task_repo.add_messages(
-                parent_id,
-                [
-                    MessageDraft(
-                        role=TaskMessageRole.ASSISTANT.value,
-                        kind="text",
-                        content=summary,
-                    )
-                ],
-            )
-            await self._finish(job_id, status, summary, verdict)
-
-            # 让主 Agent 基于团队结果续写最终答复（父任务仍在跑时不打断它）
-            parent = await container.task_repo.get(parent_id)
-            if parent is not None and parent.status != TaskStatus.RUNNING:
-                with contextlib.suppress(Exception):
-                    await container.task_run_service.start(parent, followup=summary)
+                await container.task_repo.add_messages(
+                    parent_id, [MessageDraft(role="assistant", kind="text", content=summary)]
+                )
+            if (await self.job(job_id)).status == "running":
+                await self._finish(job_id, status, summary, verdict)
         except Exception:  # noqa: BLE001 - 后台汇总失败不能拖垮进程
             logger.exception("团队任务汇总失败 job=%s", job_id)
             with contextlib.suppress(Exception):

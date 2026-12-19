@@ -37,7 +37,7 @@ class TeamSettings(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     members: Mapped[list] = mapped_column(JSON, default=list)
     #: 同时在跑的子任务上限
     max_parallel: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=4, server_default="4"
+        Integer, nullable=False, default=5, server_default="5"
     )
 
     def to_dict(self) -> dict[str, Any]:

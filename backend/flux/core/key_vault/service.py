@@ -39,6 +39,7 @@ from flux.core.agent_runtime.model_catalog import (
 from flux.core.agent_runtime.platforms import secure_file
 from flux.core.agent_runtime.runtimes.base import ModelChannel
 from flux.core.context.secretbox import SecretBox
+from flux.core.key_vault.profiles import discover, validate_profiles
 from flux.errors import BadRequestError, ConfigurationError, ConflictError, NotFoundError
 from flux.logging import get_logger
 from flux.models.api_key import ApiKey
@@ -258,6 +259,23 @@ class KeyVaultService:
 
     # --- 写入 ---
 
+    async def refresh_catalog(self, key_id):
+        row = await self.get(key_id)
+        if row.provider in SUBSCRIPTION_RUNTIMES or not row.enabled:
+            raise BadRequestError("只能读取已启用的 API 密钥目录")
+        channel = await self._channel(row, row.models[0] if row.models else "")
+        catalog = await discover(channel)
+        if not catalog:
+            raise BadRequestError("目录未返回可用模型，保留已有配置")
+        async with self._session_factory() as session:
+            current = await session.get(ApiKey, row.id, with_for_update=True)
+            fields = ("provider", "key_ciphertext", "base_url", "anthropic_base_url", "enabled")
+            if not current or any(getattr(current, k) != getattr(row, k) for k in fields):
+                raise BadRequestError("连接配置已变更，请重新读取")
+            current.model_catalog = catalog
+            await session.commit()
+        return catalog
+
     async def create(
         self,
         *,
@@ -267,6 +285,7 @@ class KeyVaultService:
         anthropic_base_url: str = "",
         api_key: str = "",
         models: Iterable[str] = (),
+        profiles: dict | None = None,
         wire_api: str = "",
         enabled: bool = True,
     ) -> ApiKey:
@@ -277,6 +296,7 @@ class KeyVaultService:
         )
         clean_wire_api = _normalize_wire_api(wire_api)
         clean_models = _normalize_models(models)
+        validate_profiles(clean_models, profiles or {}, {})
         secret = _require_api_key(api_key)
         row = ApiKey(
             name=clean_name,
@@ -285,6 +305,7 @@ class KeyVaultService:
             anthropic_base_url=clean_ac_url,
             wire_api=clean_wire_api,
             models=clean_models,
+            model_configurations=profiles or {},
             key_ciphertext=self._seal(secret),
             key_hint=_hint(secret),
             enabled=bool(enabled),
@@ -318,6 +339,7 @@ class KeyVaultService:
         anthropic_base_url: object = _UNSET,
         api_key: object = _UNSET,
         models: object = _UNSET,
+        profiles: object = _UNSET,
         wire_api: object = _UNSET,
         enabled: object = _UNSET,
     ) -> ApiKey:
@@ -328,6 +350,7 @@ class KeyVaultService:
                 raise NotFoundError(f"密钥 {key_id} 不存在", details={"key_id": str(key_id)})
             if row.provider in SUBSCRIPTION_RUNTIMES:
                 raise BadRequestError("请在「订阅与账号」管理该登录态")
+            original = (row.provider, row.base_url, row.anthropic_base_url, row.key_ciphertext)
             if name is not _UNSET:
                 row.name = _require_name(str(name))
             if provider is not _UNSET:
@@ -347,6 +370,18 @@ class KeyVaultService:
             if enabled is not _UNSET:
                 row.enabled = bool(enabled)
             # 兼容端点必须至少填写一个（OpenAI 格式或 AC 格式）；改完 provider 后统一校验
+            if original != (row.provider, row.base_url, row.anthropic_base_url, row.key_ciphertext):
+                row.model_catalog = {}
+            if profiles is not _UNSET:
+                row.model_configurations = profiles or {}
+            elif models is not _UNSET:
+                row.model_configurations = {
+                    k: v for k, v in (row.model_configurations or {}).items() if k in row.models
+                }
+            if models is not _UNSET or profiles is not _UNSET:
+                validate_profiles(
+                    row.models, row.model_configurations or {}, row.model_catalog or {}
+                )
             row.base_url, row.anthropic_base_url = _normalize_endpoints(
                 row.provider, row.base_url, row.anthropic_base_url
             )

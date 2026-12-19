@@ -25,7 +25,7 @@ class TeamMemberPayload(BaseModel):
 
 class TeamSettingsPayload(BaseModel):
     members: list[TeamMemberPayload] = Field(default_factory=list)
-    max_parallel: int = 4
+    max_parallel: int = Field(default=5, ge=1, le=15)
 
 
 class TeamModePayload(BaseModel):
@@ -60,6 +60,8 @@ async def set_team_mode(
     except ValueError as exc:
         raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": task_id}) from exc
     task = await container.task_repo.get(task_uuid)
+    if task.team_job_id:
+        raise NotFoundError("子 Agent 不可开启团队模式")
     task = await container.task_repo.set_team_mode(task_uuid, payload.enabled)
     return ok({"task_id": str(task.id), "team_mode": bool(task.team_mode)})
 
@@ -90,12 +92,4 @@ async def list_board_messages(
 async def steer_job(
     job_id: str, payload: TeamSteerPayload, container: Container = Depends(get_container)
 ) -> dict[str, object]:
-    """界面上的人给 worker 追加指令：写消息板 + 唤醒目标 worker。"""
-    result = await container.team.steer(
-        container=container,
-        job_id=uuid.UUID(job_id),
-        instruction=payload.instruction,
-        target=payload.target or "all",
-        author="user",
-    )
-    return ok(result)
+    raise NotFoundError("子 Agent 仅供查看，请通过主对话向主 Agent 发出指令")

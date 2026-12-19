@@ -198,7 +198,7 @@ internal fun contextUsageHint(level: String): String = when (level) {
     else -> "下一轮还有发送余量。"
 }
 
-/** 平台分配的是发送字符预算，历史条数单独展示。 */
+/** 下一轮输入和原生会话上次报告分开显示。 */
 @Composable
 internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Modifier) {
     val percent = usage.percent.coerceIn(0, 100)
@@ -226,11 +226,21 @@ internal fun ContextInfoContent(usage: TaskContextUsage, modifier: Modifier = Mo
                     Box(Modifier.fillMaxWidth(percent / 100f).height(4.dp).background(contextRingColor(usage)))
                 }
             }
+            if (usage.windowTokens > 0) {
+                if (usage.lastRuntimeTokens > 0) {
+                    Label("${usage.lastRuntime} 上次报告 ${numbers.format(usage.lastRuntimeTokens)} Token", 11f, V2Colors.ink(.57f))
+                }
+                val hint = if (usage.estimated) "估算 · " else ""
+                Label("$hint${numbers.format(usage.usedTokens)} / ${numbers.format(usage.windowTokens)} Token", 12f, V2Colors.ink(.73f))
+                Label("预留输出与工具空间后可用 ${numbers.format(usage.inputLimit)} Token", 11f, V2Colors.ink(.57f))
+                if (usage.windowSource == "default") Label("窗口未验证，暂按 256K", 11f, V2Colors.ink(.57f))
+            } else {
             Label("发送预算 · $used / $capacity 字符", 12f, V2Colors.ink(.73f))
             val over = usage.usedChars - usage.budgetChars
             if (over > 0) {
                 Label("超出预算 ${numbers.format(over)} 字符", 11f, V2Colors.rose)
             }
+        }
         }
         val count = usage.messageCount.coerceAtLeast(usage.usedMessages).coerceAtLeast(0)
         Label("可参考的历史 · ${numbers.format(count)} 条", 12f, V2Colors.ink(.73f))

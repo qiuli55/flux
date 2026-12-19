@@ -41,14 +41,14 @@ async def _wait_until(predicate, timeout: float = 2.0) -> bool:
 async def test_team_settings_defaults_and_validation(container):
     settings = await container.team.settings()
     assert settings.members == []
-    assert settings.max_parallel == 4
+    assert settings.max_parallel == 5
 
     updated = await container.team.update_settings(
         members=[{"agent_id": _agent_id(), "model": "gpt-5.5", "label": "研究员", "enabled": True}],
         max_parallel=99,
     )
     assert len(updated.members) == 1
-    assert updated.max_parallel == 8  # 封顶 8
+    assert updated.max_parallel == 15  # 硬上限
     assert updated.members[0]["model"] == "gpt-5.5"
 
     with pytest.raises(Exception, match="必须选择 Agent"):

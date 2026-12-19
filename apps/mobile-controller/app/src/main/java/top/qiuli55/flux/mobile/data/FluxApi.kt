@@ -217,6 +217,9 @@ class FluxApi(
         )
 
     /** 对话上下文占用：用于「上下文快满」提醒。 */
+    suspend fun compactTaskContext(taskId: String): TaskContextUsage =
+        post("api/v1/tasks/$taskId/context/compact", buildJsonObject {})
+
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")
 
@@ -400,6 +403,9 @@ class FluxApi(
 
     // ---------------------------------------------------------- 密钥库
 
+    suspend fun catalog(keyId: String): Map<String, ModelInfo> =
+        post("api/v1/keys/$keyId/catalog", buildJsonObject {})
+
     suspend fun listKeys(): List<ApiKeyEntry> = get("api/v1/keys")
 
     suspend fun createKey(
@@ -411,6 +417,7 @@ class FluxApi(
         models: List<String>,
         wireApi: String,
         enabled: Boolean,
+        profiles: Map<String, ModelProfile> = emptyMap(),
     ): ApiKeyEntry = post(
         "api/v1/keys",
         buildJsonObject {
@@ -420,6 +427,7 @@ class FluxApi(
             put("anthropic_base_url", anthropicBaseUrl.trim())
             put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            put("profiles", json.encodeToJsonElement(serializer<Map<String, ModelProfile>>(), profiles))
             put("wire_api", wireApi)
             put("enabled", enabled)
         },
@@ -436,6 +444,7 @@ class FluxApi(
         models: List<String>,
         wireApi: String,
         enabled: Boolean,
+        profiles: Map<String, ModelProfile> = emptyMap(),
     ): ApiKeyEntry = patch(
         "api/v1/keys/$keyId",
         buildJsonObject {
@@ -445,6 +454,7 @@ class FluxApi(
             put("anthropic_base_url", anthropicBaseUrl.trim())
             if (!apiKey.isNullOrBlank()) put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            put("profiles", json.encodeToJsonElement(serializer<Map<String, ModelProfile>>(), profiles))
             put("wire_api", wireApi)
             put("enabled", enabled)
         },

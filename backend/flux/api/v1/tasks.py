@@ -532,8 +532,13 @@ async def create_task(
             origin=payload.origin.value, grant_id=payload.grant_id
         )
     # 思考档位同样由当前 runtime + 模型判定；不支持时中文拒绝，不静默改成「关闭」。
+    requested_level = payload.thinking_level
+    if key_id and "thinking_level" not in payload.model_fields_set:
+        key = await container.key_vault.get(key_id)
+        profile = (key.model_configurations or {}).get(model or payload.model, {})
+        requested_level = profile.get("thinking") or requested_level
     thinking_level = ensure_thinking_level_supported(
-        runtime, model or (payload.model or ""), payload.thinking_level, action="设置"
+        runtime, model or (payload.model or ""), requested_level, action="设置"
     )
     avatar_shape, avatar_color = normalize_avatar(payload.avatar_shape, payload.avatar_color)
     # R5：会话启动时快照当前 Agent 的附加能力；关闭「弹选择题」时新会话强制 auto，
@@ -822,7 +827,61 @@ async def get_task_context(
         task_uuid, limit=limit, kinds=CONTEXT_MESSAGE_KINDS
     )
     usage = measure_context([], message_count=total, limit=limit, extra_chars=len(instruction))
-    return ok({**usage.to_dict(), "package": package})
+    from sqlalchemy import select
+
+    from flux.models.runtime_session import TaskRuntimeSession
+
+    async with container.session_factory() as session:
+        last = await session.scalar(
+            select(TaskRuntimeSession)
+            .where(
+                TaskRuntimeSession.task_id == task_uuid,
+                TaskRuntimeSession.agent_id == task.agent_id,
+            )
+            .order_by(TaskRuntimeSession.updated_at.desc())
+            .limit(1)
+        )
+    budget = package["budget"]
+    used = budget["instruction_tokens"]
+    ratio = used / budget["window"]
+    pressure = used / budget["input_limit"]
+    return ok(
+        {
+            **usage.to_dict(),
+            "package": package,
+            "last_runtime_tokens": last.context_tokens if last else 0,
+            "last_runtime": last.runtime_id if last else "",
+            "used_tokens": used,
+            "window_tokens": budget["window"],
+            "estimated": budget["estimated"],
+            "window_source": budget["window_source"],
+            "ratio": ratio,
+            "percent": round(100 * ratio),
+            "level": "full" if pressure >= 0.97 else "warning" if pressure >= 0.8 else "normal",
+            "input_limit": budget["input_limit"],
+        }
+    )
+
+
+@router.post("/{task_id}/context/compact")
+async def compact_task_context(
+    task_id: str, request: Request, container: Container = Depends(get_container)
+):
+    from sqlalchemy import func, select
+
+    require_assistant_owner(request, container.settings)
+    tid = _task_id(task_id)
+    async with pending.locked(container, tid) as (session, task, _):
+        if task.team_job_id:
+            raise ConflictError("子代理上下文只读")
+        latest = await session.scalar(
+            select(func.max(TaskMessage.seq)).where(
+                TaskMessage.task_id == tid, TaskMessage.role == "user", TaskMessage.kind == "text"
+            )
+        )
+        if latest:
+            task.context_compact_seq = max(task.context_compact_seq or 0, latest)
+    return await get_task_context(task_id, request, container)
 
 
 @router.post("/{task_id}/forward-upload")
@@ -2148,7 +2207,12 @@ async def cancel_task(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    from flux.core.team.lifecycle import stop_team
+
+    stopped_team = await stop_team(container, task_uuid)
     if task.status in _FINAL_STATUSES:
+        if stopped_team:
+            return ok(task_projection(container, task))
         if str(getattr(task, "model_source", "") or "") == "flux":
             # 重复取消幂等：不报错、不再撤销授权
             return ok(task_projection(container, task))

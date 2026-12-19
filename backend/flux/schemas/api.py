@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, StrictInt
 
+from flux.core.key_vault.profiles import Profile
 from flux.enums import (
     AcceptMode,
     AgentRole,
@@ -212,6 +213,7 @@ class ApiKeyCreateRequest(BaseModel):
     base_url: str = Field(default="", max_length=256)
     anthropic_base_url: str = Field(default="", max_length=256)
     api_key: str = Field(min_length=1, max_length=4096)
+    profiles: dict[str, Profile] = Field(default_factory=dict, max_length=128)
     models: list[str] = Field(default_factory=list)
     #: codex 的 wire_api：空 = 按供应商推导；兼容端点可选 chat / responses
     wire_api: str = Field(default="", max_length=16)
@@ -228,6 +230,7 @@ class ApiKeyUpdateRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=256)
     anthropic_base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=4096)
+    profiles: dict[str, Profile] | None = None
     models: list[str] | None = None
     wire_api: str | None = Field(default=None, max_length=16)
     enabled: bool | None = None

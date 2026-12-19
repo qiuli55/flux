@@ -14,21 +14,56 @@ SYMBOL = re.compile(
 )
 
 
+def _windows_readonly(root, parts):
+    """Validate the actual open file handle before reading any bytes (including junctions)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    from pathlib import Path
+
+    base = Path(root).resolve(strict=True)
+    path = base.joinpath(*parts)
+    for component in (path, *path.parents):
+        if component == base:
+            break
+        if component.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError("reparse point")
+    fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+    try:
+        get_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        get_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        get_path.restype = wintypes.DWORD
+        buf = ctypes.create_unicode_buffer(32768)
+        size = get_path(msvcrt.get_osfhandle(fd), buf, len(buf), 0)
+        if not 0 < size < len(buf):
+            raise OSError("cannot validate handle")
+        actual = buf.value.removeprefix("\\\\?\\")
+        if os.path.normcase(actual) != os.path.normcase(str(path)):
+            raise OSError("unexpected file target")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def inspect_file(root, name, prior):
     # Open each component relative to a pinned directory, never follow links.
-    if not root or not hasattr(os, "O_NOFOLLOW") or not PATH.fullmatch(name):
+    if not root or not PATH.fullmatch(name):
         return None
     parts = PurePosixPath(name).parts
     if len(parts) > 12:
         return None
     with ExitStack() as stack:
-        directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(root, directory)
-        stack.callback(os.close, fd)
-        for part in parts[:-1]:
-            fd = os.open(part, directory, dir_fd=fd)
+        if os.name == "nt":
+            f = _windows_readonly(root, parts)
+        else:
+            directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            fd = os.open(root, directory)
             stack.callback(os.close, fd)
-        f = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+            for part in parts[:-1]:
+                fd = os.open(part, directory, dir_fd=fd)
+                stack.callback(os.close, fd)
+            f = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
         stack.callback(os.close, f)
         info = os.fstat(f)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 262144:

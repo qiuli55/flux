@@ -137,7 +137,19 @@ def test_long_history_allows_continuing_the_original_task(settings, tmp_path, db
         _wait_status(client, task_id, "completed")
         package = _take(client.get(f"{PREFIX}/tasks/{task_id}/context"))["package"]
         assert package["budget"]["used"] <= package["budget"]["limit"]
-        assert package["budget"]["omitted"] > 0
+        assert package["budget"]["window"] == 256_000
+        assert package["budget"]["unit"] == "tokens"
+        compact_url = f"{PREFIX}/tasks/{task_id}/context/compact"
+        reduced = _take(client.post(compact_url))
+        assert reduced["package"]["budget"]["omitted"] > 0
+        assert 0 < reduced["used_tokens"] < package["budget"]["instruction_tokens"]
+        assert reduced["percent"] == round(reduced["used_tokens"] / 256_000 * 100)
+        assert _take(client.post(compact_url))["used_tokens"] == reduced["used_tokens"]
+        assert reduced["package"]["evidence"][0]["value"] == followup
+        assert (
+            _take(client.get(f"{PREFIX}/tasks/{task_id}/context"))["used_tokens"]
+            == reduced["used_tokens"]
+        )
         messages = [item for item in package["evidence"] if item["source"]["type"] == "message"]
         assert [item["value"] for item in messages[:2]] == [followup, long_history[-1]]
         original = _take(

@@ -36,6 +36,7 @@ async def create_key(
         anthropic_base_url=payload.anthropic_base_url,
         api_key=payload.api_key,
         models=payload.models,
+        profiles=payload.model_dump()["profiles"],
         wire_api=payload.wire_api,
         enabled=payload.enabled,
     )
@@ -56,6 +57,11 @@ async def update_key(
         data.pop("enabled", None)
     row = await container.key_vault.update(key_id, **data)
     return ok(row.to_dict())
+
+
+@router.post("/{key_id}/catalog")
+async def refresh_catalog(key_id: str, container: Container = Depends(get_container)):
+    return ok(await container.key_vault.refresh_catalog(key_id))
 
 
 @router.post("/{key_id}/probe")

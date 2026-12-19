@@ -30,6 +30,8 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     anthropic_base_url: Mapped[str] = mapped_column(String(256), default="", server_default="")
     #: codex 的 wire_api；空 = 按 provider 推导
     wire_api: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    model_configurations: Mapped[dict | None] = mapped_column(JSON)
+    model_catalog: Mapped[dict | None] = mapped_column(JSON)
     models: Mapped[list[Any]] = mapped_column(JSON, default=list)
     key_ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
     key_hint: Mapped[str] = mapped_column(String(16), default="", server_default="")
@@ -44,6 +46,8 @@ class ApiKey(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "base_url": self.base_url,
             "anthropic_base_url": self.anthropic_base_url,
             "wire_api": self.wire_api,
+            "profiles": self.model_configurations or {},
+            "catalog": self.model_catalog or {},
             "models": list(self.models or []),
             "key_hint": self.key_hint,
             "enabled": self.enabled,

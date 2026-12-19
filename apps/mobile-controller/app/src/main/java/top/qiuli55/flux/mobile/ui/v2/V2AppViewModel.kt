@@ -683,6 +683,7 @@ class V2AppViewModel : FluxViewModel() {
         anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
+        profiles: Map<String, top.qiuli55.flux.mobile.data.ModelProfile> = emptyMap(),
         wireApi: String,
         enabled: Boolean,
         onResult: (error: String, notice: String) -> Unit,
@@ -698,6 +699,7 @@ class V2AppViewModel : FluxViewModel() {
                         anthropicBaseUrl = anthropicBaseUrl,
                         apiKey = apiKey.orEmpty(),
                         models = models,
+                        profiles = profiles,
                         wireApi = wireApi,
                         enabled = enabled,
                     )
@@ -710,6 +712,7 @@ class V2AppViewModel : FluxViewModel() {
                         anthropicBaseUrl = anthropicBaseUrl,
                         apiKey = apiKey,
                         models = models,
+                        profiles = profiles,
                         wireApi = wireApi,
                         enabled = enabled,
                     )
@@ -734,8 +737,8 @@ class V2AppViewModel : FluxViewModel() {
     private fun probeNotice(result: KeyProbeResult?): String = when {
         result == null -> "已保存（未能校验连通性）"
         result.skipped -> "已保存 · ${result.error}"
-        result.ok -> "已保存 · 连通性正常（${result.latencyMs} ms）"
-        else -> "已保存，但连通性校验失败：${result.error}"
+        result.ok -> "已保存 · ${result.model} 连通性正常（${result.latencyMs} ms）"
+        else -> "已保存，但${result.model} 校验失败：${result.error} ${result.detail}"
     }
 
     fun deleteKey(keyId: String, onResult: (String) -> Unit) {

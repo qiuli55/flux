@@ -22,6 +22,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.data.CloudApi
+import top.qiuli55.flux.mobile.data.ModelProfile
+import top.qiuli55.flux.mobile.data.ModelInfo
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -59,6 +61,7 @@ data class V2KeyDraft(
     val anthropicBaseUrl: String = "",
     val apiKey: String,
     val models: List<String>,
+    val profiles: Map<String, ModelProfile> = emptyMap(),
     val wireApi: String,
     val enabled: Boolean,
 )
@@ -90,7 +93,13 @@ fun KeyVaultSheet(
     var baseUrl by remember { mutableStateOf("") }
     var anthropicBaseUrl by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
-    var modelsText by remember { mutableStateOf("") }
+    val modelScope = rememberCoroutineScope()
+    var models by remember { mutableStateOf(listOf<String>()) }
+    var newModel by remember { mutableStateOf("") }
+    var catalog by remember { mutableStateOf(mapOf<String, ModelInfo>()) }
+    var profiles by remember { mutableStateOf(mapOf<String, ModelProfile>()) }
+    var limits by remember { mutableStateOf(mapOf<String, String>()) }
+    var fetching by remember { mutableStateOf(false) }
     var wireApi by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
@@ -108,7 +117,11 @@ fun KeyVaultSheet(
         baseUrl = entry?.baseUrl.orEmpty()
         anthropicBaseUrl = entry?.anthropicBaseUrl.orEmpty()
         apiKey = ""
-        modelsText = entry?.models?.joinToString("\n").orEmpty()
+        models = entry?.models.orEmpty()
+        newModel = ""
+        profiles = entry?.profiles.orEmpty()
+        catalog = entry?.catalog.orEmpty()
+        limits = profiles.mapValues { it.value.contextTokens?.toString().orEmpty() }
         wireApi = entry?.wireApi.orEmpty()
         enabled = entry?.enabled ?: true
         advanced = baseUrl.isNotBlank() || anthropicBaseUrl.isNotBlank()
@@ -127,8 +140,24 @@ fun KeyVaultSheet(
     }
 
     fun saveForm() {
-        val models = modelsText.split('\n', ',', '，').map(String::trim)
-            .filter(String::isNotBlank).distinct()
+        if (newModel.isNotBlank()) {
+            models = (models + newModel.trim()).distinct()
+            newModel = ""
+        }
+        val configured = models.associateWith { id ->
+            val raw = limits[id].orEmpty().trim()
+            val number = parseContextTokens(raw)
+            if (raw.isNotBlank() && number == null) {
+                error = "$id 上下文应填写正整数或 256K、1M 等形式"
+                return
+            }
+            val max = catalog[id]?.maxTokens
+            if (number != null && max != null && number > max) {
+                error = "$id 的上限是 $max Token，当前填写 $number"
+                return
+            }
+            (profiles[id] ?: ModelProfile()).copy(contextTokens = number)
+        }
         error = when {
             name.isBlank() -> "请填写名称。"
             editing == null && apiKey.isBlank() -> "请填写 API 密钥。"
@@ -153,6 +182,7 @@ fun KeyVaultSheet(
                 anthropicBaseUrl = anthropicBaseUrl.trim(),
                 apiKey = apiKey.trim(),
                 models = models,
+                profiles = configured,
                 wireApi = if (provider == "openai_compatible") wireApi else "",
                 enabled = enabled,
             ),
@@ -368,14 +398,87 @@ fun KeyVaultSheet(
                         enabled = !saving,
                         onToggleVisibility = { revealKey = !revealKey },
                     )
-                    KeyField(
-                        "模型 ID",
-                        modelsText,
-                        { modelsText = it },
-                        "多个 ID 可用换行或逗号分隔",
-                        singleLine = false,
-                        enabled = !saving,
-                    )
+                    val savedKey = editing
+                    if (savedKey != null && savedKey.baseUrl == baseUrl && savedKey.provider == provider &&
+                        savedKey.anthropicBaseUrl == anthropicBaseUrl && apiKey.isBlank()) {
+                        SmallPill(if (fetching) "正在读取…" else "读取供应商模型与能力", enabled = !fetching && !saving) {
+                            fetching = true
+                            error = ""
+                            modelScope.launch {
+                                try {
+                                    val data = FluxEnv.api(FluxEnv.configWithFreshToken()).catalog(savedKey.id)
+                                    if (editing?.id == savedKey.id) catalog = data
+                                } catch (e: Exception) {
+                                    error = e.message ?: "无法读取模型目录，请检查端点和密钥"
+                                } finally { fetching = false }
+                            }
+                        }
+                    } else {
+                        Label("保存连接后可读取模型目录。未提供的能力标为未知。", 11f, V2Colors.ink(.6f))
+                    }
+                    KeyField("添加模型", newModel, { newModel = it }, "模型 ID 或搜索目录", enabled = !saving)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val term = newModel.trim()
+                        if (term.isNotEmpty()) SmallPill("＋ 添加", enabled = !saving) {
+                            models = (models + term).distinct()
+                            newModel = ""
+                        }
+                        catalog.keys.filter { it !in models && it.contains(term, true) }.take(12).forEach { id ->
+                            SmallPill("＋ $id", enabled = !saving) { models = models + id; newModel = "" }
+                        }
+                    }
+                    models.forEach { id ->
+                        val profile = profiles[id] ?: ModelProfile()
+                        val info = catalog[id]
+                        Column(Modifier.fillMaxWidth().background(V2Colors.bg, RoundedCornerShape(14.dp)).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Label(id, 14f, V2Colors.ink, modifier = Modifier.weight(1f))
+                                SmallPill("移除", danger = true, enabled = !saving) { models = models - id }
+                            }
+                            Label("上下文上限 · " + (info?.maxTokens?.let { "$it Token" } ?: "未知"),
+                                11f, V2Colors.ink(.6f))
+                            KeyField("使用上限", limits[id].orEmpty(), { limits = limits + (id to it) },
+                                "自动，或输入 256K / 1M", enabled = !saving)
+                            val raw = limits[id].orEmpty()
+                            val n = parseContextTokens(raw)
+                            if (raw.isNotBlank() && (n == null || n > (info?.maxTokens ?: Int.MAX_VALUE))) {
+                                Label("$id · 上下文无效或超出模型上限", 12f, V2Colors.accent)
+                            }
+                            Label("思考模式 · " + when(info?.thinking) {
+                                true -> "支持"; false -> "不支持"; null -> "未验证"
+                            }, 12f, V2Colors.ink(.72f))
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                mapOf("" to "继承", "none" to "关闭", "low" to "低", "medium" to "中", "high" to "高").forEach { (v,label) ->
+                                    val allowed = v.isBlank() || v == "none" || (info?.thinking != false &&
+                                        (info?.levels.isNullOrEmpty() || v in info!!.levels))
+                                    SmallPill(label, primary = profile.thinking == v, enabled = allowed && !saving) {
+                                        profiles = profiles + (id to profile.copy(thinking = v))
+                                    }
+                                }
+                            }
+                            Label("输入类型 · " + (info?.inputs?.takeIf { it.isNotEmpty() }?.joinToString(" / ") ?: "未验证"),
+                                12f, V2Colors.ink(.72f))
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                mapOf("text" to "文本", "image" to "图片", "audio" to "音频", "video" to "视频", "file" to "文件").forEach { (v,label) ->
+                                    val checked = v in profile.inputs
+                                    SmallPill(label, primary = checked, enabled = !saving && (checked ||
+                                        info?.inputs.isNullOrEmpty() || v in info!!.inputs)) {
+                                        profiles = profiles + (id to profile.copy(inputs =
+                                            if (checked) profile.inputs - v else profile.inputs + v))
+                                    }
+                                }
+                            }
+                            Label("Token 计数 · 自动识别失败时使用估算", 11f, V2Colors.ink(.6f))
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf("auto", "o200k_base", "cl100k_base").forEach { v ->
+                                    SmallPill(if (v == "auto") "自动" else v, primary = profile.tokenizer == v, enabled = !saving) {
+                                        profiles = profiles + (id to profile.copy(tokenizer = v))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (provider != "openai_compatible") {
                         SmallPill(if (advanced) "收起连接设置" else "连接设置", enabled = !saving) {
                             advanced = !advanced
@@ -644,4 +747,11 @@ private fun PersonalGatewayCard() {
         }
     }
     Spacer(Modifier.height(14.dp))
+}
+
+internal fun parseContextTokens(raw: String): Int? {
+    val value = raw.trim().uppercase()
+    val factor = when { value.endsWith("K") -> 1000; value.endsWith("M") -> 1000000; else -> 1 }
+    val count = (if (factor == 1) value else value.dropLast(1)).toIntOrNull() ?: return null
+    return if (count in 1..(100000000 / factor)) count * factor else null
 }

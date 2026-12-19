@@ -54,6 +54,9 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # 对话级权限模式（2026-10-25）：plan = 只读+计划文档 / normal = 高风险命令审批 /
     # full = 跳过逐步审批（受保护对象仍逐次问）。取值见 flux.enums.PermissionMode。
     # 团队模式：本对话是否允许主 Agent 调用 team.spawn 派子 Agent 协同。
+    team_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    context_compact_seq: Mapped[int | None]
+    team_slot: Mapped[str | None] = mapped_column(String(32))
     team_mode: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
@@ -149,6 +152,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "decision_mode": self.decision_mode,
             "permission_mode": self.permission_mode or "normal",
             "team_mode": bool(self.team_mode),
+            "team_worker": bool(self.team_job_id),
             "thinking_level": self.thinking_level or "none",
             "confirmation": self.confirmation,
             "decisions": list(self.decisions or []),

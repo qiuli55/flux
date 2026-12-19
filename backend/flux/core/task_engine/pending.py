@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from flux.core.commerce.turns import _begin_write
 from flux.core.task_engine.preparation import plan
@@ -33,7 +33,7 @@ def ordered(tid):
     return (
         select(Item)
         .where(Item.task_id == tid, Item.state.in_(OPEN))
-        .order_by(Item.priority.desc(), Item.seq)
+        .order_by(case((Item.priority == 1, 0), (Item.priority == -1, 1), else_=2), Item.seq)
     )
 
 
@@ -64,6 +64,8 @@ async def edit(c, tid, payload=None, withdraw=None, resume=False, pause=False):
             raise ConflictError("此对话不支持排队")
         if payload:
             mid = payload.client_message_id.strip()
+            if mid.startswith("team:"):
+                raise ConflictError("系统事件保留标识")
             old = await s.scalar(
                 select(Item).where(Item.task_id == tid, Item.client_message_id == mid)
             )
@@ -91,7 +93,7 @@ async def edit(c, tid, payload=None, withdraw=None, resume=False, pause=False):
             await s.flush()
         elif withdraw is not None:
             row = next((x for x in rows if x.seq == withdraw), None)
-            if not row or row.state not in (*WAIT, "paused"):
+            if not row or row.priority < 0 or row.state not in (*WAIT, "paused"):
                 raise ConflictError("已领取或已撤回")
             row.state = "withdrawn"
         else:
@@ -129,8 +131,12 @@ async def snapshot(c, tid):
                 dict(
                     seq=x.seq,
                     client_message_id=x.client_message_id,
-                    withdrawable=x.state in (*WAIT, "paused"),
-                    mode="soft_priority" if x.priority else "queue",
+                    withdrawable=x.priority >= 0 and x.state in (*WAIT, "paused"),
+                    mode="soft_priority"
+                    if x.priority == 1
+                    else "team_report"
+                    if x.priority < 0
+                    else "queue",
                     state="paused"
                     if t.status == "waiting_for_user_decision" or x.state in ("held", "unknown")
                     else x.state,
@@ -264,7 +270,7 @@ async def step(c, tid):
             preparing = next((x for x in rows if x.state == "preparing"), None)
             if preparing:
                 return
-            row = next((x for x in rows if x.priority and x.state == "queued"), None)
+            row = next((x for x in rows if x.priority == 1 and x.state == "queued"), None)
             if not row:
                 return
             row.state = "preparing"
@@ -309,7 +315,7 @@ async def step(c, tid):
     context = ""
     if last:
         context = "上一轮结果（仅作参考）：" + last.content[-4000:]
-    if row.priority:
+    if row.priority == 1:
         try:
             fresh = await asyncio.wait_for(
                 asyncio.to_thread(plan, root, row.content, row.preparation), 2

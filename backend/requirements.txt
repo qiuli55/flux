@@ -15,6 +15,7 @@ asyncpg==0.31.0
 redis==8.1.0
 # 模型供应商适配器用手写 httpx 调用上游 HTTP API（不用官方 SDK），故列为运行时依赖
 httpx==0.28.1
+tiktoken==0.14.0
 # 设备请求签名：RFC 9421 HTTP Message Signatures + RFC 9530 正文摘要
 # （`core/commerce/device_keys.py`），与账号云网关同一套库与算法集合
 http-message-signatures==3.1.0

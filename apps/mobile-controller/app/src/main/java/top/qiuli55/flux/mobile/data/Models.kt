@@ -193,7 +193,25 @@ data class SecureInputOutcome(
 
 /** 密钥库条目（GET /keys）：只有掩码，没有明文/密文。 */
 @Serializable
+data class ModelProfile(
+    @SerialName("context_tokens") val contextTokens: Int? = null,
+    val thinking: String = "",
+    val inputs: List<String> = emptyList(),
+    val tokenizer: String = "auto",
+)
+
+@Serializable
+data class ModelInfo(
+    @SerialName("max_tokens") val maxTokens: Int? = null,
+    val inputs: List<String> = emptyList(),
+    val thinking: Boolean? = null,
+    val levels: List<String> = emptyList(),
+)
+
+@Serializable
 data class ApiKeyEntry(
+    val profiles: Map<String, ModelProfile> = emptyMap(),
+    val catalog: Map<String, ModelInfo> = emptyMap(),
     val id: String = "",
     val name: String = "",
     val provider: String = "",
@@ -417,6 +435,13 @@ data class TaskContextUsage(
     val percent: Int = 0,
     /** normal / warning / full */
     val level: String = "normal",
+    @SerialName("used_tokens") val usedTokens: Int = 0,
+    @SerialName("window_tokens") val windowTokens: Int = 0,
+    @SerialName("input_limit") val inputLimit: Int = 0,
+    @SerialName("last_runtime_tokens") val lastRuntimeTokens: Int = 0,
+    @SerialName("last_runtime") val lastRuntime: String = "",
+    @SerialName("window_source") val windowSource: String = "",
+    val estimated: Boolean = false,
     @SerialName("message_chars") val messageChars: Int = 0,
 )
 

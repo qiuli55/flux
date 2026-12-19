@@ -300,6 +300,10 @@ class TaskRunBridge:
         # 无感切换：本轮已真实收尾，排队中的 Agent 切换此刻生效并生成交接卡
         await self._apply_pending_switch(task, run_id, status)
 
+        if self.pending_container is not None and task.team_job_id:
+            from flux.core.team.lifecycle import report
+
+            await report(self.pending_container, task.team_job_id, task.id)
         if self.pending_container is not None and rows:
             await pending.notify(self.pending_container, task.id)
             if status == TaskStatus.COMPLETED:

@@ -1737,10 +1737,10 @@ private fun ContextPromptCard(
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PromptAction("继续聊", primary = false, enabled = !busy, onClick = onContinue)
+            PromptAction(if (usage.windowTokens > 0) "压缩并继续聊" else "继续聊", primary = usage.windowTokens > 0, enabled = !busy, onClick = onContinue)
             PromptAction(
-                if (busy) "正在准备交接…" else "新建并带上下文",
-                primary = true,
+                if (busy) "处理中…" else "新建并带上下文",
+                primary = usage.windowTokens <= 0,
                 enabled = !busy,
                 onClick = onNewChat,
             )
