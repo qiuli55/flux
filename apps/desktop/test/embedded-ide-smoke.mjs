@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -28,12 +28,17 @@ const app = await _electron.launch({
 
 try {
   const flux = await app.firstWindow();
-  const ptyInput = [];
+  const ptyFrames = [];
   flux.on("websocket", (socket) => {
     if (!socket.url().includes("terminal")) return;
-    socket.on("framesent", ({ payload }) => {
-      if (typeof payload === "string" && payload.includes('"type":"input"')) ptyInput.push(payload);
-    });
+    const sessionId = socket.url().match(/sessions\/([^/]+)\/ws/)?.[1];
+    const record = (direction, payload) => {
+      ptyFrames.push({ sessionId, direction, payload: String(payload).slice(0, 4000) });
+    };
+    socket.on("framesent", ({ payload }) => record("sent", payload));
+    socket.on("framereceived", ({ payload }) => record("received", payload));
+    socket.on("socketerror", (error) => record("socketerror", error));
+    socket.on("close", () => record("close", ""));
   });
   await flux.locator(".flx-mode-switch").waitFor({ timeout: 120_000 });
   const origin = new URL(flux.url()).origin;
@@ -118,11 +123,26 @@ try {
   } catch (error) {
     const screenshot = process.env.FLUX_SMOKE_SCREENSHOT;
     if (screenshot) await flux.screenshot({ path: screenshot, timeout: 5_000 }).catch(() => {});
-    console.error("Flux terminal input frames:", ptyInput.length);
+    const sessionResponse = await flux.request.get(`${origin}/api/v1/terminal/pty/sessions`);
+    const diagnostics = {
+      rows: await rows.innerText(),
+      status: await flux.locator(".human-terminal .ht-statusbar").innerText(),
+      errors: await flux.locator(".human-terminal .ht-error").allInnerTexts(),
+      sessions: await sessionResponse.json(),
+      desktop: await flux.evaluate(() => window.fluxDesktop.getState()),
+      frames: ptyFrames,
+    };
+    console.error("Flux PTY diagnostics:", JSON.stringify(diagnostics, null, 2));
     console.error("Flux window focus:", await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0];
       return { window: window.isFocused(), workbench: window.webContents.isFocused() };
     }));
+    if (process.env.FLUX_SMOKE_DIAGNOSTICS) {
+      const directory = process.env.FLUX_SMOKE_DIAGNOSTICS;
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "pty-diagnostics.json"), JSON.stringify(diagnostics, null, 2));
+      await cp(join(data, "logs"), join(directory, "backend-logs"), { recursive: true }).catch(() => {});
+    }
     throw error;
   }
   console.log("Same-window editor, right-side task conversation, bottom terminal, Solo draft and Flux PTY passed.");

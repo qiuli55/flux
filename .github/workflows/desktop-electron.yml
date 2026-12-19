@@ -68,6 +68,7 @@ jobs:
         run: |
           $env:FLUX_SMOKE_EXECUTABLE = (Resolve-Path apps/desktop/release/win-unpacked/Flux.exe).Path
           $env:FLUX_SMOKE_SCREENSHOT = "$PWD/windows-workbench-smoke.png"
+          $env:FLUX_SMOKE_DIAGNOSTICS = "$PWD/windows-smoke-diagnostics"
           node apps/desktop/test/embedded-ide-smoke.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -81,4 +82,6 @@ jobs:
         if: failure() && runner.os == 'Windows'
         with:
           name: Flux-Windows-smoke-diagnostics
-          path: windows-workbench-smoke.png
+          path: |
+            windows-workbench-smoke.png
+            windows-smoke-diagnostics/
