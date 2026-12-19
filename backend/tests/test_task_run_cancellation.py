@@ -139,7 +139,7 @@ async def test_start_cancelled_after_running_is_marked_failed() -> None:
     service = _service(container)
 
     running = asyncio.create_task(service.start(task))  # type: ignore[arg-type]
-    await reached.wait()
+    await asyncio.wait_for(reached.wait(), timeout=5)
     assert repo.status == TaskStatus.RUNNING.value
 
     running.cancel()
@@ -169,7 +169,7 @@ async def test_start_cancelled_before_running_keeps_previous_status() -> None:
     service = _service(container)
 
     running = asyncio.create_task(service.start(task))  # type: ignore[arg-type]
-    await reached.wait()
+    await asyncio.wait_for(reached.wait(), timeout=5)
     assert repo.status == TaskStatus.PENDING.value
     registered = repo.run_id
     assert registered is not None

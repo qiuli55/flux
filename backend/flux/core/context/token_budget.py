@@ -49,7 +49,7 @@ class TokenCounter:
 
 
 async def for_task(container, task):
-    if not task.api_key_id:
+    if not getattr(task, "api_key_id", None):
         return TokenCounter(256_000)
     async with container.session_factory() as s:
         key = await s.get(ApiKey, task.api_key_id)
