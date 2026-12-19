@@ -103,7 +103,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from flux.core.task_engine.pending import recover
 
         await recover(container)
+        from flux.core.task_engine.wake import worker
+
+        wake_worker = asyncio.create_task(worker(container))
         yield
+        wake_worker.cancel()
+        await asyncio.gather(wake_worker, return_exceptions=True)
         for job in list(container.pending_jobs):
             job.cancel()
         await asyncio.gather(*container.pending_jobs, return_exceptions=True)
@@ -149,6 +154,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(cloud_api.router, prefix=app_settings.api_v1_prefix)
     # 助理的平台回调（飞书事件订阅）同样免 REST 鉴权：平台服务器没有本机令牌，
     # 安全性由回调体里的 verification token 把关（未配置时 fail-closed）。
+    from flux.api.v1 import wake_webhook
+
+    app.include_router(wake_webhook.router, prefix=app_settings.api_v1_prefix)
     app.include_router(supervisor_webhook.router, prefix=app_settings.api_v1_prefix)
     # WebSocket 不能复用 Request + HTTPBearer 的 REST 依赖；Human PTY 自己执行
     # same-origin + token/cookie 鉴权，并单独挂到应用，避免依赖注入在 WS 上失效。

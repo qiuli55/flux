@@ -343,25 +343,23 @@ class TurnService:
         last_seq = await session.scalar(
             select(func.max(TaskMessage.seq)).where(TaskMessage.task_id == task.id)
         )
-        report = False
+        priority = 0
         if request.launch_key:
             from flux.models.task import PendingMessage
 
-            report = (
-                await session.scalar(
-                    select(PendingMessage.priority).where(
-                        PendingMessage.task_id == task.id,
-                        PendingMessage.launch_key == request.launch_key,
-                    )
+            priority = await session.scalar(
+                select(PendingMessage.priority).where(
+                    PendingMessage.task_id == task.id,
+                    PendingMessage.launch_key == request.launch_key,
                 )
-                == -1
             )
+        report = priority in (-1, -2)
         message = TaskMessage(
             id=uuid.uuid4(),
             task_id=task.id,
             seq=int(last_seq or 0) + 1,
             role=TaskMessageRole.ASSISTANT.value if report else TaskMessageRole.USER.value,
-            kind="team_report" if report else "text",
+            kind="wake_event" if priority == -2 else "team_report" if report else "text",
             content=request.content,
             payload={
                 "client_message_id": request.client_message_id,

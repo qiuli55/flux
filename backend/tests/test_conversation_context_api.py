@@ -324,3 +324,25 @@ def test_project_experience_requires_evidence_and_can_be_replaced(client):
     assert '"content": "Use JSON"' not in render(package)
     invalid = client.post(experience, json={"content": "Forged", "refs": ["task:invalid:hash"]})
     assert invalid.status_code in (400, 404, 422)
+
+
+def test_webhook_starts_second_run_in_same_chat(settings, tmp_path, db_schema):
+    with _solo(settings, tmp_path, behavior=default_dsh_behavior) as (client, factory):
+        tid = _take(
+            client.post(f"{PREFIX}/tasks", json={"description": "监控构建结果", "start": False})
+        )["id"]
+        _start(client, tid)
+        _wait_status(client, tid, "completed")
+        url = f"{PREFIX}/tasks/{tid}"
+        before = _take(client.get(url))["run_id"]
+        token = _take(client.post(url + "/wake", json={"enabled": True}))["token"]
+        headers = {"Authorization": "Bearer " + token, "Idempotency-Key": "build-123"}
+        assert client.post(url + "/wake/events", headers=headers).status_code == 202
+        _wait_harnesses(factory, 2)
+        _wait_status(client, tid, "completed")
+        assert _take(client.get(url))["run_id"] != before
+        assert client.post(url + "/wake/events", headers=headers).json()["duplicate"]
+        msgs = _take(client.get(url + "/messages"))
+        assert [m["role"] for m in msgs if m["kind"] == "wake_event"] == ["assistant"]
+        assert client.post(url + "/cancel").status_code == 200
+        assert client.post(url + "/wake/events", headers=headers).status_code == 401

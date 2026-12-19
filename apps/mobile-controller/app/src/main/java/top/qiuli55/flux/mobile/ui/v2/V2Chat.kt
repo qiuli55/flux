@@ -324,6 +324,10 @@ internal fun V2ChatScreen(
     }
     var contextInfoOpen by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
+    var showWake by remember(chat.conversationId) { mutableStateOf(false) }
+    if (showWake) chat.conversationId?.let { id ->
+        ConversationWakeDialog(id, chat.isAssistant) { showWake = false }
+    }
     var modeSheetOpen by remember { mutableStateOf(false) }
     var designSheetOpen by remember { mutableStateOf(false) }
     var creationSheetOpen by remember { mutableStateOf(false) }
@@ -638,6 +642,13 @@ internal fun V2ChatScreen(
                     testTag = "v2_chat_header_menu",
                     alignToAnchorEnd = true,
                 ) {
+                    if (chat.conversationId != null) {
+                        FluxMenuRow(
+                            icon = Icons.Outlined.History,
+                            label = if (chat.isAssistant) "主动跟进" else "后台唤醒",
+                            onClick = { headerMenuOpen = false; showWake = true },
+                        )
+                    }
                     val board = onOpenAssistantBoard
                     if (board != null) {
                         FluxMenuRow(

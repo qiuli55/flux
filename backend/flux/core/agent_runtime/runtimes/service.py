@@ -246,6 +246,19 @@ class TaskRunService:
                 "",
                 redact(preferences, literals=container.settings.redaction_literal_list).text,
             ]
+        if (getattr(task, "wake_policy", None) or {}).get("file_signal"):
+            from pathlib import Path
+
+            from flux.core.task_engine.wake import root, signal_name
+
+            marker = Path(root(container, task)) / signal_name(task.id)
+            lines += [
+                "",
+                "## 监控回传",
+                "仅用户明确要求监控时，监控程序发现有效变化后更新信号文件的修改时间。"
+                f"文件位置 {marker}。Flux 将唤醒原对话。不要在处理唤醒时重复触发。"
+                "仅生成脚本不能保证持续运行，请说明监控进程的实际状态。",
+            ]
         if attachments:
             lines += ["", "## 附件"]
             if any(str(item.get("name")).startswith("转发对话-") for item in attachments):

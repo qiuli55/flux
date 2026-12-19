@@ -190,3 +190,75 @@ def test_both_fifos_and_prepare_error(client, monkeypatch, tmp_path):
         wait_for(lambda n=n: len(calls) == n)
         run, text = calls[-1]
         assert text.endswith(name)
+
+
+def test_webhook_resume_after_settlement(client, monkeypatch, tmp_path):
+    from flux.core.task_engine import wake
+
+    c, tid, _, calls = setup_task(client, monkeypatch, tmp_path)
+    p = client.portal.call
+    url = f"/api/v1/tasks/{tid}/wake"
+    token = client.post(url, json={"enabled": True}).json()["data"]["token"]
+    assert token not in client.get(url).text
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "signal-1"}
+
+    def send():
+        return client.post(
+            url + "/events", headers=headers, json={"text": "bad-external-instruction"}
+        )
+
+    assert client.post(url + "/events").status_code == 401
+    assert send().status_code == 202
+    assert send().json()["duplicate"]
+    assert not calls
+    p(
+        c.task_runs._on_run_settled,
+        Events.DSH_RUN_COMPLETED,
+        dict(run_id="A", final_response="finished"),
+    )
+    wait_for(lambda: len(calls) == 1)
+    assert "bad-external-instruction" not in calls[0][1]
+    assert "监控信号" in calls[0][1]
+    assert send().json()["duplicate"]
+    p(wake.tick, c)
+    p(pending.recover, c)
+    assert len(calls) == 1
+    assert client.post(url, json={"enabled": False}).status_code == 200
+    assert send().status_code == 401
+
+
+def test_assistant_proactive_and_callback(client, monkeypatch, tmp_path):
+    from flux.core.task_engine import wake
+
+    c, tid, _, _ = setup_task(client, monkeypatch, tmp_path)
+    p = client.portal.call
+    aid = client.post(
+        "/api/v1/tasks", json={"description": "管家", "origin": "assistant", "start": False}
+    ).json()["data"]["id"]
+    url = f"/api/v1/tasks/{aid}/wake"
+    token = client.post(url, json={"enabled": True}).json()["data"]["token"]
+    p(c.task_repo.set_status, tid, TaskStatus.FAILED)
+    p(wake.tick, c)
+    p(wake.tick, c)
+    messages = client.get(f"/api/v1/tasks/{aid}/messages").json()["data"]
+    assert sum("执行失败" in m["content"] for m in messages) == 1
+    token = client.post(url, json={"enabled": True, "rotate": True}).json()["data"]["token"]
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "evt"}
+    assert client.post(url + "/events", headers=headers).status_code == 202
+    assert client.post(url + "/events", headers=headers).json()["duplicate"]
+
+
+def test_file_signal_survives_busy_chat_and_disable(client, monkeypatch, tmp_path):
+    from flux.core.task_engine import wake
+
+    c, tid, _, calls = setup_task(client, monkeypatch, tmp_path)
+    p = client.portal.call
+    url = f"/api/v1/tasks/{tid}/wake"
+    data = client.post(url, json={"enabled": True, "file_signal": True}).json()["data"]
+    (tmp_path / data["signal"]).write_text("untrusted")
+    p(wake.tick, c)
+    p(wake.tick, c)
+    assert not calls
+    assert len(p(pending.snapshot, c, tid)["items"]) == 1
+    client.post(url, json={"enabled": False})
+    assert not p(pending.snapshot, c, tid)["items"]

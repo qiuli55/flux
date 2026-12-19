@@ -55,6 +55,7 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # full = 跳过逐步审批（受保护对象仍逐次问）。取值见 flux.enums.PermissionMode。
     # 团队模式：本对话是否允许主 Agent 调用 team.spawn 派子 Agent 协同。
     team_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    wake_policy: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     context_compact_seq: Mapped[int | None]
     team_slot: Mapped[str | None] = mapped_column(String(32))
     team_mode: Mapped[bool] = mapped_column(

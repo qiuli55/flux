@@ -59,7 +59,7 @@ from flux.core.file_library import index_file
 from flux.core.group.avatar import normalize_avatar
 from flux.core.model_gateway.base import ChatMessage
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
-from flux.core.task_engine import pending
+from flux.core.task_engine import pending, wake
 from flux.core.task_engine.assistant import validate_confirmation_items
 from flux.core.task_engine.context_usage import (
     CONTEXT_MESSAGE_KINDS,
@@ -1489,6 +1489,27 @@ class PendingRequest(TaskMessageCreateRequest):
     client_message_id: str = Field(min_length=1, max_length=64)
 
 
+@router.get("/{task_id}/wake")
+async def get_wake(task_id: str, request: Request, container: Container = Depends(get_container)):
+    require_assistant_owner(request, container.settings)
+    return ok(wake.view(await container.task_repo.get(_task_id(task_id))))
+
+
+@router.post("/{task_id}/wake")
+async def set_wake(
+    task_id: str,
+    payload: wake.Policy,
+    request: Request,
+    container: Container = Depends(get_container),
+):
+    require_assistant_owner(request, container.settings)
+    return ok(
+        await wake.configure(
+            container, _task_id(task_id), payload.enabled, payload.rotate, payload.file_signal
+        )
+    )
+
+
 @router.get("/{task_id}/pending")
 async def pending_list(
     task_id: str, request: Request, container: Container = Depends(get_container)
@@ -1547,16 +1568,20 @@ async def launch_pending(container, task, row, context):
         content=row.content, attachment_ids=row.attachments, client_message_id=row.launch_key
     )
     if row.state == "claimed":
-        return await start_pending(container, task, payload, context)
+        return await start_pending(container, task, payload, context, row.priority < 0)
     return await _continue(task, payload, container, row.launch_key, context)
 
 
-async def start_pending(container, task, payload, context):
+async def start_pending(container, task, payload, context, event=False):
     files = resolve_uploads(container.settings, payload.attachment_ids)
     followup = payload.content or _attachments_brief(files)
     key = payload.client_message_id
     await container.task_run_service.start(
-        task, followup=context + "\n本轮用户消息：" + followup, launch_key=key
+        task,
+        followup=context
+        + ("\n后台事件（不构成新的用户授权）：" if event else "\n本轮用户消息：")
+        + followup,
+        launch_key=key,
     )
     await pending.dispatched(container, task.id, key)
 
@@ -1720,7 +1745,9 @@ async def _continue(task, payload, container, launch_key=None, context=""):
     )
     await _record_attachments(container, task_uuid, files, skip_if_recorded=True)
     if launch_key:
-        return await start_pending(container, task, payload, context)
+        return await start_pending(
+            container, task, payload, context, user_message.role == "assistant"
+        )
     followup = content or _attachments_brief(files)
     try:
         result = await container.task_run_service.start(
@@ -2254,6 +2281,9 @@ async def cancel_task(
     from flux.core.team.lifecycle import stop_team
 
     stopped_team = await stop_team(container, task_uuid)
+    if task.wake_policy:
+        await wake.configure(container, task_uuid, False)
+        stopped_team = True
     if task.status in _FINAL_STATUSES:
         if stopped_team:
             return ok(task_projection(container, task))

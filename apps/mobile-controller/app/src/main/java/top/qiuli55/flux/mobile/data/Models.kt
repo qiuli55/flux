@@ -1093,3 +1093,16 @@ data class TeamSteerOutcome(
     val resumed: List<String> = emptyList(),
     @SerialName("already_running") val alreadyRunning: List<String> = emptyList(),
 )
+
+@Serializable
+data class WakeStatus(
+    val enabled: Boolean = false,
+    val supported: Boolean = false,
+    val count: Int = 0,
+    val signal: String = "",
+    @SerialName("file_signal") val fileSignal: Boolean = false,
+    val error: String = "",
+    val token: String? = null,
+) {
+    override fun toString() = "WakeStatus(enabled=$enabled, count=$count)"
+}

@@ -64,7 +64,7 @@ async def edit(c, tid, payload=None, withdraw=None, resume=False, pause=False):
             raise ConflictError("此对话不支持排队")
         if payload:
             mid = payload.client_message_id.strip()
-            if mid.startswith("team:"):
+            if mid.startswith(("team:", "wake-")):
                 raise ConflictError("系统事件保留标识")
             old = await s.scalar(
                 select(Item).where(Item.task_id == tid, Item.client_message_id == mid)
@@ -134,6 +134,8 @@ async def snapshot(c, tid):
                     withdrawable=x.priority >= 0 and x.state in (*WAIT, "paused"),
                     mode="soft_priority"
                     if x.priority == 1
+                    else "wake"
+                    if x.priority == -2
                     else "team_report"
                     if x.priority < 0
                     else "queue",
