@@ -43,6 +43,7 @@ SDK_RUNTIME_SOURCES: dict[str, str] = {
     RUNTIME_CLAUDE_CODE: "sdk-managed-binary",
     "copilot": "sdk-inprocess",
     "antigravity": "sdk-inprocess",
+    "gemini": "sdk-inprocess",
     "cursor": "sdk-managed-binary",
 }
 

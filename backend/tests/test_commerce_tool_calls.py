@@ -879,6 +879,7 @@ def test_personal_runtime_catalog(monkeypatch):
         "opencode": "chat",
         "copilot": "chat",
         "antigravity": "gemini",
+        "gemini": "gemini",
         "claude-code": "messages",
         "codex": "responses",
     }.items():

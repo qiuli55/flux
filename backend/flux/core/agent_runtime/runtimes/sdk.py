@@ -91,6 +91,7 @@ SDK_PROVIDERS = {
     "copilot": SdkProvider(
         "copilot", "microsoft-copilot-sdk", "2.0.8", ("FLUX_COPILOT_GITHUB_TOKEN",)
     ),
+    "gemini": SdkProvider("gemini", "google-genai", "3.11.1", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "antigravity": SdkProvider("antigravity", "google-antigravity", "0.1.24"),
 }
 

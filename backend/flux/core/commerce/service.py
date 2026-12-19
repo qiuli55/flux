@@ -60,6 +60,7 @@ _RUNTIME_WIRE_APIS: dict[str, tuple[str, ...]] = {
     "dsh": ("chat",),
     "copilot": ("chat",),
     "antigravity": ("gemini",),
+    "gemini": ("gemini",),
     RUNTIME_OPENCODE: ("chat",),
     RUNTIME_CODEX: ("responses",),
     RUNTIME_CLAUDE_CODE: ("messages",),

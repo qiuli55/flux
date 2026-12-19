@@ -50,6 +50,7 @@ sdk-all = [
     "openai-codex-cli-bin==0.174.0",
     "microsoft-copilot-sdk==2.0.8",
     "google-antigravity==0.1.24",
+    "google-genai==3.11.1",
     "cursor-sdk==1.5.5",
 ]
 
