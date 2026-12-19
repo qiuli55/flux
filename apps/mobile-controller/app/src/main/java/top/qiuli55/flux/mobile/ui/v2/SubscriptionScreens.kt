@@ -27,6 +27,13 @@ import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.SubscriptionProfile
 import top.qiuli55.flux.mobile.data.SubscriptionRuntime
 
+internal val SUBSCRIPTION_PROVIDERS = SubscriptionRuntime.entries.map {
+    when (it) {
+        SubscriptionRuntime.CODEX -> "ChatGPT"
+        SubscriptionRuntime.CLAUDE -> "Claude Code"
+    }
+}
+
 @Composable
 fun SubscriptionsScreen(
     codexAccount: CodexAccountStatus?,
@@ -74,7 +81,7 @@ fun SubscriptionsScreen(
                 val codex = runtime == SubscriptionRuntime.CODEX
                 val connected = if (codex) codexAccount?.loggedIn else claudeAccount?.loggedIn
                 Spacer(Modifier.height(24.dp))
-                Label(if (codex) "Codex" else "Claude Code", 18f, V2Colors.ink, FontWeight.Bold)
+                Label(SUBSCRIPTION_PROVIDERS[runtime.ordinal], 18f, V2Colors.ink, FontWeight.Bold)
                 val status = when (connected) {
                     true -> "已连接"
                     false -> "未登录"
