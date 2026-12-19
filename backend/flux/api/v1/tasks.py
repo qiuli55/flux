@@ -1179,9 +1179,12 @@ async def _reply_to_task(
                 dict.fromkeys(
                     linked["task_id"]
                     for msg in reversed(history)
-                    if msg.role == TaskMessageRole.ASSISTANT.value
-                    and isinstance(linked := (msg.payload or {}).get("delegated_task"), dict)
-                    and isinstance(linked.get("task_id"), str)
+                    if msg.role == TaskMessageRole.ASSISTANT.value and msg.seq < user_message.seq
+                    for linked in [
+                        (msg.payload or {}).get("delegated_task"),
+                        *((msg.payload or {}).get("conversation_sources") or []),
+                    ]
+                    if isinstance(linked, dict) and isinstance(linked.get("task_id"), str)
                 )
             )[:4]
             snapshot = await service.context(

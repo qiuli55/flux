@@ -236,3 +236,66 @@ def test_assistant_retries_the_same_message_and_validates_history_links(
     ]
     changed = client.post(url, json={**message, "content": "另一条消息"})
     assert changed.status_code == 409
+
+
+def test_assistant_followup_keeps_cited_old_conversation(client, tmp_path, monkeypatch):
+    from flux.core.task_engine.repository import MessageDraft
+
+    container = client.app.state.container
+    service = container.assistant_coordinator
+    monkeypatch.setattr(service, "_directory", tmp_path)
+    monkeypatch.setattr(service, "provider", AsyncMock(return_value=object()))
+    old = client.post(TASKS, json={"description": "同步设计", "start": False}).json()["data"]["id"]
+    client.portal.call(
+        container.task_repo.add_messages,
+        uuid.UUID(old),
+        [
+            MessageDraft(role="user", kind="secure_input", content="不能出现在检索中"),
+            *[MessageDraft(role="user", content=f"同步设计 版本{i}") for i in range(225)],
+        ],
+    )
+    for n in range(12):
+        client.post(TASKS, json={"description": f"其他项目 {n}", "start": False})
+    assistant = client.post(TASKS, json={"description": "助理", "origin": "assistant"}).json()[
+        "data"
+    ]
+    responder = AsyncMock(return_value=AssistantTurn(reply="查到了", source_ids=(old,)))
+    monkeypatch.setattr(container.assistant, "respond", responder)
+    for question in ["查一下同步设计", "最早怎么定的"]:
+        response = client.post(f"{TASKS}/{assistant['id']}/messages", json={"content": question})
+        assert response.status_code == 200, response.text
+    source = json.loads(responder.await_args.kwargs["context"])["conversations"][0]
+    assert source["id"] == old
+    assert any(m["text"] == "同步设计 版本0" and m["seq"] > 0 for m in source["messages"])
+    assert source["messages"][-1]["text"] == "同步设计 版本224"
+    assert "不能出现在检索中" not in str(source)
+
+
+def test_assistant_wiki_is_on_demand_and_project_scoped(client, monkeypatch):
+    c = client.app.state.container
+    lookup = AsyncMock(
+        return_value=[
+            dict(status=status, title="同步约定", topic="api", content="分页策略")
+            for status in ("verified", "stale")
+        ]
+    )
+    monkeypatch.setattr(c.memory_wiki, "search_notes", lookup)
+    for label in ["同步约定", "无关项目"]:
+        project = client.post("/api/v1/projects", json={"name": label}).json()["data"]
+        item = client.post(
+            TASKS, json={"description": label, "project_id": project["id"], "start": False}
+        ).json()["data"]
+        if label == "同步约定":
+            target = item["id"]
+            project_id = project["id"]
+    task = SimpleNamespace(id=uuid.uuid4())
+
+    def snapshot(question):
+        return client.portal.call(c.assistant_coordinator.context, task, question, {}, [target])
+
+    snapshot("同步约定")
+    lookup.assert_not_awaited()
+    result = snapshot("帮我查一下项目记忆里的同步约定")
+    assert lookup.await_count == 1
+    assert str(lookup.await_args.args[0]) == project_id
+    assert [n["status"] for n in result["conversations"][0]["project_notes"]] == ["verified"]

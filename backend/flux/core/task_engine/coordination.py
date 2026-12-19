@@ -262,7 +262,10 @@ class AssistantCoordinator:
         container = self._container
         repository = container.task_repo
         selected: dict[uuid.UUID, Task] = {}
-        terms = assistant_search_terms(prompt)
+        early = bool(
+            re.search(r"最早|最初|一开始|起初|当初|早期|古早|earliest|originally", prompt, re.I)
+        )
+        terms = assistant_search_terms(re.sub(r"最早|最初|一开始|起初|当初|早期|古早", " ", prompt))
         explicit = list(islice(dict.fromkeys(_uuid_pattern.findall(prompt)), 4))
         for token in [*explicit, *prior_tasks]:
             try:
@@ -277,6 +280,7 @@ class AssistantCoordinator:
             ):
                 if hit.task.id != task.id:
                     selected.setdefault(hit.task.id, hit.task)
+        scoped_ids = set(selected)
         for item in await repository.list_conversations(limit=10, include_assistant=False):
             if item.task.id != task.id:
                 selected.setdefault(item.task.id, item.task)
@@ -285,14 +289,27 @@ class AssistantCoordinator:
             return redact_text(container, redact_assistant_text(container, text))
 
         conversations = []
+        wiki_requested = re.search(
+            r"(?<![a-z])wiki(?![a-z])|项目记忆|知识库|历史经验", prompt, re.I
+        )
+        wiki_projects = set()
         for found in islice(selected.values(), 10):
             messages, has_more = await repository.list_messages(found.id, limit=6)
             matches = await repository.assistant_search_messages(
                 found.id, terms, _ASSISTANT_HISTORY_KINDS
             )
+            initial = []
+            if early:
+                initial = await repository.assistant_search_messages(
+                    found.id, terms, _ASSISTANT_HISTORY_KINDS, earliest=True
+                )
+                if terms and not initial:
+                    initial = await repository.assistant_search_messages(
+                        found.id, [], _ASSISTANT_HISTORY_KINDS, earliest=True
+                    )
             relevant = {
                 msg.seq: msg
-                for msg in [*matches, *messages]
+                for msg in [*initial, *matches, *messages]
                 if msg.kind in _ASSISTANT_HISTORY_KINDS
             }
             conversations.append(
@@ -302,11 +319,36 @@ class AssistantCoordinator:
                     "status": found.status,
                     "excerpt": has_more,
                     "messages": [
-                        {"role": msg.role, "text": _snippet(scrub(msg.content), terms)}
+                        {
+                            "seq": msg.seq,
+                            "role": msg.role,
+                            "text": _snippet(scrub(msg.content), terms),
+                        }
                         for _, msg in sorted(relevant.items())
                     ],
                 }
             )
+            if (
+                wiki_requested
+                and found.id in scoped_ids
+                and found.project_id
+                and found.project_id not in wiki_projects
+                and len(wiki_projects) < 2
+            ):
+                wiki_projects.add(found.project_id)
+                notes = await container.memory_wiki.search_notes(
+                    found.project_id, " ".join(terms), limit=3
+                )
+                conversations[-1]["project_notes"] = [
+                    {
+                        "topic": scrub(note["topic"])[:80],
+                        "title": scrub(note["title"])[:100],
+                        "status": note["status"],
+                        "text": _snippet(scrub(note["content"]), terms),
+                    }
+                    for note in notes
+                    if note["status"] in {"candidate", "verified"}
+                ]
         return {
             "conversations": conversations,
             "task_routes": {

@@ -967,20 +967,26 @@ class TaskRepository:
         return window, has_more
 
     async def assistant_search_messages(
-        self, task_id: uuid.UUID, terms: Sequence[str], kinds: Sequence[str], *, limit: int = 2
+        self,
+        task_id: uuid.UUID,
+        terms: Sequence[str],
+        kinds: Sequence[str],
+        *,
+        limit: int = 2,
+        earliest: bool = False,
     ) -> list[TaskMessage]:
-        if not terms:
+        if not terms and not earliest:
             return []
-        statement = (
-            select(TaskMessage)
-            .where(
-                TaskMessage.task_id == task_id,
-                TaskMessage.kind.in_(kinds),
-                or_(*(TaskMessage.content.icontains(term, autoescape=True) for term in terms)),
-            )
-            .order_by(TaskMessage.seq.desc())
-            .limit(limit)
+        statement = select(TaskMessage).where(
+            TaskMessage.task_id == task_id, TaskMessage.kind.in_(kinds)
         )
+        if terms:
+            statement = statement.where(
+                or_(*(TaskMessage.content.icontains(term, autoescape=True) for term in terms))
+            )
+        statement = statement.order_by(
+            TaskMessage.seq.asc() if earliest else TaskMessage.seq.desc()
+        ).limit(limit)
         async with self._session_factory() as session:
             return list(await session.scalars(statement))
 
