@@ -65,6 +65,7 @@ def view(t):
         analyze_events=bool(policy.get("analyze_events")),
         enabled=bool(policy),
         supported=supported(t),
+        delegation=t.origin == "assistant",
         signal="" if t.origin == "assistant" else signal_name(t.id),
         count=policy.get("count", 0),
         last=policy.get("last", 0),
@@ -109,7 +110,23 @@ async def digest(c, s, t, p):
     tasks = list(
         await s.scalars(
             select(Task)
-            .where(Task.origin == "chat", Task.team_job_id.is_(None))
+            .where(
+                Task.origin == "chat",
+                Task.team_job_id.is_(None),
+                Task.id.in_(
+                    select(PendingMessage.task_id)
+                    .where(
+                        PendingMessage.priority == -3,
+                        PendingMessage.preparation["assistant"].as_string() == str(t.id),
+                        (PendingMessage.state == "assigned")
+                        | (
+                            (PendingMessage.run_id == Task.run_id)
+                            & PendingMessage.state.in_(("started", "dispatching"))
+                        ),
+                    )
+                    .correlate(Task)
+                ),
+            )
             .order_by(Task.updated_at.desc(), Task.id)
         )
     )
@@ -136,17 +153,16 @@ async def digest(c, s, t, p):
         token = f"{state}:{item.run_id}"
         states[key] = token
         if (
-            state in ("waiting_for_user_decision", "failed", "quiet", "completed")
+            state in ("waiting_for_user_decision", "quiet")
             and previous.get(key) != token
-        ):
-            if "digest" in p or state != "completed":
-                changed.append((item, state))
-        elif daily and state in (
-            "pending",
-            "running",
-            "waiting_for_user_decision",
-            "failed",
-            "quiet",
+            or daily
+            and state
+            in (
+                "pending",
+                "running",
+                "waiting_for_user_decision",
+                "quiet",
+            )
         ):
             changed.append((item, state))
     p["states"] = states
@@ -250,6 +266,9 @@ async def check(c, tid):
 
 
 async def tick(c):
+    from flux.core.task_engine import delegations
+
+    await delegations.recover(c)
     async with c.session_factory() as s:
         ids = list(await s.scalars(select(Task.id).where(Task.wake_policy.is_not(None))))
     for tid in ids:

@@ -1096,6 +1096,7 @@ data class TeamSteerOutcome(
 
 @Serializable
 data class WakeStatus(
+    val delegation: Boolean = false,
     val enabled: Boolean = false,
     val supported: Boolean = false,
     val count: Int = 0,

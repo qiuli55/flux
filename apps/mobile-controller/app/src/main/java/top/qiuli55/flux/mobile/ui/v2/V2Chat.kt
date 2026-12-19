@@ -337,6 +337,15 @@ internal fun V2ChatScreen(
     var designSheetOpen by remember { mutableStateOf(false) }
     var creationSheetOpen by remember { mutableStateOf(false) }
     var forwardSheetOpen by remember { mutableStateOf(false) }
+    var delegateSheet by remember(chat.conversationId) { mutableStateOf(false) }
+    var delegateTarget by remember(chat.conversationId) { mutableStateOf<Task?>(null) }
+    var canDelegate by remember(chat.conversationId) { mutableStateOf(false) }
+    LaunchedEffect(chat.isAssistant, chat.conversationId) {
+        val id = chat.conversationId
+        if (chat.isAssistant && id != null) {
+            canDelegate = runCatching { teamApi().wakeStatus(id).delegation }.getOrDefault(false)
+        }
+    }
     // 流式跟随：默认贴底；用户一旦拖动消息列表就暂停，直到自己回到底部或点「回到最新」。
     var followingStream by remember(chat.conversationId) { mutableStateOf(true) }
     var unseenWhileAway by remember(chat.conversationId) { mutableStateOf(false) }
@@ -1123,6 +1132,9 @@ internal fun V2ChatScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AttachmentPickerButton(
+                    onDelegate = if (canDelegate && forwardTaskOptions != null) {
+                        { delegateSheet = true }
+                    } else null,
                     swarmId = swarmId,
                     onSwarm = { swarm = it },
                     enabled = canPickFiles,
@@ -1315,6 +1327,41 @@ internal fun V2ChatScreen(
                 onPickCreation(item)
             },
             onDismiss = { creationSheetOpen = false },
+        )
+    }
+    if (delegateSheet) {
+        ForwardTaskPickSheet(
+            tasks = forwardTaskOptions.orEmpty().filter {
+                it.origin == "chat" && it.modelSource != "flux" && it.offerId.isNullOrBlank() &&
+                    it.status in setOf("completed", "running", "waiting_for_user_decision")
+            },
+            delegate = true,
+            onPick = { delegateSheet = false; delegateTarget = it },
+            onDismiss = { delegateSheet = false },
+        )
+    }
+    delegateTarget?.let { target ->
+        var instruction by remember(target.id) { mutableStateOf(input.trim()) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { delegateTarget = null },
+            title = { androidx.compose.material3.Text("派给 " + target.description.take(45)) },
+            text = {
+                Column {
+                    androidx.compose.material3.Text("沿用目标对话的模型和权限，可能产生费用。完成后只回到这里汇报。")
+                    if (attachments.isNotEmpty()) androidx.compose.material3.Text("请先移除附件，派单仅支持文字。")
+                    androidx.compose.material3.OutlinedTextField(value = instruction, onValueChange = { instruction = it })
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = inputEnabled && !sendBlocked && !uploading && attachments.isEmpty() && instruction.isNotBlank() && instruction.length <= 7960,
+                    onClick = {
+                        requestSend("派给 ${target.id} ${instruction.trim()}")
+                        delegateTarget = null
+                    },
+                ) { androidx.compose.material3.Text("确认派发") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { delegateTarget = null }) { androidx.compose.material3.Text("取消") } },
         )
     }
     val pendingForwards = forwardTaskOptions
@@ -2476,6 +2523,7 @@ internal fun AttachmentPickerButton(
     onPickCreation: (() -> Unit)? = null,
     /** 非空时菜单里出现「转发对话」，由页面弹出对话列表选择转发上下文。 */
     onPickForwardTask: (() -> Unit)? = null,
+    onDelegate: (() -> Unit)? = null,
     swarmId: String? = null,
     onSwarm: (Boolean) -> Unit = {},
 ) {
@@ -2569,6 +2617,12 @@ internal fun AttachmentPickerButton(
                 FluxMenuRow(icon = Icons.Outlined.DesignServices, label = "创作") {
                     menuOpen = false
                     pickCreation()
+                }
+            }
+            onDelegate?.let { choose ->
+                FluxMenuRow(icon = Icons.Outlined.Forum, label = "派给已有对话") {
+                    menuOpen = false
+                    choose()
                 }
             }
             val pickForward = onPickForwardTask
@@ -2781,13 +2835,14 @@ private fun CreationPickSheet(
 @Composable
 private fun ForwardTaskPickSheet(
     tasks: List<Task>,
+    delegate: Boolean = false,
     onPick: (Task) -> Unit,
     onDismiss: () -> Unit,
 ) {
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .76f) {
         SheetHeader(
-            title = "转发对话",
-            subtitle = "生成脱敏记录附件，供 Agent 按需查阅。发送前请确认分享范围。",
+            title = if (delegate) "派给已有对话" else "转发对话",
+            subtitle = if (delegate) "选择执行对话，运行时会排队等待。" else "生成脱敏记录附件，供 Agent 按需查阅。发送前请确认分享范围。",
             onClose = onDismiss,
         )
         Column(
@@ -2800,7 +2855,7 @@ private fun ForwardTaskPickSheet(
         ) {
             if (tasks.isEmpty()) {
                 Label(
-                    "暂无可转发的对话",
+                    if (delegate) "暂无符合条件的普通对话" else "暂无可转发的对话",
                     10.5f,
                     V2Colors.ink(.40f),
                     modifier = Modifier.padding(vertical = 18.dp),

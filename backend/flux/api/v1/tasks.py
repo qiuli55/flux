@@ -1147,6 +1147,21 @@ async def _reply_to_task(
         message_id=uuid.uuid5(message_id, "attachments") if message_id else None,
     )
 
+    if coordinator and not files:
+        from flux.core.task_engine import delegations
+
+        match = delegations.COMMAND.fullmatch(content)
+        if match:
+            target = _task_id(match.group(1))
+            reply = await delegations.send(
+                container,
+                task,
+                target,
+                user_message,
+                match.group(2).strip(),
+                reply_id or uuid.uuid5(user_message.id, "reply"),
+            )
+            return _assistant_response(container, task, user_message, reply, {})
     history, _ = await container.task_repo.list_messages(
         task_uuid, limit=_HISTORY_LIMIT, visible_only=True
     )
@@ -1584,7 +1599,7 @@ async def launch_pending(container, task, row, context):
         content=row.content, attachment_ids=row.attachments, client_message_id=row.launch_key
     )
     if row.state == "claimed":
-        return await start_pending(container, task, payload, context, row.priority < 0)
+        return await start_pending(container, task, payload, context, row.priority in (-1, -2))
     return await _continue(task, payload, container, row.launch_key, context)
 
 

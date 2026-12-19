@@ -65,7 +65,7 @@ async def edit(c, tid, payload=None, withdraw=None, resume=False, pause=False):
             raise ConflictError("此对话不支持排队")
         if payload:
             mid = payload.client_message_id.strip()
-            if mid.startswith(("team:", "wake-")):
+            if mid.startswith(("team:", "wake-", "delegate:")):
                 raise ConflictError("系统事件保留标识")
             old = await s.scalar(
                 select(Item).where(Item.task_id == tid, Item.client_message_id == mid)
@@ -137,6 +137,8 @@ async def snapshot(c, tid):
                     if x.priority == 1
                     else "wake"
                     if x.priority == -2
+                    else "assignment"
+                    if x.priority == -3
                     else "team_report"
                     if x.priority < 0
                     else "queue",
@@ -182,13 +184,21 @@ def eligible(t, row):
 
 async def reserve_foreground(c, task, run_id):
     # A manual /start must never take over an accepted automatic turn.
-    async with locked(c, task.id) as (_, current, rows):
+    async with locked(c, task.id) as (session, current, rows):
         if (
             current.run_id != task.run_id
             or current.status != task.status
             or any(x.state in ("claimed", "held", "unknown", "dispatching") for x in rows)
         ):
             raise ConflictError("当前轮次已改变")
+        initial = await session.scalar(
+            select(Item).where(
+                Item.task_id == task.id, Item.state == "assigned", Item.priority == -3
+            )
+        )
+        if initial:
+            initial.run_id = run_id
+            initial.state = "started"
         current.run_id = run_id
         current.status = "running"
     return current

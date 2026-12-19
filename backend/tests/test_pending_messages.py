@@ -241,7 +241,7 @@ def test_assistant_proactive_and_callback(client, monkeypatch, tmp_path):
     p(wake.tick, c)
     p(wake.tick, c)
     messages = client.get(f"/api/v1/tasks/{aid}/messages").json()["data"]
-    assert sum("执行失败" in m["content"] for m in messages) == 1
+    assert not any("执行失败" in m["content"] for m in messages)
     token = client.post(url, json={"enabled": True, "rotate": True}).json()["data"]["token"]
     headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "evt"}
     assert client.post(url + "/events", headers=headers).status_code == 202

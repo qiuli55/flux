@@ -44,7 +44,7 @@ internal fun ConversationWakeDialog(id: String, assistant: Boolean, close: () ->
         title = { Text(if (assistant) "主动跟进" else "后台唤醒") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (assistant) "在本对话汇报待审批、失败、完成及长时间未更新的任务，每天汇总待办。"
+                Text(if (assistant) "仅跟进由本助理派发的工作。开启后可提醒待审批、长时间未更新和每日待办。"
                      else "监控脚本需主动回调。收到信号后会自动在原对话执行，沿用当前模型与权限，可能产生费用。运行时排队，停止后关闭。")
                 if (busy) LinearProgressIndicator()
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -64,7 +64,7 @@ internal fun ConversationWakeDialog(id: String, assistant: Boolean, close: () ->
                     } else if (assistant) {
                         Row {
                             Checkbox(checked = analyze, onCheckedChange = { analyze = it })
-                            Text("Webhook 到达时使用助理模型分析当前记录，可能产生费用。关闭时仅刷新任务汇总。")
+                            Text("收到派单结果或 Webhook 时使用助理模型分析，可能产生费用。关闭时仅刷新任务汇总。")
                         }
                     } else {
                         Row {

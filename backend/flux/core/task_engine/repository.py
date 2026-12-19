@@ -890,7 +890,19 @@ class TaskRepository:
                 session.add(message)
                 created.append(message)
             if delegated_task is not None:
+                from flux.core.task_engine.delegations import assignment
+
                 session.add(delegated_task)
+                await session.flush()
+                session.add(
+                    assignment(
+                        task_id,
+                        delegated_task.id,
+                        delegated_task.id,
+                        delegated_task.description,
+                        initial=True,
+                    )
+                )
             await self._commit(session)
             if delegated_task is not None:
                 await session.refresh(delegated_task)

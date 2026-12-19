@@ -122,6 +122,25 @@ def test_assistant_reads_history_and_creates_a_separate_pending_task(
     assert kwargs["coordinator"] and kwargs["provider"] is provider
     assert json.loads(kwargs["context"])["conversations"][0]["id"] == old["id"]
 
+    from flux.core.event.bus import Events
+    from flux.core.task_engine import pending
+    from tests.test_pending_messages import wait_for
+
+    p = client.portal.call
+    assigned = p(container.task_repo.get, uuid.UUID(child["id"]))
+    p(pending.reserve_foreground, container, assigned, "first-delegation")
+    p(
+        container.task_runs._on_run_settled,
+        Events.DSH_RUN_COMPLETED,
+        dict(run_id="first-delegation", final_response="检查无误"),
+    )
+    wait_for(
+        lambda: any(
+            "检查无误" in m["content"]
+            for m in client.get(f"{TASKS}/{task_id}/messages").json()["data"]
+        )
+    )
+
 
 async def test_plan_refresh_stream_and_completion_without_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -299,3 +318,51 @@ def test_assistant_wiki_is_on_demand_and_project_scoped(client, monkeypatch):
     assert lookup.await_count == 1
     assert str(lookup.await_args.args[0]) == project_id
     assert [n["status"] for n in result["conversations"][0]["project_notes"]] == ["verified"]
+
+
+def test_existing_conversation_returns_only_assigned_run(client, monkeypatch, tmp_path):
+    from flux.core.event.bus import Events
+    from flux.core.task_engine import delegations
+    from tests.test_pending_messages import post, setup_task, wait_for
+
+    c, tid, queue, calls = setup_task(client, monkeypatch, tmp_path)
+    p = client.portal.call
+
+    def assistant():
+        aid = client.post(
+            TASKS, json={"description": "助理", "origin": "assistant", "start": False}
+        ).json()["data"]["id"]
+        return f"{TASKS}/{aid}/messages"
+
+    owner = assistant()
+    other = assistant()
+
+    def finish(run, body):
+        p(
+            c.task_runs._on_run_settled,
+            Events.DSH_RUN_COMPLETED,
+            dict(run_id=run, final_response=body),
+        )
+
+    def reports(url):
+        return [
+            x["content"]
+            for x in client.get(url).json()["data"]
+            if (x["payload"] or {}).get("proactive")
+        ]
+
+    msg = {"content": f"派给 {tid} 检查构建", "request_id": str(uuid.uuid4())}
+    assert client.post(owner, json=msg).status_code == 200
+    assert client.post(owner, json=msg).status_code == 200
+    finish("A", "与派单无关")
+    wait_for(lambda: len(calls) == 1)
+    assert not reports(owner)
+    assert calls[0][1].endswith("检查构建")
+    assert post(client, queue, "manual").status_code == 200
+    finish(calls[0][0], "构建通过")
+    finish(calls[0][0], "重复")
+    wait_for(lambda: len(calls) == 2 and len(reports(owner)) == 1)
+    finish(calls[1][0], "用户自己的追加工作")
+    p(delegations.recover, c)
+    assert len(reports(owner)) == 1 and "构建通过" in reports(owner)[0]
+    assert not reports(other)

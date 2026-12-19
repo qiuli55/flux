@@ -269,7 +269,7 @@ class TaskRunBridge:
             await self._tasks.set_status(task.id, status)
             message = (await self._tasks.add_messages(task.id, [draft]))[0]
         else:
-            from flux.core.task_engine import pending
+            from flux.core.task_engine import delegations, pending
 
             async with pending.locked(self.pending_container, task.id) as (session, current, rows):
                 if current.run_id != run_id or current.status != "running":
@@ -282,6 +282,9 @@ class TaskRunBridge:
                         item.state = "started"
                     elif status != TaskStatus.COMPLETED and item.state in pending.WAIT:
                         item.state = "paused"
+                returned = await delegations.settle(session, current, run_id, message)
+            if returned:
+                delegations.schedule(self.pending_container, returned)
             await self._tasks._ingest_messages(task.id, run_id, messages)
         if self._stream is not None:
             # 对话页据此收掉"执行中"气泡并立即展示结果，不必等下一次轮询
