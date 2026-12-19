@@ -85,7 +85,7 @@ _RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
     "copilot": frozenset(
         {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
     ),
-    "gemini": frozenset({PROVIDER_GEMINI, PROVIDER_OPENAI_COMPATIBLE}),
+    "gemini": frozenset({PROVIDER_GEMINI}),
     "kiro": frozenset({PROVIDER_ANTHROPIC, PROVIDER_OPENAI_COMPATIBLE}),
 }
 
@@ -308,8 +308,9 @@ def supports_key(
         if provider == PROVIDER_OPENAI_COMPATIBLE:
             return has_openai or has_ac
         return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai or has_ac
+    # Google Gen AI SDK uses generateContent, not OpenAI chat completions.
     if name == "gemini":
-        return provider == PROVIDER_GEMINI or has_openai
+        return provider == PROVIDER_GEMINI
     if name == "kiro":
         return provider == PROVIDER_ANTHROPIC or has_ac or has_openai
     return provider in _RUNTIME_PROVIDERS.get(name, frozenset())

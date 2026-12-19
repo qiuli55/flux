@@ -54,3 +54,12 @@ async def test_gemini_requires_complete_stream(monkeypatch, finish):
     req["channel"]["provider"] = "openai_compatible"
     with pytest.raises(ConfigurationError):
         await gemini.run(req, emit)
+
+
+def test_gemini_catalog_matches_native_sdk_protocol():
+    from flux.core.agent_runtime.model_catalog import supports_key, supports_provider
+
+    assert supports_key("gemini", "gemini", base_url="https://gateway.example")
+    for provider in ("openai_compatible", "openai", "deepseek", "anthropic"):
+        assert not supports_provider("gemini", provider)
+        assert not supports_key("gemini", provider, base_url="https://gateway.example/v1")
