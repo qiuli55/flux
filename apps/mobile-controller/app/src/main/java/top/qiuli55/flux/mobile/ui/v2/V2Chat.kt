@@ -495,7 +495,7 @@ internal fun V2ChatScreen(
     val bottomIndex = (if (chat.handoff != null || showNewChatHero) 1 else 0) +
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
-        (if (!chat.isAssistant && chat.conversationId != null) 1 else 0) +
+        (if (swarm && !chat.isAssistant && chat.conversationId != null) 1 else 0) +
         (if (showStreamTurn || sending) 1 else 0) +
         (if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) 1 else 0) +
         (if (replyText != null) 1 else 0) +
@@ -806,7 +806,7 @@ internal fun V2ChatScreen(
                     )
                     AssistantReferences(message, onOpenDelegatedTask, onOpenConversationSource, Modifier.padding(start = 30.dp))
                 }
-                if (!chat.isAssistant && chat.conversationId != null) {
+                if (swarm && !chat.isAssistant && chat.conversationId != null) {
                     item(key = "team-jobs") {
                         TeamJobsCard(chat.conversationId, Modifier.padding(start = 30.dp)) {
                             stopConfirmOpen = true
