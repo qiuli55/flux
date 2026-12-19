@@ -303,6 +303,14 @@
             "title": "Name",
             "type": "string"
           },
+          "profiles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Profile"
+            },
+            "maxProperties": 128,
+            "title": "Profiles",
+            "type": "object"
+          },
           "provider": {
             "enum": [
               "deepseek",
@@ -404,6 +412,20 @@
               }
             ],
             "title": "Name"
+          },
+          "profiles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Profile"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profiles"
           },
           "provider": {
             "anyOf": [
@@ -2852,6 +2874,90 @@
         "title": "PermissionModeRequest",
         "type": "object"
       },
+      "Policy": {
+        "properties": {
+          "analyze_events": {
+            "default": false,
+            "title": "Analyze Events",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_signal": {
+            "default": false,
+            "title": "File Signal",
+            "type": "boolean"
+          },
+          "rotate": {
+            "default": false,
+            "title": "Rotate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "Policy",
+        "type": "object"
+      },
+      "Profile": {
+        "properties": {
+          "context_tokens": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Tokens"
+          },
+          "inputs": {
+            "items": {
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video",
+                "file"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Inputs",
+            "type": "array"
+          },
+          "thinking": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Thinking",
+            "type": "string"
+          },
+          "tokenizer": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "o200k_base",
+              "cl100k_base"
+            ],
+            "title": "Tokenizer",
+            "type": "string"
+          }
+        },
+        "title": "Profile",
+        "type": "object"
+      },
       "ProjectCreateRequest": {
         "description": "登记一个项目（⑪ Project Brain 的宿主实体）。",
         "properties": {
@@ -3781,7 +3887,9 @@
       "TeamSettingsPayload": {
         "properties": {
           "max_parallel": {
-            "default": 4,
+            "default": 5,
+            "maximum": 15.0,
+            "minimum": 1.0,
             "title": "Max Parallel",
             "type": "integer"
           },
@@ -12506,6 +12614,51 @@
         ]
       }
     },
+    "/api/v1/keys/{key_id}/catalog": {
+      "post": {
+        "operationId": "refresh_catalog_api_v1_keys__key_id__catalog_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Refresh Catalog",
+        "tags": [
+          "keys"
+        ]
+      }
+    },
     "/api/v1/keys/{key_id}/probe": {
       "post": {
         "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。",
@@ -16285,6 +16438,51 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/context/compact": {
+      "post": {
+        "operationId": "compact_task_context_api_v1_tasks__task_id__context_compact_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Compact Task Context",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
     "/api/v1/tasks/{task_id}/context/evidence": {
       "get": {
         "operationId": "get_task_context_evidence_api_v1_tasks__task_id__context_evidence_get",
@@ -17622,6 +17820,142 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/wake": {
+      "get": {
+        "operationId": "get_wake_api_v1_tasks__task_id__wake_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Wake",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "post": {
+        "operationId": "set_wake_api_v1_tasks__task_id__wake_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Policy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Wake",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{tid}/wake/events": {
+      "post": {
+        "operationId": "receive_api_v1_tasks__tid__wake_events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Receive"
+      }
+    },
     "/api/v1/team/jobs/{job_id}/messages": {
       "get": {
         "description": "Swarm 消息板：协调者与用户发给 worker 的广播/定向指令。",
@@ -17674,7 +18008,6 @@
     },
     "/api/v1/team/jobs/{job_id}/steer": {
       "post": {
-        "description": "界面上的人给 worker 追加指令：写消息板 + 唤醒目标 worker。",
         "operationId": "steer_job_api_v1_team_jobs__job_id__steer_post",
         "parameters": [
           {

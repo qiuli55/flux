@@ -398,6 +398,29 @@ fun KeyVaultSheet(
                         enabled = !saving,
                         onToggleVisibility = { revealKey = !revealKey },
                     )
+                    if (provider != "openai_compatible") {
+                        SmallPill(if (advanced) "收起连接设置" else "连接设置", enabled = !saving) {
+                            advanced = !advanced
+                        }
+                    }
+                    if (provider == "openai_compatible" || advanced) {
+                        KeyField(
+                            "OpenAI 端点",
+                            baseUrl,
+                            { baseUrl = it },
+                            "https://example.com/v1",
+                            keyboardType = KeyboardType.Uri,
+                            enabled = !saving,
+                        )
+                        KeyField(
+                            "AC 端点",
+                            anthropicBaseUrl,
+                            { anthropicBaseUrl = it },
+                            "https://api.anthropic.com",
+                            keyboardType = KeyboardType.Uri,
+                            enabled = !saving,
+                        )
+                    }
                     val savedKey = editing
                     if (savedKey != null && savedKey.baseUrl == baseUrl && savedKey.provider == provider &&
                         savedKey.anthropicBaseUrl == anthropicBaseUrl && apiKey.isBlank()) {
@@ -478,29 +501,6 @@ fun KeyVaultSheet(
                                 }
                             }
                         }
-                    }
-                    if (provider != "openai_compatible") {
-                        SmallPill(if (advanced) "收起连接设置" else "连接设置", enabled = !saving) {
-                            advanced = !advanced
-                        }
-                    }
-                    if (provider == "openai_compatible" || advanced) {
-                        KeyField(
-                            "OpenAI 端点",
-                            baseUrl,
-                            { baseUrl = it },
-                            "https://example.com/v1",
-                            keyboardType = KeyboardType.Uri,
-                            enabled = !saving,
-                        )
-                        KeyField(
-                            "AC 端点",
-                            anthropicBaseUrl,
-                            { anthropicBaseUrl = it },
-                            "https://api.anthropic.com",
-                            keyboardType = KeyboardType.Uri,
-                            enabled = !saving,
-                        )
                     }
                     if (provider == "openai_compatible") {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

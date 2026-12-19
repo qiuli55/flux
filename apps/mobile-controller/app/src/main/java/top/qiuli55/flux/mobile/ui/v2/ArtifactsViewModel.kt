@@ -10,6 +10,14 @@ import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.ui.FluxViewModel
 
+internal fun searchCreations(items: List<Artifact>, query: String): List<Artifact> {
+    val terms = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return items.distinctBy { it.id }.filter { item ->
+        val fields = listOf(item.title, item.description, item.summary, item.label)
+        terms.all { term -> fields.any { it.contains(term, ignoreCase = true) } }
+    }.sortedByDescending { it.pinned }
+}
+
 data class ArtifactsState(
     val artifacts: List<Artifact> = emptyList(),
     val loading: Boolean = false,
@@ -18,6 +26,7 @@ data class ArtifactsState(
     val detail: Artifact? = null,
     val detailLoading: Boolean = false,
     val saving: Boolean = false,
+    val conflictVersion: Int? = null,
     val creating: Boolean = false,
     val deletingId: String? = null,
     val error: String? = null,
@@ -57,7 +66,7 @@ class ArtifactsViewModel : FluxViewModel() {
 <body>
   <main>
     <h1>新页面</h1>
-    <p>在右侧源码里直接改 HTML，保存后即成为可分享的产物。</p>
+    <p>点「源码」编辑 HTML，保存后即成为可分享的产物。</p>
   </main>
 </body>
 </html>
@@ -95,11 +104,12 @@ class ArtifactsViewModel : FluxViewModel() {
     fun open(artifactId: String) {
         detailJob?.cancel()
         detailJob = viewModelScope.launch {
-            _state.value = _state.value.copy(detailLoading = true, error = null, notice = null)
+            _state.value = _state.value.copy(detail = null, conflictVersion = null, detailLoading = true, error = null, notice = null)
             try {
                 val artifact = api().getArtifact(artifactId)
                 _state.value = _state.value.copy(detail = artifact, detailLoading = false)
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w(TAG, "open failed", e)
                 _state.value = _state.value.copy(detailLoading = false, error = readable(e))
             }
@@ -118,8 +128,9 @@ class ArtifactsViewModel : FluxViewModel() {
         viewModelScope.launch {
             try {
                 val content = when (type) {
-                    "doc" -> DOC_TEMPLATE
-                    else -> PAGE_TEMPLATE
+                    "doc" -> DOC_TEMPLATE.replace("新文档", title.trim().ifBlank { "新文档" }.lineSequence().first())
+                    else -> PAGE_TEMPLATE.replace("新页面", title.trim().ifBlank { "新页面" }
+                        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
                 }
                 val artifact = api().createArtifact(type, title.ifBlank { "未命名产物" }, content)
                 _state.value = _state.value.copy(creating = false, notice = "已创建")
@@ -145,7 +156,9 @@ class ArtifactsViewModel : FluxViewModel() {
                     content = content,
                     baseVersion = detail.version,
                 )
-                _state.value = _state.value.copy(detail = saved, saving = false, notice = "已保存")
+                if (_state.value.detail?.id == detail.id) {
+                    _state.value = _state.value.copy(detail = saved, saving = false, conflictVersion = null, notice = "已保存")
+                } else _state.value = _state.value.copy(saving = false)
                 load(quiet = true)
             } catch (e: FluxApiException) {
                 Log.w(TAG, "save failed", e)
@@ -162,7 +175,7 @@ class ArtifactsViewModel : FluxViewModel() {
         viewModelScope.launch {
             runCatching { api().getArtifact(artifactId) }
                 .onSuccess { fresh ->
-                    _state.value = _state.value.copy(detail = fresh)
+                    if (_state.value.detail?.id == artifactId) _state.value = _state.value.copy(detail = fresh, conflictVersion = fresh.version)
                 }
         }
     }

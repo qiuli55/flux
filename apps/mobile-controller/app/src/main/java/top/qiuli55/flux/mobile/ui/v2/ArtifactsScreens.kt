@@ -137,12 +137,14 @@ fun ArtifactsScreen(
     onDismissMessages: () -> Unit,
 ) {
     var newOpen by remember { mutableStateOf(false) }
-    val visible = state.visible
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val matching = remember(state.artifacts, query) { searchCreations(state.artifacts, query) }
+    val visible = if (state.filter.isBlank()) matching else matching.filter { it.type == state.filter }
     val colors = FluxTheme.colors
     val filters = listOf(FILTER_ALL, FILTER_PAGE, FILTER_DESIGN, FILTER_DOC)
-    val pageCount = state.countOf(FILTER_PAGE)
-    val designCount = state.countOf(FILTER_DESIGN)
-    val docCount = state.countOf(FILTER_DOC)
+    val pageCount = matching.count { it.type == FILTER_PAGE }
+    val designCount = matching.count { it.type == FILTER_DESIGN }
+    val docCount = matching.count { it.type == FILTER_DOC }
 
     V2PullRefresh(
         modifier = Modifier.fillMaxSize().padding(top = extraTop),
@@ -188,7 +190,8 @@ fun ArtifactsScreen(
                 )
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
-                ZoneResponsibilityBanner(state.filter)
+                CreationSearch(query) { query = it }
+                if (query.isBlank() && state.artifacts.isEmpty()) ZoneResponsibilityBanner(state.filter)
             }
 
             if (state.error != null || state.notice != null) {
@@ -214,8 +217,8 @@ fun ArtifactsScreen(
                     ) {
                         if (state.error == null) {
                             FluxEmptyIllustration(FluxEmptyIllustrationVariant.Paper)
-                            Text("这里还没有创作", style = FluxTheme.type.serifHeadline, color = colors.ink)
-                            Text("从对话整理内容，或在这里新建。", style = FluxTheme.type.caption, color = colors.secondary)
+                            Text(if (query.isBlank()) "这里还没有创作" else "没有匹配的作品", style = FluxTheme.type.serifHeadline, color = colors.ink)
+                            Text(if (query.isBlank()) "从对话整理内容，或在这里新建。" else "换个关键词，或切换到全部。", style = FluxTheme.type.caption, color = colors.secondary)
                         }
                         if (state.error != null) {
                             FluxButton("重新加载", onReload, variant = FluxButtonVariant.Secondary)
@@ -323,7 +326,8 @@ private fun ZoneSectionHeader(title: String, subtitle: String) {
 @Composable
 private fun PaperWorkCard(artifact: Artifact, onClick: () -> Unit) {
     val title = artifact.title.ifBlank { "未命名创作" }
-    val type = artifactTypeLabel(artifact.type)
+    val type = (if (artifact.pinned) "置顶 · " else "") + artifactTypeLabel(artifact.type) +
+        if (artifact.type == FILTER_DESIGN) " · ${artifact.screenCount} 屏" else if (artifact.version > 0) " · v${artifact.version}" else ""
     if (artifact.type == FILTER_DOC) {
         FluxWorkCardDoc(
             typeLabel = type,
@@ -800,6 +804,43 @@ fun ArtifactDetailScreen(
         content = loaded.content.orEmpty()
     }
 
+    var confirmDiscard by remember(artifactId) { mutableStateOf(false) }
+    var confirmReplace by remember(artifactId) { mutableStateOf(false) }
+    val dirty = artifact != null && (title != artifact.title || content != artifact.content.orEmpty())
+    fun goBack() { if (dirty || state.saving) confirmDiscard = true else onBack() }
+    fun saveDraft() {
+        if (!state.saving) {
+            if (state.conflictVersion != null && dirty) confirmReplace = true else onSave(title, content)
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = dirty || state.saving) { goBack() }
+    if (confirmDiscard || confirmReplace) {
+        val replace = confirmReplace
+        fun dismiss() { confirmDiscard = false; confirmReplace = false }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text(if (replace) "服务器已有更新" else "尚未保存") },
+            text = { Text(if (replace) "当前草稿与 v${state.conflictVersion} 不同。覆盖会替换服务器的标题和正文，使用新版会放弃当前草稿。" else "离开会丢失尚未保存的修改。") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(enabled = !state.saving, onClick = {
+                    dismiss()
+                    if (replace) onSave(title, content) else onBack()
+                }) { Text(if (replace) "用草稿覆盖" else "放弃修改") }
+            },
+            dismissButton = {
+                Row {
+                    if (replace && artifact != null) androidx.compose.material3.TextButton(onClick = {
+                        title = artifact.title
+                        content = artifact.content.orEmpty()
+                        onDismissMessages()
+                        dismiss()
+                    }) { Text("使用新版") }
+                    androidx.compose.material3.TextButton(onClick = { dismiss() }) { Text("继续编辑") }
+                }
+            },
+        )
+    }
+
     fun shareArtifact() {
         val current = artifact ?: return
         val doc = current.type == "doc"
@@ -829,7 +870,7 @@ fun ArtifactDetailScreen(
                     if (showBack) {
                         RoundIconButton(
                             Icons.Outlined.ArrowBack,
-                            onBack,
+                            { goBack() },
                             size = 34.dp,
                             iconSize = 16.dp,
                             contentDescription = "返回",
@@ -859,7 +900,7 @@ fun ArtifactDetailScreen(
                         Spacer(Modifier.width(8.dp))
                         RoundIconButton(
                             Icons.Outlined.Save,
-                            onClick = { onSave(title, content) },
+                            onClick = { saveDraft() },
                             size = 34.dp,
                             iconSize = 16.dp,
                             contentDescription = if (state.saving) "正在保存" else "保存",
@@ -876,7 +917,7 @@ fun ArtifactDetailScreen(
                 artifact == null -> ArtifactEmpty("创作不存在或已被删除")
                 else -> Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     ArtifactModeSwitch(
-                        typeLabel = artifactTypeLabel(artifact.type),
+                        typeLabel = (if (artifact.type == "doc") "文档 · ${content.length} 字符" else "页面 · v${artifact.version}") + if (dirty) " · 未保存" else "",
                         editing = editing,
                         onToggle = { editing = !editing },
                     )
@@ -888,7 +929,7 @@ fun ArtifactDetailScreen(
                             Spacer(Modifier.weight(1f))
                             GhostButton(
                                 if (state.saving) "正在重试…" else "重试保存",
-                                onClick = { if (!state.saving) onSave(title, content) },
+                                onClick = { saveDraft() },
                             )
                         }
                     }
@@ -962,9 +1003,9 @@ private fun ArtifactModeSwitch(typeLabel: String, editing: Boolean, onToggle: ()
     ) {
         Label(typeLabel, 10f, V2Colors.ink(.36f), modifier = Modifier.padding(horizontal = 8.dp))
         Spacer(Modifier.weight(1f))
-        ArtifactModeButton("预览", !editing, onToggle)
+        ArtifactModeButton("预览", !editing) { if (editing) onToggle() }
         Spacer(Modifier.width(4.dp))
-        ArtifactModeButton("源码", editing, onToggle)
+        ArtifactModeButton("源码", editing) { if (!editing) onToggle() }
     }
 }
 
@@ -988,6 +1029,8 @@ private fun ArtifactModeButton(text: String, active: Boolean, onClick: () -> Uni
 
 @Composable
 private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modifier = Modifier) {
+    var attempt by remember(versionKey) { mutableStateOf(0) }
+    var problem by remember(versionKey) { mutableStateOf<String?>(null) }
     Box(
         modifier
             .fillMaxWidth()
@@ -1017,6 +1060,14 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                         allowFileAccess = false
                         allowContentAccess = false
                     }
+                    webChromeClient = object : android.webkit.WebChromeClient() {
+                        override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                            if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR && problem == null) {
+                                problem = "第 ${message.lineNumber()} 行 · ${message.message().take(180)}"
+                            }
+                            return true
+                        }
+                    }
                     // 成品预览是同机离线渲染：使用独立的 flux-artifact.local origin，
                     // 且不带第三方 cookie，避免读到内置浏览器里的站点登录态。
                     runCatching {
@@ -1025,8 +1076,8 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                 }
             },
             update = { web ->
-                if (web.tag != versionKey) {
-                    web.tag = versionKey
+                if (web.tag != (versionKey to attempt)) {
+                    web.tag = versionKey to attempt
                     web.loadDataWithBaseURL(
                         "https://flux-artifact.local/",
                         html.ifBlank { "<html><body></body></html>" },
@@ -1037,6 +1088,15 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                 }
             },
         )
+        problem?.let { detail ->
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(V2Colors.surface).padding(12.dp)) {
+                Text(detail, color = V2Colors.rose, maxLines = 4)
+                Row {
+                    GhostButton("重新运行", onClick = { problem = null; attempt++ })
+                    GhostButton("收起", onClick = { problem = null })
+                }
+            }
+        }
     }
 }
 
@@ -1090,6 +1150,9 @@ private fun ArtifactDocPreview(content: String, modifier: Modifier = Modifier) {
                         weight = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(5.dp))
+                }
+                trimmed.take(6).lowercase() in listOf("- [ ] ", "- [x] ", "* [ ] ", "* [x] ") -> {
+                    MarkdownListRow(if (trimmed[3] == ' ') "☐" else "☑", trimmed.drop(6))
                 }
                 Regex("^[-*+]\\s+").containsMatchIn(trimmed) -> {
                     MarkdownListRow(
@@ -1362,4 +1425,19 @@ private fun AccentButton(text: String, enabled: Boolean, onClick: () -> Unit) {
             FontWeight.SemiBold,
         )
     }
+}
+
+@Composable
+internal fun CreationSearch(query: String, change: (String) -> Unit) {
+    androidx.compose.material3.OutlinedTextField(
+        value = query,
+        onValueChange = change,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        placeholder = { Text("搜索标题、摘要或标签", color = V2Colors.ink(.48f)) },
+        trailingIcon = {
+            if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { change("") }) { Text("清空") }
+        },
+    )
 }

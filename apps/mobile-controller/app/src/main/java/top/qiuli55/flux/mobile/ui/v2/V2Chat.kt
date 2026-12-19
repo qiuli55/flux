@@ -495,6 +495,7 @@ internal fun V2ChatScreen(
     val bottomIndex = (if (chat.handoff != null || showNewChatHero) 1 else 0) +
         (if (!firstMessage?.time.isNullOrBlank()) 1 else 0) +
         displayedMessages.size +
+        (if (!chat.isAssistant && chat.conversationId != null) 1 else 0) +
         (if (showStreamTurn || sending) 1 else 0) +
         (if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) 1 else 0) +
         (if (replyText != null) 1 else 0) +
@@ -2721,15 +2722,17 @@ private fun CreationPickSheet(
     onDismiss: () -> Unit,
 ) {
     var filter by remember { mutableStateOf("all") }
-    val filtered = remember(items, filter) {
-        if (filter == "all") items else items.filter { it.type == filter }
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(items, filter, query) {
+        searchCreations(items, query).filter { filter == "all" || it.type == filter }
     }
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .76f) {
         SheetHeader(
             title = "创作",
-            subtitle = "",
+            subtitle = "可选 ${filtered.size} 件",
             onClose = onDismiss,
         )
+        Box(Modifier.padding(horizontal = 16.dp)) { CreationSearch(query) { query = it } }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -2818,7 +2821,7 @@ private fun CreationPickSheet(
                                 maxLines = 1,
                             )
                             Label(
-                                typeLabel,
+                                if (artifact.type == "design") "$typeLabel · ${artifact.screenCount} 屏" else "$typeLabel · v${artifact.version}",
                                 8.5f,
                                 V2Colors.ink(.38f),
                             )

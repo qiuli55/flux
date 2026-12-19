@@ -122,9 +122,12 @@ async def discover(channel, transport=None):
     if not url.path.rstrip("/") and channel.provider in ("anthropic", "gemini", "openai"):
         suffix = ("/v1beta" if channel.provider == "gemini" else "/v1") + suffix
     try:
-        async with httpx.AsyncClient(
-            timeout=12, follow_redirects=False, trust_env=False, transport=transport
-        ) as client, client.stream("GET", base.rstrip("/") + suffix, headers=headers) as response:
+        async with (
+            httpx.AsyncClient(
+                timeout=12, follow_redirects=False, trust_env=False, transport=transport
+            ) as client,
+            client.stream("GET", base.rstrip("/") + suffix, headers=headers) as response,
+        ):
             status = response.status_code
             if status != 200:
                 reason = {

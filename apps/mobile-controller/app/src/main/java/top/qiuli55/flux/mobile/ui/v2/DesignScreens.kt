@@ -2457,14 +2457,29 @@ private fun LayerSheet(
     onRename: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val rows = remember(nodes) { flattenLayers(nodes) }
+    var query by remember { mutableStateOf("") }
+    val allRows = remember(nodes) { flattenLayers(nodes) }
+    val rows = remember(allRows, query) {
+        val key = query.trim()
+        if (key.isEmpty()) allRows else allRows.filter { row ->
+            with(row.node) {
+                name.contains(key, true) || type.contains(key, true) || text.orEmpty().contains(key, true)
+            }
+        }
+    }
     val selectedRow = rows.firstOrNull { it.node.id == selectedId }
     var renamingId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     val targetId = renamingId
 
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .72f) {
-        SheetHeader("图层", "${rows.size} 个图层 · 越靠上越顶层", onClose = onDismiss)
+        SheetHeader("图层", "${rows.size} / ${allRows.size} · 越靠上越顶层", onClose = onDismiss)
+        if (targetId == null) {
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                DesignInput(value = query, placeholder = "搜索图层名称、类型或文字", onValueChange = { query = it })
+            }
+            if (rows.isEmpty()) Label("没有匹配的图层", 12f, V2Colors.ink(.55f), modifier = Modifier.padding(20.dp))
+        }
 
         when {
             targetId != null -> Column(
