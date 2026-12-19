@@ -1062,3 +1062,54 @@ def test_preview_catalog_is_scoped(tmp_path: Path) -> None:
         assert not client.get(url + "?runtime=opencode&mode=full").json()["data"]["items"]
         data = client.get(url + "?runtime=opencode").json()["data"]
         assert data["mock"] and data["items"][0]["model_id"] == "demo-code"
+
+
+def test_round_trip_between_keys_gateway_and_native(tmp_path: Path) -> None:
+    with _client(_commerce_settings(tmp_path)) as client:
+        task = _flux_task(client, "来源往返")
+        url = f"{PREFIX}/tasks/{task['id']}/model"
+        first, second = _create_key(client), _create_key(client)
+        for rev, choice in enumerate(
+            [
+                {"model": "deepseek-v4-pro", "key_id": first["id"]},
+                {"model": "deepseek-v4-pro", "key_id": second["id"]},
+                OFFER,
+                {"model": ""},
+            ],
+            1,
+        ):
+            result = client.post(url, json={**choice, "expected_selection_revision": rev})
+            assert result.status_code == 200, result.text
+            row = result.json()["data"]
+            assert row["selection_revision"] == rev + 1
+            assert row["model_source"] == (
+                "byok" if "key_id" in choice else choice.get("model_source", "native")
+            )
+            assert row.get("api_key_id") == choice.get("key_id")
+            assert row.get("offer_id") == choice.get("offer_id")
+            assert row.get("price_version") == choice.get("price_version")
+
+
+def test_switch_checks_saved_task_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from flux.core.commerce.service import CommerceService
+
+    with _client(_commerce_settings(tmp_path)) as client:
+        task = _flux_task(client, "权限模式")
+        url = f"{PREFIX}/tasks/{task['id']}"
+        native = client.post(url + "/model", json={"model": "", "expected_selection_revision": 1})
+        assert native.status_code == 200, native.text
+        plan = client.post(url + "/permission-mode", json={"mode": "plan"})
+        assert plan.status_code == 200, plan.text
+        seen = []
+
+        async def catalogue(self, runtime, mode):
+            seen.append(mode)
+            return []
+
+        monkeypatch.setattr(CommerceService, "offers", catalogue)
+        result = client.post(url + "/model", json={**OFFER, "expected_selection_revision": 2})
+        assert seen == ["plan"]
+        assert result.json()["code"] == "unsupported_route"
+        saved = client.get(url).json()["data"]
+        assert saved["model_source"] == "native"
+        assert saved["selection_revision"] == 2

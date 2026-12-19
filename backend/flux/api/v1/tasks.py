@@ -222,7 +222,12 @@ def _selection_input(payload: Any) -> selection_module.SelectionInput:
 
 
 async def _resolve_task_selection(
-    container: Container, payload: Any, *, runtime: str, sending: bool = False
+    container: Container,
+    payload: Any,
+    *,
+    runtime: str,
+    sending: bool = False,
+    task_mode: str | None = None,
 ) -> tuple[selection_module.ModelSource, str | None, uuid.UUID | None, dict[str, Any]]:
     """解析建任务 / 切换的模型来源，返回 (来源, 模型, key UUID, 商品信息)。
 
@@ -232,13 +237,12 @@ async def _resolve_task_selection(
     source = selection_module.resolve_source(parsed, allow_grant=sending)
     offer: dict[str, Any] = {}
     if source is selection_module.ModelSource.FLUX:
+        mode = task_mode or str(getattr(payload, "permission_mode", "normal"))
         commerce = getattr(container, "commerce", None)
         # 按节点开放的受限通道校验，禁止回退到 CLI。
         if (
             commerce is None
-            or not commerce.flux_allowed_for_runtime(
-                permission_mode=str(getattr(payload, "permission_mode", "normal"))
-            )
+            or not commerce.flux_allowed_for_runtime(permission_mode=mode)
             or runtime not in commerce.verified_runtimes()
         ):
             raise ConflictError(
@@ -251,7 +255,7 @@ async def _resolve_task_selection(
             price_version=str(parsed.price_version),
             model=str(parsed.model),
             runtime=runtime,
-            mode=str(getattr(payload, "permission_mode", "normal")),
+            mode=mode,
         )
         model = str(offer.get("model_id") or parsed.model)
         return source, model, None, offer
@@ -2036,7 +2040,7 @@ async def switch_task_model(
         runtime = getattr(getattr(agent, "spec", None), "runtime", DEFAULT_RUNTIME)
     # 切换阶段不允许携带授权：授权只在真正发送时兑换（§3 第 2 条）。
     source, model, key_id, offer = await _resolve_task_selection(
-        container, payload, runtime=runtime
+        container, payload, runtime=runtime, task_mode=task.permission_mode or "normal"
     )
     task = await container.task_repo.switch_selection(
         task_uuid,

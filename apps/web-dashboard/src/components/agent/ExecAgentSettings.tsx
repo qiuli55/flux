@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type SubscriptionProfile } from "../../api/client";
 import type {
   AgentCapability,
   AgentCapabilityPatch,
@@ -64,24 +64,81 @@ interface AccountStatus {
 }
 
 function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }) {
+  const title = kind === "codex" ? "登录 ChatGPT（Codex 订阅）" : "登录 Claude Code 订阅";
+  const [profiles, setProfiles] = useState<SubscriptionProfile[]>([]);
+  const [selected, select] = useState("");
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    api.subscriptionProfiles(kind)
+      .then(rows => { if (active) setProfiles(rows); })
+      .catch(err => { if (active) setProblem(errorText(err)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [kind]);
+  const add = async () => {
+    if (!name.trim() || creating || loading) return;
+    setCreating(true);
+    setProblem("");
+    try {
+      const row = await api.createSubscriptionProfile(kind, name.trim());
+      setProfiles(rows => [...rows, row]);
+      select(row.id);
+      setName("");
+    } catch (err) {
+      setProblem(errorText(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      title={title}
+      onClose={onClose}
+      footer={<Button onClick={onClose}>关闭</Button>}
+    >
+      <div className="fx-col fx-gap-3">
+        <select aria-label="订阅账号" value={selected} disabled={creating}
+          onChange={event => select(event.target.value)}>
+          <option value="">默认账号</option>
+          {profiles.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        </select>
+        <div style={{display: "flex", gap: 8}}>
+          <Input aria-label="账号名称" placeholder="账号名称，例如工作账号" maxLength={128}
+            value={name} onChange={event => setName(event.target.value)} />
+          <Button disabled={!name.trim() || loading || creating} onClick={() => void add()}>添加账号</Button>
+        </div>
+        {problem && <div role="alert">{problem}</div>}
+        <div className="fx-d">在这里管理登录。手机连接本机后，可在模型列表按账号选择，已有对话保持原来源。</div>
+        <AccountLogin key={kind + selected} kind={kind} profile={selected || undefined} />
+      </div>
+    </Modal>
+  );
+}
+
+function AccountLogin({kind, profile}: {kind: LoginKind; profile?: string}) {
   const [status, setStatus] = useState<AccountStatus | null>(null);
   const [session, setSession] = useState<Record<string, unknown> | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const title = kind === "codex" ? "登录 ChatGPT（Codex 订阅）" : "登录 Claude Code 订阅";
+
 
   const refresh = useCallback(async () => {
     try {
       const data =
-        kind === "codex" ? await api.getCodexAccount() : await api.getClaudeAccount();
+        kind === "codex" ? await api.getCodexAccount(profile) : await api.getClaudeAccount(profile);
       setStatus(data as AccountStatus);
       return data as AccountStatus;
     } catch (err) {
       setError(errorText(err));
       return null;
     }
-  }, [kind]);
+  }, [kind, profile]);
 
   useEffect(() => {
     void refresh();
@@ -92,7 +149,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
     setError(null);
     try {
       const data =
-        kind === "codex" ? await api.startCodexLogin() : await api.startClaudeLogin();
+        kind === "codex" ? await api.startCodexLogin(profile) : await api.startClaudeLogin(profile);
       setSession(data);
     } catch (err) {
       setError(errorText(err));
@@ -104,35 +161,50 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
   const loginId = typeof session?.login_id === "string" ? session.login_id : "";
   const loginStatus = typeof session?.status === "string" ? session.status : "";
   useEffect(() => {
-    if (!loginId || loginStatus === "success" || loginStatus === "failed") return;
+    if (busy || !loginId || loginStatus === "success" || loginStatus === "failed") return;
+    let active = true;
+    let polling = false;
     const timer = window.setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
-        const state =
-          kind === "codex"
-            ? await api.getCodexLogin(loginId)
-            : await api.getClaudeLogin(loginId);
-        setSession(state);
+        const state = kind === "codex"
+          ? await api.getCodexLogin(loginId, profile)
+          : await api.getClaudeLogin(loginId, profile);
+        if (!active) return;
         if (state.status === "success") {
           window.clearInterval(timer);
-          await refresh();
-          toast(kind === "codex" ? "ChatGPT 账号已登录" : "Claude Code 订阅已登录");
+          const account = await refresh();
+          if (active && account?.logged_in) {
+            setSession(null);
+            setCode("");
+            toast(kind === "codex" ? "ChatGPT 账号已登录" : "Claude Code 订阅已登录");
+          }
+        } else {
+          setSession(state);
         }
       } catch (err) {
         window.clearInterval(timer);
-        setError(errorText(err));
+        if (active) setError(errorText(err));
+      } finally {
+        polling = false;
       }
     }, 1500);
-    return () => window.clearInterval(timer);
-  }, [loginId, loginStatus, kind, refresh]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [busy, loginId, loginStatus, kind, profile, refresh]);
 
   const submitCode = async () => {
     if (!loginId || !code.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      const data = await api.submitClaudeCode(loginId, code.trim());
-      setSession(data);
+      const data = await api.submitClaudeCode(loginId, code.trim(), profile);
+      setSession(data.status === "success" ? null : data);
       setCode("");
+      if (data.status === "success") await refresh();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -144,9 +216,10 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
     setBusy(true);
     setError(null);
     try {
-      if (kind === "codex") await api.logoutCodex();
-      else await api.logoutClaude();
+      if (kind === "codex") await api.logoutCodex(profile);
+      else await api.logoutClaude(profile);
       setSession(null);
+      setCode("");
       await refresh();
       toast("已退出登录");
     } catch (err) {
@@ -161,13 +234,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
   const pending = typeof session?.status === "string" ? session.status : "";
 
   return (
-    <Modal
-      open
-      title={title}
-      onClose={onClose}
-      footer={<Button onClick={onClose}>关闭</Button>}
-    >
-      <div className="fx-col fx-gap-3">
+    <div className="fx-col fx-gap-3">
         {status?.logged_in ? (
           <div className="fx-info">
             <div className="fx-t">已登录</div>
@@ -240,8 +307,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
             {error}
           </div>
         ) : null}
-      </div>
-    </Modal>
+    </div>
   );
 }
 

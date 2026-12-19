@@ -138,6 +138,9 @@ function query(params: Record<string, string | undefined>): string {
   return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 
+export type SubscriptionProfile = { id: string; name: string; logged_in: boolean; models: string[] };
+const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
+
 export const api = {
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
@@ -430,23 +433,27 @@ export const api = {
       { level },
     ),
   /** ChatGPT / Codex 账号（订阅通道）：状态、设备码登录、轮询、退出 */
-  getCodexAccount: () => getData<Record<string, unknown>>("GET", "/codex-account"),
-  startCodexLogin: () => getData<Record<string, unknown>>("POST", "/codex-account/login"),
-  getCodexLogin: (loginId: string) =>
-    getData<Record<string, unknown>>("GET", `/codex-account/login/${encodeURIComponent(loginId)}`),
-  logoutCodex: () => getData<Record<string, unknown>>("POST", "/codex-account/logout"),
+  subscriptionProfiles: (kind: "codex" | "claude") =>
+    getData<SubscriptionProfile[]>("GET", `/${kind}-account/profiles`),
+  createSubscriptionProfile: (kind: "codex" | "claude", name: string) =>
+    getData<SubscriptionProfile>("POST", `/${kind}-account/profiles`, { name }),
+  getCodexAccount: (profile?: string) => getData<Record<string, unknown>>("GET", "/codex-account" + profileQuery(profile)),
+  startCodexLogin: (profile?: string) => getData<Record<string, unknown>>("POST", "/codex-account/login" + profileQuery(profile)),
+  getCodexLogin: (loginId: string, profile?: string) =>
+    getData<Record<string, unknown>>("GET", `/codex-account/login/${encodeURIComponent(loginId)}` + profileQuery(profile)),
+  logoutCodex: (profile?: string) => getData<Record<string, unknown>>("POST", "/codex-account/logout" + profileQuery(profile)),
   /** Claude Code 订阅：状态、setup-token 登录、轮询、授权码、退出 */
-  getClaudeAccount: () => getData<Record<string, unknown>>("GET", "/claude-account"),
-  startClaudeLogin: () => getData<Record<string, unknown>>("POST", "/claude-account/login"),
-  getClaudeLogin: (loginId: string) =>
-    getData<Record<string, unknown>>("GET", `/claude-account/login/${encodeURIComponent(loginId)}`),
-  submitClaudeCode: (loginId: string, code: string) =>
+  getClaudeAccount: (profile?: string) => getData<Record<string, unknown>>("GET", "/claude-account" + profileQuery(profile)),
+  startClaudeLogin: (profile?: string) => getData<Record<string, unknown>>("POST", "/claude-account/login" + profileQuery(profile)),
+  getClaudeLogin: (loginId: string, profile?: string) =>
+    getData<Record<string, unknown>>("GET", `/claude-account/login/${encodeURIComponent(loginId)}` + profileQuery(profile)),
+  submitClaudeCode: (loginId: string, code: string, profile?: string) =>
     getData<Record<string, unknown>>(
       "POST",
-      `/claude-account/login/${encodeURIComponent(loginId)}/code`,
+      `/claude-account/login/${encodeURIComponent(loginId)}/code` + profileQuery(profile),
       { code },
     ),
-  logoutClaude: () => getData<Record<string, unknown>>("POST", "/claude-account/logout"),
+  logoutClaude: (profile?: string) => getData<Record<string, unknown>>("POST", "/claude-account/logout" + profileQuery(profile)),
   updateTaskConfirmation: (taskId: string, items: ConfirmationItem[]) =>
     getData<TaskConfirmationOutcome>("PUT", `/tasks/${taskId}/confirmation`, { items }),
   cancelTask: (taskId: string) => getData<Task>("POST", `/tasks/${taskId}/cancel`),

@@ -20,6 +20,8 @@ vi.mock("../../api/client", async (importOriginal) => {
       upgradeAgent: vi.fn(),
       uninstallAgent: vi.fn(),
       getAgentLifecycleJob: vi.fn(),
+      subscriptionProfiles: vi.fn().mockResolvedValue([]),
+      createSubscriptionProfile: vi.fn(),
       getCodexAccount: vi.fn(),
       startCodexLogin: vi.fn(),
       getCodexLogin: vi.fn(),
@@ -110,6 +112,7 @@ const runningJob = {
 beforeEach(() => {
   vi.mocked(api.scanInstallations).mockResolvedValue(ROWS);
   vi.mocked(api.listInstallations).mockResolvedValue(ROWS);
+  vi.mocked(api.subscriptionProfiles).mockResolvedValue([]);
   vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.getClaudeAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.listAgentCapabilities).mockResolvedValue(CAPABILITIES);
@@ -255,4 +258,33 @@ it("turning the browser switch off reports an immediate stop", async () => {
     }),
   );
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("已立即停止")));
+});
+
+it("scopes new subscription authorization and resets the dialog on account switch", async () => {
+  vi.mocked(api.createSubscriptionProfile).mockResolvedValueOnce({ id: "second", name: "工作", models: [], logged_in: false });
+  vi.mocked(api.startCodexLogin).mockResolvedValueOnce({code: "TEMP-1234"});
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", {name:"登录 ChatGPT 账号"}));
+  fireEvent.change(await screen.findByLabelText("账号名称"), {target: {value:"工作"}});
+  fireEvent.click(screen.getByRole("button", {name:"添加账号"}));
+  await waitFor(() => expect(api.getCodexAccount).toHaveBeenCalledWith("second"));
+  fireEvent.click(screen.getByRole("button", {name:"获取设备码"}));
+  expect(await screen.findByText("TEMP-1234")).toBeTruthy();
+  expect(api.startCodexLogin).toHaveBeenCalledWith("second");
+  fireEvent.change(screen.getByLabelText("订阅账号"), {target:{value:""}});
+  expect(screen.queryByText("TEMP-1234")).toBeNull();
+});
+
+it("logs out only the selected Claude profile", async () => {
+  vi.mocked(api.subscriptionProfiles).mockResolvedValueOnce([
+    { id: "work", name: "工作", models: ["sonnet"], logged_in: true },
+  ]);
+  vi.mocked(api.getClaudeAccount).mockImplementation(async profile => ({ logged_in: profile === "work" }));
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+  fireEvent.click(await screen.findByRole("button", { name: "登录 Claude 订阅" }));
+  await screen.findByRole("option", { name: "工作" });
+  fireEvent.change(screen.getByLabelText("订阅账号"), { target: { value: "work" } });
+  fireEvent.click(await screen.findByRole("button", { name: "退出登录" }));
+  await waitFor(() => expect(api.logoutClaude).toHaveBeenCalledWith("work"));
+  expect(api.logoutClaude).toHaveBeenCalledTimes(1);
 });
