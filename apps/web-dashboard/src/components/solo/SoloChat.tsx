@@ -84,6 +84,7 @@ interface Props {
   /** 任务是否正在执行：还没有任何增量时也要显示 Working 状态行 */
   running?: boolean;
   onLoadOlder: () => void;
+  onRetry?: () => Promise<void>;
   onCopy: (text: string) => void;
   onQuote: (text: string) => void;
 }
@@ -99,6 +100,7 @@ export function SoloChat({
   stream,
   running = false,
   onLoadOlder,
+  onRetry,
   onCopy,
   onQuote,
 }: Props) {
@@ -111,6 +113,17 @@ export function SoloChat({
   const [away, setAway] = useState(false);
   const [trackVisible, setTrackVisible] = useState(false);
   const [thumb, setThumb] = useState({ height: 0, top: 0 });
+  const [retrying, setRetrying] = useState(false);
+
+  const retry = async () => {
+    if (!onRetry || retrying) return;
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   // 向上加载前记录高度，插入更早消息后按高度差修正 scrollTop，保持可见内容不跳
   const heightBeforeRef = useRef<number | null>(null);
@@ -327,7 +340,10 @@ export function SoloChat({
               ))}
             </Loading>
           ) : error ? (
-            <div className="chat-hint err">{error}</div>
+            <div className="chat-hint err" role="alert">
+              <span>{error}</span>
+              {onRetry ? <button type="button" className="link" disabled={retrying} onClick={() => void retry()}>{retrying ? "正在重新读取…" : "重新读取"}</button> : null}
+            </div>
           ) : messages.length === 0 && !sending ? (
             <EmptyState
               bare

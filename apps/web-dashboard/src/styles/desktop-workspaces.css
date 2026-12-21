@@ -416,6 +416,60 @@
   border-color: var(--tn-line-strong);
 }
 
+.solo-file-input {
+  display: none;
+}
+
+.solo-attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.solo-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 1px solid var(--tn-line);
+  border-radius: 6px;
+  background: var(--tn-panel-2, var(--panel-2));
+  color: var(--tn-text);
+  font-size: 12px;
+}
+
+.solo-attachment > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.solo-attachment small {
+  flex: none;
+  color: var(--tn-text-muted);
+}
+
+.solo-attachment button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tn-text-muted);
+  cursor: pointer;
+  font-size: 17px;
+  line-height: 20px;
+}
+
+.solo-attachment .fx-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 .s-compose-input {
   width: 100%;
   min-height: 44px;
