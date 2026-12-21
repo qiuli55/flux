@@ -132,7 +132,7 @@ jobs:
         if: env.RELEASE_TAG == '' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: flux-mobile-debug-${{ github.ref_name }}
+          name: flux-mobile-debug-${{ github.run_id }}
           path: |
             apps/mobile-controller/app/build/outputs/apk/debug/app-debug.apk
             apps/mobile-controller/app/build/outputs/apk/debug/SHA256SUMS
