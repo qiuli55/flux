@@ -469,6 +469,15 @@
             "title": "Model",
             "type": "string"
           },
+          "running_message_strategy": {
+            "default": "queue",
+            "enum": [
+              "queue",
+              "soft_priority"
+            ],
+            "title": "Running Message Strategy",
+            "type": "string"
+          },
           "source": {
             "default": "",
             "maxLength": 80,
@@ -14520,6 +14529,35 @@
         "summary": "Replace Project Files",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/runtime-updates/inventory": {
+      "get": {
+        "description": "Read local execution facts without probing the network or running installers.",
+        "operationId": "runtime_inventory_api_v1_runtime_updates_inventory_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Runtime Inventory Api V1 Runtime Updates Inventory Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Runtime Inventory",
+        "tags": [
+          "runtime-updates"
         ]
       }
     },

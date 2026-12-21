@@ -9,14 +9,13 @@
 
 from __future__ import annotations
 
-import importlib.metadata
-import json
 import shutil
 from pathlib import Path
 from typing import Any
 
 from flux.core.agent_runtime.model_catalog import SUBSCRIPTION_RUNTIMES
 from flux.core.agent_runtime.runtimes.base import (
+    CLI_RUNTIMES,
     DEFAULT_RUNTIME,
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -75,11 +74,13 @@ def sdk_enabled_for(settings: Any, runtime_id: str | None) -> bool:
 
 
 def execution_backend_for(settings: Any, runtime_id: str | None) -> str:
-    """返回该 runtime 当前会落入的执行后端：dsh / sdk / cli。"""
+    """返回该 runtime 当前会落入的执行后端：dsh / sdk / legacy_cli。"""
     name = str(runtime_id or DEFAULT_RUNTIME).strip().lower()
     if name == DEFAULT_RUNTIME:
         return "dsh"
-    return "sdk" if sdk_enabled_for(settings, name) else "cli"
+    if name not in CLI_RUNTIMES:
+        return "none"
+    return "sdk" if sdk_enabled_for(settings, name) else "legacy_cli"
 
 
 def resolve_node_binary(settings: Any) -> str | None:
@@ -100,6 +101,7 @@ def build_execution_snapshot(
     permission_mode: str,
     thinking_level: str = "",
     channel: ModelChannel | None = None,
+    sdk_version: str | None = None,
 ) -> dict[str, Any]:
     """构建本轮不可变执行快照（不含任何密钥明文）。"""
     source_kind = "native"
@@ -158,47 +160,47 @@ def build_execution_snapshot(
         "protocol": protocol,
         "endpoint_kind": endpoint_kind,
         "endpoint": endpoint,
+        "sdk_version": (sdk_version or "").strip() or None,
+        "runtime_binding": {
+            "runtime_id": runtime_id,
+            "execution_backend": execution_backend,
+            "sdk_version": (sdk_version or "").strip() or None,
+        },
     }
 
 
 def sdk_runtime_info(settings: Any, runtime_id: str | None) -> dict[str, Any]:
-    """返回指定 runtime 的精简 SDK 就绪状态与版本事实（供诊断页展示）。"""
-    from flux.core.agent_runtime.runtimes.sdk import SDK_PROVIDERS
+    """返回指定 runtime 的路由与 SDK 实测事实（供 Agent 诊断页展示）。"""
+    from flux.core.agent_runtime.runtimes.sdk import inspect_sdk
 
     name = str(runtime_id or DEFAULT_RUNTIME).strip().lower()
     backend = execution_backend_for(settings, name)
-    provider = SDK_PROVIDERS.get(name)
-    if provider is None:
+    if name == DEFAULT_RUNTIME:
         return {
             "execution_backend": backend,
-            "runtime_source": "builtin-sdk" if name == DEFAULT_RUNTIME else backend,
+            "runtime_source": "builtin-sdk",
             "sdk_version": "",
-            "sdk_ready": name == DEFAULT_RUNTIME,
+            "sdk_ready": True,
+            "sdk_state": "ready",
+            "sdk_reason": "builtin_runtime",
         }
-    installed = ""
-    if provider.node_entrypoint is not None:
-        manifest = (
-            provider.node_entrypoint.parent
-            / "node_modules"
-            / provider.distribution
-            / "package.json"
-        )
-        try:
-            installed = str(json.loads(manifest.read_text(encoding="utf-8")).get("version") or "")
-        except (OSError, ValueError, AttributeError):
-            installed = ""
-        ready = installed == provider.version and bool(resolve_node_binary(settings))
-    else:
-        try:
-            installed = importlib.metadata.version(provider.distribution)
-        except importlib.metadata.PackageNotFoundError:
-            installed = ""
-        ready = installed == provider.version
+    if backend != "sdk":
+        return {
+            "execution_backend": backend,
+            "runtime_source": "legacy-cli",
+            "sdk_version": "",
+            "sdk_ready": False,
+            "sdk_state": "not_routed",
+            "sdk_reason": "runtime_not_routed_to_sdk",
+        }
+    inspection = inspect_sdk(name)
     return {
         "execution_backend": backend,
         "runtime_source": SDK_RUNTIME_SOURCES.get(name, "sdk"),
-        "sdk_version": installed,
-        "sdk_ready": ready,
+        "sdk_version": inspection.sdk_version or "",
+        "sdk_ready": inspection.ready,
+        "sdk_state": inspection.state,
+        "sdk_reason": inspection.reason_code,
     }
 
 

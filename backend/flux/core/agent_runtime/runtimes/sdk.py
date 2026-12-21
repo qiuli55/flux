@@ -109,13 +109,35 @@ _SYSTEM_ENV = (
 )
 
 
-def require_sdk(runtime_id: str) -> SdkProvider:
+@dataclass(frozen=True, slots=True)
+class SdkInspection:
+    """一次只读 SDK 探测的结果，供路由、任务启动和设置页共同使用。"""
+
+    runtime_id: str
+    state: str
+    sdk_version: str | None
+    reason_code: str
+    message: str
+
+    @property
+    def ready(self) -> bool:
+        return self.state == "ready"
+
+
+def inspect_sdk(runtime_id: str) -> SdkInspection:
+    """检查自管 Python 节点中的锁定 SDK，不启动 worker，也不调用模型。"""
     provider = SDK_PROVIDERS.get(runtime_id)
     if provider is None:
-        raise ConflictError(f"{runtime_id} 暂无可验收的官方 SDK 接入", code="sdk_unavailable")
+        return SdkInspection(
+            runtime_id, "unsupported", None, "runtime_not_sdk", "该运行时没有官方 SDK 接入"
+        )
     if getattr(sys, "frozen", False):
-        raise ConflictError(
-            "此桌面后端未配置独立 SDK 工作进程，请使用 Python 工作节点", code="sdk_unavailable"
+        return SdkInspection(
+            runtime_id,
+            "missing",
+            None,
+            "frozen_without_worker",
+            "此桌面后端未配置独立 SDK 工作进程，请使用 Python 工作节点",
         )
     if provider.node_entrypoint is not None:
         manifest = (
@@ -125,29 +147,59 @@ def require_sdk(runtime_id: str) -> SdkProvider:
             / "package.json"
         )
         try:
-            installed = json.loads(manifest.read_text(encoding="utf-8")).get("version")
-        except (OSError, ValueError, AttributeError):
+            raw = json.loads(manifest.read_text(encoding="utf-8"))
+            installed = raw.get("version") if isinstance(raw, dict) else None
+            installed = str(installed) if installed else None
+        except (OSError, ValueError):
             installed = None
         node_bin = os.environ.get("FLUX_NODE_BINARY", "").strip() or shutil.which("node")
         if installed != provider.version or not node_bin:
-            raise ConflictError(
-                "OpenCode SDK 需要 Node.js 24+。"
-                f"请在 {provider.node_entrypoint.parent} 安装锁定的依赖",
-                code="sdk_unavailable",
+            return SdkInspection(
+                runtime_id,
+                "missing",
+                installed,
+                "sdk_dependency_missing",
+                f"请在 {provider.node_entrypoint.parent} 安装锁定的 Node 依赖",
             )
-        return provider
-    if importlib.util.find_spec(f"{WORKER_PACKAGE}.{provider.module}") is None:
-        raise ConflictError(f"{runtime_id} 的 SDK 接入尚未启用", code="sdk_unavailable")
+        return SdkInspection(runtime_id, "ready", installed, "sdk_ready", "SDK 已就绪")
+    try:
+        worker_found = importlib.util.find_spec(f"{WORKER_PACKAGE}.{provider.module}") is not None
+    except (ImportError, ValueError):
+        worker_found = False
+    if not worker_found:
+        return SdkInspection(
+            runtime_id, "missing", None, "worker_missing", f"{runtime_id} 的 SDK 接入尚未启用"
+        )
     try:
         installed = importlib.metadata.version(provider.distribution)
     except importlib.metadata.PackageNotFoundError:
-        installed = ""
+        installed = None
     if installed != provider.version:
-        raise ConflictError(
+        return SdkInspection(
+            runtime_id,
+            "missing",
+            installed,
+            "sdk_version_mismatch",
             f"请在工作节点安装 {provider.distribution}=={provider.version}",
-            code="sdk_unavailable",
         )
-    return provider
+    return SdkInspection(runtime_id, "ready", installed, "sdk_ready", "SDK 已就绪")
+
+
+def require_sdk(runtime_id: str) -> SdkProvider:
+    """任务启动前的 SDK 闸门，与 inventory 和设置页共用同一实测结果。"""
+    inspection = inspect_sdk(runtime_id)
+    if not inspection.ready:
+        raise ConflictError(
+            inspection.message,
+            code="sdk_unavailable",
+            details={
+                "runtime": runtime_id,
+                "reason_code": inspection.reason_code,
+                "sdk_version": inspection.sdk_version,
+                "sdk_state": inspection.state,
+            },
+        )
+    return SDK_PROVIDERS[runtime_id]
 
 
 def _working_environment(
@@ -298,6 +350,16 @@ class SdkRuntime:
             thinking_level=thinking_level,
             channel=channel,
             limits=replace(self._settings.agent_limits(self.runtime_id), reusable_process=False),
+            execution_snapshot=build_execution_snapshot(
+                execution_backend="sdk",
+                runtime_id=self.runtime_id,
+                agent_id=str(agent.id_str),
+                model=task.model or "",
+                permission_mode=mode,
+                thinking_level=thinking_level,
+                channel=channel,
+                sdk_version=require_sdk(self.runtime_id).version,
+            ),
         )
 
     async def start(self, launch: RuntimeLaunch) -> RuntimeProcess:
@@ -355,7 +417,7 @@ class SdkRuntime:
             await revoke_run_mcp_token(self._container, mcp_token_id)
             raise ConfigurationError("SDK 执行请求过大")
 
-        snapshot = build_execution_snapshot(
+        snapshot = launch.execution_snapshot or build_execution_snapshot(
             execution_backend="sdk",
             runtime_id=self.runtime_id,
             agent_id=launch.agent_id,
@@ -363,7 +425,9 @@ class SdkRuntime:
             permission_mode=launch.permission_mode,
             thinking_level=launch.thinking_level or "",
             channel=launch.channel,
+            sdk_version=provider.version,
         )
+
         run_id = launch.run_id
         process = None
         try:

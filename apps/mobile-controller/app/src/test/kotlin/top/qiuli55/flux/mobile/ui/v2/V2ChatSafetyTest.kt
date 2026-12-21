@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
  *
  * 覆盖：
  *  - 返回：没有草稿直接退出；有草稿先确认，取消后草稿还在，确认才退出；
- *  - 发送失败：草稿保留，成功后才清空；
+ *  - 发送：点击后立即清空，失败状态不会把已发送内容塞回输入框；
  *  - 停止运行：点一次只弹确认，确认后才真正取消；
  *  - 建议 chip：点一下发出一次，且触摸目标不小于 48dp。
  */
@@ -134,12 +134,13 @@ class V2ChatSafetyTest {
     }
 
     @Test
-    fun `failed send keeps the draft for a retry`() {
+    fun `send clears the draft immediately and failure does not restore it`() {
         render()
         typeDraft("网络不好时的内容")
         rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
         rule.waitForIdle()
         assertEquals(listOf("网络不好时的内容"), sent)
+        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextEquals("")
 
         sending = true
         rule.waitForIdle()
@@ -148,7 +149,7 @@ class V2ChatSafetyTest {
         sending = false
         rule.waitForIdle()
 
-        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextContains("网络不好时的内容")
+        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextEquals("")
     }
 
     @Test

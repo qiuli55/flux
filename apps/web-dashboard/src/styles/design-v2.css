@@ -166,6 +166,18 @@ kbd {
 .btn-ghost:hover { color: var(--text); border-color: var(--tn-line-strong); }
 .btn-block { width: 100%; }
 .btn-send { width: 34px; height: 30px; padding: 0; font-size: 15px; }
+.btn-send:disabled { cursor: default; opacity: .42; }
+.btn-send.is-stop { background: var(--red); color: white; opacity: 1; }
+.btn-send.is-stop:hover { background: var(--red); }
+.conversation-queue { flex: 0 0 auto; margin: 0 16px 6px; display: grid; gap: 4px; }
+.conversation-queue-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 28px; padding: 4px 9px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--panel-2); color: var(--text-2); font-size: 11px;
+}
+.conversation-queue-item button { flex: 0 0 auto; color: var(--text-2); font-size: 11px; }
+.conversation-queue-item button:hover { color: var(--text); }
+.conversation-queue-item button:disabled { opacity: .45; cursor: default; }
 
 .flow { padding: 14px 16px; }
 .flow-steps { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0; list-style: none; flex-wrap: wrap; }

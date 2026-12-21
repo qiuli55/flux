@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 
-import { isPermissionMode, type PermissionMode } from "../api/types";
+import { isPermissionMode, type PermissionMode, type RunningMessageStrategy } from "../api/types";
 
 export interface Prefs {
   wide: boolean;
@@ -14,6 +14,8 @@ export interface Prefs {
   theme: "light" | "dark";
   /** 新建对话 / 任务采用的默认权限模式；可在单次对话输入栏临时覆盖 */
   permissionMode: PermissionMode;
+  /** 执行中收到新消息时的账号级策略；本地仅作离线缓存。 */
+  runningMessageStrategy: RunningMessageStrategy;
 }
 
 const KEY = "flux.fx.prefs";
@@ -23,6 +25,7 @@ const DEFAULTS: Prefs = {
   reduceMotion: false,
   theme: "light",
   permissionMode: "normal",
+  runningMessageStrategy: "queue",
 };
 
 function read(): Prefs {
@@ -44,6 +47,9 @@ function read(): Prefs {
       permissionMode: isPermissionMode(value.permissionMode)
         ? value.permissionMode
         : DEFAULTS.permissionMode,
+      runningMessageStrategy: value.runningMessageStrategy === "soft_priority"
+        ? "soft_priority"
+        : DEFAULTS.runningMessageStrategy,
     };
   } catch {
     return { ...DEFAULTS };

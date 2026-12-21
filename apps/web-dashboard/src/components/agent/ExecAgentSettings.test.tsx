@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { api } from "../../api/client";
-import type { Installation } from "../../api/types";
+import { ApiError, api } from "../../api/client";
+import type { Installation, RuntimeInventory, RuntimeInventoryItem } from "../../api/types";
 import { ExecAgentSettings } from "./ExecAgentSettings";
 
 vi.mock("../../api/client", async (importOriginal) => {
@@ -14,6 +14,7 @@ vi.mock("../../api/client", async (importOriginal) => {
     api: {
       scanInstallations: vi.fn(),
       listInstallations: vi.fn(),
+      runtimeInventory: vi.fn(),
       connectInstallation: vi.fn(),
       removeInstallation: vi.fn(),
       installAgent: vi.fn(),
@@ -83,6 +84,60 @@ const ROWS: Installation[] = [
   },
 ];
 
+function runtimeItem(
+  runtime_id: string,
+  overrides: Partial<RuntimeInventoryItem> = {},
+): RuntimeInventoryItem {
+  return {
+    runtime_id,
+    management: "external",
+    execution_backend: "legacy_cli",
+    runtime_state: "missing",
+    auth_state: "unknown",
+    active_release_id: null,
+    sdk_version: null,
+    adapter_version: null,
+    generation: 0,
+    catalog_state: "unconfigured",
+    update_state: "unknown",
+    checked_at: "2026-12-19T00:00:00Z",
+    last_execution_at: null,
+    last_execution_version: null,
+    allowed_actions: [],
+    reason_codes: ["catalog_unconfigured"],
+    cli_version: null,
+    cli_path: null,
+    recommended_release_id: null,
+    ...overrides,
+  };
+}
+
+const INVENTORY: RuntimeInventory = {
+  node_id: "test-node",
+  manager_api: 1,
+  catalog_state: "unconfigured",
+  catalog_revision: 0,
+  checked_at: "2026-12-19T00:00:00Z",
+  items: [
+    runtimeItem("codex"),
+    runtimeItem("opencode", {
+      runtime_state: "ready",
+      cli_version: "1.18.29",
+      cli_path: "/usr/bin/opencode",
+    }),
+    runtimeItem("claude-code", {
+      runtime_state: "ready",
+      cli_version: "2.1.323",
+      cli_path: "/usr/bin/claude",
+    }),
+    runtimeItem("dsh", {
+      management: "bundled",
+      execution_backend: "dsh",
+      runtime_state: "ready",
+    }),
+  ],
+};
+
 const CAPABILITIES = ["codex", "opencode", "claude-code", "dsh"].map((agent) => ({
   agent,
   report_progress: false,
@@ -112,6 +167,7 @@ const runningJob = {
 beforeEach(() => {
   vi.mocked(api.scanInstallations).mockResolvedValue(ROWS);
   vi.mocked(api.listInstallations).mockResolvedValue(ROWS);
+  vi.mocked(api.runtimeInventory).mockResolvedValue(INVENTORY);
   vi.mocked(api.subscriptionProfiles).mockResolvedValue([]);
   vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
   vi.mocked(api.getClaudeAccount).mockResolvedValue({ logged_in: false });
@@ -137,9 +193,8 @@ it("shows the three installation states and the built-in runtime note", async ()
   delete (window as unknown as { fluxDesktop?: unknown }).fluxDesktop;
   render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
   await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
-  expect(await screen.findByText("未安装")).toBeTruthy();
-  expect(screen.getAllByText("已安装未接入").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("已接入").length).toBeGreaterThan(0);
+  expect(await screen.findByText("运行时缺失")).toBeTruthy();
+  expect(screen.getAllByText("运行时就绪").length).toBeGreaterThan(0);
   expect(screen.getByText(/内置运行时，无需安装/)).toBeTruthy();
 });
 
@@ -147,7 +202,7 @@ it("hides install controls on Web and explains desktop-only actions", async () =
   render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
   await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: "安装" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "升级" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "升级 CLI" })).toBeNull();
   expect(screen.queryByRole("button", { name: "卸载" })).toBeNull();
   expect(screen.getAllByText("请在桌面端安装").length).toBeGreaterThan(0);
 });
@@ -157,8 +212,53 @@ it("shows official installer buttons on desktop", async () => {
   render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
   await waitFor(() => expect(api.scanInstallations).toHaveBeenCalled());
   expect(await screen.findByRole("button", { name: "安装" })).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: "升级" }).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole("button", { name: "升级 CLI" }).length).toBeGreaterThan(0);
   expect(screen.getAllByRole("button", { name: "卸载" }).length).toBeGreaterThan(0);
+});
+
+it("uses sdk readiness instead of a stale ready cli installation", async () => {
+  asDesktop();
+  vi.mocked(api.scanInstallations).mockResolvedValue(
+    ROWS.map((row) =>
+      row.name === "codex"
+        ? { ...row, status: "READY", path: "/usr/local/bin/codex", version: "9.9.9" }
+        : row,
+    ),
+  );
+  vi.mocked(api.runtimeInventory).mockResolvedValue({
+    ...INVENTORY,
+    items: INVENTORY.items.map((item) =>
+      item.runtime_id === "codex"
+        ? runtimeItem("codex", {
+            execution_backend: "sdk",
+            runtime_state: "missing",
+            cli_version: "9.9.9",
+            cli_path: "/usr/local/bin/codex",
+            reason_codes: ["frozen_without_worker"],
+          })
+        : item,
+    ),
+  });
+
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+
+  expect(await screen.findByText("运行时缺失")).toBeTruthy();
+  expect(screen.getByText(/官方 SDK · SDK 版本未知/)).toBeTruthy();
+  expect(screen.getByText(/CLI 诊断版本 9.9.9/)).toBeTruthy();
+  const codexCard = screen.getByText("Codex").closest(".card") as HTMLElement;
+  expect(within(codexCard).queryByRole("button", { name: "升级 CLI" })).toBeNull();
+  expect(within(codexCard).getByRole("button", { name: "取消接入" })).toBeTruthy();
+});
+
+it("falls back to cli status when an older node has no runtime inventory", async () => {
+  vi.mocked(api.runtimeInventory).mockRejectedValue(
+    new ApiError("not found", "not_found", 404),
+  );
+  render(<ExecAgentSettings onOpenKeyVault={() => undefined} />);
+
+  expect(await screen.findByText(/当前节点尚未提供运行时版本管理/)).toBeTruthy();
+  expect(screen.getByText("未安装")).toBeTruthy();
+  expect(screen.getAllByText("已接入").length).toBeGreaterThan(0);
 });
 
 it("cancel-connect removes the registration without uninstalling", async () => {

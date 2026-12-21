@@ -28,7 +28,7 @@ import type {
   AutomationRun,
   FileLibraryItem,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, PermissionMode, RuntimeInventory, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   ThinkingCapability, ThinkingLevel,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
@@ -36,6 +36,7 @@ import type {
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
   TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
+  AssistantPreferences, AssistantSettings, ConversationQueue, RunningMessageStrategy,
   TeamJob, TeamMember, TeamMessage, TeamSettings,
   TerminalEvent, TerminalSession,
 } from "./types";
@@ -207,6 +208,7 @@ export const api = {
   createAgent: (body: AgentCreateRequest) => getData<AgentHandle>("POST", "/agents", body),
   listInstallations: () => getData<Installation[]>("GET", "/installations"),
   scanInstallations: () => getData<Installation[]>("POST", "/installations/scan"),
+  runtimeInventory: () => getData<RuntimeInventory>("GET", "/runtime-updates/inventory"),
   connectInstallation: (body: { agent?: string; all?: boolean }) => getData<Installation | Installation[]>("POST", "/installations/connect", body),
   removeInstallation: (name: string) => getData<{ agent: string; removed: boolean }>("DELETE", `/installations/${name}`),
   listCapabilities: (kind?: CapabilityKind) => getData<ImportedCapability[]>("GET", `/capabilities${query({ kind })}`),
@@ -408,6 +410,22 @@ export const api = {
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
   continueTask: (taskId: string, content: string, failedChangeId?: string) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
+  getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
+  updateAssistantSettings: (preferences: AssistantPreferences) =>
+    getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
+  getTaskQueue: (taskId: string) => getData<ConversationQueue>("GET", `/tasks/${taskId}/pending`),
+  enqueueTaskMessage: (
+    taskId: string,
+    content: string,
+    mode: RunningMessageStrategy,
+    clientMessageId: string,
+  ) => getData<{ seq: number }>("POST", `/tasks/${taskId}/pending`, {
+    content,
+    mode,
+    client_message_id: clientMessageId,
+  }),
+  withdrawTaskMessage: (taskId: string, seq: number) =>
+    getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
   startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>

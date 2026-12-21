@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Waves
 import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,8 +81,13 @@ fun SettingsSheet(
     deviceCount: Int,
     haptics: Boolean,
     reduceMotion: Boolean,
+    runningMessageStrategy: String,
+    runningMessageStrategyBusy: Boolean,
+    runningMessageStrategyError: String?,
     onHaptics: (Boolean) -> Unit,
     onReduceMotion: (Boolean) -> Unit,
+    onRunningMessageStrategy: (String) -> Unit,
+    onReloadRunningMessageStrategy: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenTerminals: () -> Unit,
     onOpenKeyVault: () -> Unit,
@@ -140,6 +146,38 @@ fun SettingsSheet(
                     checked = reduceMotion,
                     onChange = onReduceMotion,
                 )
+                ThinDivider(V2Colors.ink(.05f))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        V2IconTile(Icons.Outlined.SmartToy)
+                        Spacer(Modifier.width(12.dp))
+                        Label("任务执行期间发送消息", 15f, V2Colors.ink(.92f), FontWeight.Medium)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    MessageStrategyOption(
+                        title = "排队发送",
+                        description = "等待当前任务完成，再依次处理新消息",
+                        selected = runningMessageStrategy != "soft_priority",
+                        enabled = !runningMessageStrategyBusy && runningMessageStrategyError == null,
+                        onClick = { onRunningMessageStrategy("queue") },
+                    )
+                    MessageStrategyOption(
+                        title = "软插队",
+                        description = "在下一个安全执行节点接收新指令",
+                        selected = runningMessageStrategy == "soft_priority",
+                        enabled = !runningMessageStrategyBusy && runningMessageStrategyError == null,
+                        onClick = { onRunningMessageStrategy("soft_priority") },
+                    )
+                    if (runningMessageStrategyBusy) {
+                        Label("正在同步账号偏好…", 11.5f, V2Colors.ink(.40f))
+                    }
+                    runningMessageStrategyError?.let {
+                        Label(it, 11.5f, V2Colors.rose)
+                        androidx.compose.material3.TextButton(onClick = onReloadRunningMessageStrategy) {
+                            Label("重新加载", 12f, V2Colors.accent)
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -259,6 +297,29 @@ fun SettingsSheet(
                 logoutConfirmOpen = false
             },
         )
+    }
+}
+
+@Composable
+private fun MessageStrategyOption(
+    title: String,
+    description: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
+        Column(Modifier.weight(1f)) {
+            Label(title, 14f, V2Colors.ink(if (enabled) .88f else .40f), FontWeight.Medium)
+            Label(description, 11.5f, V2Colors.ink(.40f))
+        }
     }
 }
 

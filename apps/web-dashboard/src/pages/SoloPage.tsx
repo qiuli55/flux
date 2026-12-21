@@ -16,6 +16,7 @@ import type {
   AgentHandle,
   Change,
   ConfirmationItem,
+  ConversationQueue,
   DshStatus,
   Installation,
   Project,
@@ -41,10 +42,11 @@ import { PermissionModeSelect } from "../components/permission/PermissionModeSel
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
 import { ProposalVerification } from "../components/ide/ProposalVerification";
+import { Spinner } from "../components/ui";
 import { ChangeMessageCards, MessageCard } from "../components/solo/MessageCards";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
-import { usePrefs } from "../shell/prefs";
+import { setPref, usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
@@ -521,6 +523,20 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [queue, setQueue] = useState<ConversationQueue>({ supported: false, items: [] });
+  const [queueBusy, setQueueBusy] = useState<number | null>(null);
+  const activeSendOperationsRef = useRef(0);
+  const sendPromiseRef = useRef<Promise<void> | null>(null);
+  const cancelRequestedRef = useRef(false);
+  const draftRevisionRef = useRef(0);
+  const queueRetryRef = useRef<{
+    target: string;
+    content: string;
+    mode: "queue" | "soft_priority";
+    id: string;
+  } | null>(null);
+  const queueRequestRef = useRef(0);
   const [quote, setQuote] = useState<string | null>(null);
   const [strategy, setStrategy] = useState<"auto" | "manual">(() =>
     window.localStorage.getItem("flux.solo.strategy") === "manual" ? "manual" : "auto",
@@ -725,6 +741,14 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     void loadTasks();
   }, [loadProjects, loadAgents, loadInstallations, loadChanges, loadTasks]);
 
+  useEffect(() => {
+    let alive = true;
+    void api.getAssistantSettings().then((data) => {
+      if (alive) setPref("runningMessageStrategy", data.preferences.running_message_strategy);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+
   // 深链 ?task=<id>：页面已挂载时再次带入新任务也要切换过去。
   useEffect(() => {
     if (!deepTaskId) return;
@@ -814,6 +838,40 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       alive = false;
     };
   }, [taskId]);
+
+  const reloadQueue = useCallback(async () => {
+    const target = taskId;
+    const request = ++queueRequestRef.current;
+    if (!target) {
+      setQueue({ supported: false, items: [] });
+      return;
+    }
+    try {
+      const snapshot = await api.getTaskQueue(target);
+      if (request === queueRequestRef.current) setQueue(snapshot);
+    } catch {
+      if (request === queueRequestRef.current) setQueue({ supported: false, items: [] });
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    setQueue({ supported: false, items: [] });
+    if (active) void reloadQueue();
+  }, [active, reloadQueue, task?.status]);
+
+  const withdrawQueuedMessage = useCallback(async (seq: number) => {
+    if (!taskId || queueBusy !== null) return;
+    setQueueBusy(seq);
+    try {
+      await api.withdrawTaskMessage(taskId, seq);
+      await reloadQueue();
+      toast("已撤回未执行消息");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [queueBusy, reloadQueue, taskId]);
 
   const loadOlder = useCallback(async () => {
     const first = messages[0];
@@ -929,35 +987,47 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     };
   }, [active, desktopMode, taskId]);
 
-  // 实时工作流：思考 / 命令 / stdout / 正文走同一条时间线，底部是 Working 状态行
+  // 实时工作流：思考、命令、stdout 和正文走同一条时间线。
   // 事件流在 SSE 不可用时自动退化为 /events 轮询，所以 Web 与桌面都接同一条通道
   const { snapshot: stream, stop: stopStream, settle: settleStream, reset: resetStream } = useTaskStream(
     active ? taskId : null,
     {
       onEvent: (type) => {
+        if (type === "pending_changed") void reloadQueue();
         if (!["run_event", "assistant_delta"].includes(type)) streamRefreshRef.current?.();
       },
     },
   );
   const streamLive = stream.live;
-  const [stopBusy, setStopBusy] = useState(false);
-  /** 停止本轮：Esc / 状态行按钮都走这里；先按 Esc 的口径收起时间线，再请求后端取消 */
+  const effectiveRunning = sending || taskRunning;
+  const hasDraft = draft.trim().length > 0;
+  const canQueue = queue.supported && effectiveRunning && pendingDecision === null;
+  const sendEnabled = hasDraft && !stopBusy && (!effectiveRunning || canQueue);
+  const composerAction = stopBusy
+    ? "stopping"
+    : effectiveRunning && !hasDraft
+      ? "stop"
+      : sendEnabled
+        ? "send"
+        : "disabled";
+  /** 停止保留已生成正文和执行记录，并忽略取消前发送请求的迟到回执。 */
   const stopStreamRun = useCallback(async () => {
-    if (stopBusy) return;
-    stopStream();
-    if (!taskId || !taskRunning) return;
+    if (stopBusy || !taskId || !effectiveRunning) return;
+    cancelRequestedRef.current = true;
     setStopBusy(true);
+    stopStream();
     try {
       const updated = await api.cancelTask(taskId);
       setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       toast("已停止本轮执行");
-      await reloadMessages();
+      await Promise.all([reloadMessages(), reloadQueue()]);
     } catch (error) {
+      cancelRequestedRef.current = false;
       toast(errorMessage(error), "error");
     } finally {
       setStopBusy(false);
     }
-  }, [stopBusy, stopStream, taskId, taskRunning, reloadMessages]);
+  }, [stopBusy, stopStream, taskId, effectiveRunning, reloadMessages, reloadQueue]);
   // 任务进入终态时收起还没落定的一轮：刷新可能早于 run_status 到达
   useEffect(() => {
     if (!streamLive || !finalStatus) return;
@@ -1030,13 +1100,11 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   const send = useCallback(async () => {
     const content = draft.trim();
-    if (!content) {
-      toast("请输入内容后再发送");
-      return;
-    }
-    if (sending) return;
+    if (!content || stopBusy) return;
     const target = taskId ?? "";
-    const payload = quote ? `${QUOTE_PREFIX}「${quote}」\n\n${content}` : content;
+    const payload = quote ? `${QUOTE_PREFIX}「${quote}」
+
+${content}` : content;
     if (!target) {
       // 还没有对话：先让用户给这个新 bot 起名、挑头像，创建成功后自动补发这条消息
       pendingSendRef.current = { content, payload };
@@ -1045,23 +1113,83 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       setDraft("");
       return;
     }
+
+    const draftRevision = draftRevisionRef.current;
+    const restoreDraft = () => {
+      if (draftRevisionRef.current === draftRevision) setDraft(content);
+    };
+    const finishOperation = () => {
+      activeSendOperationsRef.current = Math.max(0, activeSendOperationsRef.current - 1);
+      if (activeSendOperationsRef.current === 0) setSending(false);
+    };
+
+    if (canQueue) {
+      const mode = prefs.runningMessageStrategy;
+      const retry = queueRetryRef.current;
+      const request = retry?.target === target && retry.content === payload && retry.mode === mode
+        ? retry
+        : { target, content: payload, mode, id: window.crypto.randomUUID() };
+      queueRetryRef.current = request;
+      activeSendOperationsRef.current += 1;
+      setSending(true);
+      setDraft("");
+      const operation = (async () => {
+        try {
+          const initialSend = sendPromiseRef.current;
+          if (initialSend) await initialSend;
+          if (cancelRequestedRef.current) {
+            restoreDraft();
+            return;
+          }
+          await api.enqueueTaskMessage(target, request.content, mode, request.id);
+          queueRetryRef.current = null;
+          setQuote(null);
+          await reloadQueue();
+          toast(mode === "soft_priority" ? "等待插入" : "已排队");
+        } catch (error) {
+          if (!cancelRequestedRef.current) {
+            toast(errorMessage(error), "error");
+            restoreDraft();
+          }
+        } finally {
+          finishOperation();
+        }
+      })();
+      await operation;
+      return;
+    }
+
+    if (effectiveRunning) return;
+    cancelRequestedRef.current = false;
+    activeSendOperationsRef.current += 1;
     setSending(true);
     setDraft("");
-    // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
     resetStream();
+    const operation = (async () => {
+      try {
+        const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
+        if (cancelRequestedRef.current) return;
+        setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
+        setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
+        setQuote(null);
+        toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
+      } catch (error) {
+        if (!cancelRequestedRef.current) {
+          toast(errorMessage(error), "error");
+          restoreDraft();
+        }
+      } finally {
+        finishOperation();
+      }
+    })();
+    sendPromiseRef.current = operation;
     try {
-      const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
-      setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
-      setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
-      setQuote(null);
-      toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
-    } catch (error) {
-      toast(errorMessage(error), "error");
-      setDraft(content);
+      await operation;
     } finally {
-      setSending(false);
+      if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
-  }, [draft, quote, sending, taskId, desktopMode, taskFinal, resetStream]);
+  }, [draft, quote, stopBusy, taskId, canQueue, effectiveRunning, prefs.runningMessageStrategy,
+    desktopMode, taskFinal, resetStream, reloadQueue]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1539,14 +1667,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     () => assistantTurns.reduce((sum, message) => sum + (message.payload?.clarify?.length ?? 0), 0),
     [assistantTurns],
   );
-  const lastModel = useMemo(() => {
-    for (let i = assistantTurns.length - 1; i >= 0; i -= 1) {
-      const model = assistantTurns[i]?.payload?.model;
-      if (model) return model;
-    }
-    return null;
-  }, [assistantTurns]);
-
   const flow = useMemo<FlowStep[]>(() => {
     const hasTask = task !== null;
     const changeCount = desktopMode ? taskChanges.length : changes.length;
@@ -2535,20 +2655,31 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                 loadingOlder={loadingOlder}
                 error={msgError}
                 sending={sending}
-                sendingHint={
-                  lastModel
-                    ? `模型 ${lastModel.provider} · ${lastModel.model} 正在处理`
-                    : "正在调用平台助手"
-                }
                 stream={stream}
-                running={taskRunning}
-                onStop={() => void stopStreamRun()}
-                stopping={stopBusy}
+                running={effectiveRunning}
                 onLoadOlder={() => void loadOlder()}
                 onCopy={(text) => void copyMessage(text)}
                 onQuote={quoteMessage}
               />
             </section>
+            {queue.items.filter((item) => !["team_report", "wake"].includes(item.mode)).length > 0 ? (
+              <section className="conversation-queue" aria-label="待处理消息">
+                {queue.items.filter((item) => !["team_report", "wake"].includes(item.mode)).map((item) => (
+                  <div className="conversation-queue-item" key={item.seq}>
+                    <span>{item.state === "paused" ? "已暂停" : item.mode === "soft_priority" ? "等待插入" : "已排队"} · 消息 #{item.seq}</span>
+                    {item.withdrawable ? (
+                      <button
+                        type="button"
+                        disabled={queueBusy !== null}
+                        onClick={() => void withdrawQueuedMessage(item.seq)}
+                      >
+                        {queueBusy === item.seq ? "撤回中…" : "撤回"}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </section>
+            ) : null}
             {desktopMode && taskId && taskChanges.length > 0 ? (
               <ChangeMessageCards taskId={taskId} changes={taskChanges} latestIds={latestTaskChangeIds}
                 canContinue={taskFinal} busy={sending || switchingAgent}
@@ -2581,11 +2712,14 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               aria-label="任务需求或补充说明"
               value={draft}
               placeholder="描述你的需求或补充说明…（Enter 发送，Shift+Enter 换行）"
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                draftRevisionRef.current += 1;
+                setDraft(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  void send();
+                  if (sendEnabled) void send();
                 }
               }}
             />
@@ -2750,12 +2884,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               <div className="compose-actions">
                 <button
                   type="button"
-                  className="btn btn-primary btn-send"
-                  disabled={sending}
-                  aria-label="发送"
-                  onClick={() => void send()}
+                  className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
+                  disabled={composerAction === "disabled" || composerAction === "stopping"}
+                  aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                  onClick={() => {
+                    if (composerAction === "stop") void stopStreamRun();
+                    else if (composerAction === "send") void send();
+                  }}
                 >
-                  ↑
+                  {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
                 </button>
               </div>
             </div>

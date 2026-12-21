@@ -990,4 +990,45 @@ class V2StreamUiTest {
         rule.runOnIdle { stopping = true }
         rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
     }
+
+    @Test
+    fun `main button switches from send to stop then idle and stopping`() {
+        var sends = 0
+        var stops = 0
+        var running by mutableStateOf(false)
+        var sendEnabled by mutableStateOf(true)
+        var stopping by mutableStateOf(false)
+        rule.setContent {
+            ChatSendButton(
+                running = running,
+                sendEnabled = sendEnabled,
+                stopping = stopping,
+                onSend = { sends++ },
+                onStop = { stops++ },
+            )
+        }
+
+        rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals(0, stops)
+            sendEnabled = false
+            running = true
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
+        rule.runOnIdle {
+            assertEquals(1, stops)
+            running = false
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
+        rule.runOnIdle {
+            sendEnabled = true
+            stopping = true
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals(1, stops)
+        }
+    }
 }

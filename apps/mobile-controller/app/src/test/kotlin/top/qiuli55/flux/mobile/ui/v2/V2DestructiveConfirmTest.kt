@@ -32,9 +32,11 @@ class V2DestructiveConfirmTest {
     val rule = createComposeRule()
 
     private var logoutCount = 0
+    private var runningMessageStrategy: String? = null
 
     private fun renderSettings() {
         logoutCount = 0
+        runningMessageStrategy = null
         rule.setContent {
             SettingsSheet(
                 account = null,
@@ -42,8 +44,13 @@ class V2DestructiveConfirmTest {
                 deviceCount = 1,
                 haptics = true,
                 reduceMotion = false,
+                runningMessageStrategy = "queue",
+                runningMessageStrategyBusy = false,
+                runningMessageStrategyError = null,
                 onHaptics = {},
                 onReduceMotion = {},
+                onRunningMessageStrategy = { runningMessageStrategy = it },
+                onReloadRunningMessageStrategy = {},
                 onOpenDevices = {},
                 onOpenTerminals = {},
                 onOpenKeyVault = {},
@@ -87,6 +94,14 @@ class V2DestructiveConfirmTest {
         rule.onNodeWithTag(FluxConfirmTags.CONFIRM).performClick()
         rule.waitForIdle()
         assertEquals(1, logoutCount)
+    }
+
+    @Test
+    fun `running message dispatch is configured in settings`() {
+        renderSettings()
+        rule.onNodeWithText("软插队").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals("soft_priority", runningMessageStrategy)
     }
 
     @Test

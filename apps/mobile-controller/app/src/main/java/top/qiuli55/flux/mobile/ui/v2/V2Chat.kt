@@ -93,6 +93,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,8 +142,14 @@ import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.TaskContextUsage
 import top.qiuli55.flux.mobile.data.TaskRunSummary
 import top.qiuli55.flux.mobile.data.UploadedAttachment
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingLoader
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingSize
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingVariant
 import java.io.File
 import java.util.Locale
+
+/** 设置页决定的执行中消息调度方式；默认按发送顺序排队。 */
+internal val LocalSoftQueueInterrupt = compositionLocalOf { false }
 
 /** 对话页运行态：会话、Agent、模型都由当前设备配置推导。 */
 data class V2ChatState(
@@ -242,6 +249,8 @@ internal fun V2ChatScreen(
     /** 当前 Agent 支持的模型；非空时 Agent 名下提供模型下拉。 */
     modelOptions: List<V2ModelOption> = emptyList(),
     onSwitchModel: (V2ModelOption) -> Unit = {},
+    /** 用户确认权限模式变更后，一次性切到正常模式并选择内置模型。 */
+    onSwitchBuiltinModel: (V2ModelOption) -> Unit = onSwitchModel,
     /** 上下文占用：真实任务对话才有；新建对话传 null，不显示占用条。 */
     contextUsage: TaskContextUsage? = null,
     /** 「上下文快满」提示条是否可见（页面按等级与用户是否选择继续计算）。 */
@@ -316,6 +325,7 @@ internal fun V2ChatScreen(
     }
     var agentMenuOpen by remember { mutableStateOf(false) }
     var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
+    var builtinModeConfirm by remember { mutableStateOf<V2ModelOption?>(null) }
     val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }
     val modelSelectionEnabled = !chat.isAssistant && canSwitchModel && selectableModels.isNotEmpty() && !locked
     val showModelMenu = modelMenuOpen && modelSelectionEnabled
@@ -355,8 +365,9 @@ internal fun V2ChatScreen(
     val pendingApproval = messages.lastOrNull {
         it.kind == "decision" && it.approvalCard?.status == "pending" && it.approvalCard.expired != true
     }?.approvalCard
-    val canQueue = queue.supported && taskRunning && !chat.isAssistant && pendingApproval == null
-    val inputEnabled = !locked && !sending
+    val effectiveRunning = sending || taskRunning
+    val canQueue = queue.supported && effectiveRunning && !chat.isAssistant && pendingApproval == null
+    val inputEnabled = !locked
     // Plan 模式只读：不允许挂附件（附件通常会触发写盘与执行）
     val canPickFiles = inputEnabled && !uploading && chat.permissionMode != "plan"
 
@@ -373,15 +384,20 @@ internal fun V2ChatScreen(
     // 所有发送入口共用：连点两次只认第一次（建议 chip、气泡「重发」也走这里）。
     val sendGuard = remember { StopTapGuard(windowMs = 800L) }
     val hasDraft = input.isNotBlank() || attachments.isNotEmpty()
-    val requestSend: (String) -> Unit = { text ->
-        val accepted = inputEnabled && !sendBlocked && sendGuard.tryAccept(SystemClock.elapsedRealtime())
+    val softQueueInterrupt = LocalSoftQueueInterrupt.current
+    val requestSend: (String, Boolean) -> Unit = { text, clearDraft ->
+        val hasContent = text.isNotBlank() || attachments.isNotEmpty()
+        val canSubmit = !effectiveRunning || canQueue || chat.isAssistant
+        val accepted = hasContent && canSubmit && inputEnabled && !uploading && !sendBlocked &&
+            sendGuard.tryAccept(SystemClock.elapsedRealtime())
         if (accepted) {
             Log.i(
                 FLUX_UX_LOG_TAG,
                 "send accepted len=${text.length} attachments=${attachments.size} " +
                     "conversationId=${chat.conversationId}",
             )
-            if (canQueue) onEnqueue(text, false) else onSend(text)
+            if (canQueue) onEnqueue(text, softQueueInterrupt) else onSend(text)
+            if (clearDraft) input = ""
         } else {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -393,7 +409,7 @@ internal fun V2ChatScreen(
         if (initialMessage != null && inputEnabled && !sendBlocked) {
             input = initialMessage
             onInitialMessageSent()
-            requestSend(initialMessage)
+            requestSend(initialMessage, true)
         }
     }
     val requestBack: () -> Unit = {
@@ -422,27 +438,6 @@ internal fun V2ChatScreen(
             modelMenuOpen = false
         }
     }
-    // 发送完成才知道成功与否：失败时保留输入（用户可直接重试），成功才清空。
-    var wasSending by remember { mutableStateOf(sending) }
-    LaunchedEffect(sending) {
-        if (wasSending && !sending) {
-            // 只认真正的发送失败。状态提示（任务已取消 / 已切换模型 / 已排队切换 Agent 等）
-            // 不代表这一轮没发出去，看到它们就保留草稿会把已经发出的消息留在输入框里。
-            if (sendError.isNullOrBlank()) {
-                if (input.isNotEmpty()) {
-                    Log.i(FLUX_UX_LOG_TAG, "draft cleared after successful send len=${input.length}")
-                    input = ""
-                }
-            } else {
-                Log.i(
-                    FLUX_UX_LOG_TAG,
-                    "send failed: draft kept len=${input.length} error=${sendError.take(80)}",
-                )
-            }
-        }
-        wasSending = sending
-    }
-
     val composerBorder by animateColorAsState(
         targetValue = if (inputFocused) V2Colors.accent.copy(alpha = .45f) else V2Colors.line,
         animationSpec = tween(160),
@@ -876,7 +871,12 @@ internal fun V2ChatScreen(
                 } else if (sending) {
                     item(key = "waiting-agent") {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Label(if (chat.isAssistant) "助理正在回复…" else "Agent 正在处理…", 11f, V2Colors.ink(.48f), mono = true)
+                            AuiThinkingLoader(
+                                phases = listOf(if (chat.isAssistant) "助理正在回复" else "等待 Agent 响应"),
+                                phaseIndex = 0,
+                                size = AuiThinkingSize.SM,
+                                variant = AuiThinkingVariant.PLAIN,
+                            )
                         }
                     }
                 }
@@ -961,7 +961,7 @@ internal fun V2ChatScreen(
                         Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .v2Pressable(pressScale = .96f, enabled = inputEnabled) {
-                                requestSend(suggestion)
+                                requestSend(suggestion, false)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -980,27 +980,19 @@ internal fun V2ChatScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        if (queue.supported && (canQueue || queue.items.any { it.state == "paused" || it.mode !in setOf("team_report", "wake") })) {
+        if (queue.supported && queue.items.any { it.state == "paused" || it.mode !in setOf("team_report", "wake") }) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (canQueue) {
-                    val enabled = hasDraft && inputEnabled && !uploading && !sendBlocked
-                    androidx.compose.material3.TextButton(enabled = enabled, onClick = { requestSend(input.trim()) }) {
-                        androidx.compose.material3.Text("排队")
-                    }
-                    androidx.compose.material3.TextButton(enabled = enabled, onClick = {
-                        if (sendGuard.tryAccept(SystemClock.elapsedRealtime())) onEnqueue(input.trim(), true)
-                    }) { androidx.compose.material3.Text("软插队") }
-                }
                 if (!taskRunning && pendingApproval == null && queue.items.any { it.state == "paused" }) {
                     androidx.compose.material3.TextButton(onClick = { onChangeQueue(null) }) {
                         androidx.compose.material3.Text("恢复队列")
                     }
                 }
                 queue.items.filterNot { it.mode == "team_report" || it.mode == "wake" }.forEach { item ->
-                    val label = when (item.state) {
-                        "preparing" -> "后台准备中"
-                        "paused" -> "已暂停"
-                        "queued" -> "已排队"
+                    val label = when {
+                        item.mode == "soft_priority" && item.state == "queued" -> "等待插入"
+                        item.state == "preparing" -> "后台准备中"
+                        item.state == "paused" -> "已暂停"
+                        item.state == "queued" -> "已排队"
                         else -> "待接棒"
                     }
                     val withdraw = item.withdrawable
@@ -1010,20 +1002,6 @@ internal fun V2ChatScreen(
                 }
             }
         }
-
-        // Codex 式状态行：Working… 扫光 + 耗时 + 停止；运行结束立即消失。
-        // 只在时间线之后、输入框正上方出现，不占消息块。
-        StreamWorkingBar(
-            stream = stream,
-            running = taskRunning || sending,
-            stopping = stopping,
-            onStop = {
-                Log.i(FLUX_UX_LOG_TAG, "stop tapped from working bar: ask for confirmation")
-                stopConfirmOpen = true
-            },
-            showStop = !chat.isAssistant,
-            waiting = timeline.isEmpty(),
-        )
 
         // 权限模式收进输入卡里的盾牌按钮，不再单独占一行
         if (chat.conversationId == null) {
@@ -1259,15 +1237,17 @@ internal fun V2ChatScreen(
                         }
                     }
                 }
-                val enabled = (input.isNotBlank() || attachments.isNotEmpty()) && inputEnabled && !uploading && !sendBlocked
-                // 发送 / 停止共用同一个圆钮：执行中就地变成停止
+                val enabled = hasDraft && inputEnabled && !uploading && !sendBlocked &&
+                    (!effectiveRunning || canQueue || chat.isAssistant)
+                val awaitingFirstTask = sending && chat.conversationId == null
+                // 停止中 > 有草稿时发送 > 执行中停止 > 空闲禁用。
                 ChatSendButton(
-                    running = taskRunning && !chat.isAssistant && !canQueue,
+                    // 首个建任务请求尚未返回 ID 时始终可取消，输入补充内容也不遮住停止入口。
+                    running = effectiveRunning && (!hasDraft || awaitingFirstTask) && !chat.isAssistant,
                     sendEnabled = enabled,
                     stopping = stopping,
                     onSend = {
-                        // 不在点按瞬间清空：失败时文字要留在输入框里等用户重试。
-                        requestSend(input.trim())
+                        requestSend(input.trim(), true)
                     },
                     onStop = {
                         Log.i(
@@ -1287,11 +1267,31 @@ internal fun V2ChatScreen(
             options = selectableModels,
             currentModel = chat.model,
             currentModelKeyId = chat.modelKeyId,
-            onPick = onSwitchModel,
+            onPick = { option ->
+                if (option.builtin != null && chat.permissionMode != "normal") {
+                    builtinModeConfirm = option
+                } else {
+                    onSwitchModel(option)
+                }
+            },
             onDismissRequest = {
                 focusManager.clearFocus()
                 modelMenuOpen = false
             },
+        )
+    }
+    builtinModeConfirm?.let { option ->
+        FluxConfirmDialog(
+            title = "切换到正常模式？",
+            message = "内置网关模型 ${option.label} 仅支持正常模式。确认后会切换权限模式并选择该模型，后续执行使用新设置。",
+            confirmLabel = "切换并选择",
+            dismissLabel = "取消",
+            destructive = false,
+            onConfirm = {
+                builtinModeConfirm = null
+                onSwitchBuiltinModel(option)
+            },
+            onDismiss = { builtinModeConfirm = null },
         )
     }
     // 模式面板与内容平级叠放，避免嵌在 Column 里拿不到高度（设计工作室踩过的坑）
@@ -1357,7 +1357,7 @@ internal fun V2ChatScreen(
                 androidx.compose.material3.TextButton(
                     enabled = inputEnabled && !sendBlocked && !uploading && attachments.isEmpty() && instruction.isNotBlank() && instruction.length <= 7960,
                     onClick = {
-                        requestSend("派给 ${target.id} ${instruction.trim()}")
+                        requestSend("派给 ${target.id} ${instruction.trim()}", false)
                         delegateTarget = null
                     },
                 ) { androidx.compose.material3.Text("确认派发") }
@@ -1408,7 +1408,7 @@ internal fun V2ChatScreen(
                     onResend = {
                         bubbleMenu = null
                         if (inputEnabled) {
-                            requestSend(menu.text)
+                            requestSend(menu.text, false)
                         } else {
                             Toast.makeText(context, "Agent 正在回复，稍后再重发", Toast.LENGTH_SHORT).show()
                         }
@@ -1628,10 +1628,10 @@ internal fun ChatSendButton(
     onStop: () -> Unit,
 ) {
     // 停止请求已发出后按钮保持原位置、原尺寸，只是不再响应重复点击。
-    val enabled = (running && !stopping) || sendEnabled
+    val enabled = !stopping && (running || sendEnabled)
     val stopGuard = remember { StopTapGuard() }
     val background = when {
-        running -> V2Colors.rose
+        stopping || running -> V2Colors.rose
         sendEnabled -> V2Colors.accent
         else -> V2Colors.ink(.12f)
     }
@@ -1667,7 +1667,7 @@ internal fun ChatSendButton(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                running && stopping -> CircularProgressIndicator(
+                stopping -> CircularProgressIndicator(
                     color = V2Colors.actionInk,
                     strokeWidth = 1.6.dp,
                     modifier = Modifier.size(14.dp),

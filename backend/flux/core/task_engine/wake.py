@@ -1,4 +1,4 @@
-"""Owner-enabled subscriptions. Signal files are edges, never executable payloads."""
+"""Assistant follow-up is built in; external subscriptions remain owner-enabled."""
 
 import asyncio
 import hashlib
@@ -11,7 +11,7 @@ from datetime import timezone
 from pathlib import Path
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from flux.core.context.projection import redact_text
 from flux.core.task_engine import pending
@@ -58,12 +58,34 @@ def supported(t):
     return not t.team_job_id and (t.origin == "assistant" or pending.supported(t))
 
 
-def view(t):
+def policy_for(t):
+    policy = dict(t.wake_policy or {})
+    if t.origin == "assistant":
+        defaults = dict(
+            enabled=True,
+            marker=None,
+            count=0,
+            last=0,
+            states={},
+            file_signal=False,
+            analyze_events=False,
+        )
+        defaults.update(policy)
+        return defaults
+    return policy
+
+
+def active(t):
     policy = t.wake_policy or {}
+    return bool(policy.get("enabled", t.origin == "assistant" or bool(policy)))
+
+
+def view(t):
+    policy = policy_for(t)
     return dict(
         file_signal=bool(policy.get("file_signal")),
         analyze_events=bool(policy.get("analyze_events")),
-        enabled=bool(policy),
+        enabled=active(t),
         supported=supported(t),
         delegation=t.origin == "assistant",
         signal="" if t.origin == "assistant" else signal_name(t.id),
@@ -78,7 +100,19 @@ async def configure(c, tid, enabled, rotate=False, file_signal=False, analyze_ev
     async with pending.locked(c, tid) as (_, t, rows):
         if enabled and not supported(t):
             raise ConflictError("当前来源不支持后台唤醒")
-        if enabled and (not t.wake_policy or rotate):
+        policy = policy_for(t)
+        if enabled and t.origin == "assistant":
+            if rotate or not policy.get("hook"):
+                secret = secrets.token_urlsafe(32)
+                policy["hook"] = hashlib.sha256(secret.encode()).hexdigest()
+            policy.update(enabled=True, file_signal=False, analyze_events=analyze_events)
+            if rotate or not analyze_events:
+                policy.pop("analysis", None)
+                policy.pop("started", None)
+            if rotate:
+                policy.pop("last_hook", None)
+            t.wake_policy = policy
+        elif enabled and (not active(t) or rotate):
             secret = secrets.token_urlsafe(32)
             marker = (
                 None
@@ -86,6 +120,7 @@ async def configure(c, tid, enabled, rotate=False, file_signal=False, analyze_ev
                 else await asyncio.to_thread(observe, root(c, t), tid)
             )
             t.wake_policy = dict(
+                enabled=True,
                 marker=marker,
                 count=0,
                 last=0,
@@ -95,7 +130,13 @@ async def configure(c, tid, enabled, rotate=False, file_signal=False, analyze_ev
                 hook=hashlib.sha256(secret.encode()).hexdigest(),
             )
         if not enabled:
-            t.wake_policy = None
+            if t.origin == "assistant":
+                policy.update(enabled=False, analyze_events=False)
+                for key in ("hook", "analysis", "started"):
+                    policy.pop(key, None)
+                t.wake_policy = policy
+            else:
+                t.wake_policy = None
             for row in rows:
                 if row.priority == -2 and row.state in (*pending.WAIT, "paused"):
                     row.state = "withdrawn"
@@ -213,9 +254,9 @@ async def check(c, tid):
     message = None
     dispatch = False
     async with pending.locked(c, tid) as (s, t, rows):
-        if not t.wake_policy or not supported(t):
+        if not active(t) or not supported(t):
             return
-        p = dict(t.wake_policy)
+        p = policy_for(t)
         if t.origin == "assistant":
             if p.get("analysis"):
                 analyze = True
@@ -270,7 +311,13 @@ async def tick(c):
 
     await delegations.recover(c)
     async with c.session_factory() as s:
-        ids = list(await s.scalars(select(Task.id).where(Task.wake_policy.is_not(None))))
+        ids = list(
+            await s.scalars(
+                select(Task.id).where(
+                    or_(Task.origin == "assistant", Task.wake_policy.is_not(None))
+                )
+            )
+        )
     for tid in ids:
         try:
             await check(c, tid)
@@ -306,7 +353,9 @@ async def analyze_event(c, tid):
         return
     async with lock:
         async with pending.locked(c, tid) as (_, t, _rows):
-            p = dict(t.wake_policy or {})
+            if not active(t):
+                return
+            p = policy_for(t)
             event = p.get("analysis")
             if not event or not p.get("analyze_events"):
                 return

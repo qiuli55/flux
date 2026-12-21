@@ -47,7 +47,6 @@ function renderChat(messages: TaskMessage[]) {
       loadingOlder={false}
       error={null}
       sending={false}
-      sendingHint=""
       onLoadOlder={() => undefined}
       onCopy={() => undefined}
       onQuote={() => undefined}
@@ -115,7 +114,6 @@ it("工作流排在最终答复之前，且不重复渲染同一段正文", asyn
       loadingOlder={false}
       error={null}
       sending={false}
-      sendingHint=""
       stream={store.getSnapshot()}
       onLoadOlder={() => undefined}
       onCopy={() => undefined}
@@ -131,8 +129,7 @@ it("工作流排在最终答复之前，且不重复渲染同一段正文", asyn
   // 时间线里的重复正文被摘掉，只留落库那一条
   expect(html.split("改好了，测试全绿。").length - 1).toBe(1);
   expect(container.textContent).toContain("先看目录。");
-  // 状态行固定在聊天底部（输入区上方），不重复渲染在时间线里
-  const statusLines = container.querySelectorAll(".chat-wrap > .stx-status");
-  expect(statusLines.length).toBe(1);
+  // 执行状态由动态主按钮、流式正文和工具卡片表达，聊天区不再常驻状态行。
+  expect(container.querySelector(".chat-wrap > .stx-status")).toBeNull();
   expect(container.querySelectorAll(".stx-wf .stx-status").length).toBe(0);
 });

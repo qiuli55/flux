@@ -22,6 +22,7 @@ android {
         // 首个将纸间设计系统接入正式启动入口的版本。
         versionCode = 1051
         versionName = "0.9.66"
+        testInstrumentationRunner = "androidx.test.ext.junit.AndroidJUnit4"
     }
 
     buildFeatures {
@@ -163,6 +164,8 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.robolectric)
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.ext.junit)
     // createComposeRule 需要一个可装载的 ComponentActivity（仅 debug 变体测试用）。
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

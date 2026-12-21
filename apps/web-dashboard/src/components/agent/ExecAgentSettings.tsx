@@ -17,6 +17,8 @@ import type {
   AgentCapabilityPatch,
   AgentLifecycleJob,
   Installation,
+  RuntimeInventory,
+  RuntimeInventoryItem,
 } from "../../api/types";
 import { platform } from "../../app/platform";
 import { toast } from "../../app/toast";
@@ -409,6 +411,37 @@ function CapabilitySwitches({
   );
 }
 
+const RUNTIME_STATE_LABELS: Record<string, string> = {
+  ready: "运行时就绪",
+  missing: "运行时缺失",
+  disabled: "运行时已停用",
+  broken: "运行时异常",
+  unsupported: "运行时不支持",
+  unknown: "运行时状态未知",
+};
+
+function RuntimeVersionRow({ item }: { item: RuntimeInventoryItem | undefined }) {
+  if (!item) return null;
+  const backend = { dsh: "内置 DSH", sdk: "官方 SDK", legacy_cli: "旧版 CLI", none: "无执行后端" }[item.execution_backend];
+  const version = item.execution_backend === "sdk"
+    ? `SDK ${item.sdk_version ?? "版本未知"}`
+    : `CLI 诊断版本 ${item.cli_version ?? "未知"}`;
+  return (
+    <div className="fx-info" aria-label="运行时版本事实">
+      <div className="fx-t">
+        {backend} · {version}
+      </div>
+      <div className="fx-d">
+        {item.catalog_state === "unconfigured" ? "版本目录未配置，无法判断是否最新。" : "版本目录已配置。"}
+        {item.last_execution_at
+          ? ` 最近执行 ${new Date(item.last_execution_at).toLocaleString()} · ${item.last_execution_version ?? "版本未知"}`
+          : " 暂无版本可核对的历史执行。"}
+        <br />检查时间 {new Date(item.checked_at).toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   /** 深链到设置里的「密钥库」页签 */
   onOpenKeyVault: () => void;
@@ -417,6 +450,8 @@ interface Props {
 export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   const isDesktop = platform.isDesktop;
   const [installations, setInstallations] = useState<Installation[]>([]);
+  const [inventory, setInventory] = useState<RuntimeInventory | null>(null);
+  const [inventoryUnsupported, setInventoryUnsupported] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [job, setJob] = useState<AgentLifecycleJob | null>(null);
@@ -431,8 +466,16 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   const reload = useCallback(async (scan: boolean) => {
     setLoading(true);
     try {
-      const rows = scan ? await api.scanInstallations() : await api.listInstallations();
+      const [rows, currentInventory] = await Promise.all([
+        scan ? api.scanInstallations() : api.listInstallations(),
+        api.runtimeInventory().catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) return null;
+          throw error;
+        }),
+      ]);
       setInstallations(rows);
+      setInventory(currentInventory);
+      setInventoryUnsupported(currentInventory === null);
     } catch (error) {
       toast(errorText(error), "error");
     } finally {
@@ -556,6 +599,12 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
     return map;
   }, [installations]);
 
+  const byRuntime = useMemo(() => {
+    const map = new Map<string, RuntimeInventoryItem>();
+    inventory?.items.forEach((item) => map.set(item.runtime_id, item));
+    return map;
+  }, [inventory]);
+
   const connect = async (name: AgentName) => {
     setBusy(name);
     try {
@@ -628,11 +677,19 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
       </div>
 
       <div className="fx-col fx-gap-3">
+        {inventoryUnsupported ? (
+          <div className="fx-info" role="note">
+            当前节点尚未提供运行时版本管理，以下保留旧版 CLI 状态与安装操作。
+          </div>
+        ) : null}
         {AGENTS.map((meta) => {
           const row = byName.get(meta.name) ?? null;
+          const runtime = byRuntime.get(meta.name);
           const status = row?.status ?? "NOT_INSTALLED";
           const installed = status !== "NOT_INSTALLED";
-          const ready = status === "READY";
+          const installationReady = status === "READY";
+          const runtimeReady = runtime?.runtime_state === "ready";
+          const usesLegacyCli = !runtime || runtime.execution_backend === "legacy_cli";
           const rowBusy = busy === meta.name;
           return (
             <div
@@ -642,17 +699,21 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
             >
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <b style={{ fontSize: 14 }}>{meta.title}</b>
-                <Badge tone={ready ? "green" : installed ? "orange" : "default"}>
-                  {statusLabel(row)}
+                <Badge tone={runtimeReady || (!runtime && installationReady) ? "green" : installed ? "orange" : "default"}>
+                  {runtime ? RUNTIME_STATE_LABELS[runtime.runtime_state] ?? runtime.runtime_state : statusLabel(row)}
                 </Badge>
                 <span className="fx-d">
-                  {row?.version ? `版本 ${row.version}` : "版本未知"}
+                  {row?.version
+                    ? `${runtime?.execution_backend === "sdk" ? "CLI 诊断版本" : "CLI 版本"} ${row.version}`
+                    : "CLI 版本未知"}
                   {row?.path ? ` · ${row.path}` : ""}
                 </span>
               </div>
 
+              <RuntimeVersionRow item={runtime} />
+
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {installed && !ready ? (
+                {installed && !installationReady ? (
                   <Button
                     variant="primary"
                     busy={rowBusy}
@@ -661,7 +722,7 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
                     接入
                   </Button>
                 ) : null}
-                {ready ? (
+                {installationReady ? (
                   <Button
                     variant="ghost"
                     busy={rowBusy}
@@ -682,12 +743,14 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
                       </Button>
                     ) : (
                       <>
-                        <Button
-                          busy={busy === `upgrade:${meta.name}`}
-                          onClick={() => void runLifecycle(meta.name, "upgrade")}
-                        >
-                          升级
-                        </Button>
+                        {usesLegacyCli ? (
+                          <Button
+                            busy={busy === `upgrade:${meta.name}`}
+                            onClick={() => void runLifecycle(meta.name, "upgrade")}
+                          >
+                            升级 CLI
+                          </Button>
+                        ) : null}
                         <Button
                           variant="danger"
                           busy={busy === `uninstall:${meta.name}`}

@@ -180,6 +180,8 @@ class RuntimeLaunch:
     thinking_level: str = ""
     #: 本 Run 的执行时限（来自 runtime 能力表 + Settings 覆盖）；None = 看护器用全局默认
     limits: RuntimeLimits | None = None
+    #: 启动时固定的脱敏路由事实，供 Run 落库与版本诊断复用
+    execution_snapshot: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

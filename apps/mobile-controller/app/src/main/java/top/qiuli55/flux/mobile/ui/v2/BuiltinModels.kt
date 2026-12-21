@@ -8,8 +8,8 @@ import kotlinx.coroutines.CancellationException
 import top.qiuli55.flux.mobile.data.FluxEnv
 
 @Composable
-internal fun personalModelChoices(agentId: String, mode: String, enabled: Boolean, account: Any?, node: Any?): List<V2ModelOption> {
-    if (!enabled || mode != "normal" || agentId.isBlank()) return emptyList()
+internal fun personalModelChoices(agentId: String, enabled: Boolean, account: Any?, node: Any?): List<V2ModelOption> {
+    if (!enabled || agentId.isBlank()) return emptyList()
     val runtime = V2Registry.agents.firstOrNull { it.id == agentId }?.runtime ?: return emptyList()
     return key(account, node, agentId, runtime) {
         val options by produceState<List<V2ModelOption>>(emptyList()) {

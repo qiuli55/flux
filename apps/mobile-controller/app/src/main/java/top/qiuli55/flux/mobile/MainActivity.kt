@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import top.qiuli55.flux.mobile.data.CloudAuthBus
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Root
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Theme
+import top.qiuli55.flux.mobile.ui.v2.LocalSoftQueueInterrupt
 import top.qiuli55.flux.mobile.ui.v2.V2Colors
 
 /** Flux 纸间移动端入口。 */
@@ -62,7 +64,11 @@ class MainActivity : ComponentActivity() {
             val interaction by preferences.interaction.collectAsStateWithLifecycle(InteractionPreferences())
             FluxV2Theme(mode = ThemeMode.valueOf(mode.name), reduceMotion = interaction.reduceMotion) {
                 Box(Modifier.fillMaxSize().background(V2Colors.bg)) {
-                    FluxV2Root(interaction)
+                    CompositionLocalProvider(
+                        LocalSoftQueueInterrupt provides interaction.softQueueInterrupt,
+                    ) {
+                        FluxV2Root(interaction)
+                    }
                 }
             }
         }

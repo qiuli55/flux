@@ -13,16 +13,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.annotation.Config
-import org.robolectric.annotation.GraphicsMode
 import top.qiuli55.flux.mobile.data.DesignPreview
 
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [33])
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DesignCoverRenderingTest {
     @Test
-    fun `tall artwork stays inside the thumbnail viewport`() {
+    fun tall_artwork_stays_inside_the_thumbnail_viewport() {
         val outside = Color(0xFF27211D)
         val artwork = Color(0xFFFF58BD)
         val bitmap = ImageBitmap(220, 300)

@@ -248,6 +248,49 @@ def test_assistant_proactive_and_callback(client, monkeypatch, tmp_path):
     assert client.post(url + "/events", headers=headers).json()["duplicate"]
 
 
+def test_assistant_proactive_is_default_and_pausable(client, monkeypatch, tmp_path):
+    from flux.core.task_engine import delegations, wake
+
+    c, tid, _, _ = setup_task(client, monkeypatch, tmp_path)
+    p = client.portal.call
+    aid = client.post(
+        "/api/v1/tasks", json={"description": "管家", "origin": "assistant", "start": False}
+    ).json()["data"]["id"]
+    url = f"/api/v1/tasks/{aid}/wake"
+    assert client.get(url).json()["data"]["enabled"]
+
+    async def assign():
+        async with pending.locked(c, tid) as (session, task, _rows):
+            task.status = TaskStatus.WAITING_FOR_USER_DECISION
+            session.add(
+                delegations.assignment(
+                    uuid.UUID(aid), tid, uuid.uuid4(), "检查发布", initial=True
+                )
+            )
+
+    def proactive_messages():
+        return [
+            message
+            for message in client.get(f"/api/v1/tasks/{aid}/messages").json()["data"]
+            if (message["payload"] or {}).get("proactive")
+        ]
+
+    p(assign)
+    p(wake.tick, c)
+    assert any("待审批" in message["content"] for message in proactive_messages())
+
+    client.post(url, json={"enabled": False})
+    assert not client.get(url).json()["data"]["enabled"]
+    p(c.task_repo.set_run_id, tid, "B")
+    p(wake.tick, c)
+    assert len(proactive_messages()) == 1
+
+    resumed = client.post(url, json={"enabled": True}).json()["data"]
+    assert resumed["enabled"] and resumed["token"]
+    p(wake.tick, c)
+    assert len(proactive_messages()) == 2
+
+
 def test_file_signal_survives_busy_chat_and_disable(client, monkeypatch, tmp_path):
     from flux.core.task_engine import wake
 

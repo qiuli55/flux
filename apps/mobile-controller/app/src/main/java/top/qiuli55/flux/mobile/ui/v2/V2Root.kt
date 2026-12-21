@@ -222,6 +222,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     var githubSheetOpen by remember { mutableStateOf(false) }
     var connectorDetail by remember { mutableStateOf<McpConnector?>(null) }
     var newChatOpen by remember { mutableStateOf(false) }
+    var newChatSending by remember { mutableStateOf(false) }
+    var newChatStopping by remember { mutableStateOf(false) }
     var agentPickerOpen by remember { mutableStateOf(false) }
     var manualConnectOpen by remember { mutableStateOf(false) }
 
@@ -258,6 +260,17 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     }
     SideEffect { hapticsController.enabled = interaction.haptics }
 
+    LaunchedEffect(app.boot, app.account?.username, app.account?.deviceId) {
+        if (app.boot == V2Boot.READY) assistantVm.loadPreferences()
+    }
+    LaunchedEffect(settingsOpen) {
+        if (settingsOpen && app.boot == V2Boot.READY) assistantVm.loadPreferences()
+    }
+    LaunchedEffect(assistantPreferences.data) {
+        val strategy = assistantPreferences.data?.preferences?.runningMessageStrategy ?: return@LaunchedEffect
+        saveInteraction { preferences.setSoftQueueInterrupt(strategy == "soft_priority") }
+    }
+
     // 退回登录 / 设备页时清掉上一轮的页面状态
     LaunchedEffect(app.boot) {
         if (app.boot != V2Boot.READY) {
@@ -276,6 +289,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             githubSheetOpen = false
             connectorDetail = null
             newChatOpen = false
+            newChatSending = false
+            newChatStopping = false
             agentPickerOpen = false
             designExitOpen = false
             deleteConversationId = null
@@ -429,7 +444,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             Log.i(FLUX_UX_LOG_TAG, "send ignored: attachment upload in progress")
             return
         }
-        val attachmentIds = draftAttachments.map { it.id }
+        val sentAttachments = draftAttachments.toList()
+        val attachmentIds = sentAttachments.map { it.id }
         // 只有附件没有文字也能发；后端任务描述必填，这里给 Agent 一句最小上下文
         val description = text.ifBlank { "请查看我附上的文件" }
         if (text.isBlank() && attachmentIds.isEmpty()) {
@@ -438,7 +454,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         }
         // 同一帧内的第二次点击（建议 chip / 连点）不能落成两个任务：
         // busyAction 由 ViewModel 在协程里置位，这里先用当前快照挡一次。
-        if (app.busyAction != null) {
+        if (newChatSending || app.busyAction != null) {
             Log.i(FLUX_UX_LOG_TAG, "send ignored: another action in flight busy=${app.busyAction}")
             return
         }
@@ -455,7 +471,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     text = text,
                     time = nowMinute(),
                     kind = "attachments",
-                    attachments = draftAttachments.map { V2MessageFile(it.name, it.size) },
+                    attachments = sentAttachments.map { V2MessageFile(it.name, it.size) },
                 ),
             )
         }
@@ -463,8 +479,14 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         val clientRequestId = draftStore.preparePendingRequestId(
             scope = draftScopeForSend,
             text = text,
-            attachments = draftAttachments.toList(),
+            attachments = sentAttachments,
         )
+        newChatSending = true
+        newChatStopping = false
+        draftText = ""
+        draftAttachments.clear()
+        draftAttachmentError = null
+        draftStore.updateDraft(draftScopeForSend, "", emptyList())
         vm.createTask(
             if (current.isAssistant) "助理" else description,
             current.agentId,
@@ -478,6 +500,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             origin = if (current.isAssistant) "assistant" else "chat",
             clientRequestId = clientRequestId,
             onFailed = { message ->
+                newChatSending = false
+                newChatStopping = false
                 // 建任务失败：把乐观气泡回滚掉，避免用户重试后出现两条一样的消息。
                 // 输入框里的文字与幂等 clientRequestId 保留，重试沿用同一 ID。
                 val last = chatMessages.lastOrNull()
@@ -485,17 +509,18 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     chatMessages.remove(last)
                     Log.i(FLUX_UX_LOG_TAG, "optimistic message rolled back after createTask failure")
                 }
-                Log.w(FLUX_UX_LOG_TAG, "draft send failed, draft kept: ${message.take(160)}")
+                if (draftText.isBlank() && draftAttachments.isEmpty()) {
+                    draftText = text
+                    draftAttachments.addAll(sentAttachments)
+                    draftStore.updateDraft(draftScopeForSend, text, sentAttachments)
+                }
+                Log.w(FLUX_UX_LOG_TAG, "draft send failed, draft restored when empty: ${message.take(160)}")
             },
         ) { taskId ->
-            draftStore.clear(draftScopeForSend)
-            if (current.isAssistant) {
-                assistantPrompt = taskId to V2AssistantPrompt(text.trim(), draftAttachments.toList())
-            } else {
-                vm.startTask(taskId)
-            }
-            draftText = ""
-            draftAttachments.clear()
+            val cancelCreatedTask = newChatStopping
+            newChatSending = false
+            newChatStopping = false
+            draftStore.clearPendingRequest(draftScopeForSend)
             draftAttachmentError = null
             chat = current.copy(
                 conversationId = taskId,
@@ -505,6 +530,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             chatMessages.clear()
             chatOrigin = V2Route.Home
             route = V2Route.TaskChat(taskId)
+            if (cancelCreatedTask) {
+                vm.cancelTask(taskId)
+            } else if (current.isAssistant) {
+                assistantPrompt = taskId to V2AssistantPrompt(text.trim(), sentAttachments)
+            } else {
+                vm.startTask(taskId)
+            }
         }
     }
 
@@ -1019,7 +1051,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             onFinished = { draftUploading = false },
                                         )
                                     },
-                                    sending = app.busyAction == "create" || draftUploading,
+                                    sending = newChatSending,
+                                    stopping = newChatStopping,
+                                    onStopTask = {
+                                        if (newChatSending) newChatStopping = true
+                                    },
                                     notice = draftAttachmentError ?: app.error,
                                     // 只有建任务/发送失败才保留草稿；附件上传提示不算。
                                     sendError = app.error,
@@ -1039,7 +1075,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftText = next
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
-                                    modelOptions = personalModelChoices(active.agentId, active.permissionMode,
+                                    modelOptions = personalModelChoices(active.agentId,
                                         !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey) + modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
@@ -1062,6 +1098,15 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         chat = chat?.copy(
                                             model = option.model,
                                             modelKeyId = option.keyId, builtin = option.builtin,
+                                        )
+                                    },
+                                    onSwitchBuiltinModel = { option ->
+                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
+                                        chat = chat?.copy(
+                                            permissionMode = "normal",
+                                            model = option.model,
+                                            modelKeyId = option.keyId,
+                                            builtin = option.builtin,
                                         )
                                     },
                                     onDecisionModeChange = { mode -> chat = chat?.copy(decisionMode = mode) },
@@ -1190,6 +1235,10 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     LocalSheetMaxWidth provides if (tablet) 560.dp else null,
                     LocalV2Haptics provides hapticsController,
                     LocalReduceMotion provides FluxTheme.reduceMotion,
+                    LocalSoftQueueInterrupt provides (
+                        assistantPreferences.data?.preferences?.runningMessageStrategy == "soft_priority" ||
+                            (assistantPreferences.data == null && interaction.softQueueInterrupt)
+                        ),
                 ) {
                     if (tablet) {
                         Row(Modifier.fillMaxSize().then(insets)) {
@@ -1305,8 +1354,24 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             deviceCount = if (app.account != null) app.devices.size else 1,
                             haptics = interaction.haptics,
                             reduceMotion = interaction.reduceMotion,
+                            runningMessageStrategy = assistantPreferences.data?.preferences?.runningMessageStrategy
+                                ?: if (interaction.softQueueInterrupt) "soft_priority" else "queue",
+                            runningMessageStrategyBusy = assistantPreferences.busy ||
+                                (assistantPreferences.data == null && assistantPreferences.error == null),
+                            runningMessageStrategyError = assistantPreferences.error,
                             onHaptics = { saveInteraction { preferences.setHaptics(it) } },
                             onReduceMotion = { saveInteraction { preferences.setReduceMotion(it) } },
+                            onRunningMessageStrategy = { strategy ->
+                                val saved = assistantPreferences.data?.preferences ?: return@SettingsSheet
+                                assistantVm.savePreferences(
+                                    saved.copy(runningMessageStrategy = strategy),
+                                ) {
+                                    saveInteraction {
+                                        preferences.setSoftQueueInterrupt(strategy == "soft_priority")
+                                    }
+                                }
+                            },
+                            onReloadRunningMessageStrategy = { assistantVm.loadPreferences() },
                             onOpenDevices = {
                                 settingsOpen = false
                                 vm.showDevices()

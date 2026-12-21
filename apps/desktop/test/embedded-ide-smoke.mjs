@@ -110,6 +110,15 @@ try {
   await flux.locator(".ht-statusbar .is-connected").waitFor();
   const rows = flux.locator(".ht-pane.is-focused .xterm-rows");
   await rows.filter({ hasText: process.platform === "win32" ? ">" : /[$#%>]/ }).waitFor();
+  const resizer = flux.locator(".ide-bottom.has-human-terminal .bp-resizer");
+  const resizerBox = await resizer.boundingBox();
+  assert.ok(resizerBox, "The human terminal resizer should be visible");
+  const resizerX = resizerBox.x + resizerBox.width / 2;
+  const resizerY = resizerBox.y + resizerBox.height / 2;
+  await flux.mouse.move(resizerX, resizerY);
+  await flux.mouse.down();
+  await flux.mouse.move(resizerX, resizerY - 180, { steps: 8 });
+  await flux.mouse.up();
   const windows = process.platform === "win32";
   const terminalInput = flux.locator(".ht-pane.is-focused .xterm-helper-textarea");
   await rows.click({ position: { x: 10, y: 8 } });

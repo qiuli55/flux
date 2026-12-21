@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { API_BASE, api, ApiError } from "../api/client";
+import type { AssistantPreferences, RunningMessageStrategy } from "../api/types";
 import { toast } from "../app/toast";
 import { ExecAgentSettings } from "../components/agent/ExecAgentSettings";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
@@ -72,6 +73,8 @@ export function SettingsPage() {
   );
   const [root, setRoot] = useState<string>("—");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [assistantPreferences, setAssistantPreferences] = useState<AssistantPreferences | null>(null);
+  const [strategyBusy, setStrategyBusy] = useState(false);
   const prefs = usePrefs();
 
   useEffect(() => {
@@ -84,6 +87,40 @@ export function SettingsPage() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (tab !== "agent") return;
+    let alive = true;
+    void api.getAssistantSettings().then((data) => {
+      if (!alive) return;
+      setAssistantPreferences(data.preferences);
+      setPref("runningMessageStrategy", data.preferences.running_message_strategy);
+    }).catch((error) => {
+      if (alive) toast(error instanceof Error ? error.message : "助理偏好加载失败", "error");
+    });
+    return () => { alive = false; };
+  }, [tab]);
+
+  const changeRunningMessageStrategy = async (value: RunningMessageStrategy) => {
+    if (strategyBusy || value === prefs.runningMessageStrategy) return;
+    const previous = prefs.runningMessageStrategy;
+    setPref("runningMessageStrategy", value);
+    setStrategyBusy(true);
+    try {
+      const current = assistantPreferences ?? (await api.getAssistantSettings()).preferences;
+      const saved = await api.updateAssistantSettings({
+        ...current,
+        running_message_strategy: value,
+      });
+      setAssistantPreferences(saved.preferences);
+      setPref("runningMessageStrategy", saved.preferences.running_message_strategy);
+    } catch (error) {
+      setPref("runningMessageStrategy", previous);
+      toast(error instanceof Error ? error.message : "交互偏好保存失败", "error");
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
 
   return (
     <>
@@ -179,6 +216,27 @@ export function SettingsPage() {
                 <p className="fx-d" style={{ marginTop: 10 }}>
                   Plan · 只读不会执行 shell 或改代码；免审核会放行全部审批，请只在明确离开设备时使用。
                 </p>
+              </Card>
+              <Card pad>
+                <div className="fx-set-group-head">
+                  <SectionTitle>交互偏好</SectionTitle>
+                  <div className="fx-section-sub">偏好绑定 Flux 账号，手机端和桌面端同步生效。</div>
+                </div>
+                <Row
+                  title="任务执行期间发送消息"
+                  desc="排队发送会依次处理新消息；软插队会在下一个安全执行节点接收新指令。"
+                >
+                  <Segmented
+                    value={prefs.runningMessageStrategy}
+                    options={[
+                      { value: "queue", label: "排队发送" },
+                      { value: "soft_priority", label: "软插队" },
+                    ]}
+                    onChange={(value) => {
+                      if (!strategyBusy) void changeRunningMessageStrategy(value);
+                    }}
+                  />
+                </Row>
               </Card>
             </>
           ) : null}

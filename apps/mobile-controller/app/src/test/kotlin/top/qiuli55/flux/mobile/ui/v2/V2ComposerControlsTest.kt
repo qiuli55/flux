@@ -28,6 +28,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import top.qiuli55.flux.mobile.data.BuiltinOffer
+import top.qiuli55.flux.mobile.data.ConversationQueue
 import top.qiuli55.flux.mobile.data.TaskContextUsage
 
 /**
@@ -173,6 +175,44 @@ class V2ComposerControlsTest {
         rule.onNodeWithText("免审核 · 高风险命令", substring = true).assertDoesNotExist()
         // 盾牌仍然随模式变化。
         rule.onNodeWithContentDescription("对话权限模式：免审核").assertIsDisplayed()
+    }
+
+    @Test
+    fun `running composer switches from stop to send and back as the draft changes`() {
+        val queued = mutableListOf<String>()
+        rule.setContent {
+            V2ChatScreen(
+                chat = V2ChatState(
+                    conversationId = "task-running",
+                    title = "运行中的对话",
+                    device = "本机",
+                    agentId = agentA.id,
+                    model = "claude-native",
+                ),
+                messages = emptyList(),
+                extraTop = 0.dp,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = {},
+                onSend = {},
+                onEnqueue = { text, _ -> queued += text },
+                queue = ConversationQueue(supported = true),
+                taskRunning = true,
+                suggestions = emptyList(),
+                showHandoff = false,
+            )
+        }
+
+        rule.onNodeWithContentDescription("发送").assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.INPUT).performTextInput("补充要求")
+        rule.onNodeWithContentDescription("发送").assertIsDisplayed()
+        rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
+        rule.runOnIdle { assertEquals(listOf("补充要求"), queued) }
+        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextContains("")
+        rule.onNodeWithContentDescription("发送").assertDoesNotExist()
+
+        rule.onNodeWithTag(V2ComposerTags.INPUT).performTextInput("   ")
+        rule.onNodeWithContentDescription("发送").assertDoesNotExist()
     }
 
     @Test
@@ -421,6 +461,60 @@ class V2ComposerControlsTest {
         rule.onNodeWithTag(V2ComposerTags.MODEL_MENU_ROW_PREFIX + "shared-model|k1").performClick()
         rule.runOnIdle { assertEquals("k1", picked?.keyId) }
         input.assertTextContains("要保留的草稿")
+    }
+
+    @Test
+    fun `builtin model stays selectable outside normal mode after explicit confirmation`() {
+        val offer = BuiltinOffer("builtin-vision", "na_vision", "v1", "内置多模态模型")
+        val option = V2ModelOption(
+            offer.model, offer.label, keyId = offer.selector,
+            sourceLabel = "内置网关", sourceKind = "消耗个人网关额度", builtin = offer,
+        )
+        var state by mutableStateOf(
+            V2ChatState("task", "模型选择", "本机", agentA.id, "native", permissionMode = "unattended"),
+        )
+        var ordinaryPick: V2ModelOption? = null
+        var confirmedPick: V2ModelOption? = null
+        rule.setContent {
+            V2ChatScreen(
+                chat = state,
+                messages = emptyList(),
+                extraTop = 0.dp,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = {},
+                onSend = {},
+                modelOptions = listOf(option),
+                onSwitchModel = { ordinaryPick = it },
+                onSwitchBuiltinModel = {
+                    confirmedPick = it
+                    state = state.copy(
+                        permissionMode = "normal", model = it.model,
+                        modelKeyId = it.keyId, builtin = it.builtin,
+                    )
+                },
+                showHandoff = false,
+            )
+        }
+
+        val row = V2ComposerTags.MODEL_MENU_ROW_PREFIX + "builtin-vision|flux:newapi"
+        rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).performClick()
+        rule.onNodeWithTag(row).performClick()
+        rule.onNodeWithText("切换到正常模式？").assertIsDisplayed()
+        rule.runOnIdle {
+            assertNull(ordinaryPick)
+            assertNull(confirmedPick)
+        }
+        rule.onNodeWithTag(FluxConfirmTags.DISMISS).performClick()
+        rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).performClick()
+        rule.onNodeWithTag(row).performClick()
+        rule.onNodeWithTag(FluxConfirmTags.CONFIRM).performClick()
+        rule.runOnIdle {
+            assertNull(ordinaryPick)
+            assertEquals(offer, confirmedPick?.builtin)
+            assertEquals("normal", state.permissionMode)
+            assertEquals(offer, state.builtin)
+        }
     }
 
     @Test

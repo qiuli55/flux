@@ -118,7 +118,17 @@ fun V2AssistantPreferencesScreen(
             (agentId == null || agentChoices.any { it.agentId == agentId }) &&
             (taskModel.isEmpty() || selectedTaskModel != null)
         Button(
-            onClick = { onSave(AssistantPreferences(source, model, agentId, taskModel, taskKey)) },
+            onClick = {
+                onSave(
+                    saved.copy(
+                        source = source,
+                        model = model,
+                        taskAgentId = agentId,
+                        taskModel = taskModel,
+                        taskKeyId = taskKey,
+                    ),
+                )
+            },
             enabled = valid && !state.busy,
             colors = ButtonDefaults.buttonColors(containerColor = V2Colors.accent),
             modifier = Modifier.fillMaxWidth(),

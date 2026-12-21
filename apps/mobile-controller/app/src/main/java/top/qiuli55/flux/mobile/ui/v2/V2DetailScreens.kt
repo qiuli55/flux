@@ -774,9 +774,12 @@ fun V2TaskChatScreen(
             agentOptions = if (canSwitchAgent) agentOptionsForChat else emptyList(),
             onSwitchAgent = { vm.switchAgent(it) },
             // 当前 Agent 支持的模型下拉（原生模型 + 密钥库模型），跟随待切换 Agent。
-            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId, chat.permissionMode,
+            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId,
                 task?.pendingAgentId == null, taskId, device) + modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
             onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
+            onSwitchBuiltinModel = {
+                vm.switchModel(it.model, null, it.builtin, useNormalMode = true)
+            },
             contextUsage = usage,
             contextPromptVisible = contextPromptVisible,
             onContinueContext = { vm.continueInCurrentChat() },
