@@ -6,9 +6,9 @@ on:
       release_tag:
         description: Existing Android release tag (vX.Y.Z)
         type: string
-        required: true
+        required: false
   push:
-    branches: [main]
+    branches: [main, codex/runtime-validation-20261221]
     tags: ["v*"]
     paths:
       - "apps/mobile-controller/**"
@@ -92,6 +92,15 @@ jobs:
           FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
 
+
+      - name: Assemble debug instrumentation APK
+        if: env.RELEASE_TAG == ''
+        run: ./gradlew assembleDebugAndroidTest --no-daemon
+        env:
+          FLUX_KEYSTORE_PASSWORD: ${{ secrets.FLUX_KEYSTORE_PASSWORD }}
+          FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
+          FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
+
       # tag 走 release 构建：与历史发版包同一 buildType，签名由上面的 keystore 还原步骤保证。
       - name: Assemble release APK
         if: env.RELEASE_TAG != ''
@@ -102,12 +111,36 @@ jobs:
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
 
       # 只上传分支构建的 debug 包，供手动检查；tag 的产物在下一步挂到 Release。
+
+      - name: Verify validation APK signatures and record checksums
+        if: env.RELEASE_TAG == '' && (github.event_name == 'workflow_dispatch' || github.ref_name == 'codex/runtime-validation-20261221')
+        run: |
+          set -euo pipefail
+          APP_DIR=app/build/outputs/apk/debug
+          TEST_DIR=app/build/outputs/apk/androidTest/debug
+          TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          "$TOOLS/aapt" dump badging "$APP_DIR/app-debug.apk" > "$APP_DIR/apk-badging.txt"
+          "$TOOLS/apksigner" verify --print-certs "$APP_DIR/app-debug.apk" > "$APP_DIR/apk-signature.txt"
+          "$TOOLS/apksigner" verify --print-certs "$TEST_DIR/app-debug-androidTest.apk" > "$TEST_DIR/apk-signature.txt"
+          EXPECTED='Signer #1 certificate SHA-256 digest: ec560d8d7ae3a15cc06c876a339e8e7e6190d37aca744e105a839710ba470c05'
+          grep -Fxq "$EXPECTED" "$APP_DIR/apk-signature.txt"
+          grep -Fxq "$EXPECTED" "$TEST_DIR/apk-signature.txt"
+          (cd "$APP_DIR" && sha256sum app-debug.apk > SHA256SUMS)
+          (cd "$TEST_DIR" && sha256sum app-debug-androidTest.apk > SHA256SUMS)
+
       - name: Upload debug APK
         if: env.RELEASE_TAG == '' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: flux-mobile-debug-${{ github.ref_name }}
-          path: apps/mobile-controller/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            apps/mobile-controller/app/build/outputs/apk/debug/app-debug.apk
+            apps/mobile-controller/app/build/outputs/apk/debug/SHA256SUMS
+            apps/mobile-controller/app/build/outputs/apk/debug/apk-badging.txt
+            apps/mobile-controller/app/build/outputs/apk/debug/apk-signature.txt
+            apps/mobile-controller/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            apps/mobile-controller/app/build/outputs/apk/androidTest/debug/SHA256SUMS
+            apps/mobile-controller/app/build/outputs/apk/androidTest/debug/apk-signature.txt
           if-no-files-found: error
           retention-days: 30
 
