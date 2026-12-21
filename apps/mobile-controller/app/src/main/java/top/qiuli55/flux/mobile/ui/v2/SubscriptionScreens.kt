@@ -1,6 +1,8 @@
 package top.qiuli55.flux.mobile.ui.v2
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,16 +14,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxIconButton
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxIconButtonVariant
+import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxChipTone
+import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxStatusChip
+import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxDetailHeader
+import top.qiuli55.flux.mobile.core.designsystem.icon.FluxIcons
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.SubscriptionProfile
@@ -44,57 +51,168 @@ fun SubscriptionsScreen(
     onRefresh: () -> Unit,
     profiles: Map<SubscriptionRuntime, List<SubscriptionProfile>>,
 ) {
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = extraTop + 6.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showBack) {
-                RoundIconButton(
-                    Icons.Outlined.ArrowBack,
-                    onBack,
-                    size = 34.dp,
-                    iconSize = 16.dp,
-                    contentDescription = "返回",
+    Column(Modifier.fillMaxSize().padding(top = extraTop)) {
+        FluxDetailHeader(
+            title = "订阅与账号",
+            onBack = if (showBack) onBack else null,
+            action = {
+                FluxIconButton(
+                    icon = FluxIcons.refresh,
+                    contentDescription = "刷新账号",
+                    onClick = onRefresh,
+                    variant = FluxIconButtonVariant.Bare,
                 )
-                Spacer(Modifier.width(10.dp))
-            }
-            Label(
-                "订阅与账号",
-                22f,
-                V2Colors.ink(.95f),
-                FontWeight.Bold,
-                modifier = Modifier.weight(1f),
+            },
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(18.dp))
+            Text("订阅来源", style = FluxTheme.type.label, color = FluxTheme.colors.ink)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "查看电脑端已配置的订阅。登录和授权请在电脑端「设置 → 执行 Agent」完成。",
+                style = FluxTheme.type.caption,
+                color = FluxTheme.colors.secondary,
             )
-            Icon(
-                Icons.Outlined.WorkspacePremium,
-                contentDescription = null,
-                tint = V2Colors.ink(.38f),
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Label("在电脑端「设置 → 执行 Agent」登录和管理订阅。手机连接该电脑后，在对话的模型列表选择账号。", 14f, V2Colors.ink(.7f))
-            for (runtime in SubscriptionRuntime.entries) {
-                val codex = runtime == SubscriptionRuntime.CODEX
-                val connected = if (codex) codexAccount?.loggedIn else claudeAccount?.loggedIn
-                Spacer(Modifier.height(24.dp))
-                Label(SUBSCRIPTION_PROVIDERS[runtime.ordinal], 18f, V2Colors.ink, FontWeight.Bold)
-                val status = when (connected) {
-                    true -> "已连接"
-                    false -> "未登录"
-                    null -> "状态未知"
+            Spacer(Modifier.height(16.dp))
+            SubscriptionRuntime.entries.forEachIndexed { index, runtime ->
+                val connected = when (runtime) {
+                    SubscriptionRuntime.CODEX -> codexAccount?.loggedIn
+                    SubscriptionRuntime.CLAUDE -> claudeAccount?.loggedIn
                 }
-                Label("默认账号 · $status", 14f, V2Colors.ink(.7f), modifier = Modifier.padding(vertical = 10.dp))
-                profiles[runtime].orEmpty().forEach { profile ->
-                    val state = if (profile.loggedIn) "已连接" else "请在电脑端登录"
-                    Label("${profile.name} · $state", 14f, V2Colors.ink(.8f), modifier = Modifier.padding(vertical = 8.dp))
+                SubscriptionProviderCard(
+                    name = SUBSCRIPTION_PROVIDERS[index],
+                    connected = connected,
+                    profiles = profiles[runtime].orEmpty(),
+                )
+                if (runtime != SubscriptionRuntime.entries.last()) {
+                    Spacer(Modifier.height(14.dp))
                 }
             }
-            Label("刷新账号", 15f, V2Colors.accent, FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onRefresh).padding(vertical = 20.dp))
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "连接电脑后，可在对话的模型列表中选择这些账号。",
+                style = FluxTheme.type.caption,
+                color = FluxTheme.colors.secondary,
+            )
+            Spacer(Modifier.height(28.dp))
         }
     }
+}
+
+@Composable
+private fun SubscriptionProviderCard(
+    name: String,
+    connected: Boolean?,
+    profiles: List<SubscriptionProfile>,
+) {
+    val colors = FluxTheme.colors
+    val shape = FluxTheme.shapes.r18
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.surface, shape)
+            .border(1.dp, colors.line, shape)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(42.dp).background(colors.accentBg, FluxTheme.shapes.r12),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = FluxIcons.person,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    style = FluxTheme.type.titleM,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "默认账号",
+                    style = FluxTheme.type.meta,
+                    color = colors.secondary,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            FluxStatusChip(
+                text = subscriptionStatusLabel(connected),
+                tone = when (connected) {
+                    true -> FluxChipTone.Success
+                    false -> FluxChipTone.Neutral
+                    null -> FluxChipTone.Warn
+                },
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.line))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "账号配置 · ${profiles.size}",
+            style = FluxTheme.type.metaStrong,
+            color = colors.secondary,
+        )
+        if (profiles.isEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "电脑端还没有添加账号配置",
+                style = FluxTheme.type.caption,
+                color = colors.secondary,
+            )
+        } else {
+            profiles.forEach { profile ->
+                Spacer(Modifier.height(12.dp))
+                SubscriptionProfileRow(profile)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionProfileRow(profile: SubscriptionProfile) {
+    val colors = FluxTheme.colors
+    Row(
+        Modifier.fillMaxWidth().background(colors.subtle, FluxTheme.shapes.r12).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = profile.name.ifBlank { "未命名账号" },
+                style = FluxTheme.type.labelXs,
+                color = colors.ink,
+            )
+            if (profile.models.isNotEmpty()) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = profile.models.joinToString(" · "),
+                    style = FluxTheme.type.meta,
+                    color = colors.secondary,
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        FluxStatusChip(
+            text = if (profile.loggedIn) "已连接" else "电脑端登录",
+            tone = if (profile.loggedIn) FluxChipTone.Success else FluxChipTone.Neutral,
+        )
+    }
+}
+
+internal fun subscriptionStatusLabel(connected: Boolean?): String = when (connected) {
+    true -> "已连接"
+    false -> "未登录"
+    null -> "状态未知"
 }
