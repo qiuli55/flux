@@ -26,6 +26,7 @@ from flux.cloud.commerce import CommerceCloudClient
 from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
+    RUNTIME_DSH,
     RUNTIME_OPENCODE,
     ModelChannel,
 )
@@ -54,7 +55,12 @@ from flux.logging import get_logger
 logger = get_logger(__name__)
 
 #: 已验证可用内置模型的 SDK runtime（其余 runtime 一律不进能力接口）
-VERIFIED_RUNTIMES: tuple[str, ...] = (RUNTIME_OPENCODE, RUNTIME_CODEX, RUNTIME_CLAUDE_CODE)
+VERIFIED_RUNTIMES: tuple[str, ...] = (
+    RUNTIME_DSH,
+    RUNTIME_OPENCODE,
+    RUNTIME_CODEX,
+    RUNTIME_CLAUDE_CODE,
+)
 #: 已验证的协议组合：Codex 只验过 Responses，OpenCode 验过 chat，Claude Code 验过 messages
 _RUNTIME_WIRE_APIS: dict[str, tuple[str, ...]] = {
     "dsh": ("chat",),
@@ -435,7 +441,7 @@ class CommerceService:
                 not item.get("routes")
                 or any(
                     route.get("runtime") == runtime
-                    and route.get("backend") == "sdk"
+                    and route.get("backend") == execution_backend_for(self._settings, runtime)
                     and mode in route.get("modes", [])
                     for route in item["routes"]
                 )

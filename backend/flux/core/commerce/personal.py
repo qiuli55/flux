@@ -35,6 +35,31 @@ async def personal_catalog(settings):
         raise ProviderError("网关模型目录不可用，请检查账号绑定") from None
 
 
+async def personal_permit(
+    settings, *, model: str, price_version: str, client_message_id: str
+) -> str:
+    """Authorize a server-created team turn with the node-owned device credential."""
+    url, headers = connection(settings)
+    try:
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            response = await client.post(
+                url + "/permit",
+                headers=headers,
+                json={
+                    "model": model,
+                    "price_version": price_version,
+                    "client_message_id": client_message_id,
+                },
+            )
+            response.raise_for_status()
+            grant_id = response.json()["grant_id"]
+            if not isinstance(grant_id, str) or not grant_id.startswith("na_"):
+                raise ValueError("invalid grant")
+            return grant_id
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise ProviderError("团队子任务授权失败，请检查个人网关绑定") from None
+
+
 class PersonalAdapter(LocalModelAdapter):
     """Only the node sees the device credential. The SDK gets a disposable local bearer."""
 

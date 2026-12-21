@@ -597,6 +597,309 @@ def test_shared_start_layer_blocks_unauthorized_paid_run(tmp_path: Path) -> None
         asyncio.run(_allowed())
 
 
+def test_builtin_team_workers_get_independent_authorized_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty team inherits the built-in selection, including without an execution Agent."""
+    settings = _commerce_settings(tmp_path).model_copy(update={"dsh_enabled": True})
+    with _client(settings) as client:
+        container = client.app.state.container
+        created = client.post(
+            f"{PREFIX}/tasks",
+            json={**OFFER, "description": "内置模型团队", "start": False},
+        )
+        assert created.status_code == 200, created.text
+        parent_id = uuid.UUID(created.json()["data"]["id"])
+
+        async def _check() -> None:
+            parent = await container.task_repo.get(parent_id)
+            await container.task_repo.set_team_mode(parent_id, True)
+            await container.team.update_settings(members=[], max_parallel=2)
+            issue = container.commerce.grant_service().issue
+            issued = []
+
+            async def record_issue(**kwargs):
+                issued.append(kwargs)
+                return await issue(**kwargs)
+
+            container.commerce.grant_service().issue = record_issue
+            started = []
+
+            async def fake_start(task, **kwargs):
+                started.append((task, kwargs))
+                await container.task_repo.set_status(task.id, TaskStatus.COMPLETED)
+                if task.description.startswith("验证\n"):
+                    from flux.core.task_engine.repository import MessageDraft
+
+                    await container.task_repo.add_messages(
+                        task.id,
+                        [MessageDraft(role="assistant", content="通过", kind="text")],
+                    )
+                return None
+
+            async def no_monitor(*_args, **_kwargs):
+                return None
+
+            container.task_run_service.start = fake_start
+            container.team._monitor = no_monitor  # noqa: SLF001
+            scheduled = []
+            create_task = asyncio.create_task
+
+            def track_task(coro):
+                task = create_task(coro)
+                scheduled.append(task)
+                return task
+
+            monkeypatch.setattr(asyncio, "create_task", track_task)
+            job = await container.team.spawn(
+                container=container,
+                parent_task=parent,
+                subtasks=[
+                    {"title": "调研", "instruction": "查资料"},
+                    {"title": "整理", "instruction": "写摘要"},
+                ],
+            )
+            await asyncio.gather(*scheduled)
+            assert len(started) == 2
+            assert len(issued) == 2
+            assert all(item["max_charge_mu"] == "500000" for item in issued)
+
+            child_ids = [uuid.UUID(member["task_id"]) for member in job.members]
+            for child_id in child_ids:
+                child = await container.task_repo.get(child_id)
+                assert child.agent_id is None
+                assert child.model_source == ModelSource.FLUX.value
+                assert child.model == OFFER["model"]
+                assert child.offer_id == OFFER["offer_id"]
+                assert child.price_version == OFFER["price_version"]
+                turn = await container.task_repo.find_turn(
+                    account_scope="local",
+                    device_id="device_demo",
+                    client_message_id=f"team:{child_id}",
+                )
+                assert turn is not None
+                grant_id = container.commerce_grants.read(turn)
+                assert grant_id and grant_id.startswith("grant_mock_")
+                assert turn.grant_ref != grant_id.encode()
+                await container.team._ensure_paid_allowed(container, child)  # noqa: SLF001
+            assert len(issued) == 2
+
+            child_id = child_ids[0]
+            result = await container.team.steer(
+                container=container,
+                job_id=job.id,
+                instruction="补充约束",
+                target=str(child_id),
+            )
+            assert result["resumed"] == [str(child_id)]
+            assert len(issued) == 3
+            message_id = "team:" + uuid.uuid5(child_id, result["message"]["id"]).hex
+            turn = await container.task_repo.find_turn(
+                account_scope="local",
+                device_id="device_demo",
+                client_message_id=message_id,
+            )
+            assert turn is not None
+            assert container.commerce_grants.read(turn)
+            messages, _ = await container.task_repo.list_messages(child_id)
+            assert any("补充约束" in (message.content or "") for message in messages)
+            child = await container.task_repo.get(child_id)
+            await container.team._ensure_paid_allowed(  # noqa: SLF001
+                container,
+                child,
+                client_message_id=message_id,
+                content="补充约束",
+                record_message=True,
+            )
+            assert len(issued) == 3
+
+            verdict = await container.team._run_verifier(  # noqa: SLF001
+                container, job, "两个子任务均已完成"
+            )
+            assert verdict == "通过"
+            assert len(issued) == 4
+
+        asyncio.run(_check())
+
+
+def test_builtin_team_worker_uses_device_permit_for_personal_gateway(tmp_path: Path) -> None:
+    settings = _commerce_settings(tmp_path).model_copy(
+        update={
+            "dsh_enabled": True,
+            "commerce_personal_gateway": True,
+            "commerce_cloud_mock": False,
+        }
+    )
+    with _client(settings) as client:
+        container = client.app.state.container
+
+        async def _check(monkeypatch) -> None:
+            async def fake_catalog(_settings):
+                return [
+                    {
+                        "model_id": "deepseek-v4-pro",
+                        "offer_id": OFFER["offer_id"],
+                        "price_version": OFFER["price_version"],
+                    }
+                ]
+
+            monkeypatch.setattr(
+                "flux.core.commerce.personal.personal_catalog", fake_catalog
+            )
+            created = client.post(
+                f"{PREFIX}/tasks",
+                json={
+                    **OFFER,
+                    "model": "deepseek-v4-pro",
+                    "description": "个人网关团队",
+                    "start": False,
+                },
+            )
+            assert created.status_code == 200, created.text
+            parent_id = uuid.UUID(created.json()["data"]["id"])
+            parent = await container.task_repo.get(parent_id)
+            await container.task_repo.set_team_mode(parent_id, True)
+            await container.team.update_settings(members=[], max_parallel=1)
+            permits = []
+
+            async def fake_permit(_settings, **kwargs):
+                permits.append(kwargs)
+                return "na_team_permit"
+
+            monkeypatch.setattr(
+                "flux.core.commerce.personal.personal_permit", fake_permit
+            )
+
+            async def fake_start(task, **_kwargs):
+                await container.task_repo.set_status(task.id, TaskStatus.COMPLETED)
+                return None
+
+            async def no_monitor(*_args, **_kwargs):
+                return None
+
+            container.task_run_service.start = fake_start
+            container.team._monitor = no_monitor  # noqa: SLF001
+            scheduled = []
+            create_task = asyncio.create_task
+
+            def track_task(coro):
+                task = create_task(coro)
+                scheduled.append(task)
+                return task
+
+            monkeypatch.setattr(asyncio, "create_task", track_task)
+            job = await container.team.spawn(
+                container=container,
+                parent_task=parent,
+                subtasks=[{"title": "执行", "instruction": "处理子任务"}],
+            )
+            await asyncio.gather(*scheduled)
+            child_id = uuid.UUID(job.members[0]["task_id"])
+            assert permits == [
+                {
+                    "model": "deepseek-v4-pro",
+                    "price_version": OFFER["price_version"],
+                    "client_message_id": f"team:{child_id}",
+                }
+            ]
+            turn = await container.task_repo.find_turn(
+                account_scope="local",
+                device_id="device_demo",
+                client_message_id=f"team:{child_id}",
+            )
+            assert turn is not None
+            assert container.commerce_grants.read(turn) == "na_team_permit"
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            asyncio.run(_check(monkeypatch))
+
+
+def test_builtin_team_worker_starts_through_dsh_runtime(tmp_path: Path) -> None:
+    """The real start service resolves the team turn and passes its restricted channel to DSH."""
+    from types import SimpleNamespace
+
+    from flux.core.agent_runtime.runtimes.dsh_runtime import DshRuntime
+
+    settings = _commerce_settings(tmp_path).model_copy(update={"dsh_enabled": True})
+    with _client(settings) as client:
+        container = client.app.state.container
+        created = client.post(
+            f"{PREFIX}/tasks",
+            json={**OFFER, "description": "内置模型 DSH 团队", "start": False},
+        )
+        assert created.status_code == 200, created.text
+        parent_id = uuid.UUID(created.json()["data"]["id"])
+
+        async def _check() -> None:
+            parent = await container.task_repo.get(parent_id)
+            await container.task_repo.set_team_mode(parent_id, True)
+            await container.team.update_settings(members=[], max_parallel=1)
+            launches = []
+
+            class FakeDsh:
+                async def start_run(self, instruction, **kwargs):
+                    launches.append({"instruction": instruction, **kwargs})
+                    run_id = kwargs["run_id"]
+                    return SimpleNamespace(
+                        pid=1,
+                        pgid=None,
+                        to_dict=lambda: {"run_id": run_id, "status": "running"},
+                    )
+
+            service = container.task_run_service
+            service._runtime = lambda runtime_id: DshRuntime(  # noqa: SLF001
+                FakeDsh(), workspace=str(tmp_path)
+            )
+
+            async def no_monitor(*_args, **_kwargs):
+                return None
+
+            container.team._monitor = no_monitor  # noqa: SLF001
+            scheduled = []
+            create_task = asyncio.create_task
+
+            def track_task(coro):
+                task = create_task(coro)
+                scheduled.append(task)
+                return task
+
+            original_create_task = asyncio.create_task
+            asyncio.create_task = track_task
+            try:
+                job = await container.team.spawn(
+                    container=container,
+                    parent_task=parent,
+                    subtasks=[{"title": "执行", "instruction": "验证 DSH 启动"}],
+                )
+                await asyncio.gather(*scheduled)
+            finally:
+                asyncio.create_task = original_create_task
+
+            assert len(launches) == 1
+            launch = launches[0]
+            child_id = uuid.UUID(job.members[0]["task_id"])
+            child = await container.task_repo.get(child_id)
+            assert child.agent_id is None
+            assert child.run_id == launch["run_id"]
+            assert launch["task_id"] == str(child_id)
+            assert launch["model"] == OFFER["model"]
+            assert launch["channel"].base_url.startswith("http://127.0.0.1:")
+            turn = await container.task_repo.latest_accepted(child_id)
+            assert turn is not None
+            assert turn.client_message_id == f"team:{child_id}"
+            assert turn.run_id == child.run_id
+            assert container.commerce_grants.read(turn)
+            assert container.commerce_runs.get(child.run_id) is not None
+
+            await container.task_repo.set_status(child_id, TaskStatus.COMPLETED)
+            await container._on_run_terminal(  # noqa: SLF001
+                "dsh.run_completed", {"run_id": child.run_id}
+            )
+            assert container.commerce_runs.get(child.run_id) is None
+
+        asyncio.run(_check())
+
+
 # --- 受限通道 ---
 
 

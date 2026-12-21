@@ -12,9 +12,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from flux.core.agent_runtime.runtimes.base import DEFAULT_RUNTIME
+from flux.core.commerce.turns import TurnRequest
 from flux.core.team import lifecycle
-from flux.enums import TaskStatus
-from flux.errors import BadRequestError, NotFoundError, ValidationError
+from flux.enums import ModelSource, TaskStatus
+from flux.errors import BadRequestError, ConflictError, NotFoundError, ValidationError
 from flux.models.team import TeamJob, TeamMessage, TeamSettings
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,39 @@ class TeamService:
     def enabled_members(self, settings: TeamSettings) -> list[dict[str, Any]]:
         return [m for m in (settings.members or []) if m.get("enabled", True)]
 
+    def _members_for_parent(
+        self, settings: TeamSettings, parent_task: Any
+    ) -> list[dict[str, Any]]:
+        members = self.enabled_members(settings)
+        if settings.members or members:
+            return members
+        if parent_task.agent_id or str(parent_task.model_source or "") == ModelSource.FLUX.value:
+            return [
+                dict(
+                    agent_id=str(parent_task.agent_id or ""),
+                    model=parent_task.model or "",
+                    key_id=str(parent_task.api_key_id or ""),
+                    label="",
+                )
+            ]
+        return []
+
+    async def _inherit_builtin_selection(
+        self, container: Any, parent_task: Any, task: Any
+    ) -> Any:
+        """Restore the Flux selection after the legacy repository create defaults to native."""
+        if str(parent_task.model_source or "") != ModelSource.FLUX.value:
+            return task
+        return await container.task_repo.switch_selection(
+            task.id,
+            expected_selection_revision=task.selection_revision,
+            model_source=ModelSource.FLUX.value,
+            model=parent_task.model,
+            api_key_id=None,
+            offer_id=parent_task.offer_id,
+            price_version=parent_task.price_version,
+        )
+
     # --- 派活 ---
 
     async def spawn(
@@ -111,16 +146,11 @@ class TeamService:
         parent_task = await container.task_repo.get(parent_task.id)
         if parent_task.team_job_id or not parent_task.team_mode:
             raise BadRequestError("仅开启团队模式的主对话可派发")
-        members = self.enabled_members(settings)
-        if not settings.members and parent_task.agent_id and parent_task.model_source != "flux":
-            members = [
-                dict(
-                    agent_id=str(parent_task.agent_id),
-                    model=parent_task.model,
-                    key_id=str(parent_task.api_key_id or ""),
-                    label="",
-                )
-            ]
+        members = self._members_for_parent(settings, parent_task)
+        inherit_builtin = (
+            not settings.members
+            and str(parent_task.model_source or "") == ModelSource.FLUX.value
+        )
         identities = {
             (str(x.get("title", "")).strip(), str(x.get("instruction", "")).strip())
             for x in subtasks
@@ -177,7 +207,7 @@ class TeamService:
                     + "、".join(assignments[index])
                     + "。范围外的修改请先汇报主 Agent。"
                 )
-            await container.task_repo.create(
+            child = await container.task_repo.create(
                 task_id=task_id,
                 description=f"{title}\n\n{brief}",
                 priority=100,
@@ -186,10 +216,12 @@ class TeamService:
                 permission_mode=parent_task.permission_mode,
                 decision_mode=parent_task.decision_mode,
                 workspace_root=parent_task.workspace_root,
-                agent_id=uuid.UUID(str(member["agent_id"])),
+                agent_id=uuid.UUID(str(member["agent_id"])) if member.get("agent_id") else None,
                 model=(member.get("model") or None),
                 api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
             )
+            if inherit_builtin:
+                child = await self._inherit_builtin_selection(container, parent_task, child)
             snapshot.append(
                 {
                     "task_id": str(task_id),
@@ -217,17 +249,92 @@ class TeamService:
         asyncio.create_task(self._monitor(container, job_id))
         return job
 
-    async def _ensure_paid_allowed(self, container: Any, task: Any) -> None:
-        """共享启动层拦截：团队派活没有本人授权，不能启动内置付费来源。
-
-        只拦付费来源：原生与自备路径按既有权限照常运行（§7.3 最后一行）。
-        """
+    async def _ensure_paid_allowed(
+        self,
+        container: Any,
+        task: Any,
+        *,
+        client_message_id: str | None = None,
+        content: str = "",
+        record_message: bool = False,
+    ) -> None:
+        """Prepare an independently authorized turn for a built-in-model team worker."""
         commerce = getattr(container, "commerce", None)
         if commerce is None:
             return
         if str(getattr(task, "model_source", "") or "") != "flux":
             return
-        commerce.ensure_paid_start_allowed(origin="team", grant_id=None)
+        message_id = client_message_id or f"team:{task.id}"
+        settings = container.settings
+        owner = str(getattr(settings, "assistant_cloud_owner_id", "") or "").strip()
+        secret = str(getattr(settings, "cloud_secret_key", "") or "").strip()
+        account_scope = owner or (
+            "key:" + uuid.uuid5(uuid.NAMESPACE_OID, secret).hex[:16] if secret else "local"
+        )
+        device_scope = str(getattr(commerce, "device_id", "") or "") or "local"
+        existing = await container.task_repo.find_turn(
+            account_scope=account_scope,
+            device_id=device_scope,
+            client_message_id=message_id,
+        )
+        if existing is not None:
+            if existing.task_id != task.id or not container.commerce_grants.read(existing):
+                raise ConflictError("团队子任务缺少有效的发送授权", code="grant_denied")
+            return
+
+        if not getattr(task, "team_job_id", None):
+            commerce.ensure_paid_start_allowed(origin="team", grant_id=None)
+            return
+
+        agent = container.agents.get(str(task.agent_id)) if task.agent_id else None
+        runtime = str(getattr(getattr(agent, "spec", None), "runtime", "") or DEFAULT_RUNTIME)
+        if getattr(settings, "commerce_personal_gateway", False):
+            from flux.core.commerce.personal import personal_permit
+
+            grant_id = await personal_permit(
+                settings,
+                model=str(task.model or ""),
+                price_version=str(task.price_version or ""),
+                client_message_id=message_id,
+            )
+        else:
+            grant = await commerce.grant_service().issue(
+                client_message_id=message_id,
+                offer_id=str(task.offer_id or ""),
+                price_version=str(task.price_version or ""),
+                selection_revision=task.selection_revision,
+                max_charge_mu=str(settings.commerce_max_charge_mu),
+                runtime=runtime,
+                permission_mode=str(task.permission_mode or "normal"),
+                task_id=str(task.id),
+                client_request_id=message_id,
+            )
+            grant_id = grant.grant_id
+        sealed = container.commerce_grants.seal(grant_id)
+        if not sealed:
+            raise ConflictError("无法保护团队子任务授权", code="grant_denied")
+        await container.turn_repo.accept(
+            TurnRequest(
+                account_scope=account_scope,
+                device_id=device_scope,
+                client_message_id=message_id,
+                task_id=task.id,
+                content=content,
+                permission_mode=str(task.permission_mode or "normal"),
+                decision_mode=str(task.decision_mode or "auto"),
+                thinking_level=str(task.thinking_level or "none"),
+                runtime=runtime,
+                wire_api=str(commerce.wire_api_for(runtime) or ""),
+                model_source=ModelSource.FLUX,
+                model=str(task.model or ""),
+                offer_id=task.offer_id,
+                price_version=task.price_version,
+                selection_revision=task.selection_revision,
+                grant_ref=sealed,
+                start=True,
+                record_message=record_message,
+            )
+        )
 
     async def _run_members(self, container: Any, job_id: uuid.UUID, parallel: int) -> None:
         """Swarm 调度：并发名额从 worker 启动一直持有到任务终态（完成/失败/取消）。
@@ -353,7 +460,14 @@ class TeamService:
                 continue
             with contextlib.suppress(Exception):
                 child = await container.task_repo.get(child_id)
-                await self._ensure_paid_allowed(container, child)
+                message_id = "team:" + uuid.uuid5(child_id, str(message.id)).hex
+                await self._ensure_paid_allowed(
+                    container,
+                    child,
+                    client_message_id=message_id,
+                    content=followup,
+                    record_message=True,
+                )
                 await container.task_run_service.start(child, followup=followup)
                 asyncio.create_task(self._monitor(container, job_id))
                 resumed.append(str(child_id))
@@ -435,16 +549,11 @@ class TeamService:
         parent_task = await container.task_repo.get(job.parent_task_id)
         if parent_task.team_job_id or not parent_task.team_mode:
             raise BadRequestError("仅开启团队模式的主对话可派发")
-        members = self.enabled_members(settings)
-        if not settings.members and parent_task.agent_id and parent_task.model_source != "flux":
-            members = [
-                dict(
-                    agent_id=str(parent_task.agent_id),
-                    model=parent_task.model,
-                    key_id=str(parent_task.api_key_id or ""),
-                    label="",
-                )
-            ]
+        members = self._members_for_parent(settings, parent_task)
+        inherit_builtin = (
+            not settings.members
+            and str(parent_task.model_source or "") == ModelSource.FLUX.value
+        )
         if not members:
             return ""
         member = members[0]
@@ -464,10 +573,12 @@ class TeamService:
                 permission_mode=parent_task.permission_mode,
                 decision_mode=parent_task.decision_mode,
                 workspace_root=parent_task.workspace_root,
-                agent_id=uuid.UUID(str(member["agent_id"])),
+                agent_id=uuid.UUID(str(member["agent_id"])) if member.get("agent_id") else None,
                 model=(member.get("model") or None),
                 api_key_id=(uuid.UUID(str(member["key_id"])) if member.get("key_id") else None),
             )
+            if inherit_builtin:
+                task = await self._inherit_builtin_selection(container, parent_task, task)
             while True:
                 action = await lifecycle.acquire(container, job, task_id)
                 if action == "skip":

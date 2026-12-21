@@ -67,6 +67,7 @@ import androidx.compose.material.icons.outlined.DesignServices
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -1139,7 +1140,14 @@ internal fun V2ChatScreen(
                         null
                     },
                 )
-                if (swarm) Label("Swarm", 10f, V2Colors.accent, FontWeight.Medium)
+                if (swarm) {
+                    Icon(
+                        Icons.Outlined.Groups,
+                        contentDescription = "Swarm 团队模式已开启",
+                        tint = V2Colors.accent,
+                        modifier = Modifier.size(18.dp).testTag(V2ComposerTags.SWARM_ICON),
+                    )
+                }
                 if (!chat.isAssistant) {
                     // 权限模式：盾牌圆钮打开四选一面板，只影响后续消息。
                     // 外层 48dp 只负责触摸目标，内层 32dp 保持原有视觉尺寸。

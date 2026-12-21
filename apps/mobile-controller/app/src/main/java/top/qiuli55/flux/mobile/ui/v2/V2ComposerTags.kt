@@ -13,6 +13,7 @@ internal object V2ComposerTags {
     const val INPUT = "v2_composer_input"
     const val TOOLBAR = "v2_composer_toolbar"
     const val ATTACH = "v2_composer_attach"
+    const val SWARM_ICON = "v2_composer_swarm_icon"
     /** Agent 触发器（只有官方运行时图标；名称在 contentDescription 与下拉菜单里）。 */
     const val AGENT_BUTTON = "v2_composer_agent"
     /** 触发器里的官方运行时图标。 */
