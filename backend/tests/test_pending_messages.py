@@ -263,9 +263,7 @@ def test_assistant_proactive_is_default_and_pausable(client, monkeypatch, tmp_pa
         async with pending.locked(c, tid) as (session, task, _rows):
             task.status = TaskStatus.WAITING_FOR_USER_DECISION
             session.add(
-                delegations.assignment(
-                    uuid.UUID(aid), tid, uuid.uuid4(), "检查发布", initial=True
-                )
+                delegations.assignment(uuid.UUID(aid), tid, uuid.uuid4(), "检查发布", initial=True)
             )
 
     def proactive_messages():
