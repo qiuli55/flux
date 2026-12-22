@@ -1,0 +1,25 @@
+.bot-follow {
+  display: grid;
+  gap: 14px;
+  color: var(--tn-text);
+}
+
+.bot-follow p { margin: 0; color: var(--tn-text-muted); line-height: 1.65; }
+.bot-follow label, .bot-follow legend { font-size: 13px; }
+.bot-follow fieldset { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--tn-line); border-radius: 8px; }
+.bot-follow select, .bot-follow textarea { width: 100%; padding: 10px; border: 1px solid var(--tn-line); border-radius: 6px; background: var(--tn-panel-2, var(--panel-2)); color: var(--tn-text); }
+.bot-follow fieldset label { display: flex; gap: 8px; align-items: center; }
+.bot-follow [role="alert"] { color: var(--danger, #d55); }
+
+.bot-work-open {
+  width: min(720px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 48px 0;
+  color: var(--tn-text);
+}
+
+.bot-work-open h1 { margin: 28px 0 18px; font-size: 26px; }
+.bot-work-open .card { display: grid; gap: 16px; padding: 24px; }
+.bot-work-open dl { display: grid; grid-template-columns: 100px 1fr; gap: 10px; }
+.bot-work-open dt { color: var(--tn-text-muted); }
+.bot-work-open dd { margin: 0; }
