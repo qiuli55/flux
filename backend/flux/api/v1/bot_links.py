@@ -39,7 +39,9 @@ class BotLinkClaimRequest(BaseModel):
 
 def _owner(request: Request, container: Container) -> str:
     principal = getattr(request.state, "principal", None) or {}
-    user = str(principal.get("cloud_user_id") or "").strip()
+    user = str(
+        principal.get("cloud_user_id") or getattr(request.state, "cloud_user_id", None) or ""
+    ).strip()
     if user:
         return user
     configured = str(container.settings.assistant_cloud_owner_id or "").strip()

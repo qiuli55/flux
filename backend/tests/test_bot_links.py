@@ -219,3 +219,55 @@ def test_disabled_feature_is_closed(client: TestClient) -> None:
     response = _create(client, task_id)
     assert response.status_code == 404, response.text
     assert response.json()["code"] == "feature_disabled"
+
+
+def test_cloud_identity_is_used_without_configured_owner(
+    settings: Settings, db_schema: None
+) -> None:
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    tuned = settings.model_copy(
+        update={
+            "flux_bot_follow_enabled": True,
+            "flux_bot_link_service_token": SERVICE_TOKEN,
+            "cloud_secret_key": "link-test-secret",
+        }
+    )
+    app = create_app(tuned)
+
+    def segment(value: bytes) -> str:
+        return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+    header = segment(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    now = int(time.time())
+    payload = segment(
+        json.dumps({"sub": OWNER, "typ": "access", "iat": now, "exp": now + 60}).encode()
+    )
+    signature = segment(
+        hmac.new(
+            tuned.cloud_secret_key.encode(),
+            f"{header}.{payload}".encode(),
+            hashlib.sha256,
+        ).digest()
+    )
+    token = f"{header}.{payload}.{signature}"
+    with TestClient(app) as client:
+        task_id = _task(client)
+        response = client.post(
+            f"{PREFIX}/bot-links",
+            json={
+                "task_id": task_id,
+                "target_node_id": "bot-node-1",
+                "target_chat_id": "private-chat-1",
+                "target_user_id": OWNER,
+                "fields": ["status"],
+                "client_request_id": "cloud-owner",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["link"]["target_user_id"] == OWNER
