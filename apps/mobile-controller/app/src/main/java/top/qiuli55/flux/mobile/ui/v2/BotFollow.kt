@@ -26,6 +26,18 @@ import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.data.FluxResolvedTask
 import top.qiuli55.flux.mobile.data.PairedBotTarget
 
+private val followStatusLabels = mapOf(
+    "queued" to "已排队",
+    "running" to "正在处理",
+    "waiting_user" to "需要你确认",
+    "verifying" to "正在核对结果",
+    "completed" to "已完成",
+    "partial" to "部分完成",
+    "failed" to "未完成",
+    "interrupted" to "已中断",
+    "cancelled" to "已停止",
+)
+
 @Composable
 fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -135,7 +147,7 @@ fun FluxWorkOpenScreen(openRef: String, onBack: () -> Unit, onResolved: (String)
         task?.let {
             GlassCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
                 Label(it.summary ?: "原任务已找到。这里仅展示分享的状态与验收事实。", 13f)
-                Label("状态 ${it.status}", 12f)
+                Label("状态 ${followStatusLabels[it.status] ?: "状态待核实"}", 12f)
                 it.checks?.let { checks -> Label("验收 ${checks.passed} / ${checks.total} 项通过", 12f) }
                 Label("定位预览不会应用变更、批准、取消或启动执行。", 11f, V2Colors.ink(.45f))
             }
