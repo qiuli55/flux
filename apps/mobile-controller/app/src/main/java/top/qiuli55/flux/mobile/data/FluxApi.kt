@@ -174,6 +174,30 @@ class FluxApi(
 
     suspend fun getTask(taskId: String): Task = get("api/v1/tasks/$taskId")
 
+    suspend fun listBotLinkTargets(): List<PairedBotTarget> = get("api/v1/bot-links/targets")
+
+    suspend fun createBotLink(
+        taskId: String,
+        targetId: String,
+        clientRequestId: String,
+    ): BotLink = post("api/v1/bot-links", buildJsonObject {
+        put("task_id", taskId)
+        put("target_id", targetId)
+        putJsonArray("fields") {
+            add(JsonPrimitive("status"))
+            add(JsonPrimitive("checks"))
+            add(JsonPrimitive("locator"))
+        }
+        put("expires_in", 7 * 24 * 60 * 60)
+        put("client_request_id", clientRequestId)
+    })
+
+    suspend fun deleteBotLink(linkRef: String): JsonElement =
+        delete("api/v1/bot-links/${Uri.encode(linkRef)}")
+
+    suspend fun resolveBotLink(openRef: String): FluxResolvedTask =
+        post("api/v1/bot-links/resolve", buildJsonObject { put("ref", openRef) })
+
     /** 团队模式：子 Agent 池配置（单例行）。 */
     suspend fun getTeamSettings(): TeamSettings = get("api/v1/team/settings")
 

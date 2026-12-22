@@ -20,6 +20,7 @@ import top.qiuli55.flux.mobile.core.datastore.ThemeMode as SavedThemeMode
 import top.qiuli55.flux.mobile.core.designsystem.theme.ThemeMode
 import top.qiuli55.flux.mobile.data.CloudAuthBus
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
+import top.qiuli55.flux.mobile.data.FluxWorkLinkBus
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Root
 import top.qiuli55.flux.mobile.ui.v2.FluxV2Theme
 import top.qiuli55.flux.mobile.ui.v2.LocalSoftQueueInterrupt
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
                 code = data.getQueryParameter("code").orEmpty(),
                 state = data.getQueryParameter("state").orEmpty(),
             )
+            "work" -> FluxWorkLinkBus.publish(data)
             else -> return
         }
         intent.data = null

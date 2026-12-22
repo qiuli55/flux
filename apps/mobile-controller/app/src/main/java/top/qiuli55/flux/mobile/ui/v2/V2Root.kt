@@ -66,6 +66,7 @@ import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.GitHubLinkBus
+import top.qiuli55.flux.mobile.data.FluxWorkLinkBus
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.UploadedAttachment
@@ -114,6 +115,7 @@ private sealed interface V2Route {
     data object Terminals : V2Route
 
     data class TaskDetail(val taskId: String) : V2Route
+    data class WorkOpen(val openRef: String, val taskId: String? = null) : V2Route
     data class TaskChat(val taskId: String, val referenceFrom: TaskChat? = null) : V2Route
     data class Confirmation(val taskId: String) : V2Route
     data class Changes(val taskId: String) : V2Route
@@ -152,7 +154,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     val update by UpdateCenter.state.collectAsState()
 
     var route by remember { mutableStateOf<V2Route>(V2Route.Home) }
+    var botFollowTaskId by remember { mutableStateOf<String?>(null) }
     var taskOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
+    var workOpenOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
     var chatOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
     var assistantSettingsOrigin by remember { mutableStateOf<V2Route>(V2Route.Home) }
     var assistantPrompt by remember { mutableStateOf<Pair<String, V2AssistantPrompt>?>(null) }
@@ -212,6 +216,12 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             // 内置浏览器完成回跳后回到来源页，不要让用户停在授权页。
             val current = route
             if (current is V2Route.Browser) route = current.origin
+        }
+    }
+    LaunchedEffect(Unit) {
+        FluxWorkLinkBus.events.collect { reference ->
+            workOpenOrigin = route
+            route = V2Route.WorkOpen(reference)
         }
     }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -686,7 +696,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             state = assistantState,
                             extraTop = extraTop,
                             showBack = showBack,
-                            onBack = { route = V2Route.Home },
+                            onBack = { route = workOpenOrigin },
                             onRefresh = { assistantVm.load() },
                             onOpenAssistantSettings = { openAssistantSettings() },
                             onSaveSettings = { mode, provider, model, maxTickets, maxDepth, maxRuns ->
@@ -1135,6 +1145,17 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onOpenChat = { openChat(current.taskId, V2Route.TaskDetail(current.taskId)) },
                             onOpenChanges = { route = V2Route.Changes(current.taskId) },
                             onOpenRun = { route = V2Route.Run(current.taskId) },
+                            onFollowBot = { botFollowTaskId = current.taskId },
+                        )
+
+                        is V2Route.WorkOpen -> FluxWorkOpenScreen(
+                            openRef = current.openRef,
+                            onBack = { route = V2Route.Home },
+                            onResolved = { taskId ->
+                                if ((route as? V2Route.WorkOpen)?.openRef == current.openRef) {
+                                    route = V2Route.WorkOpen(current.openRef, taskId)
+                                }
+                            },
                         )
 
                         is V2Route.TaskChat -> V2TaskChatScreen(
@@ -1599,6 +1620,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 },
             )
         }
+        botFollowTaskId?.let { taskId ->
+            BotFollowDialog(taskId = taskId, onDismiss = { botFollowTaskId = null })
+        }
 
         // 更新弹层放最后，保证盖在其他面板之上。
         if (update.kind != UpdateKind.HIDDEN) {
@@ -1756,6 +1780,7 @@ private fun v2RouteDepth(route: V2Route): Int = when (route) {
     V2Route.Designs, is V2Route.ArtifactDetail -> 1
     is V2Route.Browser -> v2RouteDepth(route.origin) + 1
     is V2Route.TaskDetail -> 2
+    is V2Route.WorkOpen -> 2
     V2Route.DesignCanvas -> 2
     is V2Route.TaskChat -> 3
     is V2Route.Confirmation -> 3

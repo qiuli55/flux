@@ -167,6 +167,19 @@ it("Ctrl+N opens a blank ordinary conversation without the Bot factory", async (
   expect(vi.mocked(api.createTask)).not.toHaveBeenCalled();
 });
 
+it("offers Bot follow-up from the existing task details without creating a Bot", async () => {
+  const existing = task("task-1", "已有任务");
+  vi.mocked(api.listTasks).mockResolvedValue([existing]);
+  vi.mocked(api.listBotLinkTargets).mockResolvedValue([]);
+  renderPage();
+  await screen.findByRole("heading", { name: "已有任务" });
+  fireEvent.click(document.querySelector("summary")!);
+  fireEvent.click(screen.getByRole("button", { name: "让 Bot 跟进" }));
+  expect(await screen.findByRole("dialog", { name: "让 Bot 跟进" })).toBeTruthy();
+  expect(await screen.findByText("当前没有已验证的 Bot 连接。请先完成账号和单台设备配对，再回来分享。")).toBeTruthy();
+  expect(vi.mocked(api.createTask)).not.toHaveBeenCalled();
+});
+
 it("replays the same create id after an unknown failure and recovers the text", async () => {
   vi.mocked(api.listTasks).mockResolvedValue([]);
   vi.mocked(api.createTask)

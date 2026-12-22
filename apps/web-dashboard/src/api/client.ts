@@ -41,6 +41,7 @@ import type {
   TerminalEvent, TerminalSession,
   UploadedAttachment,
 } from "./types";
+import type { BotLink, FluxResolvedTask, PairedBotTarget } from "./botLinks";
 
 export { API_BASE } from "./base";
 
@@ -145,6 +146,11 @@ export type SubscriptionProfile = { id: string; name: string; logged_in: boolean
 const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
 
 export const api = {
+  listBotLinkTargets: () => getData<PairedBotTarget[]>("GET", "/bot-links/targets"),
+  createBotLink: (body: { task_id: string; target_id: string; fields: string[]; expires_in: number; client_request_id: string }) =>
+    getData<BotLink>("POST", "/bot-links", body),
+  deleteBotLink: (linkRef: string) => getData<{ revoked: boolean }>("DELETE", `/bot-links/${encodeURIComponent(linkRef)}`),
+  resolveBotLink: (openRef: string) => getData<FluxResolvedTask>("POST", "/bot-links/resolve", { ref: openRef }),
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */

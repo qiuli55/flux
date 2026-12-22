@@ -54,6 +54,7 @@ import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
+import { BotFollowDialog } from "../components/solo/BotFollowDialog";
 import { composerAction } from "../components/solo/composerState";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
@@ -545,6 +546,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+  const [botFollowTaskId, setBotFollowTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
@@ -2559,10 +2561,14 @@ ${content}` : content;
                   {startBusy ? "正在开始…" : "开始执行"}
                 </button>
               ) : null}
-              {desktopMode && task ? (
+              {task ? (
                 <details className="solo-task-details">
                   <summary><Icon name="layers" /> 任务详情</summary>
                   <div className="solo-workspace-links">
+                    <button type="button" onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      setBotFollowTaskId(task.id);
+                    }}>让 Bot 跟进</button>
                     <button type="button" onClick={(event) => {
                       event.currentTarget.closest("details")?.removeAttribute("open");
                       setTaskDetail("plan");
@@ -3413,6 +3419,7 @@ ${content}` : content;
         }}
         onCreated={(task) => void handleBotCreated(task)}
       />
+      {botFollowTaskId ? <BotFollowDialog taskId={botFollowTaskId} onClose={() => setBotFollowTaskId(null)} /> : null}
     </div>
   );
 }
