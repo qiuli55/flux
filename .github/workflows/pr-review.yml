@@ -21,7 +21,7 @@ jobs:
       - name: Review PR diff with Kimi-K3.1-Pro (fallback GLM-5.4)
         env:
           GH_TOKEN: ${{ github.token }}
-          GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
+          GATEWAY_API_KEY: ${{ secrets.CI }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
