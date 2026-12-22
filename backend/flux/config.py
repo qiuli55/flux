@@ -398,6 +398,9 @@ class Settings(BaseSettings):
     cloud_session_file: str | None = None
     # 登录完成后要回到的 Flux 工作台地址；登录页以 ?next=<它> 携带回跳目标。
     cloud_return_url: str | None = None
+    # R1 read-only Flux -> Bot follow links. Disabled until both services are configured.
+    flux_bot_follow_enabled: bool = False
+    flux_bot_link_service_token: str | None = None
     # 运行日志落盘目录（相对路径按仓库根解析）。留空 = 不落盘、也不自动上传。
     # 生产必须配上：Flux 启动时会把「上一轮运行日志」自动上传到账号云。
     log_dir: str | None = None
