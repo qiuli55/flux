@@ -238,7 +238,11 @@ async def cloud_session(
                 authenticated = True
                 user = _client_user(settings, claims, username=refreshed.username)
 
-    if refreshed is not None:
+    # 只有账号属于本实例（authenticated）或请求来自本机主人（trusted）时才下发 cookie：
+    # 与 exchange / refresh 的处置对称——公网请求续到不属于本实例的账号时，既不写
+    # 服务器单例也不种 cookie，避免前端误以为登录成功（随后 GET /session 仍未登录，
+    # 会被送回登录页形成循环跳转）。本机主人分支保持原行为，仍同步服务器单例。
+    if refreshed is not None and (authenticated or trusted):
         _set_auth_cookies(response, request, refreshed)
     return ok(_session_payload(settings, authenticated=authenticated, user=user))
 

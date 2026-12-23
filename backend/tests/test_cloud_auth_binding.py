@@ -470,6 +470,55 @@ def test_public_refresh_outside_instance_is_rejected_without_cookie(
         assert not configured.cloud_session_path.exists()
 
 
+def test_public_session_refresh_outside_instance_sets_no_cookie(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /session 续到不属于本实例的账号：仍 200 + 未登录，但绝不种 auth cookie。
+
+    状态查询端点不改成 403（与 claims 分支一致），但不能像修复前那样无条件下发
+    令牌——否则前端会假装登录成功。
+    """
+    configured = _cloud_settings(settings)
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, _session_for("attacker", "Mallory"))
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-refresh-token-value", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is False
+        assert payload["user"] is None
+        # TestClient 底层 httpx 会把多个 Set-Cookie 合并成一个逗号串，包含判断即可覆盖两枚 cookie。
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert not configured.cloud_session_path.exists()
+        assert not configured.cloud_owner_path.exists()
+
+
+def test_public_session_refresh_allowed_user_sets_cookie(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /session 续到允许名单用户：照常下发 cookie 并回报登录态，不碰服务器单例。"""
+    configured = _cloud_settings(settings)
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, _session_for("allowed-user", "Allowed"))
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-refresh-token-value", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is True
+        assert payload["user"]["id"] == "allowed-user"
+        assert "flux_auth_token=" in response.headers.get("set-cookie", "")
+        assert not configured.cloud_session_path.exists()
+        assert not configured.cloud_owner_path.exists()
+
+
 def test_session_uses_username_claim_for_allowed_user(settings: Settings, db_schema: None) -> None:
     """允许名单用户没有主人文件可查时，用 JWT 里的 username claim 回填展示名。"""
     configured = _cloud_settings(settings)
