@@ -3004,6 +3004,57 @@
         ]
       }
     },
+    "/api/v1/artifacts/extract": {
+      "post": {
+        "description": "把网页提取成文档（Markdown）或页面（单文件 HTML），可选发回当前对话。\n\n客户端拿得到当前页 DOM 时直接提交 `html`，服务端不再抓取；否则抓取公开 URL。\n正文提取失败不报错，退化为「标题 + 链接 + 摘录」；非法 URL / 任务不存在等\n请求级问题返回中文 4xx，客户端可修正后重试。",
+        "operationId": "extract_artifact_api_v1_artifacts_extract_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Extract Artifact Api V1 Artifacts Extract Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Extract Artifact",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
     "/api/v1/artifacts/types": {
       "get": {
         "description": "支持的类型说明；page / doc 可发布，design 是 Luma 的只读投影。",
