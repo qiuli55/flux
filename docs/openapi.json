@@ -1971,6 +1971,40 @@
         "title": "TaskAgentRequest",
         "type": "object"
       },
+      "TaskContinueRequest": {
+        "description": "终态对话续跑（`POST /tasks/{id}/continue`）。\n\n`start=True` 沿用原行为：重开对话并起一轮电脑 Agent；\n`start=False` 只重开对话、取一轮服务端助手回复，不启动 Agent；\n`start=\"auto\"` 让服务端按本轮内容分流。",
+        "properties": {
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "content": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Content",
+            "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": true,
+            "title": "Start"
+          }
+        },
+        "title": "TaskContinueRequest",
+        "type": "object"
+      },
       "TaskCreateRequest": {
         "properties": {
           "agent_id": {
@@ -2086,9 +2120,17 @@
             "title": "Project Id"
           },
           "start": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
             "default": true,
-            "title": "Start",
-            "type": "boolean"
+            "title": "Start"
           },
           "summary": {
             "anyOf": [
@@ -2137,6 +2179,19 @@
             "maxLength": 8000,
             "title": "Content",
             "type": "string"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ],
+            "default": false,
+            "title": "Start"
           }
         },
         "title": "TaskMessageCreateRequest",
@@ -2180,7 +2235,7 @@
         "type": "string"
       },
       "TaskStartRequest": {
-        "description": "开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。",
+        "description": "开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。\n\n`followup` 用于「服务端助手没能直接回答，自动交给电脑 Agent」的回退：消息已经\n落在对话里，这里只把同一句作为本轮执行指令，不再重复写一条用户消息。",
         "properties": {
           "confirmation": {
             "anyOf": [
@@ -2195,6 +2250,18 @@
               }
             ],
             "title": "Confirmation"
+          },
+          "followup": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followup"
           }
         },
         "title": "TaskStartRequest",
@@ -11226,7 +11293,7 @@
     },
     "/api/v1/tasks/{task_id}/continue": {
       "post": {
-        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。",
+        "description": "终态对话续跑：重开任务，并按服务端判定决定这一轮由谁接。\n\n- ``start=True``（旧客户端默认）：新消息作为本轮 Agent 指令，起一轮电脑 Agent；\n- ``start=False``：只取一轮服务端助手回复，不启动 Agent；\n- ``start=\"auto\"``：由服务端分流（助手 / 整理附件 / 电脑 Agent）。",
         "operationId": "continue_task_api_v1_tasks__task_id__continue_post",
         "parameters": [
           {
@@ -11243,7 +11310,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TaskMessageCreateRequest"
+                "$ref": "#/components/schemas/TaskContinueRequest"
               }
             }
           },
