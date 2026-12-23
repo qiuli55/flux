@@ -95,6 +95,7 @@ def test_organize_doc_with_attachment(text: str) -> None:
         "整理成页面",
         "把这张图整理成网页",
         "把这张截图做成网页",
+        "把这张截图做成深色模式页面",
         "整理为 HTML 页面",
     ],
 )
@@ -149,6 +150,38 @@ def test_material_references_without_attachment_go_to_the_computer(text: str) ->
     assert decision.needs_computer is True
     assert decision.reason is not TurnReason.ORGANIZE_WITHOUT_ATTACHMENT
     assert decision.reason is not TurnReason.ORGANIZE_NEEDS_TARGET
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "看看这个页面",
+        "将数据保存为CSV文件",
+    ],
+)
+def test_material_reference_without_organize_target_goes_to_the_computer(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.needs_computer is True
+    assert decision.reason is not TurnReason.ORGANIZE_NEEDS_TARGET
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把这个页面做成深色模式",
+        "把这个页面做成深色模式页面",
+        "把这个页面做成浅色页面",
+        "参考这张截图，把登录页做成深色页面",
+        "把网页做成响应式的",
+        "在现有页面上生成一个弹窗",
+    ],
+)
+def test_workspace_page_modification_with_attachment_goes_to_the_computer(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.needs_computer is True
+    assert decision.organize_target is None
 
 
 @pytest.mark.parametrize(

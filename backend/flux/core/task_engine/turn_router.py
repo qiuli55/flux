@@ -134,6 +134,18 @@ _MATERIAL_REF_RE = re.compile(
     r"图片|照片|截图|文件|文档|附件|表格|数据|网页|页面)"
 )
 
+_WORKSPACE_PAGE_REF_RE = re.compile(
+    r"(这|那|该|上面|刚才|前面|现有|已有|原有|当前|本地)\s*个?\s*的?\s*(网页|页面)"
+    r"|(把|将)\s*(这个|那个|该|现有|已有|原有|当前|本地)?\s*"
+    r"(网页|页面|登录页|首页|主页|注册页|详情页|设置页)"
+)
+
+#: 工作区页面的样式或功能改造，不是把附件整理成新页面。
+_PAGE_MODIFICATION_RE = re.compile(
+    r"深色|暗色|浅色|亮色|夜间|响应式|全屏|移动端|字体|背景|颜色|弹窗|布局|样式|"
+    r"功能|配色|交互|导航|按钮|组件|排版|主题|适配"
+)
+
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
 _DOC_TARGETS: tuple[str, ...] = (
     "文档",
@@ -262,7 +274,22 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
     # 只有带附件且上下文明确是在处理已有材料时才按整理处理。
     if attachment_count == 0 or _MATERIAL_REF_RE.search(text) is None:
         return ()
-    return tuple(cue for cue in _ORGANIZE_TRANSITION_CUES if cue in text)
+    transition_cues = tuple(cue for cue in _ORGANIZE_TRANSITION_CUES if cue in text)
+    if not transition_cues:
+        return ()
+    target_text = _transition_target_text(text, transition_cues)
+    # 宽泛中转词后没有明确的文档 / 页面目标，就交给 Agent 执行。
+    if not _target_hits(target_text, _DOC_TARGETS + _PAGE_TARGETS):
+        return ()
+    if _WORKSPACE_PAGE_REF_RE.search(text) and _PAGE_MODIFICATION_RE.search(target_text):
+        return ()
+    return transition_cues
+
+
+def _transition_target_text(text: str, cues: tuple[str, ...]) -> str:
+    positions = ((text.find(cue), cue) for cue in cues)
+    position, cue = min(positions, key=lambda item: item[0])
+    return text[position + len(cue) :]
 
 
 def _target_hits(text: str, targets: tuple[str, ...]) -> tuple[str, ...]:
@@ -326,8 +353,11 @@ def decide_turn(
     # 1) 用户说要「整理」；宽泛中转词只有带附件时才算整理。
     organize_cues = _has_organize_cue(body, attachment_count=attachments) if body else ()
     if organize_cues:
-        doc_hits = _target_hits(body, _DOC_TARGETS)
-        page_hits = _target_hits(body, _PAGE_TARGETS)
+        target_text = body
+        if not any(cue in organize_cues for cue in _ORGANIZE_CUES):
+            target_text = _transition_target_text(body, organize_cues)
+        doc_hits = _target_hits(target_text, _DOC_TARGETS)
+        page_hits = _target_hits(target_text, _PAGE_TARGETS)
         if doc_hits and page_hits:
             return TurnDecision(
                 TurnRoute.CLARIFY,
