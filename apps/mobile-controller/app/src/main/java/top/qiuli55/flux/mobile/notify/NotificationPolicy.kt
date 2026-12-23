@@ -146,6 +146,28 @@ fun unfinishedTaskStatuses(tasks: List<Task>): Map<String, V2TaskStatus> =
         .filter { !it.status.toV2TaskStatus().isFinished }
         .associate { it.id to it.status.toV2TaskStatus() }
 
+/**
+ * 原地迁移回查到详情的已跟踪任务，返回迁移后是否仍需跟踪。
+ *
+ * 旧后端会忽略 unfinished / offset 分页参数，分页器只能反复取得相同的前 200 条。
+ * 仍运行的已跟踪任务被这 200 条已结束任务挤出列表后，回查若仍是未结束状态，必须
+ * 保留跟踪并更新为最新状态（例如 running → waiting），不能当成已消失而删除。
+ * 不把它塞回本列表的 activeIds：下一轮仍要通过差集回查，直到发现终态后移除并发提醒。
+ */
+fun applyLookedUpTaskStatus(
+    lastStatuses: MutableMap<String, V2TaskStatus>,
+    task: Task,
+): Boolean {
+    val status = task.status.toV2TaskStatus()
+    return if (status.isFinished) {
+        lastStatuses.remove(task.id)
+        false
+    } else {
+        lastStatuses[task.id] = status
+        true
+    }
+}
+
 // ------------------------------------------------------------------ 去重键
 
 /**

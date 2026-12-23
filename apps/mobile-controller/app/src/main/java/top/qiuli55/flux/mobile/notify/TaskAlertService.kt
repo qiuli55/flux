@@ -218,8 +218,10 @@ class TaskAlertService : Service() {
                 Lookup.Unresolved -> unresolved = true
                 Lookup.Deleted -> lastStatuses.remove(taskId)
                 is Lookup.Found -> {
-                    lastStatuses.remove(taskId)
                     val task = found.task
+                    // 旧后端分页可能把仍运行的任务挤出前 200 条；回查未结束时保留跟踪，
+                    // 下一轮继续靠差集回查，只有终态才移除并进入现有完成提醒路径。
+                    applyLookedUpTaskStatus(lastStatuses, task)
                     if (prefs.taskAlerts && task.status.toV2TaskStatus().isFinished) {
                         val key = finishedKey(task)
                         if (key != null &&
@@ -243,8 +245,8 @@ class TaskAlertService : Service() {
         }
 
         if (changed) saveDedupe()
-        // 回查失败时先别退出：下一轮还能补发这条提醒。
-        return watchCount == 0 && !unresolved
+        // 回查失败或仍运行的任务被挤出列表时都先别退出：下一轮继续回查直到终态。
+        return watchCount == 0 && lastStatuses.isEmpty() && !unresolved
     }
 
     /** 回查已从「未结束」列表消失的任务；404 视为已删除，其它失败留待下一轮重试。 */

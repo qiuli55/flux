@@ -205,6 +205,79 @@ class NotificationPolicyTest {
         assertTrue(goneWatchedTaskIds(unfinished.keys, lastStatuses).isEmpty())
     }
 
+    @Test
+    fun `old backend first page keeps a displaced running task tracked until lookup finishes`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        val watched = task(id = "watched", status = "running")
+
+        // 第 1 轮：跟踪任务还在列表内，记录 running，本轮无需回查。
+        val firstPage = List(200) { index -> task(id = "old-$index", status = "done") }
+        val firstUnfinished = unfinishedTaskStatuses(listOf(watched) + firstPage.take(199))
+        lastStatuses.putAll(firstUnfinished)
+        assertEquals(mapOf("watched" to V2TaskStatus.RUNNING), lastStatuses)
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 第 2 轮：旧后端忽略 unfinished / offset，只返回前 200 条已结束任务。
+        // 被挤出的任务进入差集，但回查仍是 running；原地迁移必须保留跟踪状态。
+        val secondUnfinished = unfinishedTaskStatuses(firstPage)
+        lastStatuses.putAll(secondUnfinished)
+        val secondGone = goneWatchedTaskIds(secondUnfinished.keys, lastStatuses)
+        assertEquals(listOf("watched"), secondGone)
+        assertTrue(secondUnfinished.isEmpty())
+        assertTrue(applyLookedUpTaskStatus(lastStatuses, watched))
+        assertEquals(mapOf("watched" to V2TaskStatus.RUNNING), lastStatuses)
+        // 列表里没有未结束任务，但保留的跟踪状态表明服务仍不能退出。
+        assertFalse(secondUnfinished.isEmpty() && lastStatuses.isEmpty())
+
+        // 第 3 轮：仍在列表外，差集再次触发回查；这次 done 才移除跟踪并发完成提醒。
+        val thirdUnfinished = unfinishedTaskStatuses(firstPage)
+        lastStatuses.putAll(thirdUnfinished)
+        assertEquals(listOf("watched"), goneWatchedTaskIds(thirdUnfinished.keys, lastStatuses))
+        val finished = task(id = "watched", status = "done")
+        assertFalse(applyLookedUpTaskStatus(lastStatuses, finished))
+        assertTrue(finishedKey(finished) != null)
+        val prefs = NotificationPrefs(taskAlerts = true)
+        assertTrue(
+            shouldSendAlert(
+                AlertKind.FINISHED,
+                prefs,
+                finished.id,
+                appForeground = false,
+                viewedTaskId = null,
+            ),
+        )
+        assertTrue(lastStatuses.isEmpty())
+
+        // 再下一轮：状态已移除，差集为空，不会再次回查或重复通知。
+        assertTrue(goneWatchedTaskIds(thirdUnfinished.keys, lastStatuses).isEmpty())
+    }
+
+    @Test
+    fun `unfinished lookup refreshes the retained task status`() {
+        val last = mutableMapOf(
+            "watched" to V2TaskStatus.RUNNING,
+            "other" to V2TaskStatus.QUEUED,
+        )
+        assertTrue(
+            applyLookedUpTaskStatus(
+                last,
+                task(id = "watched", status = "waiting_for_user_decision"),
+            ),
+        )
+        assertEquals(
+            mapOf("watched" to V2TaskStatus.WAITING, "other" to V2TaskStatus.QUEUED),
+            last,
+        )
+        // 终态必须实际删除对应条目，并保留其他仍在跟踪的任务。
+        assertFalse(
+            applyLookedUpTaskStatus(
+                last,
+                task(id = "watched", status = "done"),
+            ),
+        )
+        assertEquals(mapOf("other" to V2TaskStatus.QUEUED), last)
+    }
+
     // ---------------------------------------------------------- 开关
 
     @Test
