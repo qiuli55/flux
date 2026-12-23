@@ -127,21 +127,28 @@ _ORGANIZE_TRANSITION_CUES: tuple[str, ...] = (
 
 #: 指向已有材料的说法，例如「这张图」「这份分享」「把这段内容」。
 _MATERIAL_REF_RE = re.compile(
-    r"(这|那|该|上面|刚才|前面|现有|已有|原有)\s*"
-    r"(张|份|段|个|些|篇|条)?\s*的?\s*"
-    r"(图|图片|照片|截图|文件|文档|附件|材料|内容|对话|记录|表格|数据|网页|页面|文字|分享)"
-    r"|(把|将)\s*(它|它们|这张|这份|这段|这个|该|上面的?|刚才的?|"
-    r"图片|照片|截图|文件|文档|附件|表格|数据|网页|页面)"
-    r"|(把|将)\s*[\u4e00-\u9fff]{0,8}\s*(网页|页面|登录页面?|首页|主页|注册页面?|"
-    r"详情页面?|设置页面?)\s*(截图|图片|照片)"
+    r"(?:"
+    r"(?:它|它们|(?:(?:这|那|该|上面|刚才|前面|现有|已有|原有)\s*"
+    r"(?:张|份|段|个|些|篇|条)?\s*的?\s*)?"
+    r"(?:图|图片|照片|截图|设计稿|设计图|原型图|效果图|文件|文档|附件|材料|内容|对话|记录|表格|数据|文字|分享))"
+    r"(?:\s*里\s*的?\s*(?:网页|页面|首页|主页))?"
+    r"|(?:(?:这|那|该)\s*个\s*的\s*)?"
+    r"(?:[\u4e00-\u9fff]{0,8}\s*)?"
+    r"(?:网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
+    r"\s*(?:的\s*)?(?:截图|图片|照片)"
+    r")"
 )
 
 _WORKSPACE_PAGE_REF_RE = re.compile(
-    r"(?:当前\s*)?"
+    r"(?:(?:当前\s*)?"
     r"(?:(?:这|那|该|上面|刚才|前面|现有|已有|原有|本地)\s*个?\s*的?\s*)?"
     r"(?:[\u4e00-\u9fff]{0,8}\s*)?"
-    r"(?:网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
+    r"(?:(?:html\s*页面|落地页|网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
     r"(?:\s*的?\s*(?:导航栏?|菜单|页眉|页脚|按钮|表单|布局|样式))?"
+    r"(?:\s*(?:和|与|及)\s*(?:顶部\s*)?(?:导航栏?|菜单|页眉|页脚|按钮|表单))?"
+    r"|(?:顶部\s*)?(?:导航栏?|页眉|页脚))"
+    r")"
+    r"(?:\s*(?:整体|全部|重新|也))*"
     r"(?:\s*(?:帮我|给我|帮忙|稍微|改一下|修改一下|调整一下|优化一下))*"
 )
 
@@ -271,7 +278,7 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
         return cues
     # 「做成 / 生成一个 / 写成 / 转成」单独出现时可能只是从零创建，
     # 只有带附件且上下文明确是在处理已有材料时才按整理处理。
-    if attachment_count == 0 or _MATERIAL_REF_RE.search(text) is None:
+    if attachment_count == 0:
         return ()
     transition_cues = tuple(cue for cue in _ORGANIZE_TRANSITION_CUES if cue in text)
     if not transition_cues:
@@ -280,23 +287,23 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
     # 宽泛中转词后没有明确的文档 / 页面目标，就交给 Agent 执行。
     if not _target_hits(target_text, _DOC_TARGETS + _PAGE_TARGETS):
         return ()
+    source = _transition_source_text(text, transition_cues)
     # 工作区已有页面改成另一个页面属于页面改造，与目标是否为样式词无关。
-    if _workspace_page_is_source(text, transition_cues) and _target_hits(
-        target_text, _PAGE_TARGETS
+    if (
+        not _MATERIAL_REF_RE.fullmatch(source)
+        and _WORKSPACE_PAGE_REF_RE.fullmatch(source)
+        and _target_hits(target_text, _PAGE_TARGETS)
     ):
         return ()
-    return transition_cues
+    return transition_cues if _MATERIAL_REF_RE.fullmatch(source) else ()
 
 
-def _workspace_page_is_source(text: str, cues: tuple[str, ...]) -> bool:
+def _transition_source_text(text: str, cues: tuple[str, ...]) -> str:
     position = min(text.find(cue) for cue in cues)
     prefix = text[:position]
     objects = list(re.finditer(r"[把将]", prefix))
-    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[0]
-    if not objects and not _WORKSPACE_PAGE_REF_RE.fullmatch(source.strip()):
-        source = re.split(r"[，,。；;]", prefix)[-1]
-    source = source.rstrip(" ，,。；;")
-    return _WORKSPACE_PAGE_REF_RE.fullmatch(source.strip()) is not None
+    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[-1]
+    return source.strip(" ，,。；;")
 
 
 def _transition_target_text(text: str, cues: tuple[str, ...]) -> str:
