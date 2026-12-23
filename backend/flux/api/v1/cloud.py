@@ -230,10 +230,10 @@ async def cloud_session(
         except (CloudError, httpx.HTTPError):
             refreshed = None
         if refreshed is not None:
-            if trusted:
-                _remember_server_session(settings, refreshed)
             claims = cloud_access_claims(settings, refreshed.access_token)
             sub = str((claims or {}).get("sub") or "")
+            if trusted and claims is not None:
+                _remember_server_session(settings, refreshed)
             if claims is not None and is_cloud_user_allowed(settings, sub):
                 authenticated = True
                 user = _client_user(settings, claims, username=refreshed.username)
@@ -241,8 +241,9 @@ async def cloud_session(
     # 只有账号属于本实例（authenticated）或请求来自本机主人（trusted）时才下发 cookie：
     # 与 exchange / refresh 的处置对称——公网请求续到不属于本实例的账号时，既不写
     # 服务器单例也不种 cookie，避免前端误以为登录成功（随后 GET /session 仍未登录，
-    # 会被送回登录页形成循环跳转）。本机主人分支保持原行为，仍同步服务器单例。
-    if refreshed is not None and (authenticated or trusted):
+    # 会被送回登录页形成循环跳转）。本机主人分支在验签通过时仍同步服务器单例；
+    # 续期返回的 access token 无效时，即使回环请求也不写绑定、不种 cookie。
+    if refreshed is not None and (authenticated or (trusted and claims is not None)):
         _set_auth_cookies(response, request, refreshed)
     return ok(_session_payload(settings, authenticated=authenticated, user=user))
 

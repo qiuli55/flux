@@ -20,13 +20,14 @@ import json
 import os
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from flux.cloud.owner import CloudOwner, load_owner, save_owner
-from flux.cloud.session import CloudClient, CloudSession, save_session
+from flux.cloud.session import CloudClient, CloudSession, load_session, save_session
 from flux.config import Settings
 from flux.main import create_app
 
@@ -517,6 +518,152 @@ def test_public_session_refresh_allowed_user_sets_cookie(
         assert "flux_auth_token=" in response.headers.get("set-cookie", "")
         assert not configured.cloud_session_path.exists()
         assert not configured.cloud_owner_path.exists()
+
+
+def test_loopback_session_refresh_binds_new_owner_and_sets_cookies(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本机主人续期可首次绑定新账号，并同步客户端 cookie 与服务器单例。"""
+    configured = _cloud_settings(settings)
+    refreshed = _session_for("owner-user", "Owner")
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is True
+        assert payload["user"]["id"] == "owner-user"
+        assert response.cookies["flux_auth_token"] == refreshed.access_token
+        assert response.cookies["flux_refresh_token"] == refreshed.refresh_token
+        assert configured.cloud_session_path.exists()
+        stored = load_session(configured.cloud_session_path)
+        assert stored is not None
+        assert stored.user_id == refreshed.user_id
+        assert stored.access_token == refreshed.access_token
+        assert stored.refresh_token == refreshed.refresh_token
+        owner = load_owner(configured.cloud_owner_path)
+        assert owner is not None
+        assert owner.user_id == refreshed.user_id
+        assert owner.username == refreshed.username
+
+
+def test_public_session_refresh_invalid_access_preserves_binding_and_sets_no_cookies(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """公网续期返回无效 access token 时，不改绑定也不下发任何鉴权 cookie。"""
+    configured = _cloud_settings(settings)
+    save_session(configured.cloud_session_path, _session_for("owner-user", "Owner"))
+    save_owner(configured.cloud_owner_path, CloudOwner(user_id="owner-user", username="Owner"))
+    session_bytes = configured.cloud_session_path.read_bytes()
+    owner_bytes = configured.cloud_owner_path.read_bytes()
+    refreshed = replace(
+        _session_for("attacker", "Mallory"),
+        access_token=make_token(sub="attacker", secret="unit-test-wrong-secret"),
+    )
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is False
+        assert payload["user"] is None
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert configured.cloud_session_path.read_bytes() == session_bytes
+        assert configured.cloud_owner_path.read_bytes() == owner_bytes
+
+
+def test_loopback_session_refresh_invalid_access_preserves_binding_and_sets_no_cookies(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """无效续期令牌不能借回环信任改写单例、绑主人或种鉴权 cookie。"""
+    configured = _cloud_settings(settings)
+    save_session(configured.cloud_session_path, _session_for("owner-user", "Owner"))
+    save_owner(configured.cloud_owner_path, CloudOwner(user_id="owner-user", username="Owner"))
+    session_bytes = configured.cloud_session_path.read_bytes()
+    owner_bytes = configured.cloud_owner_path.read_bytes()
+    refreshed = replace(
+        _session_for("attacker", "Mallory"),
+        access_token=make_token(sub="attacker", secret="unit-test-wrong-secret"),
+    )
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is False
+        assert payload["user"] is None
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert configured.cloud_session_path.read_bytes() == session_bytes
+        assert configured.cloud_owner_path.read_bytes() == owner_bytes
+
+
+def test_public_session_refresh_allowed_user_preserves_existing_binding(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """公网允许账号续期只更新自己的两枚 cookie，不改已有服务器绑定。"""
+    configured = _cloud_settings(settings)
+    save_session(configured.cloud_session_path, _session_for("owner-user", "Owner"))
+    save_owner(configured.cloud_owner_path, CloudOwner(user_id="owner-user", username="Owner"))
+    session_bytes = configured.cloud_session_path.read_bytes()
+    owner_bytes = configured.cloud_owner_path.read_bytes()
+    refreshed = _session_for("allowed-user", "Allowed")
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == refreshed.access_token
+        assert response.cookies["flux_refresh_token"] == refreshed.refresh_token
+        assert configured.cloud_session_path.read_bytes() == session_bytes
+        assert configured.cloud_owner_path.read_bytes() == owner_bytes
+
+
+def test_public_session_refresh_disallowed_user_preserves_existing_binding(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """公网不允许账号续期不登录、不种 cookie，也不改已有服务器绑定。"""
+    configured = _cloud_settings(settings)
+    save_session(configured.cloud_session_path, _session_for("owner-user", "Owner"))
+    save_owner(configured.cloud_owner_path, CloudOwner(user_id="owner-user", username="Owner"))
+    session_bytes = configured.cloud_session_path.read_bytes()
+    owner_bytes = configured.cloud_owner_path.read_bytes()
+    refreshed = _session_for("attacker", "Mallory")
+    app = create_app(configured)
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is False
+        assert payload["user"] is None
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert configured.cloud_session_path.read_bytes() == session_bytes
+        assert configured.cloud_owner_path.read_bytes() == owner_bytes
 
 
 def test_session_uses_username_claim_for_allowed_user(settings: Settings, db_schema: None) -> None:
