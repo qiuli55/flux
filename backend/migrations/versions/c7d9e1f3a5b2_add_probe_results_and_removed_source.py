@@ -7,7 +7,7 @@
   只标记来源已移除，避免界面误以为回到默认模型。
 
 Revision ID: c7d9e1f3a5b2
-Revises: b2d4f6a8c0e1
+Revises: c07d65a3f821
 Create Date: 2026-12-02 12:00:00.000000
 
 """
@@ -19,7 +19,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c7d9e1f3a5b2"
-down_revision: str | Sequence[str] | None = "b2d4f6a8c0e1"
+down_revision: str | Sequence[str] | None = "c07d65a3f821"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

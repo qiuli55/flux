@@ -16,7 +16,11 @@ from flux.config import Settings
 from flux.container import Container
 from flux.core.agent_runtime.codex_account import CodexAccountService
 from flux.core.agent_runtime.runtimes.base import RuntimeLaunch
-from flux.core.agent_runtime.runtimes.cli import CliRuntime, _looks_like_auth_failure
+from flux.core.agent_runtime.runtimes.cli import (
+    CliRuntime,
+    _looks_like_auth_failure,
+    _looks_like_quota_failure,
+)
 from flux.core.agent_runtime.runtimes.service import TaskRunService
 from flux.core.group.orchestrator import GroupOrchestrator
 from flux.enums import DshRunStatus
@@ -399,6 +403,28 @@ def test_quota_and_network_errors_do_not_mark_auth_expired(client: TestClient, r
         ("not an authentication error", False),
         ("oauth token has not been revoked; unauthorized", True),
         ("no authentication error occurred but token expired", True),
+        ("no authentication errors", False),
+        ("0 authentication errors", False),
+        ("3 authentication errors", True),
+        ("without authentication error", False),
+        ("authentication error: none", False),
+        ("authentication_error: false", False),
+        ('{"type":"authentication_error"}', True),
+        ("token expired: false", False),
+        ("token expired: true", True),
+        ("oauth token expired: false", False),
+        ("token expired: false; unauthorized", True),
+        ("authentication error: none; token expired", True),
+        ("tokens aren't appear expired", False),
+        ("oauth tokens aren't appear expired", False),
+        ("token doesn't appear expired", False),
+        ("oauth token doesn't appear expired", False),
+        ("not expired or revoked", False),
+        ("token not expired or revoked", False),
+        ("oauth token not expired or revoked", False),
+        ("no authentication errors; authentication error: invalid credentials", True),
+        ("without authentication error; token expired", True),
+        ("unauthorized req_429abc", True),
         # 额度 / 网络类既有语义保持不变：绝不因鉴权判定被标记。
         ("usage limit exceeded for this subscription", False),
         ("quota exceeded 额度不足", False),
@@ -408,6 +434,32 @@ def test_quota_and_network_errors_do_not_mark_auth_expired(client: TestClient, r
 )
 def test_auth_failure_detection_requires_auth_context(text: str, expected: bool) -> None:
     assert _looks_like_auth_failure(text, "codex") is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("HTTP 429", True),
+        ("HTTP/1.1 429", True),
+        ("status 429", True),
+        ("status code 429", True),
+        ('{"status":429}', True),
+        ("code: 429", True),
+        ("429 Too Many Requests", True),
+        ("too many requests", True),
+        ("rate limit exceeded", True),
+        ("quota exhausted", True),
+        ("usage limit reached", True),
+        ("req_429abc", False),
+        ("request id req-429-abc", False),
+        ("processed 429 files", False),
+        ("429ms", False),
+        ("port 42901", False),
+        ("429", False),
+    ],
+)
+def test_quota_failure_detection_requires_429_status_context(text: str, expected: bool) -> None:
+    assert _looks_like_quota_failure(text) is expected
 
 
 @pytest.mark.parametrize(
@@ -436,6 +488,15 @@ def test_benign_log_lines_do_not_mark_auth_expired(client: TestClient, reason: s
         b"processed 401 files in this batch\n",
         b"authentication module loaded\n",
         b"oauth token refreshed successfully\n",
+        b"HTTP/1.1 401\n",
+        b"status 401\n",
+        b"INFO HTTP/1.1 401\n",
+        b"DEBUG unexpected status 401 Unauthorized\n",
+        b"WARN status 401 authentication error\n",
+        b"processed 401 files\n",
+        b"status 401 took 401ms\n",
+        b"status 401 returned 401 bytes\n",
+        b"status 401 for 401 items\n",
     ],
 )
 def test_drain_stderr_benign_lines_do_not_flag_auth(client: TestClient, line: bytes) -> None:
@@ -461,7 +522,14 @@ def test_drain_stderr_benign_lines_do_not_flag_auth(client: TestClient, line: by
     assert run_id not in runtime._auth_failed_runs  # noqa: SLF001
 
 
-def test_drain_stderr_auth_line_flags_auth(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    "line",
+    [
+        b'API Error: 401 {"error":{"type":"authentication_error"}}\n',
+        b"unexpected status 401 Unauthorized\n",
+    ],
+)
+def test_drain_stderr_auth_line_flags_auth(client: TestClient, line: bytes) -> None:
     container: Container = client.app.state.container
     runtime = _runtime(container)
     run_id = uuid.uuid4().hex
@@ -473,7 +541,6 @@ def test_drain_stderr_auth_line_flags_auth(client: TestClient) -> None:
         subscription_account_id=str(uuid.uuid4()),
         model="gpt-5-codex",
     )
-    line = b'API Error: 401 {"error":{"type":"authentication_error"}}\n'
     process = SimpleNamespace(popen=SimpleNamespace(stderr=iter([line])), pgid=0)
 
     loop = asyncio.new_event_loop()

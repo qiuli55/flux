@@ -203,13 +203,21 @@ _OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
 #: "no authentication error occurred but token expired" 仍靠 token expired 命中，
 #: "not logged in" 不在抹除之列、绝不会被误杀。
 _NEGATED_FAILURE_PATTERN = re.compile(
-    r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t)"
-    r"\s+(?:yet\s+)?(?:been\s+)?(?:expired|invalid|revoked)\b"
+    r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t|"
+    r"aren['\u2019]t|doesn['\u2019]t)"
+    r"(?:\s+(?:appear|appears|appearing|seem|seems|yet|been))*\s+"
+    r"(?:expired|invalid|revoked)(?:\s+or\s+revoked)?\b"
     r"|\brefresh\s+(?:not|never)\s+failed\b",
     re.IGNORECASE,
 )
 _NEGATED_AUTH_PHRASE_PATTERN = re.compile(
-    r"\b(?:no|never|not(?:\s+an?)?)\s+authentication[\s_]+(?:error|failure|failed)\b",
+    r"\b(?:no|never|not(?:\s+an?)?|0)\s+authentication[\s_]+(?:errors?|failures?|failed)\b"
+    r"|\bwithout\s+authentication[\s_]+(?:errors?|failures?)\b"
+    r"|\bauthentication[\s_]+(?:errors?|failures?)\s*[:=]\s*(?:none|false|null|0)\b",
+    re.IGNORECASE,
+)
+_NEGATED_EXPIRY_FLAG_PATTERN = re.compile(
+    r"\b(?:token|oauth(?:[\s_]+token)?)[\s_]+expired\s*[:=]\s*(?:false|no|none|null|0)\b",
     re.IGNORECASE,
 )
 
@@ -220,10 +228,36 @@ _QUOTA_UPSTREAM_HINTS: tuple[str, ...] = (
     "quota",
     "billing",
     "rate limit",
-    "429",
+    "too many requests",
     "余额",
     "额度",
 )
+
+#: 与 401 同理，裸 429 可能是请求 id、文件数、耗时或端口，必须有状态码上下文。
+_QUOTA_STATUS_429_PATTERN = re.compile(
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)429(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*429(?!\w)"
+    r"|(?<!\w)429\s+too\s+many\s+requests\b)",
+    re.IGNORECASE,
+)
+
+
+#: stderr 里裸状态码日志很多：401 必须另有错误语义，且不能是良性级别或计数单位。
+_STDERR_AUTH_ERROR_SEMANTICS = re.compile(
+    r"error|fail|unauthori[sz]ed|authentication|invalid[ _]api[ _]key|invalid_grant|"
+    r"token[ _](?:has[ _])?expired|not logged in|login required",
+    re.IGNORECASE,
+)
+_STDERR_BENIGN_LEVEL = re.compile(r"(?:^|[\s\[=(])(?:INFO|DEBUG|WARN(?:ING)?)(?:$|[\s\]=):])")
+_STDERR_401_COUNTER = re.compile(r"\b401\s*(?:files?|ms|bytes?|items?)\b", re.IGNORECASE)
+
+
+def _stderr_looks_like_auth_failure(text: str, runtime_id: str) -> bool:
+    if _STDERR_BENIGN_LEVEL.search(text) or _STDERR_401_COUNTER.search(text):
+        return False
+    if re.search(r"(?<!\w)401(?!\w)", text) and not _STDERR_AUTH_ERROR_SEMANTICS.search(text):
+        return False
+    return _looks_like_auth_failure(text, runtime_id)
 
 
 def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
@@ -233,7 +267,8 @@ def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
         return False
     lowered = _NEGATED_FAILURE_PATTERN.sub(" ", lowered)
     lowered = _NEGATED_AUTH_PHRASE_PATTERN.sub(" ", lowered)
-    if any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS):
+    lowered = _NEGATED_EXPIRY_FLAG_PATTERN.sub(" ", lowered)
+    if _looks_like_quota_failure(lowered):
         return False
     if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
         return True
@@ -244,7 +279,9 @@ def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
 
 def _looks_like_quota_failure(text: str) -> bool:
     lowered = (text or "").lower()
-    return any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS)
+    return any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS) or bool(
+        _QUOTA_STATUS_429_PATTERN.search(lowered)
+    )
 
 
 #: opencode 的日志是 logfmt：`ts=... level=ERROR ... small=false agent=build error.error="..."`
@@ -2078,7 +2115,7 @@ class CliRuntime:
                         log.write(line.encode("utf-8", "replace"))
                         log.flush()
                 text = line.decode("utf-8", errors="replace")
-                if _looks_like_auth_failure(text, self.runtime_id):
+                if _stderr_looks_like_auth_failure(text, self.runtime_id):
                     self._auth_failed_runs.add(launch.run_id)
                 elif _looks_like_quota_failure(text):
                     self._quota_failed_runs.add(launch.run_id)
