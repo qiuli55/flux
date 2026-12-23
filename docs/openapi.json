@@ -761,6 +761,124 @@
         "title": "AutomationUpdateRequest",
         "type": "object"
       },
+      "BotLinkClaimRequest": {
+        "properties": {
+          "bot_user_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "claim_request_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Claim Request Id",
+            "type": "string"
+          },
+          "invite_token": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Invite Token",
+            "type": "string"
+          },
+          "link_ref": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Link Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_ref",
+          "invite_token",
+          "claim_request_id",
+          "bot_user_id"
+        ],
+        "title": "BotLinkClaimRequest",
+        "type": "object"
+      },
+      "BotLinkCreateRequest": {
+        "properties": {
+          "client_request_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Client Request Id",
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "default": 604800,
+            "maximum": 604800.0,
+            "minimum": 60.0,
+            "title": "Expires In Seconds",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "target_chat_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Target Chat Id",
+            "type": "string"
+          },
+          "target_node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Target Node Id",
+            "type": "string"
+          },
+          "target_user_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Target User Id",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 240,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "task_id",
+          "target_node_id",
+          "target_chat_id",
+          "target_user_id",
+          "fields",
+          "client_request_id"
+        ],
+        "title": "BotLinkCreateRequest",
+        "type": "object"
+      },
       "BrainSection": {
         "description": "Project Brain 的记忆分区（主规格 §5.6；实施计划 ⑪）。\n\n`overview` / `tech_stack` / `architecture` / `coding_rules` / `progress` 是\n\"项目现状\"型分区，每区只保留一份最新内容（重新写入即覆盖）；\n`decisions` / `agent_notes` 是\"累积\"型分区，每次写入都新增一条，历史不可被覆盖。",
         "enum": [
@@ -6889,6 +7007,291 @@
         "summary": "Plan Usage",
         "tags": [
           "billing"
+        ]
+      }
+    },
+    "/api/v1/bot-links": {
+      "post": {
+        "operationId": "create_link_api_v1_bot_links_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Link Api V1 Bot Links Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/claim": {
+      "post": {
+        "operationId": "claim_link_api_v1_bot_links_claim_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-bot-service-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Bot-Service-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Claim Link Api V1 Bot Links Claim Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Claim Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/{link_ref}": {
+      "delete": {
+        "operationId": "revoke_link_api_v1_bot_links__link_ref__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Link Api V1 Bot Links  Link Ref  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Link",
+        "tags": [
+          "bot-links"
+        ]
+      },
+      "get": {
+        "operationId": "get_link_snapshot_api_v1_bot_links__link_ref__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "After Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-bot-service-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Bot-Service-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Link Snapshot Api V1 Bot Links  Link Ref  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Link Snapshot",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/{link_ref}/resolve": {
+      "post": {
+        "operationId": "resolve_link_api_v1_bot_links__link_ref__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resolve Link Api V1 Bot Links  Link Ref  Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Link",
+        "tags": [
+          "bot-links"
         ]
       }
     },
