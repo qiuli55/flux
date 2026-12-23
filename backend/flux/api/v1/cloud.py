@@ -146,6 +146,18 @@ def _remember_server_session(settings: Settings, session: CloudSession) -> None:
 
 
 def _validated_cloud_claims(settings: Settings, session: CloudSession) -> dict[str, object] | None:
+    if not (settings.cloud_secret_key or "").strip():
+        if not settings.cloud_login_required:
+            return None
+        user_id = (session.user_id or "").strip()
+        if not user_id or not session.access_token.strip():
+            return None
+        # 桌面包不带共享密钥（随包分发等于泄露签名密钥），无法本地验签。
+        # 这里的身份来自向配置的账号云地址兑换 code / refresh 的响应，而非客户端自报；
+        # 下游 trusted 绑定主人、允许名单与 cookie 逻辑不变。REST 鉴权仍不认无密钥的
+        # 云令牌，继续只靠回环 / FLUX_AUTH_TOKEN。
+        return {"sub": user_id}
+
     claims = cloud_access_claims(settings, session.access_token)
     if claims is None:
         return None

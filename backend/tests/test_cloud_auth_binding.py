@@ -964,3 +964,111 @@ def test_websocket_rejects_cloud_token_outside_instance(
         ):
             pass
         assert exc2.value.code == 1008
+
+
+# ---------------------------------------------------------------------------
+# 无共享密钥的打包桌面端：只信任账号云兑换响应中的身份
+# ---------------------------------------------------------------------------
+
+
+def test_desktop_without_secret_loopback_exchange_binds_owner(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    session = _session_for("allowed-user", "Desktop")
+    _mock_exchange(monkeypatch, session)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 200, response.text
+        assert response.cookies["flux_auth_token"] == session.access_token
+        assert response.cookies["flux_refresh_token"] == session.refresh_token
+        assert load_session(configured.cloud_session_path).user_id == "allowed-user"
+        assert load_owner(configured.cloud_owner_path).user_id == "allowed-user"
+
+
+def test_desktop_without_secret_loopback_refresh_succeeds(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    session = _session_for("allowed-user", "Desktop")
+    _mock_refresh(monkeypatch, session)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post(
+            "/api/v1/cloud/refresh", json={"refresh_token": "unit-test-refresh-token-value"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.cookies["flux_auth_token"] == session.access_token
+        assert load_session(configured.cloud_session_path).user_id == "allowed-user"
+
+
+def test_desktop_without_secret_public_allowed_user_does_not_bind_server(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    _mock_exchange(monkeypatch, _session_for("allowed-user", "Allowed"))
+    with TestClient(create_app(configured), **PUBLIC_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 200, response.text
+        assert "flux_auth_token" in response.cookies
+        assert "flux_refresh_token" in response.cookies
+        assert not configured.cloud_session_path.exists()
+        assert not configured.cloud_owner_path.exists()
+
+
+def test_desktop_without_secret_public_disallowed_user_is_rejected(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    _mock_exchange(monkeypatch, _session_for("attacker", "Mallory"))
+    with TestClient(create_app(configured), **PUBLIC_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 403, response.text
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert not configured.cloud_session_path.exists()
+        assert not configured.cloud_owner_path.exists()
+
+
+@pytest.mark.parametrize("client", [LOOPBACK_CLIENT, PUBLIC_CLIENT], ids=["loopback", "public"])
+def test_desktop_without_secret_session_refresh_authenticates(
+    settings: Settings,
+    db_schema: None,
+    monkeypatch: pytest.MonkeyPatch,
+    client: dict[str, tuple[str, int]],
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    session = _session_for("allowed-user", "Desktop")
+    _mock_refresh(monkeypatch, session)
+    with TestClient(create_app(configured), **client) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == session.access_token
+        assert response.cookies["flux_refresh_token"] == session.refresh_token
+
+
+def test_without_secret_and_login_not_required_exchange_is_rejected(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=False)
+    binding_bytes = _existing_binding_bytes(configured)
+    _mock_exchange(monkeypatch, _session_for("allowed-user"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
+def test_desktop_without_secret_empty_user_id_is_rejected(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    _mock_exchange(monkeypatch, _session_for("   "))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 401, response.text
+        assert not configured.cloud_session_path.exists()
+        assert not configured.cloud_owner_path.exists()
