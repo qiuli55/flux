@@ -183,9 +183,10 @@ _AUTH_STATUS_401_PATTERN = re.compile(
 
 #: 裸 "oauth token" 同理收紧：必须伴随 expired / invalid / revoked / refresh failed
 #: 等失败语义才算鉴权错误（"oauth token refreshed successfully" 不算）。
-#: 否定语义要排除：失败词（expired / invalid / revoked / refresh failed）前若紧跟
-#: not / never / hasn't 等否定词，则不算失败（"oauth token not expired"、
-#: "oauth token is not invalid"、"oauth token has not expired" 都不算）。
+#: 否定语义要排除：失败词（expired / invalid / revoked / refresh failed）前若有
+#: not / never / hasn't 等否定词（允许隔着 yet / been），则不算失败
+#: （"oauth token not expired"、"oauth token is not invalid"、
+#: "oauth token has not been revoked" 都不算）。
 #: 否定只否决这一个失败词、不否决整行——所以 "oauth token not expired; unauthorized"
 #: 仍靠上面的 "unauthorized" 强短语命中，"not logged in" 也绝不会被否定处理误杀。
 _OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
@@ -194,15 +195,21 @@ _OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-#: 否定掉的失败词（"not expired" / "hasn't expired" / "refresh not failed"）：
+#: 否定掉的失败词或鉴权短语（"not expired" / "hasn't been revoked" /
+#: "refresh not failed" / "no authentication error"）：
 #: 判定前先把这类片段抹掉，只否决被否定的那个失败词、不否决整行——
 #: "oauth token not expired but refresh failed" 仍靠 refresh failed 命中，
 #: "oauth token not expired; unauthorized" 仍靠 unauthorized 强短语命中，
+#: "no authentication error occurred but token expired" 仍靠 token expired 命中，
 #: "not logged in" 不在抹除之列、绝不会被误杀。
 _NEGATED_FAILURE_PATTERN = re.compile(
     r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t)"
-    r"\s+(?:yet\s+)?(?:expired|invalid|revoked)\b"
+    r"\s+(?:yet\s+)?(?:been\s+)?(?:expired|invalid|revoked)\b"
     r"|\brefresh\s+(?:not|never)\s+failed\b",
+    re.IGNORECASE,
+)
+_NEGATED_AUTH_PHRASE_PATTERN = re.compile(
+    r"\b(?:no|never|not(?:\s+an?)?)\s+authentication[\s_]+(?:error|failure|failed)\b",
     re.IGNORECASE,
 )
 
@@ -225,6 +232,7 @@ def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
     if not lowered:
         return False
     lowered = _NEGATED_FAILURE_PATTERN.sub(" ", lowered)
+    lowered = _NEGATED_AUTH_PHRASE_PATTERN.sub(" ", lowered)
     if any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS):
         return False
     if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
