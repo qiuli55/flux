@@ -278,6 +278,80 @@ class NotificationPolicyTest {
         assertEquals(mapOf("other" to V2TaskStatus.QUEUED), last)
     }
 
+    @Test
+    fun `displaced watched task lookup deduplicates its decision alert`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        val watched = task(id = "watched", status = "running")
+        val firstUnfinished = unfinishedTaskStatuses(listOf(watched))
+        lastStatuses.putAll(firstUnfinished)
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 旧后端忽略 unfinished / offset，下一轮只回前 200 条已结束任务。
+        val oldCompleted = List(200) { index -> task(id = "old-$index", status = "done") }
+        val secondUnfinished = unfinishedTaskStatuses(oldCompleted)
+        lastStatuses.putAll(secondUnfinished)
+        assertEquals(listOf("watched"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+
+        val waiting = task(
+            id = "watched",
+            status = "waiting_for_user_decision",
+            decision = Decision(id = "decision-1", question = "是否继续？"),
+        )
+        assertTrue(applyLookedUpTaskStatus(lastStatuses, waiting))
+        assertEquals(V2TaskStatus.WAITING, lastStatuses["watched"])
+        val key = requireNotNull(decisionKey(waiting))
+
+        val prefs = NotificationPrefs(decisionAlerts = true)
+        val allowed = shouldSendAlert(
+            AlertKind.DECISION,
+            prefs,
+            waiting.id,
+            appForeground = false,
+            viewedTaskId = null,
+        )
+        assertTrue(allowed)
+        val dedupe = AlertDeduplicator()
+        assertTrue(dedupe.firstTime(key))
+
+        // 下一轮仍回查同一决策：差集继续回查，但去重键不能再次通过。
+        assertEquals(listOf("watched"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+        assertFalse(dedupe.firstTime(key))
+    }
+
+    @Test
+    fun `suppressed looked up decision does not consume its dedupe key`() {
+        val waiting = task(
+            id = "watched",
+            status = "waiting_for_user_decision",
+            decision = Decision(id = "decision-1", question = "是否继续？"),
+        )
+        val key = requireNotNull(decisionKey(waiting))
+        val prefs = NotificationPrefs(decisionAlerts = true)
+        assertFalse(
+            shouldSendAlert(
+                AlertKind.DECISION,
+                prefs,
+                waiting.id,
+                appForeground = true,
+                viewedTaskId = waiting.id,
+            ),
+        )
+
+        // 与服务一致，shouldSendAlert 为 false 时短路，不调用 firstTime 消耗去重键。
+        val dedupe = AlertDeduplicator()
+        assertFalse(dedupe.contains(key))
+        assertTrue(dedupe.firstTime(key))
+        assertFalse(
+            shouldSendAlert(
+                AlertKind.DECISION,
+                NotificationPrefs(decisionAlerts = false),
+                waiting.id,
+                appForeground = false,
+                viewedTaskId = null,
+            ),
+        )
+    }
+
     // ---------------------------------------------------------- 开关
 
     @Test

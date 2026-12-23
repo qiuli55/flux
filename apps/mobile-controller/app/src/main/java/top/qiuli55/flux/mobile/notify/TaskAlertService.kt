@@ -211,6 +211,9 @@ class TaskAlertService : Service() {
 
         // 只轮询未结束任务后，结束的任务会直接从列表消失。对「上一轮还在关注、
         // 这一轮不见了」的任务回查一次详情，确认终态才能发出完成 / 失败 / 取消提醒。
+        // 旧后端忽略 unfinished / offset 时，也只能靠这份已跟踪任务的差集回查恢复
+        // 列表外提醒。从未被跟踪、一开始就在前 200 条之外的更早任务无法被发现，
+        // 这是旧后端下的产品限制，不能用别的接口绕过。
         val activeIds = unfinished.keys
         var unresolved = false
         goneWatchedTaskIds(activeIds, lastStatuses).forEach { taskId ->
@@ -222,6 +225,26 @@ class TaskAlertService : Service() {
                     // 旧后端分页可能把仍运行的任务挤出前 200 条；回查未结束时保留跟踪，
                     // 下一轮继续靠差集回查，只有终态才移除并进入现有完成提醒路径。
                     applyLookedUpTaskStatus(lastStatuses, task)
+                    // 被挤出的任务每轮都靠详情回查，决策提醒也必须在这里评估；
+                    // 未结束条件挡住终态残留的 pending_decision，去重避免每轮重弹。
+                    if (prefs.decisionAlerts && !task.status.toV2TaskStatus().isFinished) {
+                        val key = decisionKey(task)
+                        if (key != null &&
+                            shouldSendAlert(
+                                AlertKind.DECISION,
+                                prefs,
+                                task.id,
+                                foreground,
+                                viewedTaskId,
+                            ) &&
+                            dedupe.firstTime(key)
+                        ) {
+                            changed = true
+                            if (!FluxNotificationCenter.notifyDecision(this, task, key)) {
+                                dedupe.forget(key)
+                            }
+                        }
+                    }
                     if (prefs.taskAlerts && task.status.toV2TaskStatus().isFinished) {
                         val key = finishedKey(task)
                         if (key != null &&
