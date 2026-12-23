@@ -145,17 +145,42 @@ _FATAL_UPSTREAM_HINTS: tuple[str, ...] = (
 )
 
 #: 鉴权失败特征：只有这些才把订阅账号被动标记为 auth_expired（额度/网络不标记）。
+#: 这里只放「自带失败语义、无需额外上下文即可判定」的短语——裸 "401"、裸 "authentication"、
+#: 裸 "oauth token" 这类会误伤普通日志行的形态一律不在此列，改由下面的正则要求上下文。
 _AUTH_UPSTREAM_HINTS: tuple[str, ...] = (
     "unauthorized",
     "invalid api key",
-    "authentication",
     "invalid_grant",
     "token expired",
     "token has expired",
     "not logged in",
     "login required",
-    "oauth token",
-    "401",
+    # authentication 必须带失败语义才算鉴权错误（成功/加载/启用类日志不算）。
+    "authentication failed",
+    "authentication failure",
+    "authentication error",
+    "authentication_error",
+    "authentication required",
+    "invalid authentication",
+    "failed to authenticate",
+    "unable to authenticate",
+)
+
+#: 裸 "401" 太宽（端口、耗时、行号、文件计数都会命中）：只有与 http / status / code /
+#: error 这类状态码上下文相邻时，才算鉴权错误。`(?<!\w)401(?!\w)` 保证 401 是独立数字——
+#: "port 40123"、"took 401ms"、"error 401ms"、"processed 401 files"、"line 401"、
+#: 单独的 "401" 都不算。("401 Unauthorized" 这类已被上面的 "unauthorized" 短语覆盖，无需在此重复。)
+_AUTH_STATUS_401_PATTERN = re.compile(
+    r"(?<!\w)(?:https?|status|code|error)[^\w\n]{0,6}?(?<!\w)401(?!\w)",
+    re.IGNORECASE,
+)
+
+#: 裸 "oauth token" 同理收紧：必须伴随 expired / invalid / revoked / refresh failed
+#: 等失败语义才算鉴权错误（"oauth token refreshed successfully" 不算）。
+_OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
+    r"(?:\boauth[\s_]*token\b[^.\n]{0,32}?(?:expired|invalid|revoked|refresh failed)"
+    r"|\b(?:expired|invalid|revoked|refresh failed)\b[^.\n]{0,32}?\boauth[\s_]*token\b)",
+    re.IGNORECASE,
 )
 
 #: 额度 / 限流 / 计费特征：首次运行即探测时写 provider_rate_limited，绝不当成鉴权失效。
@@ -178,7 +203,11 @@ def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
         return False
     if any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS):
         return False
-    return any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS)
+    if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
+        return True
+    if _AUTH_STATUS_401_PATTERN.search(lowered):
+        return True
+    return bool(_OAUTH_TOKEN_FAILURE_PATTERN.search(lowered))
 
 
 def _looks_like_quota_failure(text: str) -> bool:

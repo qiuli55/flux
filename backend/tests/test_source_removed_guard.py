@@ -16,7 +16,7 @@ from flux.config import Settings
 from flux.container import Container
 from flux.core.agent_runtime.codex_account import CodexAccountService
 from flux.core.agent_runtime.runtimes.base import RuntimeLaunch
-from flux.core.agent_runtime.runtimes.cli import CliRuntime
+from flux.core.agent_runtime.runtimes.cli import CliRuntime, _looks_like_auth_failure
 from flux.core.agent_runtime.runtimes.service import TaskRunService
 from flux.core.group.orchestrator import GroupOrchestrator
 from flux.enums import DshRunStatus
@@ -310,6 +310,138 @@ def test_quota_and_network_errors_do_not_mark_auth_expired(client: TestClient, r
     _finalize(container, slot, reason)
 
     assert service.is_auth_expired(slot) is False
+
+
+# --- C.4(c)：判定收紧——普通日志行不得误伤订阅账号 ---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # 真阳性：明确鉴权错误必须命中（真实 CLI 形态优先）。
+        (
+            'API Error: 401 {"type":"error","error":{"type":"authentication_error",'
+            '"message":"Invalid authentication credentials"}}',
+            True,
+        ),
+        ("unexpected status 401 Unauthorized: ...", True),
+        ("401 Unauthorized: invalid api key", True),
+        ("Invalid authentication credentials", True),
+        ("HTTP 401", True),
+        ("status code 401", True),
+        ("status: 401", True),
+        ('{"status":401,"error":"auth"}', True),
+        ("error 401 returned by gateway", True),
+        ("authentication failed for user", True),
+        ("authentication error, please re-login", True),
+        ("authentication failure detected", True),
+        ("authentication required to continue", True),
+        ("oauth token expired", True),
+        ("oauth token refresh failed", True),
+        ("invalid oauth token", True),
+        ("oauth token was revoked", True),
+        ("not logged in", True),
+        ("login required", True),
+        ("invalid_grant", True),
+        ("token expired", True),
+        ("token has expired", True),
+        ("Unauthorized", True),
+        # 误伤场景：裸 401 / 裸 authentication / 裸 oauth token 一律不命中。
+        ("processed 401 files in this batch", False),
+        ("build took 401ms", False),
+        ("listening on port 40123", False),
+        ("failed at line 401 of the script", False),
+        ("401", False),
+        ("error 401ms timeout", False),
+        ("authentication succeeded", False),
+        ("authentication successful", False),
+        ("authentication module loaded", False),
+        ("authentication enabled", False),
+        ("oauth token refreshed successfully", False),
+        # 额度 / 网络类既有语义保持不变：绝不因鉴权判定被标记。
+        ("usage limit exceeded for this subscription", False),
+        ("quota exceeded 额度不足", False),
+        ("Connection timed out while contacting upstream", False),
+        ("", False),
+    ],
+)
+def test_auth_failure_detection_requires_auth_context(text: str, expected: bool) -> None:
+    assert _looks_like_auth_failure(text, "codex") is expected
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # 本轮因超时/网络失败，只是日志里恰好出现 "401" 字样：不能标 auth_expired。
+        "codex CLI exited unexpectedly after processing 401 files (network timeout)",
+        # 失败原因无关鉴权，只是某行日志提到 authentication 成功态：不能标 auth_expired。
+        "run failed after tool took 401ms; authentication module loaded ok, connection reset",
+    ],
+)
+def test_benign_log_lines_do_not_mark_auth_expired(client: TestClient, reason: str) -> None:
+    container: Container = client.app.state.container
+    service = CodexAccountService(container.settings)
+    slot = str(uuid.uuid4())
+    _write_codex_auth(service.account_home(slot))
+
+    _finalize(container, slot, reason)
+
+    assert service.is_auth_expired(slot) is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"processed 401 files in this batch\n",
+        b"authentication module loaded\n",
+        b"oauth token refreshed successfully\n",
+    ],
+)
+def test_drain_stderr_benign_lines_do_not_flag_auth(client: TestClient, line: bytes) -> None:
+    container: Container = client.app.state.container
+    runtime = _runtime(container)
+    run_id = uuid.uuid4().hex
+    launch = RuntimeLaunch(
+        runtime_id="codex",
+        run_id=run_id,
+        instruction="",
+        channel=None,
+        subscription_account_id=str(uuid.uuid4()),
+        model="gpt-5-codex",
+    )
+    process = SimpleNamespace(popen=SimpleNamespace(stderr=iter([line])), pgid=0)
+
+    loop = asyncio.new_event_loop()
+    try:
+        runtime._drain_stderr(launch, process, loop)  # noqa: SLF001
+    finally:
+        loop.close()
+
+    assert run_id not in runtime._auth_failed_runs  # noqa: SLF001
+
+
+def test_drain_stderr_auth_line_flags_auth(client: TestClient) -> None:
+    container: Container = client.app.state.container
+    runtime = _runtime(container)
+    run_id = uuid.uuid4().hex
+    launch = RuntimeLaunch(
+        runtime_id="codex",
+        run_id=run_id,
+        instruction="",
+        channel=None,
+        subscription_account_id=str(uuid.uuid4()),
+        model="gpt-5-codex",
+    )
+    line = b'API Error: 401 {"error":{"type":"authentication_error"}}\n'
+    process = SimpleNamespace(popen=SimpleNamespace(stderr=iter([line])), pgid=0)
+
+    loop = asyncio.new_event_loop()
+    try:
+        runtime._drain_stderr(launch, process, loop)  # noqa: SLF001
+    finally:
+        loop.close()
+
+    assert run_id in runtime._auth_failed_runs  # noqa: SLF001
 
 
 def test_auth_expired_marker_cleared_after_successful_relogin(client: TestClient) -> None:
