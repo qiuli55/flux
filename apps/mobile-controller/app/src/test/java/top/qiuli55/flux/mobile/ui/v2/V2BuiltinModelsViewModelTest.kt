@@ -29,6 +29,7 @@ import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.BuiltinModelStatus
 import top.qiuli55.flux.mobile.data.BuiltinModelsApi
 import top.qiuli55.flux.mobile.data.CloudApiException
+import top.qiuli55.flux.mobile.data.ConnectionConfig
 import top.qiuli55.flux.mobile.data.FluxEnv
 import top.qiuli55.flux.mobile.data.SettingsStore
 
@@ -73,6 +74,7 @@ class V2BuiltinModelsViewModelTest {
 
     private fun signedIn(vm: V2AppViewModel, username: String) {
         val session = AccountSession(
+            cloudUrl = "http://127.0.0.1:1",
             accessToken = "$username-token",
             refreshToken = "refresh",
             username = username,
@@ -84,11 +86,23 @@ class V2BuiltinModelsViewModelTest {
     }
 
     private fun viewModel(api: FakeBuiltinApi, username: String): V2AppViewModel {
-        return V2AppViewModel { api }.also { viewModel ->
-            dispatcher.scheduler.advanceUntilIdle()
+        val viewModel = V2AppViewModel(
+            builtinModelsApi = { api },
+            startupConfig = { ConnectionConfig() },
+            accountDevices = { emptyList() },
+        )
+        stateForDiagnostics = viewModel.state
+        // Bootstrap reads the persisted config before login. Do not let its
+        // eventual LOGIN state overwrite the account selected by this fixture.
+        // Advance the main looper and test scheduler in both orders. Robolectric
+        // may queue the initial continuation on either queue.
+        repeat(4) {
             shadowOf(Looper.getMainLooper()).idle()
-            signedIn(viewModel, username)
+            dispatcher.scheduler.advanceUntilIdle()
         }
+        awaitCondition { viewModel.state.value.boot != V2Boot.LOADING }
+        signedIn(viewModel, username)
+        return viewModel
     }
 
     private fun awaitCondition(condition: () -> Boolean) {

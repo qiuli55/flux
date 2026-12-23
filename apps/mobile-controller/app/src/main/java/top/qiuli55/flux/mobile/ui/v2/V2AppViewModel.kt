@@ -145,6 +145,10 @@ data class V2AppState(
 
 class V2AppViewModel(
     private val builtinModelsApi: (String) -> BuiltinModelsApi = ::CloudApi,
+    private val startupConfig: suspend () -> ConnectionConfig = { FluxEnv.settings.config.first() },
+    private val accountDevices: suspend (AccountSession) -> List<DeviceInfo> = { session ->
+        CloudApi(session.cloudUrl).devices(session.accessToken)
+    },
 ) : FluxViewModel() {
 
     private var bootJob: Job? = null
@@ -193,7 +197,7 @@ class V2AppViewModel(
             _state.value = _state.value.copy(boot = V2Boot.LOADING, bootError = null)
             try {
                 val session = FluxEnv.currentAccount()
-                val config = FluxEnv.settings.config.first()
+                val config = startupConfig()
                 val boot = when {
                     session?.hasDevice == true -> V2Boot.READY
                     session != null -> V2Boot.DEVICES
@@ -243,15 +247,12 @@ class V2AppViewModel(
     fun loadDevices() {
         if (_state.value.account == null) return
         if (devicesJob?.isActive == true || _state.value.busyAction?.startsWith("device:") == true) return
-        if (_state.value.account?.isExpiringSoon == false &&
-            _state.value.devices.isNotEmpty() && _state.value.boot == V2Boot.DEVICES
-        ) return
         val generation = accountGeneration
         devicesJob = viewModelScope.launch {
             _state.value = _state.value.copy(loadingDevices = true, error = null)
             try {
                 val (active, list) = FluxEnv.withAccount { session ->
-                    session to CloudApi(session.cloudUrl).devices(session.accessToken)
+                    session to accountDevices(session)
                 }
                 if (generation != accountGeneration ||
                     _state.value.account?.let { it.cloudUrl != active.cloudUrl || it.username != active.username } != false
