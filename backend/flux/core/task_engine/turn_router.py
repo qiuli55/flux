@@ -132,12 +132,17 @@ _MATERIAL_REF_RE = re.compile(
     r"(图|图片|照片|截图|文件|文档|附件|材料|内容|对话|记录|表格|数据|网页|页面|文字|分享)"
     r"|(把|将)\s*(它|它们|这张|这份|这段|这个|该|上面的?|刚才的?|"
     r"图片|照片|截图|文件|文档|附件|表格|数据|网页|页面)"
-    r"|(把|将)\s*(网页|页面|登录页|首页|主页|注册页|详情页|设置页)\s*(截图|图片|照片)"
+    r"|(把|将)\s*[\u4e00-\u9fff]{0,8}\s*(网页|页面|登录页面?|首页|主页|注册页面?|"
+    r"详情页面?|设置页面?)\s*(截图|图片|照片)"
 )
 
 _WORKSPACE_PAGE_REF_RE = re.compile(
-    r"(?:(这|那|该|上面|刚才|前面|现有|已有|原有|当前|本地)\s*个?\s*的?\s*)?"
-    r"(网页|页面|登录页|首页|主页|注册页|详情页|设置页)(?!\s*(截图|图片|照片))"
+    r"(?:当前\s*)?"
+    r"(?:(?:这|那|该|上面|刚才|前面|现有|已有|原有|本地)\s*个?\s*的?\s*)?"
+    r"(?:[\u4e00-\u9fff]{0,8}\s*)?"
+    r"(?:网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
+    r"(?:\s*的?\s*(?:导航栏?|菜单|页眉|页脚|按钮|表单|布局|样式))?"
+    r"(?:\s*(?:帮我|给我|帮忙|稍微|改一下|修改一下|调整一下|优化一下))*"
 )
 
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
@@ -287,7 +292,10 @@ def _workspace_page_is_source(text: str, cues: tuple[str, ...]) -> bool:
     position = min(text.find(cue) for cue in cues)
     prefix = text[:position]
     objects = list(re.finditer(r"[把将]", prefix))
-    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[-1]
+    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[0]
+    if not objects and not _WORKSPACE_PAGE_REF_RE.fullmatch(source.strip()):
+        source = re.split(r"[，,。；;]", prefix)[-1]
+    source = source.rstrip(" ，,。；;")
     return _WORKSPACE_PAGE_REF_RE.fullmatch(source.strip()) is not None
 
 
