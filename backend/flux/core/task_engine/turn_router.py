@@ -113,7 +113,7 @@ _ORGANIZE_CUES: tuple[str, ...] = (
 )
 
 #: 过宽的中转词：「做成 / 生成一个 / 写成 / 转成 / 保存为」也可能是从零创建或
-#: 让 Agent 干活。只有同时明确指向「已有材料」（见 _MATERIAL_REF_RE）才算整理。
+#: 让 Agent 干活。只有带附件且明确指向「已有材料」（见 _MATERIAL_REF_RE）才算整理。
 _ORGANIZE_TRANSITION_CUES: tuple[str, ...] = (
     "转成",
     "变成",
@@ -130,7 +130,7 @@ _MATERIAL_REF_RE = re.compile(
     r"(这|那|该|上面|刚才|前面|现有|已有|原有)\s*"
     r"(张|份|段|个|些|篇|条)?\s*的?\s*"
     r"(图|图片|照片|截图|文件|文档|附件|材料|内容|对话|记录|表格|数据|网页|页面|文字|分享)"
-    r"|(把|将)\s*(这张|这份|这段|这个|该|上面的?|刚才的?|"
+    r"|(把|将)\s*(它|它们|这张|这份|这段|这个|该|上面的?|刚才的?|"
     r"图片|照片|截图|文件|文档|附件|表格|数据|网页|页面)"
 )
 
@@ -254,13 +254,13 @@ def _normalize(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def _has_organize_cue(text: str) -> tuple[str, ...]:
+def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...]:
     cues = tuple(cue for cue in _ORGANIZE_CUES if cue in text)
     if cues:
         return cues
     # 「做成 / 生成一个 / 写成 / 转成」单独出现时可能只是从零创建，
-    # 只有上下文明确是在处理已有材料时才按整理处理。
-    if _MATERIAL_REF_RE.search(text) is None:
+    # 只有带附件且上下文明确是在处理已有材料时才按整理处理。
+    if attachment_count == 0 or _MATERIAL_REF_RE.search(text) is None:
         return ()
     return tuple(cue for cue in _ORGANIZE_TRANSITION_CUES if cue in text)
 
@@ -323,8 +323,9 @@ def decide_turn(
             explicit_start=True,
         )
 
-    # 1) 用户说要「整理」。
-    if body and _has_organize_cue(body):
+    # 1) 用户说要「整理」；宽泛中转词只有带附件时才算整理。
+    organize_cues = _has_organize_cue(body, attachment_count=attachments) if body else ()
+    if organize_cues:
         doc_hits = _target_hits(body, _DOC_TARGETS)
         page_hits = _target_hits(body, _PAGE_TARGETS)
         if doc_hits and page_hits:
@@ -337,7 +338,7 @@ def decide_turn(
             return TurnDecision(
                 TurnRoute.CLARIFY,
                 TurnReason.ORGANIZE_NEEDS_TARGET,
-                matched=_has_organize_cue(body),
+                matched=organize_cues,
             )
         if attachments == 0:
             return TurnDecision(

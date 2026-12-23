@@ -78,6 +78,7 @@ def test_attachment_without_organize_intent_goes_to_the_computer() -> None:
         "帮我把这张照片整理成文档",
         "把这份分享整理为 Markdown",
         "把这份文件存成文档",
+        "把它做成文档",
         "汇总成一份说明文档",
     ],
 )
@@ -128,6 +129,24 @@ def test_creation_phrases_without_attachment_do_not_ask_for_files(text: str) -> 
     """「做成 / 生成一个 / 写成」是从零创建，不该被当成整理去要附件。"""
     decision = decide_turn(text)
     assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.reason is not TurnReason.ORGANIZE_WITHOUT_ATTACHMENT
+    assert decision.reason is not TurnReason.ORGANIZE_NEEDS_TARGET
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把这个页面做成深色模式",
+        "把网页做成响应式的",
+        "仿照这个网页生成一个登录页面",
+        "在现有页面上生成一个弹窗",
+        "将数据保存为CSV文件",
+    ],
+)
+def test_material_references_without_attachment_go_to_the_computer(text: str) -> None:
+    decision = decide_turn(text)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.needs_computer is True
     assert decision.reason is not TurnReason.ORGANIZE_WITHOUT_ATTACHMENT
     assert decision.reason is not TurnReason.ORGANIZE_NEEDS_TARGET
 
