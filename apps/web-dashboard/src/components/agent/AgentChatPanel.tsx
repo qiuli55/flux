@@ -26,6 +26,7 @@ import { PermissionModeSelect } from "../permission/PermissionModeSelect";
 import { ThinkingLevelSelect } from "../thinking/ThinkingLevelSelect";
 import { usePrefs } from "../../shell/prefs";
 import { StructuredMessageCard } from "../solo/MessageCards";
+import { agentDisplayName } from "../../utils/agentDisplayName";
 
 /** 对话里的一条：用户指令，或 Agent 的回执 */
 export interface AgentTurn {
@@ -202,7 +203,7 @@ export function AgentChatPanel({
             value: model,
             label: model,
             keyId: null,
-            group: "内置模型",
+            group: "Agent 自有订阅",
           })),
           ...data.key_models.map((item) => ({
             value: `${item.key_id}::${item.model}`,
@@ -432,7 +433,7 @@ export function AgentChatPanel({
             <option value="">内置 DSH（默认）</option>
             {agents.map((agent) => (
               <option key={agent.id} value={agent.id}>
-                {agent.spec.name}
+                {agentDisplayName(agent.spec.name)}
                 {agent.spec.runtime && agent.spec.runtime !== "dsh" ? ` · ${agent.spec.runtime}` : ""}
               </option>
             ))}

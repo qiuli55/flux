@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("fluxDesktop", Object.freeze({
   getState: (): Promise<DesktopState> => ipcRenderer.invoke("desktop:state"),
   restartBackend: (): Promise<void> => ipcRenderer.invoke("desktop:restart"),
   beginLogin: (): Promise<void> => ipcRenderer.invoke("desktop:login"),
+  getBuiltinDevice: (): Promise<{ deviceId: string }> => ipcRenderer.invoke("desktop:builtin-device"),
   chooseWorkspaceRoot: (): Promise<string | null> => ipcRenderer.invoke("desktop:choose-workspace"),
   showItemInFolder: (path: string): Promise<void> => ipcRenderer.invoke("desktop:show-item-in-folder", path),
   openNativeIde: (request: NativeIdeRequest): Promise<void> => ipcRenderer.invoke("desktop:open-native-ide", request),

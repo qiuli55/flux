@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,14 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxIconButton
-import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxIconButtonVariant
 import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxChipTone
 import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxStatusChip
 import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxDetailHeader
 import top.qiuli55.flux.mobile.core.designsystem.icon.FluxIcons
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
+import top.qiuli55.flux.mobile.data.AccountSession
+import top.qiuli55.flux.mobile.data.BuiltinModelStatus
+import top.qiuli55.flux.mobile.data.builtinBalanceLabel
+import top.qiuli55.flux.mobile.data.builtinStateLabel
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.SubscriptionProfile
 import top.qiuli55.flux.mobile.data.SubscriptionRuntime
@@ -48,21 +51,18 @@ fun SubscriptionsScreen(
     extraTop: Dp,
     showBack: Boolean,
     onBack: () -> Unit,
-    onRefresh: () -> Unit,
     profiles: Map<SubscriptionRuntime, List<SubscriptionProfile>>,
+    account: AccountSession? = null,
+    builtinStatus: BuiltinModelStatus? = null,
+    builtinLoading: Boolean = false,
+    builtinError: String? = null,
+    onOpenBuiltinAction: (String) -> Unit = {},
+    onRefreshBuiltin: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().padding(top = extraTop)) {
         FluxDetailHeader(
             title = "订阅与账号",
             onBack = if (showBack) onBack else null,
-            action = {
-                FluxIconButton(
-                    icon = FluxIcons.refresh,
-                    contentDescription = "刷新账号",
-                    onClick = onRefresh,
-                    variant = FluxIconButtonVariant.Bare,
-                )
-            },
         )
         Column(
             Modifier
@@ -71,6 +71,8 @@ fun SubscriptionsScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(18.dp))
+            BuiltinAccountCard(account, builtinStatus, builtinLoading, builtinError, onOpenBuiltinAction, onRefreshBuiltin)
+            Spacer(Modifier.height(24.dp))
             Text("订阅来源", style = FluxTheme.type.label, color = FluxTheme.colors.ink)
             Spacer(Modifier.height(6.dp))
             Text(
@@ -100,6 +102,84 @@ fun SubscriptionsScreen(
                 color = FluxTheme.colors.secondary,
             )
             Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun BuiltinAccountCard(
+    account: AccountSession?,
+    status: BuiltinModelStatus?,
+    loading: Boolean,
+    error: String?,
+    onOpenAction: (String) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = FluxTheme.colors
+    Column(
+        Modifier.fillMaxWidth().background(colors.surface, FluxTheme.shapes.r18)
+            .border(1.dp, colors.line, FluxTheme.shapes.r18).padding(16.dp),
+    ) {
+        Text("Flux 内置模型", style = FluxTheme.type.titleM, color = colors.ink)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            account?.displayName?.takeIf { it.isNotBlank() } ?: account?.username ?: "登录 Flux 后自动开通",
+            style = FluxTheme.type.caption,
+            color = colors.secondary,
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("账号余额", style = FluxTheme.type.meta, color = colors.secondary)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (account == null) "暂不可用" else builtinBalanceLabel(status),
+                    style = FluxTheme.type.titleL,
+                    color = colors.ink,
+                )
+            }
+            FluxStatusChip(
+                text = if (account == null) "未登录" else builtinStateLabel(status, loading),
+                tone = when {
+                    status?.hasInsufficientBalance == true || error != null -> FluxChipTone.Warn
+                    status?.isReady == true -> FluxChipTone.Success
+                    else -> FluxChipTone.Neutral
+                },
+            )
+        }
+        if (error != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(error, style = FluxTheme.type.caption, color = colors.secondary)
+        } else if (status?.reason?.isNotBlank() == true && !status.isReady) {
+            Spacer(Modifier.height(10.dp))
+            Text(status.reason, style = FluxTheme.type.caption, color = colors.secondary)
+        }
+        val actions = listOfNotNull(
+            status?.rechargeUrl?.let { "充值" to it },
+            status?.usageRecordsUrl?.let { "消费记录" to it },
+        )
+        if (status?.canRefresh == true) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "刷新状态",
+                style = FluxTheme.type.label,
+                color = colors.accent,
+                modifier = Modifier.clickable(enabled = !loading, onClick = onRefresh).padding(vertical = 6.dp),
+            )
+        }
+        if (actions.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Row {
+                actions.forEachIndexed { index, action ->
+                    if (index > 0) Spacer(Modifier.width(20.dp))
+                    Text(
+                        action.first,
+                        style = FluxTheme.type.label,
+                        color = colors.accent,
+                        modifier = Modifier.clickable { onOpenAction(action.second) }.padding(vertical = 6.dp),
+                    )
+                }
+            }
         }
     }
 }

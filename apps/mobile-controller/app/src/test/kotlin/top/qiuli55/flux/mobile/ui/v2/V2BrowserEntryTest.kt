@@ -51,6 +51,7 @@ class V2BrowserEntryTest {
             )
         }
 
+        rule.onNodeWithText("更多设置").performClick()
         rule.onNodeWithText("内置浏览器")
             .performScrollTo()
             .assertIsDisplayed()

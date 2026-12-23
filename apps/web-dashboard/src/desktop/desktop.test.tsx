@@ -5,7 +5,13 @@ import { bootstrapAuth, loginWithPassword } from "../api/auth";
 import { AuthGate } from "../app/AuthGate";
 import { DesktopStatus } from "./DesktopStatus";
 
-vi.mock("../api/auth", () => ({ bootstrapAuth: vi.fn(), loginWithPassword: vi.fn(), buildLoginUrl: () => "https://cloud.example.test/login" }));
+vi.mock("../api/auth", () => ({
+  bootstrapAuth: vi.fn(),
+  loginWithPassword: vi.fn(),
+  buildLoginUrl: () => "https://cloud.example.test/login",
+  FLUX_AUTH_CHANGED: "flux:auth-changed",
+  getAuth: () => null,
+}));
 
 afterEach(() => { cleanup(); delete window.fluxDesktop; vi.resetAllMocks(); });
 

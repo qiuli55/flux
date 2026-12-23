@@ -37,6 +37,7 @@ import { DesktopHostClient, type DesktopCommand } from "./host.js";
 import { unusedPort, WorkbenchServer } from "./server.js";
 import { chromeTheme, menuRequest, windowChrome } from "./chrome.js";
 import { launchNativeIde, nativeIdeRequest } from "./nativeIde.js";
+import { builtinDeviceId } from "./builtinDevice.js";
 import { EmbeddedIde, embeddedBounds, findEmbeddedRuntime } from "./embeddedIde.js";
 import type { NativeIdeRequest } from "./contracts.js";
 
@@ -45,6 +46,7 @@ const repoRoot = join(here, "../../..");
 const dataDir = dataDirectory();
 const desktopDir = join(dataDir, "desktop");
 const prefsFile = join(desktopDir, "preferences.json");
+const deviceCredentialsFile = join(dataDir, "device-credentials");
 app.setName("Flux");
 app.setAppUserModelId("top.qiuli55.flux");
 app.setPath("userData", desktopDir);
@@ -910,6 +912,16 @@ function installIpc(): void {
     shell.showItemInFolder(target);
   });
   ipcMain.handle("desktop:login", async (event) => { trusted(event); await beginLogin(); });
+  ipcMain.handle("desktop:builtin-device", async (event) => {
+    trusted(event);
+    const deviceId = await builtinDeviceId({
+      cloud: process.env.FLUX_CLOUD_BASE_URL ?? "https://flux.qiuli55.top",
+      sessionFile: join(dataDir, "cloud.json"),
+      credentialsFile: deviceCredentialsFile,
+      platform: process.platform,
+    });
+    return { deviceId };
+  });
   ipcMain.handle("desktop:embedded-ide-available", async (event) => {
     trusted(event);
     return Boolean(await findEmbeddedRuntime(process.resourcesPath, repoRoot));
@@ -1200,6 +1212,11 @@ async function restartBackend(): Promise<void> {
       FLUX_WORKSPACE_ROOT: prefs.workspaceRoot || process.env.FLUX_WORKSPACE_ROOT || join(dataDir, "workspace"),
       FLUX_BACKUP_ROOT: join(dataDir, "backups"),
       FLUX_LOG_DIR: join(dataDir, "logs"), FLUX_CLOUD_SESSION_FILE: join(dataDir, "cloud.json"),
+      FLUX_DEVICE_CREDENTIALS_FILE: deviceCredentialsFile,
+      FLUX_COMMERCE_ENABLED: process.env.FLUX_COMMERCE_ENABLED ?? "1",
+      FLUX_COMMERCE_PERSONAL_GATEWAY: process.env.FLUX_COMMERCE_PERSONAL_GATEWAY ?? "1",
+      FLUX_COMMERCE_CATALOG_ENABLED: process.env.FLUX_COMMERCE_CATALOG_ENABLED ?? "1",
+      FLUX_COMMERCE_CLOUD_MOCK: process.env.FLUX_COMMERCE_CLOUD_MOCK ?? "0",
       FLUX_KEY_VAULT_KEY_FILE: join(dataDir, "key-vault.key"),
       FLUX_MEMORY_PREFS_FILE: join(dataDir, "memory-prefs.json"),
       FLUX_COMPLETION_PREFS_FILE: join(dataDir, "completion-prefs.json"),

@@ -226,6 +226,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     var newChatStopping by remember { mutableStateOf(false) }
     var agentPickerOpen by remember { mutableStateOf(false) }
     var manualConnectOpen by remember { mutableStateOf(false) }
+    var builtinLoginOpen by remember { mutableStateOf(false) }
+    var builtinLoginNotice by remember { mutableStateOf<String?>(null) }
 
     // 授权码登录第一步拿到的 GitHub 授权页也走内置浏览器；flux://github-link 回跳由
     // shouldOverrideUrlLoading 交回系统，再由 MainActivity 分发给 GitHubLinkBus。
@@ -291,6 +293,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             newChatOpen = false
             newChatSending = false
             newChatStopping = false
+            builtinLoginOpen = false
             agentPickerOpen = false
             designExitOpen = false
             deleteConversationId = null
@@ -321,6 +324,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     vm.loadGitHubAccount()
                 }
                 V2Route.Subscriptions -> {
+                    vm.loadBuiltinModels(force = true)
                     vm.loadSubscriptionProfiles()
                     vm.loadCodexAccount()
                     vm.loadClaudeAccount()
@@ -338,6 +342,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 Lifecycle.Event.ON_RESUME -> {
                     vm.setForeground(true)
                     vm.refresh(quiet = true)
+                    if (app.account != null) vm.loadBuiltinModels(force = true)
                     UpdateCenter.onForeground()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
@@ -434,6 +439,15 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         )
         val current = chat ?: run {
             Log.w(FLUX_UX_LOG_TAG, "send ignored: no active chat")
+            return
+        }
+        if (current.builtin != null && app.account == null) {
+            draftStore.updateDraft(newChatDraftScope, text, draftAttachments.toList())
+            builtinLoginOpen = true
+            return
+        }
+        if (current.builtin != null && app.builtinModels?.hasInsufficientBalance == true) {
+            draftAttachmentError = "内置模型余额不足，请先充值；当前草稿已保留"
             return
         }
         if (current.builtin != null && current.permissionMode != "normal") {
@@ -646,7 +660,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             V2Boot.LOGIN -> V2LoginScreen(
                 onSignedIn = { vm.onSignedIn(it) },
                 onManualConnected = { vm.onManualConnected() },
-                hint = app.bootError,
+                hint = builtinLoginNotice ?: app.bootError,
                 onCheckUpdate = { UpdateCenter.checkManually() },
             )
 
@@ -867,12 +881,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             extraTop = extraTop,
                             showBack = showBack,
                             onBack = { route = V2Route.Profile },
-                            onRefresh = {
-                                vm.loadSubscriptionProfiles()
-                                vm.loadCodexAccount()
-                                vm.loadClaudeAccount()
-                            },
                             profiles = app.subscriptionProfiles,
+                            account = app.account,
+                            builtinStatus = app.builtinModels,
+                            builtinLoading = app.builtinModelsLoading,
+                            builtinError = app.builtinModelsError,
+                            onOpenBuiltinAction = { openInternalBrowser(it) },
+                            onRefreshBuiltin = { vm.loadBuiltinModels(force = true) },
                         )
 
                         V2Route.DesignCanvas -> DesignCanvasScreen(
@@ -1076,7 +1091,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
                                     modelOptions = personalModelChoices(active.agentId,
-                                        !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey) + modelsForAgent(
+                                        !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey,
+                                        app.builtinModels) + builtinLoginChoices(app.account != null) + modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
                                     ),
@@ -1094,6 +1110,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         )
                                     },
                                     onSwitchModel = { option ->
+                                        if (option.loginRequired) {
+                                            draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                            builtinLoginOpen = true
+                                            return@V2ChatScreen
+                                        }
                                         if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
                                         chat = chat?.copy(
                                             model = option.model,
@@ -1101,6 +1122,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         )
                                     },
                                     onSwitchBuiltinModel = { option ->
+                                        if (option.loginRequired) {
+                                            draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                            builtinLoginOpen = true
+                                            return@V2ChatScreen
+                                        }
                                         if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
                                         chat = chat?.copy(
                                             permissionMode = "normal",
@@ -1182,6 +1208,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onOpenChanges = { route = V2Route.Changes(current.taskId) },
                             draftAccountKey = draftAccountKey,
                             draftNodeKey = draftNodeKey,
+                            builtinStatus = app.builtinModels,
                         )
 
                         is V2Route.Confirmation -> V2ConfirmationScreen(
@@ -1514,6 +1541,22 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             options = agentsForDevice(device),
                             onPick = { createChat(it) },
                             onDismiss = { newChatOpen = false },
+                        )
+                    }
+
+                    if (builtinLoginOpen) {
+                        FluxConfirmDialog(
+                            title = "登录后使用内置模型",
+                            message = "Flux 会自动开通内置模型。当前文字和附件草稿会保留，登录完成后不会自动发送。",
+                            confirmLabel = "去登录",
+                            dismissLabel = "继续使用其他模型",
+                            destructive = false,
+                            onConfirm = {
+                                builtinLoginOpen = false
+                                builtinLoginNotice = "登录 Flux 后即可使用内置模型，当前草稿已保留，登录后不会自动发送"
+                                vm.showDevices()
+                            },
+                            onDismiss = { builtinLoginOpen = false },
                         )
                     }
 

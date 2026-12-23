@@ -55,17 +55,24 @@ export function setAuth(auth: CloudAuth): void {
   memoryAuth = auth;
   try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(auth)); }
   catch { /* Private storage: keep the current session in memory. */ }
+  notifyAuthChanged();
 }
 export function clearAuth(): void {
   memoryAuth = null;
   bootstrapInFlight = null;
   try { window.localStorage.removeItem(STORAGE_KEY); }
   catch { /* In-memory session is still cleared. */ }
+  notifyAuthChanged();
 }
 export function getAccessToken(): string | null { return getAuth()?.accessToken ?? null; }
 export function isAuthValid(auth: CloudAuth | null): boolean { return auth !== null && Date.now() < auth.expiresAt - EXPIRY_SKEW_MS; }
 export function buildLoginUrl(next: string): string {
   return `${CLOUD_BASE_URL}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`;
+}
+
+export const FLUX_AUTH_CHANGED = "flux:auth-changed";
+function notifyAuthChanged(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(FLUX_AUTH_CHANGED));
 }
 
 class CloudRequestError extends Error {
@@ -96,6 +103,13 @@ async function postCloud(path: string, body: unknown): Promise<CloudAuth> {
   if (!auth) throw new CloudRequestError("账号云返回的令牌无法解析，请重新登录", 502);
   setAuth(auth);
   return auth;
+}
+export async function logoutAuth(): Promise<void> {
+  let failure: unknown = null;
+  try { await cloudRequest("/cloud/logout", {}); }
+  catch (error) { failure = error; }
+  finally { clearAuth(); }
+  if (failure) throw failure;
 }
 export async function loginWithPassword(identifier: string, password: string): Promise<CloudAuth> {
   const auth = await postCloud("/cloud/login", { identifier: identifier.trim(), password });

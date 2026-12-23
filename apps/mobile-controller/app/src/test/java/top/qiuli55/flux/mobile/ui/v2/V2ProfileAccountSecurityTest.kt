@@ -54,6 +54,7 @@ class V2ProfileAccountSecurityTest {
     @Test
     fun `account security row is visible`() {
         render()
+        rule.onNodeWithText("更多设置").performClick()
         rule.onNodeWithText("账号与安全").performScrollTo().assertIsDisplayed()
     }
 
@@ -69,6 +70,7 @@ class V2ProfileAccountSecurityTest {
     @Test
     fun `account security row opens account security`() {
         render()
+        rule.onNodeWithText("更多设置").performClick()
         rule.onNodeWithText("账号与安全").performScrollTo().performClick()
 
         assertEquals(1, securityCount)
@@ -78,6 +80,7 @@ class V2ProfileAccountSecurityTest {
     @Test
     fun `interaction preferences row opens settings`() {
         render()
+        rule.onNodeWithText("更多设置").performClick()
         rule.onNodeWithText("交互偏好").performScrollTo().performClick()
 
         assertEquals(0, securityCount)

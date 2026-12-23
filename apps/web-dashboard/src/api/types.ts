@@ -503,6 +503,10 @@ export interface Task {
   run_id: string | null;
   /** 任务级模型覆盖；null = 用所属 Agent 的默认模型 */
   model?: string | null;
+  model_source?: "native" | "byok" | "flux";
+  offer_id?: string | null;
+  price_version?: string | null;
+  selection_revision?: number | null;
   /** 任务级模型来自哪条 key 库条目；null = 原生模型 */
   api_key_id?: string | null;
   /** 对话即 bot：自定义 bot 名称；null = 用需求首行兜底 */

@@ -239,6 +239,8 @@ export const api = {
       ...(taskId ? { task_id: taskId } : {}),
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
+  getCommerceCatalog: (runtime: string) => getData<unknown>("GET", `/commerce/catalog${query({ runtime, mode: "normal" })}`),
+  getCommerceCapabilities: () => getData<unknown>("GET", "/commerce/capabilities"),
   /** 思考档位能力（后端是唯一权威：是否支持、可用档位、不支持的中文原因）。 */
   getThinkingCapability: (runtime: string, model = "") =>
     getData<ThinkingCapability>(
@@ -276,6 +278,12 @@ export const api = {
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
     model?: string | null;
+    model_source?: "native" | "byok" | "flux";
+    offer_id?: string;
+    price_version?: string;
+    selection_revision?: number;
+    client_message_id?: string;
+    grant_id?: string;
     key_id?: string | null;
     source_ref?: string;
     /** bot 自定义名称（对话即 bot） */
@@ -406,10 +414,17 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  sendTaskMessage: (taskId: string, content: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
-  continueTask: (taskId: string, content: string, failedChangeId?: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
+  sendTaskMessage: (taskId: string, content: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
+      content,
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+    }),
+  continueTask: (taskId: string, content: string, failedChangeId?: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
+      content,
+      failed_change_id: failedChangeId,
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+    }),
   getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
   updateAssistantSettings: (preferences: AssistantPreferences) =>
     getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
@@ -428,11 +443,11 @@ export const api = {
     getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
-  startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>
+  startTask: (taskId: string, confirmation?: ConfirmationItem[], paid?: { grantId: string; clientMessageId: string }) =>
     getData<TaskStartOutcome>(
       "POST",
       `/tasks/${taskId}/start`,
-      confirmation ? { confirmation } : {},
+      { ...(confirmation ? { confirmation } : {}), ...(paid ? { grant_id: paid.grantId, client_message_id: paid.clientMessageId } : {}) },
     ),
   setDecisionMode: (taskId: string, mode: DecisionMode) =>
     getData<Task>("POST", `/tasks/${taskId}/decision-mode`, { mode }),

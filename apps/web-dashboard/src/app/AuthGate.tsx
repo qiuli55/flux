@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { bootstrapAuth, buildLoginUrl, loginWithPassword, type AuthBootstrap } from "../api/auth";
+import { bootstrapAuth, buildLoginUrl, FLUX_AUTH_CHANGED, getAuth, loginWithPassword, type AuthBootstrap } from "../api/auth";
 import { BrandMark } from "../brand/BrandMark";
 import { StartupScreen } from "../desktop/StartupScreen";
 
@@ -27,6 +27,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
       .finally(() => { if (alive.current) setChecking(false); });
     return () => { alive.current = false; };
   }, []);
+
+  useEffect(() => {
+    const sync = () => {
+      if (!getAuth()) setOutcome("login-required");
+      else if (outcome === "login-required") {
+        void bootstrapAuth(true).then(setOutcome).catch((reason: unknown) => setError(messageFrom(reason)));
+      }
+    };
+    const syncStorage = (event: StorageEvent) => { if (event.key === "flux.cloud.session") sync(); };
+    window.addEventListener(FLUX_AUTH_CHANGED, sync);
+    window.addEventListener("storage", syncStorage);
+    return () => {
+      window.removeEventListener(FLUX_AUTH_CHANGED, sync);
+      window.removeEventListener("storage", syncStorage);
+    };
+  }, [outcome]);
 
   async function checkAgain() {
     if (checking) return;

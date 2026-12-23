@@ -12,6 +12,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
+import { buildLoginUrl, getAuth } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -52,6 +53,8 @@ import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
+import { agentDisplayName } from "../utils/agentDisplayName";
+import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -442,10 +445,10 @@ function AgentRoster({
           {agents.map((agent, index) => (
             <div className="card m-agent" key={agent.id}>
               <span className={`tm-ava a${(index % 4) + 1}`}>
-                {agent.spec.name.slice(0, 2).toUpperCase()}
+                {agentDisplayName(agent.spec.name).slice(0, 2).toUpperCase()}
               </span>
               <div className="m-agent-main">
-                <b>{agent.spec.name}</b>
+                <b>{agentDisplayName(agent.spec.name)}</b>
                 <i>
                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role} ·{" "}
                   {RUNTIME_LABELS[agent.spec.runtime ?? "dsh"] ?? agent.spec.runtime ?? "dsh"} · 已执行{" "}
@@ -521,13 +524,28 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [changes, setChanges] = useState<Change[]>([]);
   const [assembling, setAssembling] = useState(false);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => {
+    try { return window.sessionStorage.getItem("flux.solo.login-draft") ?? ""; }
+    catch { return ""; }
+  });
+  useEffect(() => {
+    try {
+      if (getAuth()) window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Memory is enough. */ }
+  }, []);
+  useEffect(() => {
+    try {
+      if (draft) window.sessionStorage.setItem("flux.solo.login-draft", draft);
+      else window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Storage may be unavailable. */ }
+  }, [draft]);
   const [sending, setSending] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
   const [queue, setQueue] = useState<ConversationQueue>({ supported: false, items: [] });
   const [queueBusy, setQueueBusy] = useState<number | null>(null);
   const activeSendOperationsRef = useRef(0);
   const sendPromiseRef = useRef<Promise<void> | null>(null);
+  const sendOperationsRef = useRef(new Set<Promise<void>>());
   const cancelRequestedRef = useRef(false);
   const draftRevisionRef = useRef(0);
   const queueRetryRef = useRef<{
@@ -642,6 +660,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     return picked?.spec.runtime ?? "dsh";
   }, [task?.agent_id, taskAgentId, agents]);
   const thinkingModel = task?.model ?? "";
+  const builtin = useBuiltinModelSelection(thinkingRuntime);
+  const selectedBuiltin = task?.model_source === "flux"
+    ? builtin.offers.find((offer) => offer.model === task.model) ?? null
+    : builtin.selectedOffer;
   const taskChanges = useMemo(() => taskId ? changes.filter((change) => change.task_id === taskId) : [], [changes, taskId]);
   const latestTaskChanges = useMemo(() => [...new Map(taskChanges.map((change) => [change.file_path, change])).values()], [taskChanges]);
   const latestTaskChangeIds = useMemo(() => new Set(latestTaskChanges.map((change) => change.id)), [latestTaskChanges]);
@@ -668,7 +690,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     const picked = agents.find((agent) => agent.id === agentId);
     if (!picked) return "内置 DSH（默认）";
     const runtime = picked.spec.runtime ?? "dsh";
-    return `${picked.spec.name} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
+    return `${agentDisplayName(picked.spec.name)} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
   }, [taskAgentId, agents, desktopMode, task]);
   /** CLI runtime 是否已接入（内置 DSH 恒可用；未接入的选了也会在起 Run 时被拒） */
   const runtimeReady = (runtime: string) =>
@@ -1001,7 +1023,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const streamLive = stream.live;
   const effectiveRunning = sending || taskRunning;
   const hasDraft = draft.trim().length > 0;
-  const canQueue = queue.supported && effectiveRunning && pendingDecision === null;
+  const canQueue = queue.supported && effectiveRunning && pendingDecision === null && task?.model_source !== "flux";
   const sendEnabled = hasDraft && !stopBusy && (!effectiveRunning || canQueue);
   const composerAction = stopBusy
     ? "stopping"
@@ -1017,6 +1039,9 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setStopBusy(true);
     stopStream();
     try {
+      // A late send response may start a run. Wait for it before cancelling the
+      // authoritative task so the stop action also covers that newly started run.
+      await Promise.allSettled([...sendOperationsRef.current]);
       const updated = await api.cancelTask(taskId);
       setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       toast("已停止本轮执行");
@@ -1124,6 +1149,7 @@ ${content}` : content;
     };
 
     if (canQueue) {
+      cancelRequestedRef.current = false;
       const mode = prefs.runningMessageStrategy;
       const retry = queueRetryRef.current;
       const request = retry?.target === target && retry.content === payload && retry.mode === mode
@@ -1155,6 +1181,8 @@ ${content}` : content;
           finishOperation();
         }
       })();
+      sendOperationsRef.current.add(operation);
+      void operation.finally(() => sendOperationsRef.current.delete(operation));
       await operation;
       return;
     }
@@ -1167,7 +1195,14 @@ ${content}` : content;
     resetStream();
     const operation = (async () => {
       try {
-        const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
+        if (builtin.selectedOffer && task?.model_source !== "flux") throw new Error("请先创建使用内置模型的对话，再发送这条消息");
+        const authorization = task?.model_source === "flux" ? await builtin.authorizeTask(task) : null;
+        const paid = authorization && task?.model_source === "flux"
+          ? { ...authorization, selectionRevision: task.selection_revision ?? 1 }
+          : null;
+        const outcome = desktopMode && taskFinal
+          ? await api.continueTask(target, payload, undefined, paid ?? undefined)
+          : await api.sendTaskMessage(target, payload, paid ?? undefined);
         if (cancelRequestedRef.current) return;
         setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
         setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
@@ -1182,6 +1217,8 @@ ${content}` : content;
         finishOperation();
       }
     })();
+    sendOperationsRef.current.add(operation);
+    void operation.finally(() => sendOperationsRef.current.delete(operation));
     sendPromiseRef.current = operation;
     try {
       await operation;
@@ -1189,7 +1226,7 @@ ${content}` : content;
       if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
   }, [draft, quote, stopBusy, taskId, canQueue, effectiveRunning, prefs.runningMessageStrategy,
-    desktopMode, taskFinal, resetStream, reloadQueue]);
+    desktopMode, taskFinal, resetStream, reloadQueue, builtin, task]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1582,7 +1619,8 @@ ${content}` : content;
     // 新一轮执行：清掉上一轮的过程行，时间线从这次 Run 重新开始
     resetStream();
     try {
-      const outcome = await api.startTask(task.id, confirmDraft ?? undefined);
+      const authorization = await builtin.authorizeTask(task);
+      const outcome = await api.startTask(task.id, confirmDraft ?? undefined, authorization ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
       toast(`已开始执行（Run ${outcome.run.run_id.slice(0, 8)}）`);
       await reloadMessages();
@@ -1791,7 +1829,9 @@ ${content}` : content;
     }
     setSending(true);
     try {
-      const outcome = await api.sendTaskMessage(created.id, pending.payload);
+      const authorization = await builtin.authorizeTask(created);
+      const paid = authorization ? { ...authorization, selectionRevision: created.selection_revision ?? 1 } : null;
+      const outcome = await api.sendTaskMessage(created.id, pending.payload, paid ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === created.id ? outcome.task : item)));
       const page = await api.listTaskMessages(created.id, { limit: 30 });
       setMessages(page.items);
@@ -1802,7 +1842,7 @@ ${content}` : content;
     } finally {
       setSending(false);
     }
-  }, [selectTask]);
+  }, [selectTask, builtin]);
 
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });
@@ -2649,6 +2689,7 @@ ${content}` : content;
               </div>
               <SoloChat
                 taskId={taskId}
+                agentName={agentDisplayName(agents.find((agent) => agent.id === task?.agent_id)?.spec.name ?? "flux")}
                 messages={messages}
                 hasMore={hasMore}
                 loading={msgLoading}
@@ -2743,7 +2784,7 @@ ${content}` : content;
                       }}
                     >
                       <Icon name="bot" />
-                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent"}` : ""}</span>
+                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agentDisplayName(agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent")}` : ""}</span>
                       <i className="sp-caret">⌄</i>
                     </button>
                     <div
@@ -2781,7 +2822,7 @@ ${content}` : content;
                             >
                               <span className="st-ic">{active ? "◉" : "◯"}</span>
                               <div>
-                                <b>{agent.spec.name}</b>
+                                <b>{agentDisplayName(agent.spec.name)}</b>
                                 <i>
                                   {RUNTIME_LABELS[runtime] ?? runtime} ·{" "}
                                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role}
@@ -2853,6 +2894,34 @@ ${content}` : content;
                       </button>
                     </div>
                   </div>
+                </div>
+                <div className="strat-wrap">
+                  <select
+                    aria-label="模型来源"
+                    className="strat-pill"
+                    value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                    disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                    onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                  >
+                    <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                    {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                    {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                  </select>
+                  {builtin.loginRequired ? (
+                    <button type="button" className="strat-pill" onClick={() => {
+                      try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
+                      toast("登录后请重新确认发送，当前文字已保留");
+                      window.location.assign(buildLoginUrl(window.location.href));
+                    }}>登录 Flux 使用内置模型</button>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                    <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                      <option value="">选择执行设备</option>
+                      {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                    </select>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.status?.balance_minor === 0 ? <span className="fx-d" role="alert">内置模型余额不足，请先充值</span> : null}
+                  {builtin.error ? <span className="fx-d" title={builtin.error}>内置模型暂不可用</span> : null}
                 </div>
                 {desktopMode ? (
                   <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>
@@ -3141,6 +3210,8 @@ ${content}` : content;
         permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
         thinkingLevel={thinkingCapability?.supported ? thinkingLevel : undefined}
         agentId={taskAgentId}
+        builtinOffer={builtin.selectedOffer}
+        builtinDeviceId={builtin.deviceId}
         onClose={() => {
           setCreateBotOpen(false);
           const pending = pendingSendRef.current;

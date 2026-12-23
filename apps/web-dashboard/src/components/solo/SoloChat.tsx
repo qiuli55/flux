@@ -73,6 +73,7 @@ function ClarifyBlock({
 
 interface Props {
   taskId: string | null;
+  agentName?: string;
   messages: TaskMessage[];
   hasMore: boolean;
   loading: boolean;
@@ -90,6 +91,7 @@ interface Props {
 
 export function SoloChat({
   taskId,
+  agentName = "flux",
   messages,
   hasMore,
   loading,
@@ -372,7 +374,7 @@ export function SoloChat({
                 )}
                 <div className="msg-body">
                   <div className="msg-meta">
-                    {isUser ? "你" : "Flux"} · {clockOf(message.created_at)}
+                    {isUser ? "你" : agentName} · {clockOf(message.created_at)}
                   </div>
                   {card ? (
                     <StructuredMessageCard card={card} content={message.content} />
@@ -495,7 +497,7 @@ export function SoloChat({
             <div className="msg msg-typing">
               <span className="ava ava-flux">{FLUX_AVATAR}</span>
               <div className="msg-body">
-                <div className="msg-meta">Flux</div>
+                <div className="msg-meta">{agentName}</div>
                 <ThinkingLoader variant="plain" size="sm" phases={["正在思考"]} />
               </div>
             </div>

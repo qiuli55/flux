@@ -21,15 +21,19 @@ import kotlinx.serialization.json.JsonPrimitive
 import top.qiuli55.flux.mobile.data.SubscriptionProfile
 import top.qiuli55.flux.mobile.data.SubscriptionRuntime
 import top.qiuli55.flux.mobile.data.AccountSession
+import top.qiuli55.flux.mobile.data.AccountSessionExpired
 import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.ApiKeyEntry
 import top.qiuli55.flux.mobile.data.BillingOverview
 import top.qiuli55.flux.mobile.data.BillingPrices
+import top.qiuli55.flux.mobile.data.BuiltinModelStatus
+import top.qiuli55.flux.mobile.data.BuiltinModelsApi
 import top.qiuli55.flux.mobile.data.billingSyncFailure
 import top.qiuli55.flux.mobile.data.ClaudeAccountStatus
 import top.qiuli55.flux.mobile.data.ClaudeLoginSession
 import top.qiuli55.flux.mobile.data.CloudApi
+import top.qiuli55.flux.mobile.data.CloudApiException
 import top.qiuli55.flux.mobile.data.CodexAccountStatus
 import top.qiuli55.flux.mobile.data.CodexLoginSession
 import top.qiuli55.flux.mobile.data.ConnectionConfig
@@ -64,6 +68,9 @@ enum class V2Boot { LOADING, LOGIN, DEVICES, READY }
 data class V2AppState(
     val boot: V2Boot = V2Boot.LOADING,
     val account: AccountSession? = null,
+    val builtinModels: BuiltinModelStatus? = null,
+    val builtinModelsLoading: Boolean = false,
+    val builtinModelsError: String? = null,
     val devices: List<DeviceInfo> = emptyList(),
     val tasks: List<Task> = emptyList(),
     val agents: List<V2Agent> = emptyList(),
@@ -136,7 +143,9 @@ data class V2AppState(
     val finishedCount: Int get() = chatTasks.count { it.isFinished }
 }
 
-class V2AppViewModel : FluxViewModel() {
+class V2AppViewModel(
+    private val builtinModelsApi: (String) -> BuiltinModelsApi = ::CloudApi,
+) : FluxViewModel() {
 
     private var bootJob: Job? = null
     private var devicesJob: Job? = null
@@ -147,6 +156,9 @@ class V2AppViewModel : FluxViewModel() {
     private var connectorsJob: Job? = null
     private var billingJob: Job? = null
     private var accountSecurityJob: Job? = null
+    private var builtinModelsJob: Job? = null
+    private var builtinModelsGeneration = 0L
+    private var accountGeneration = 0L
     private var foreground = true
 
     var workspaceViewModels: ViewModelStoreOwner = newWorkspaceViewModels()
@@ -196,7 +208,10 @@ class V2AppViewModel : FluxViewModel() {
                 )
                 when (boot) {
                     V2Boot.DEVICES -> loadDevices()
-                    V2Boot.READY -> refresh()
+                    V2Boot.READY -> {
+                        refresh()
+                        loadBuiltinModels()
+                    }
                     else -> Unit
                 }
             } catch (e: CancellationException) {
@@ -213,19 +228,28 @@ class V2AppViewModel : FluxViewModel() {
     // ------------------------------------------------------------ 账号与设备
 
     fun onSignedIn(session: AccountSession) {
+        accountGeneration += 1
+        devicesJob?.cancel()
+        devicesJob = null
+        resetBuiltinModels()
         _state.value = _state.value.copy(boot = V2Boot.DEVICES, account = session, error = null)
         loadDevices()
+        loadBuiltinModels()
     }
 
     fun loadDevices() {
         if (_state.value.account == null) return
         if (devicesJob?.isActive == true || _state.value.busyAction?.startsWith("device:") == true) return
+        val generation = accountGeneration
         devicesJob = viewModelScope.launch {
             _state.value = _state.value.copy(loadingDevices = true, error = null)
             try {
                 val (active, list) = FluxEnv.withAccount { session ->
                     session to CloudApi(session.cloudUrl).devices(session.accessToken)
                 }
+                if (generation != accountGeneration ||
+                    _state.value.account?.let { it.cloudUrl != active.cloudUrl || it.username != active.username } != false
+                ) return@launch
                 _state.value = _state.value.copy(
                     loadingDevices = false,
                     account = active,
@@ -235,6 +259,7 @@ class V2AppViewModel : FluxViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (generation != accountGeneration) return@launch
                 _state.value = _state.value.copy(loadingDevices = false, error = readable(e))
             }
         }
@@ -260,6 +285,7 @@ class V2AppViewModel : FluxViewModel() {
                     deviceLabel = device.name.ifBlank { "本机" },
                 )
                 refresh()
+                loadBuiltinModels()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -270,6 +296,7 @@ class V2AppViewModel : FluxViewModel() {
 
     /** 手动连接保存成功后进入主界面。 */
     fun onManualConnected() {
+        resetBuiltinModels()
         viewModelScope.launch {
             val config = runCatching { FluxEnv.settings.config.first() }
                 .getOrDefault(ConnectionConfig())
@@ -325,10 +352,14 @@ class V2AppViewModel : FluxViewModel() {
         leaveWorkspace()
         val boot = if (account == null) V2Boot.LOGIN else V2Boot.DEVICES
         _state.value = V2AppState(boot = boot, account = account)
-        if (account != null) loadDevices()
+        if (account != null) {
+            loadDevices()
+            loadBuiltinModels()
+        }
     }
 
     private fun leaveWorkspace() {
+        resetBuiltinModels()
         // Artifacts, designs and assistant data belong to the selected backend.
         workspaceViewModels.viewModelStore.clear()
         workspaceViewModels = newWorkspaceViewModels()
@@ -353,6 +384,69 @@ class V2AppViewModel : FluxViewModel() {
                 throw e
             } catch (e: Exception) {
                 V2AppState(boot = V2Boot.DEVICES, account = account, error = "退出登录失败，请重试")
+            }
+        }
+    }
+
+    private fun resetBuiltinModels() {
+        builtinModelsGeneration += 1
+        builtinModelsJob?.cancel()
+        builtinModelsJob = null
+        _state.value = _state.value.copy(
+            builtinModels = null,
+            builtinModelsLoading = false,
+            builtinModelsError = null,
+        )
+    }
+
+    /** Only the latest request for the current account may publish balance or models. */
+    fun loadBuiltinModels(force: Boolean = false) {
+        if (_state.value.account == null) {
+            if (_state.value.builtinModels != null || _state.value.builtinModelsLoading) resetBuiltinModels()
+            return
+        }
+        if (builtinModelsJob?.isActive == true) return
+        if (force) resetBuiltinModels()
+        val generation = builtinModelsGeneration
+        val account = _state.value.account ?: return
+        val accountRequest = accountGeneration
+        builtinModelsJob = viewModelScope.launch {
+            _state.value = _state.value.copy(builtinModelsLoading = true, builtinModelsError = null)
+            try {
+                val (active, status) = FluxEnv.withAccount { session ->
+                    session to builtinModelsApi(session.cloudUrl).builtinModels(session.accessToken)
+                }
+                val current = _state.value.account
+                if (generation != builtinModelsGeneration ||
+                    accountRequest != accountGeneration ||
+                    current?.cloudUrl != active.cloudUrl || current.username != active.username
+                ) return@launch
+                _state.value = _state.value.copy(
+                    account = active,
+                    builtinModels = status,
+                    builtinModelsLoading = false,
+                    builtinModelsError = null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation != builtinModelsGeneration || accountRequest != accountGeneration) return@launch
+                if (e is AccountSessionExpired || (e is CloudApiException && e.httpStatus == 401)) {
+                    val current = _state.value.account
+                    if (current?.cloudUrl != account.cloudUrl || current.username != account.username) return@launch
+                    leaveWorkspace()
+                    _state.value = V2AppState(boot = V2Boot.LOGIN, bootError = SESSION_EXPIRED_MESSAGE)
+                    return@launch
+                }
+                _state.value = _state.value.copy(
+                    builtinModels = null,
+                    builtinModelsLoading = false,
+                    builtinModelsError = when {
+                        e is CloudApiException && e.httpStatus == 401 -> SESSION_EXPIRED_MESSAGE
+                        e is CloudApiException && e.httpStatus == 404 -> "当前账号云尚未提供内置模型服务"
+                        else -> "内置模型状态暂时无法读取，请检查网络后重试"
+                    },
+                )
             }
         }
     }
@@ -1484,7 +1578,7 @@ private val agentTints = listOf(
 
 internal fun List<Agent>.toV2Agents(tasks: List<Task>): List<V2Agent> =
     mapIndexed { index, agent ->
-        val name = agent.spec?.name?.takeIf { it.isNotBlank() } ?: agent.id.take(12)
+        val name = agentDisplayName(agent.spec?.name?.takeIf { it.isNotBlank() } ?: agent.id.take(12))
         val running = tasks.count {
             it.agentId == agent.id && it.status.toV2TaskStatus() == V2TaskStatus.RUNNING
         }

@@ -53,6 +53,8 @@ export interface FluxDesktopBridge {
   getState: () => Promise<FluxDesktopState>;
   restartBackend: () => Promise<void>;
   beginLogin: () => Promise<void>;
+  /** Public device ID for account-cloud permits. The device token stays in Electron. */
+  getBuiltinDevice?: () => Promise<{ deviceId: string }>;
   onStateChanged: (callback: (state: FluxDesktopState) => void) => () => void;
   /** 用户自己使用的内置浏览器（真实 WebContentsView）。 */
   userBrowser?: FluxDesktopUserBrowser;

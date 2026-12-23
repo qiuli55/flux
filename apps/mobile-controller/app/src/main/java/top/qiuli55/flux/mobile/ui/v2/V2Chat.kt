@@ -311,8 +311,8 @@ internal fun V2ChatScreen(
     initialDraft: String = "",
     onDraftChange: ((String) -> Unit)? = null,
 ) {
-    val agent = demoAgent(chat.agentId)
-    val authorName = if (chat.isAssistant) "助理" else agent.name
+    val agent = agentOptions.firstOrNull { it.agent.id == chat.agentId }?.agent ?: demoAgent(chat.agentId)
+    val authorName = if (chat.isAssistant) "助理" else agentDisplayName(agent.name)
     // 草稿跨配置变更/低内存重建保留：按账号/节点/任务作用域隔离，切换账号不串号。
     val effectiveDraftKey = draftScopeKey ?: chat.conversationId
     var input by rememberSaveable(effectiveDraftKey) { mutableStateOf(initialDraft) }
@@ -461,6 +461,13 @@ internal fun V2ChatScreen(
     val persistedReply = turn.persistedReply(history.map { it.first })
     val savedReply = persistedReply?.let { it.copy(text = turn.legacyAnswer(it.text)) }
     val displayedMessages = history.filterNot { it.first === persistedReply }
+    val lastDisplayedAgent = displayedMessages.lastOrNull { (message, _) ->
+        message.role == V2MessageRole.AGENT
+    }?.first
+    val streamContinuesAgent = lastDisplayedAgent != null &&
+        displayedMessages.last().first.role == V2MessageRole.AGENT &&
+        (lastDisplayedAgent.runId.isBlank() || stream.runId.isBlank() ||
+            lastDisplayedAgent.runId == stream.runId)
     val firstMessage = history.firstOrNull()?.first
     val traceRun = runSummaries[savedReply?.runId.orEmpty().ifBlank { stream.runId.ifBlank { currentRunId.orEmpty() } }]
     val interruptedRun = traceRun?.takeIf { run ->
@@ -778,8 +785,13 @@ internal fun V2ChatScreen(
                     // 稳定且唯一 key：流式增量刷新时历史气泡不会被当成新 item 重建（滚动位置也不跳），
                     // 收尾时的重复 id 也不会撞 key 崩溃。
                     key = { _, entry -> entry.second },
-                ) { _, entry ->
+                ) { index, entry ->
                     val message = entry.first
+                    val previousMessage = displayedMessages.getOrNull(index - 1)?.first
+                    val showAgentHeader = message.role != V2MessageRole.AGENT ||
+                        previousMessage?.role != V2MessageRole.AGENT ||
+                        (message.runId.isNotBlank() && previousMessage.runId.isNotBlank() &&
+                            message.runId != previousMessage.runId)
                     // 不做入场动画：像微信一样，消息直接出现。
                     if (message.kind == "decision" && pendingApproval != null && message.approvalCard?.id == pendingApproval.id) {
                         ApprovalCardMessage(pendingApproval, message.time,
@@ -791,6 +803,7 @@ internal fun V2ChatScreen(
                         message = message,
                         run = runSummaries[message.runId],
                         agentName = authorName,
+                        showAgentHeader = showAgentHeader,
                         onOpenRunTrace = onOpenRunTrace,
                         onOpenUrl = onOpenUrl,
                         onOpenDesign = onOpenDesign,
@@ -810,10 +823,12 @@ internal fun V2ChatScreen(
                     }
                 }
                 if (showStreamTurn) {
-                    item(key = "stream-author") {
-                        ChatAgentHeader(authorName, savedReply?.let { message ->
-                            { bounds -> openBubbleMenu(message, bounds) }
-                        })
+                    if (!streamContinuesAgent) {
+                        item(key = "stream-author") {
+                            ChatAgentHeader(authorName, savedReply?.let { message ->
+                                { bounds -> openBubbleMenu(message, bounds) }
+                            })
+                        }
                     }
                     val contentInset = Modifier.padding(start = 30.dp)
                     if (timeline.isNotEmpty() || process.errorLines.isNotEmpty()) {
@@ -1960,8 +1975,8 @@ private fun HandoffPreviewCard(text: String) {
 private fun MessageRow(
     message: V2Message,
     run: TaskRunSummary? = null,
-    /** Agent 名行：设计稿里每条回复上方都标一行「Codex」 */
     agentName: String = "",
+    showAgentHeader: Boolean = true,
     onOpenRunTrace: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     onOpenDesign: (String) -> Unit = {},
@@ -2055,8 +2070,10 @@ private fun MessageRow(
         }
         V2MessageRole.AGENT -> {
             Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
-                ChatAgentHeader(agentName) { bounds -> onLongPress(message, bounds) }
-                Spacer(Modifier.height(8.dp))
+                if (showAgentHeader) {
+                    ChatAgentHeader(agentName) { bounds -> onLongPress(message, bounds) }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Column(Modifier.fillMaxWidth().padding(start = 30.dp)) {
                     if (run != null) {
                         RunDurationRow(run) { onOpenRunTrace(run.runId) }

@@ -20,8 +20,8 @@ android {
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
         // 首个将纸间设计系统接入正式启动入口的版本。
-        versionCode = 1051
-        versionName = "0.9.66"
+        versionCode = 1052
+        versionName = "0.9.67"
         testInstrumentationRunner = "androidx.test.ext.junit.AndroidJUnit4"
     }
 
@@ -156,6 +156,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver)
+    testImplementation(libs.kotlinx.coroutines.test)
 
     // Compose UI 测试（JVM / Robolectric）：本机没有可用模拟器，且基线工程没有任何
     // androidTest 基础设施，因此把布局断言放在 :app:testDebugUnitTest 里跑。

@@ -1,0 +1,219 @@
+package top.qiuli55.flux.mobile.ui.v2
+
+import android.os.Looper
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.junit.Before
+import top.qiuli55.flux.mobile.data.AccountSession
+import top.qiuli55.flux.mobile.data.BuiltinModelStatus
+import top.qiuli55.flux.mobile.data.BuiltinModelsApi
+import top.qiuli55.flux.mobile.data.CloudApiException
+import top.qiuli55.flux.mobile.data.FluxEnv
+import top.qiuli55.flux.mobile.data.SettingsStore
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [33])
+@OptIn(ExperimentalCoroutinesApi::class)
+class V2BuiltinModelsViewModelTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+    private class Gate {
+        private var continuation: Continuation<Unit>? = null
+        suspend fun await() = suspendCoroutine<Unit> { continuation = it }
+        fun resume() {
+            val pending = continuation ?: return
+            continuation = null
+            pending.resume(Unit)
+        }
+    }
+
+    private class FakeBuiltinApi : BuiltinModelsApi {
+        var gate: Gate? = null
+        var status = BuiltinModelStatus(
+            state = "ready",
+            balanceMinor = 0,
+            currency = "CNY",
+            observedAt = "2026-12-22T00:00:00Z",
+        )
+        var failure: Exception? = null
+        var failureFor: ((String) -> Exception?)? = null
+        val tokens = mutableListOf<String>()
+        val gates = mutableMapOf<String, Gate>()
+
+        override suspend fun builtinModels(accessToken: String): BuiltinModelStatus {
+            tokens += accessToken
+            println("BUILTIN_TEST request=$accessToken")
+            val responseGate = gates[accessToken] ?: gate
+            if (responseGate != null) {
+                withContext(NonCancellable) { responseGate.await() }
+            }
+            (failureFor?.invoke(accessToken) ?: failure)?.let { throw it }
+            return status
+        }
+    }
+
+    private fun signedIn(vm: V2AppViewModel, username: String) {
+        val session = AccountSession(
+            accessToken = "$username-token",
+            refreshToken = "refresh",
+            username = username,
+            expiresAtEpochSec = System.currentTimeMillis() / 1000 + 3600,
+        )
+        testSession = session
+        vm.onSignedIn(session)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun viewModel(api: FakeBuiltinApi, username: String): V2AppViewModel {
+        return V2AppViewModel { api }.also { viewModel ->
+            dispatcher.scheduler.advanceUntilIdle()
+            shadowOf(Looper.getMainLooper()).idle()
+            signedIn(viewModel, username)
+        }
+    }
+
+    private fun awaitCondition(condition: () -> Boolean) {
+        repeat(100) {
+            if (condition()) return
+            dispatcher.scheduler.advanceUntilIdle()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        throw AssertionError(
+            "Condition not met. tokens=${apiForDiagnostics?.tokens}, " +
+                "state=${stateForDiagnostics?.value}",
+        )
+    }
+
+    @Before
+    fun installStore() {
+        Dispatchers.setMain(dispatcher)
+        testSession = null
+        apiForDiagnostics = null
+        stateForDiagnostics = null
+        FluxEnv.installSettingsForTest(SettingsStore(RuntimeEnvironment.getApplication()))
+        FluxEnv.installForTest(
+            read = { testSession },
+            save = { _, renewed -> testSession = renewed; true },
+            expire = { testSession = null },
+            refresh = { session -> session.copy(accessToken = session.accessToken + "-renewed") },
+            checkAccess = { },
+        )
+    }
+
+    @After
+    fun resetDispatcher() {
+        Dispatchers.resetMain()
+    }
+
+    companion object {
+        private var testSession: AccountSession? = null
+        private var apiForDiagnostics: FakeBuiltinApi? = null
+        private var stateForDiagnostics: kotlinx.coroutines.flow.StateFlow<V2AppState>? = null
+    }
+
+    @Test
+    fun `zero balance remains ready and late account response is discarded`() {
+        val api = FakeBuiltinApi()
+        apiForDiagnostics = api
+        api.status = api.status.copy(balanceMinor = 100)
+        val vm = viewModel(api, "first")
+        stateForDiagnostics = vm.state
+        apiForDiagnostics = api
+        awaitCondition { vm.state.value.builtinModels != null }
+        api.tokens.clear()
+        api.status = api.status.copy(balanceMinor = 0)
+        val firstResponse = Gate()
+        api.gates["first-token"] = firstResponse
+        vm.loadBuiltinModels(force = true)
+        shadowOf(Looper.getMainLooper()).idle()
+        awaitCondition { api.tokens.contains("first-token") }
+        api.tokens.clear()
+        api.tokens += "first-token"
+        signedIn(vm, "second")
+        println("BUILTIN_TEST after-second state=" + vm.state.value)
+        awaitCondition { vm.state.value.builtinModels != null }
+        val completedSecondRequests = api.tokens.count { it == "second-token" }
+        assertTrue(api.tokens.containsAll(listOf("first-token", "second-token")))
+        assertTrue(vm.state.value.builtinModels?.hasInsufficientBalance == true)
+        firstResponse.resume()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("second", vm.state.value.account?.username)
+        assertTrue(vm.state.value.builtinModels?.isReady == true)
+        assertEquals(0L, vm.state.value.builtinModels?.balanceMinor)
+        assertTrue(vm.state.value.builtinModels?.hasInsufficientBalance == true)
+        assertEquals(1, api.tokens.count { it == "first-token" })
+        assertEquals(completedSecondRequests, api.tokens.count { it == "second-token" })
+    }
+
+    @Test
+    fun `refresh reuses an active request for the same account`() {
+        val api = FakeBuiltinApi()
+        val vm = viewModel(api, "same")
+        awaitCondition { vm.state.value.builtinModels != null }
+        val response = Gate()
+        api.gates["same-token"] = response
+        vm.loadBuiltinModels(force = true)
+        awaitCondition { api.tokens.count { it == "same-token" } == 2 }
+        vm.loadBuiltinModels(force = true)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(2, api.tokens.count { it == "same-token" })
+        response.resume()
+        dispatcher.scheduler.advanceUntilIdle()
+    }
+
+    @Test
+    fun `expired account leaves builtin state and balance cleared`() {
+        val api = FakeBuiltinApi().apply {
+            failure = CloudApiException("unauthorized", "expired", 401)
+        }
+        FluxEnv.installForTest(
+            read = { testSession },
+            save = { _, renewed -> testSession = renewed; true },
+            expire = { testSession = null },
+            refresh = { throw CloudApiException("unauthorized", "expired", 401) },
+            checkAccess = { throw CloudApiException("unauthorized", "expired", 401) },
+        )
+        val vm = viewModel(api, "expired")
+        vm.loadBuiltinModels(force = true)
+        awaitCondition { vm.state.value.boot == V2Boot.LOGIN }
+
+        assertEquals(V2Boot.LOGIN, vm.state.value.boot)
+        assertNull(vm.state.value.account)
+        assertNull(vm.state.value.builtinModels)
+    }
+
+    @Test
+    fun `unavailable service never becomes a zero balance`() {
+        val api = FakeBuiltinApi().apply {
+            failure = CloudApiException("not_found", "missing", 404)
+        }
+        val vm = viewModel(api, "tester")
+        vm.loadBuiltinModels(force = true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull(vm.state.value.builtinModels)
+        assertEquals("当前账号云尚未提供内置模型服务", vm.state.value.builtinModelsError)
+    }
+}

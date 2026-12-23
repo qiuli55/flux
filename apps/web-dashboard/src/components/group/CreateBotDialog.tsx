@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import type { DecisionMode, PermissionMode, Task, ThinkingLevel } from "../../api/types";
+import { authorizeBuiltinMessage, type BuiltinOffer } from "../../api/builtinModels";
 import { api } from "../../api/client";
 import { Modal } from "../../shell/Overlay";
 import { Button, Field, Input } from "../../shell/ui";
@@ -30,6 +31,8 @@ interface CreateBotDialogProps {
   /** 新建对话的思考档位（沿用输入栏旁选择器；不支持时不传） */
   thinkingLevel?: ThinkingLevel;
   agentId?: string | null;
+  builtinOffer?: BuiltinOffer | null;
+  builtinDeviceId?: string;
 }
 
 function randomPair() {
@@ -50,6 +53,8 @@ export function CreateBotDialog({
   permissionMode,
   thinkingLevel,
   agentId = null,
+  builtinOffer = null,
+  builtinDeviceId = "",
 }: CreateBotDialogProps) {
   const [name, setName] = useState("");
   const [shape, setShape] = useState<string>(DEFAULT_AVATAR_SHAPE);
@@ -76,6 +81,7 @@ export function CreateBotDialog({
     setBusy(true);
     setError(null);
     try {
+      const authorization = builtinOffer ? await authorizeBuiltinMessage(builtinOffer, builtinDeviceId) : null;
       const task = await api.createTask({
         description: trimmed,
         project_id: projectId,
@@ -83,10 +89,19 @@ export function CreateBotDialog({
         permission_mode: permissionMode,
         thinking_level: thinkingLevel,
         agent_id: agentId,
+        ...(builtinOffer ? {
+          model_source: "flux" as const,
+          model: builtinOffer.model,
+          offer_id: builtinOffer.offerId,
+          price_version: builtinOffer.priceVersion,
+          selection_revision: 1,
+          client_message_id: authorization?.clientMessageId,
+          grant_id: authorization?.grantId,
+        } : {}),
         bot_name: trimmed,
         avatar_shape: shape,
         avatar_color: color,
-        start: false,
+        start: Boolean(builtinOffer),
       });
       onCreated(task);
       onClose();
@@ -104,6 +119,8 @@ export function CreateBotDialog({
     permissionMode,
     thinkingLevel,
     agentId,
+    builtinOffer,
+    builtinDeviceId,
     onCreated,
     onClose,
   ]);

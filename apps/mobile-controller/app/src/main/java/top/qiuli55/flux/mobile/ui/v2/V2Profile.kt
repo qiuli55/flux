@@ -66,6 +66,7 @@ fun V2ProfileScreen(
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     var diagnosticsOpen by remember { mutableStateOf(false) }
     var teamOpen by rememberSaveable { mutableStateOf(false) }
+    var moreSettingsOpen by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -96,23 +97,40 @@ fun V2ProfileScreen(
             subtitle = if (connectorCount > 0) "$connectorCount 个已连接" else "GitHub 与 MCP",
         )
         FluxSettingRow(FluxIcons.key, "模型与密钥", onOpenKeys, subtitle = "管理密钥与连通性检查")
-        FluxSettingRow(FluxIcons.person, "团队模式", { teamOpen = true }, subtitle = "子 Agent 池与并发上限")
-        FluxSettingRow(FluxIcons.shield, "诊断与日志", { diagnosticsOpen = true }, subtitle = "仅保留本机最近一次崩溃，不自动上传")
-        FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
         FluxSettingRow(
-            FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
-            subtitle = paperThemeLabel(currentMode),
+            FluxIcons.settings, "更多设置", { moreSettingsOpen = true },
+            subtitle = "团队、设备、外观、交互偏好与更新", isLast = true,
         )
-        FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
-        FluxSettingRow(
-            FluxIcons.settings, "设备与连接", onOpenDevices,
-            subtitle = if (deviceCount > 0) "当前设备 · $deviceName" else "查看账号下的设备",
-        )
-        FluxSettingRow(FluxIcons.globe, "内置浏览器", onOpenBrowser, subtitle = "打开网页或链接")
-        FluxSettingRow(
-            FluxIcons.download, "检查更新", onCheckUpdate,
-            subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
-        )
+    }
+
+    if (moreSettingsOpen) {
+        SheetFrame(onDismiss = { moreSettingsOpen = false }, maxHeightFraction = .9f) {
+            Text(
+                "更多设置",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                style = FluxTheme.type.titleL,
+                color = FluxTheme.colors.ink,
+            )
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                FluxSettingRow(FluxIcons.person, "团队模式", { teamOpen = true }, subtitle = "子 Agent 池与并发上限")
+                FluxSettingRow(
+                    FluxIcons.settings, "设备与连接", onOpenDevices,
+                    subtitle = if (deviceCount > 0) "当前设备 · $deviceName" else "查看账号下的设备",
+                )
+                FluxSettingRow(
+                    FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
+                    subtitle = paperThemeLabel(currentMode),
+                )
+                FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
+                FluxSettingRow(FluxIcons.shield, "诊断与日志", { diagnosticsOpen = true }, subtitle = "仅保留本机最近一次崩溃，不自动上传")
+                FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
+                FluxSettingRow(FluxIcons.globe, "内置浏览器", onOpenBrowser, subtitle = "打开网页或链接")
+                FluxSettingRow(
+                    FluxIcons.download, "检查更新", onCheckUpdate,
+                    subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
+                )
+            }
+        }
     }
 
     if (diagnosticsOpen) LocalDiagnosticsDialog { diagnosticsOpen = false }
@@ -189,6 +207,10 @@ private fun paperThemeLabel(mode: ThemeMode): String = when (mode) {
 }
 
 internal val PROFILE_SETTINGS_TITLES = listOf(
-    "订阅与账号", "连接器", "模型与密钥", "团队模式", "交互偏好", "外观与偏好",
-    "账号与安全", "设备与连接", "内置浏览器", "检查更新",
+    "订阅与账号", "连接器", "模型与密钥", "更多设置",
+)
+
+internal val PROFILE_MORE_SETTINGS_TITLES = listOf(
+    "团队模式", "设备与连接", "外观与偏好", "交互偏好", "诊断与日志",
+    "账号与安全", "内置浏览器", "检查更新",
 )
