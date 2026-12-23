@@ -132,18 +132,12 @@ _MATERIAL_REF_RE = re.compile(
     r"(图|图片|照片|截图|文件|文档|附件|材料|内容|对话|记录|表格|数据|网页|页面|文字|分享)"
     r"|(把|将)\s*(它|它们|这张|这份|这段|这个|该|上面的?|刚才的?|"
     r"图片|照片|截图|文件|文档|附件|表格|数据|网页|页面)"
+    r"|(把|将)\s*(网页|页面|登录页|首页|主页|注册页|详情页|设置页)\s*(截图|图片|照片)"
 )
 
 _WORKSPACE_PAGE_REF_RE = re.compile(
-    r"(这|那|该|上面|刚才|前面|现有|已有|原有|当前|本地)\s*个?\s*的?\s*(网页|页面)"
-    r"|(把|将)\s*(这个|那个|该|现有|已有|原有|当前|本地)?\s*"
-    r"(网页|页面|登录页|首页|主页|注册页|详情页|设置页)"
-)
-
-#: 工作区页面的样式或功能改造，不是把附件整理成新页面。
-_PAGE_MODIFICATION_RE = re.compile(
-    r"深色|暗色|浅色|亮色|夜间|响应式|全屏|移动端|字体|背景|颜色|弹窗|布局|样式|"
-    r"功能|配色|交互|导航|按钮|组件|排版|主题|适配"
+    r"(?:(这|那|该|上面|刚才|前面|现有|已有|原有|当前|本地)\s*个?\s*的?\s*)?"
+    r"(网页|页面|登录页|首页|主页|注册页|详情页|设置页)(?!\s*(截图|图片|照片))"
 )
 
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
@@ -281,9 +275,20 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
     # 宽泛中转词后没有明确的文档 / 页面目标，就交给 Agent 执行。
     if not _target_hits(target_text, _DOC_TARGETS + _PAGE_TARGETS):
         return ()
-    if _WORKSPACE_PAGE_REF_RE.search(text) and _PAGE_MODIFICATION_RE.search(target_text):
+    # 工作区已有页面改成另一个页面属于页面改造，与目标是否为样式词无关。
+    if _workspace_page_is_source(text, transition_cues) and _target_hits(
+        target_text, _PAGE_TARGETS
+    ):
         return ()
     return transition_cues
+
+
+def _workspace_page_is_source(text: str, cues: tuple[str, ...]) -> bool:
+    position = min(text.find(cue) for cue in cues)
+    prefix = text[:position]
+    objects = list(re.finditer(r"[把将]", prefix))
+    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[-1]
+    return _WORKSPACE_PAGE_REF_RE.fullmatch(source.strip()) is not None
 
 
 def _transition_target_text(text: str, cues: tuple[str, ...]) -> str:
