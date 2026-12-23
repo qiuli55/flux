@@ -39,7 +39,9 @@ import type {
   AssistantPreferences, AssistantSettings, ConversationQueue, RunningMessageStrategy,
   TeamJob, TeamMember, TeamMessage, TeamSettings,
   TerminalEvent, TerminalSession,
+  UploadedAttachment,
 } from "./types";
+import type { BotLink, FluxResolvedTask, PairedBotTarget } from "./botLinks";
 
 export { API_BASE } from "./base";
 
@@ -84,9 +86,10 @@ function formatValidationDetails(details: unknown): string | null {
   return lines.length > 0 ? lines.join("；") : null;
 }
 
-async function send(method: string, path: string, body?: unknown): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (rawBody !== undefined) headers["Content-Type"] = rawBody.type || "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (
     typeof window !== "undefined" &&
     (window as Window & { fluxDesktop?: { isDesktop?: boolean } }).fluxDesktop?.isDesktop
@@ -99,24 +102,24 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
     return await fetch(`${API_BASE}${path}`, {
       method,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined),
     });
   } catch {
     throw new ApiError("无法连接后端服务，请确认 Flux 后端已启动", "network_error", 0);
   }
 }
 
-async function sendWithRefresh(method: string, path: string, body?: unknown): Promise<Response> {
-  let response = await send(method, path, body);
+async function sendWithRefresh(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
+  let response = await send(method, path, body, rawBody);
   // access token 到期（默认 30 分钟）：续期一次再重放。
   if (response.status === 401 && getAuth() && await refreshAuth()) {
-    response = await send(method, path, body);
+    response = await send(method, path, body, rawBody);
   }
   return response;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
-  const response = await sendWithRefresh(method, path, body);
+async function request<T>(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Envelope<T>> {
+  const response = await sendWithRefresh(method, path, body, rawBody);
   let envelope: Envelope<T> | null = null;
   try { envelope = (await response.json()) as Envelope<T>; }
   catch { throw new ApiError(`后端返回了无法解析的响应（HTTP ${response.status}）`, "bad_response", response.status); }
@@ -133,7 +136,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return envelope;
 }
 
-async function getData<T>(method: string, path: string, body?: unknown): Promise<T> { return (await request<T>(method, path, body)).data; }
+async function getData<T>(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<T> { return (await request<T>(method, path, body, rawBody)).data; }
 function query(params: Record<string, string | undefined>): string {
   const parts = Object.entries(params).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== "").map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
   return parts.length > 0 ? `?${parts.join("&")}` : "";
@@ -143,6 +146,11 @@ export type SubscriptionProfile = { id: string; name: string; logged_in: boolean
 const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
 
 export const api = {
+  listBotLinkTargets: () => getData<PairedBotTarget[]>("GET", "/bot-links/targets"),
+  createBotLink: (body: { task_id: string; target_id: string; fields: string[]; expires_in: number; client_request_id: string }) =>
+    getData<BotLink>("POST", "/bot-links", body),
+  deleteBotLink: (linkRef: string) => getData<{ revoked: boolean }>("DELETE", `/bot-links/${encodeURIComponent(linkRef)}`),
+  resolveBotLink: (openRef: string) => getData<FluxResolvedTask>("POST", "/bot-links/resolve", { ref: openRef }),
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */
@@ -278,6 +286,9 @@ export const api = {
     model?: string | null;
     key_id?: string | null;
     source_ref?: string;
+    attachment_ids?: string[];
+    client_request_id?: string;
+    client_message_id?: string;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
     avatar_shape?: string;
@@ -406,10 +417,17 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  sendTaskMessage: (taskId: string, content: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
-  continueTask: (taskId: string, content: string, failedChangeId?: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
+  uploadAttachment: (file: Blob, name: string) =>
+    getData<UploadedAttachment>(
+      "POST",
+      `/uploads${query({ name: name || "file", mime: file.type || undefined })}`,
+      undefined,
+      file,
+    ),
+  sendTaskMessage: (taskId: string, content: string, attachmentIds: string[] = [], clientMessageId?: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content, attachment_ids: attachmentIds, client_message_id: clientMessageId }),
+  continueTask: (taskId: string, content: string, failedChangeId?: string, attachmentIds: string[] = [], clientMessageId?: string) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId, attachment_ids: attachmentIds, client_message_id: clientMessageId }),
   getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
   updateAssistantSettings: (preferences: AssistantPreferences) =>
     getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
@@ -419,10 +437,12 @@ export const api = {
     content: string,
     mode: RunningMessageStrategy,
     clientMessageId: string,
+    attachmentIds: string[] = [],
   ) => getData<{ seq: number }>("POST", `/tasks/${taskId}/pending`, {
     content,
     mode,
     client_message_id: clientMessageId,
+    attachment_ids: attachmentIds,
   }),
   withdrawTaskMessage: (taskId: string, seq: number) =>
     getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),
