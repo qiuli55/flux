@@ -166,20 +166,43 @@ _AUTH_UPSTREAM_HINTS: tuple[str, ...] = (
     "unable to authenticate",
 )
 
-#: 裸 "401" 太宽（端口、耗时、行号、文件计数都会命中）：只有与 http / status / code /
-#: error 这类状态码上下文相邻时，才算鉴权错误。`(?<!\w)401(?!\w)` 保证 401 是独立数字——
-#: "port 40123"、"took 401ms"、"error 401ms"、"processed 401 files"、"line 401"、
-#: 单独的 "401" 都不算。("401 Unauthorized" 这类已被上面的 "unauthorized" 短语覆盖，无需在此重复。)
+#: 裸 "401" 太宽（端口、耗时、行号、文件计数都会命中）：只有与明确的状态码
+#: 上下文相邻时才算鉴权错误——HTTP 401 / HTTP/1.1 401 / status 401 /
+#: status code 401 / "status":401 这类才算；code 须带 : / = 分隔
+#: （"code: 401"、"status_code: 401"）。裸 error / 裸 code 旁的 401 不算：
+#: "error 401 files failed"、"code 401 files failed"、"exit code 401" 都不带
+#: 状态码语义。真实形态 'API Error: 401 {...authentication_error...}' 靠
+#: authentication_error 强短语命中，不依赖这里。401 须是独立数字——
+#: "HTTP/1.1 40123"、"status 401ms"、"port 40123"、单独的 "401" 都不算。
+#: ("401 Unauthorized" 已被上面的 "unauthorized" 短语覆盖，无需在此重复。)
 _AUTH_STATUS_401_PATTERN = re.compile(
-    r"(?<!\w)(?:https?|status|code|error)[^\w\n]{0,6}?(?<!\w)401(?!\w)",
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)401(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*401(?!\w))",
     re.IGNORECASE,
 )
 
 #: 裸 "oauth token" 同理收紧：必须伴随 expired / invalid / revoked / refresh failed
 #: 等失败语义才算鉴权错误（"oauth token refreshed successfully" 不算）。
+#: 否定语义要排除：失败词（expired / invalid / revoked / refresh failed）前若紧跟
+#: not / never / hasn't 等否定词，则不算失败（"oauth token not expired"、
+#: "oauth token is not invalid"、"oauth token has not expired" 都不算）。
+#: 否定只否决这一个失败词、不否决整行——所以 "oauth token not expired; unauthorized"
+#: 仍靠上面的 "unauthorized" 强短语命中，"not logged in" 也绝不会被否定处理误杀。
 _OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
     r"(?:\boauth[\s_]*token\b[^.\n]{0,32}?(?:expired|invalid|revoked|refresh failed)"
     r"|\b(?:expired|invalid|revoked|refresh failed)\b[^.\n]{0,32}?\boauth[\s_]*token\b)",
+    re.IGNORECASE,
+)
+
+#: 否定掉的失败词（"not expired" / "hasn't expired" / "refresh not failed"）：
+#: 判定前先把这类片段抹掉，只否决被否定的那个失败词、不否决整行——
+#: "oauth token not expired but refresh failed" 仍靠 refresh failed 命中，
+#: "oauth token not expired; unauthorized" 仍靠 unauthorized 强短语命中，
+#: "not logged in" 不在抹除之列、绝不会被误杀。
+_NEGATED_FAILURE_PATTERN = re.compile(
+    r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t)"
+    r"\s+(?:yet\s+)?(?:expired|invalid|revoked)\b"
+    r"|\brefresh\s+(?:not|never)\s+failed\b",
     re.IGNORECASE,
 )
 
@@ -201,6 +224,7 @@ def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
     lowered = (text or "").lower()
     if not lowered:
         return False
+    lowered = _NEGATED_FAILURE_PATTERN.sub(" ", lowered)
     if any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS):
         return False
     if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
