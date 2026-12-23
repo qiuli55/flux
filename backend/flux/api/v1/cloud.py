@@ -39,6 +39,7 @@ from flux.cloud.session import (
     CloudError,
     CloudSession,
     clear_session,
+    load_session,
     save_session,
 )
 from flux.config import Settings
@@ -224,7 +225,9 @@ async def cloud_session(
 ) -> dict[str, object]:
     """只反映**发起请求的这个客户端**的登录态。
 
-    不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。
+    公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。
+    唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的
+    单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期。
     客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的
     refresh cookie 续一次——续期结果仍只回给该客户端；只有本机主人鉴权通过时才顺带
     更新服务器单例。
@@ -242,6 +245,7 @@ async def cloud_session(
     user: dict[str, str] | None = None
     authenticated = False
     refreshed: CloudSession | None = None
+    restored: CloudSession | None = None
 
     if claims is not None:
         sub = str(claims.get("sub") or "")
@@ -262,6 +266,43 @@ async def cloud_session(
             if claims is not None and is_cloud_user_allowed(settings, sub):
                 authenticated = True
                 user = _client_user(settings, claims, username=refreshed.username)
+    elif trusted and not access and not refresh:
+        saved = load_session(settings.cloud_session_path)
+        owner = load_owner(settings.cloud_owner_path)
+        saved_user_id = ((saved.user_id if saved is not None else "") or "").strip()
+        # 旧版本的公网请求也可能留下 cloud.json；只有它明确绑定当前主人时才允许恢复，
+        # 防止升级后的遗留会话被自动提升为本机主人。
+        if (
+            saved is not None
+            and owner is not None
+            and saved_user_id
+            and saved_user_id == owner.user_id.strip()
+        ):
+            restored = saved
+            if saved.expired:
+                try:
+                    restored = await CloudClient(settings.cloud_base_url).refresh(
+                        saved.refresh_token
+                    )
+                except (CloudError, httpx.HTTPError):
+                    restored = None
+                # 续期不能改变已保存会话的身份，否则不能沿用本机主人绑定。
+                if restored is not None and restored.user_id.strip() != saved_user_id:
+                    restored = None
+            if restored is not None:
+                claims = _validated_cloud_claims(settings, restored)
+                sub = str((claims or {}).get("sub") or "").strip()
+                if (
+                    claims is not None
+                    and sub == owner.user_id.strip()
+                    and is_cloud_user_allowed(settings, sub)
+                ):
+                    authenticated = True
+                    user = _client_user(settings, claims, username=restored.username)
+                    if restored is not saved:
+                        _remember_server_session(settings, restored)
+                else:
+                    restored = None
 
     # 只有账号属于本实例（authenticated）或请求来自本机主人（trusted）时才下发 cookie：
     # 与 exchange / refresh 的处置对称——公网请求续到不属于本实例的账号时，既不写
@@ -270,6 +311,8 @@ async def cloud_session(
     # 续期返回的 access token 无效时，即使回环请求也不写绑定、不种 cookie。
     if refreshed is not None and (authenticated or (trusted and claims is not None)):
         _set_auth_cookies(response, request, refreshed)
+    elif restored is not None and authenticated:
+        _set_auth_cookies(response, request, restored)
     return ok(_session_payload(settings, authenticated=authenticated, user=user))
 
 

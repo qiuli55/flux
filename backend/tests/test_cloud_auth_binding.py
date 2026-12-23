@@ -24,6 +24,7 @@ from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 from starlette.websockets import WebSocketDisconnect
 
 from flux.cloud.owner import CloudOwner, load_owner, save_owner
@@ -1072,3 +1073,177 @@ def test_desktop_without_secret_empty_user_id_is_rejected(
         assert response.status_code == 401, response.text
         assert not configured.cloud_session_path.exists()
         assert not configured.cloud_owner_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# 可信本机请求在桌面端重启后恢复已绑定主人的会话
+# ---------------------------------------------------------------------------
+
+
+def _saved_restart_session(settings: Settings, session: CloudSession) -> tuple[bytes, bytes]:
+    save_session(settings.cloud_session_path, session)
+    save_owner(
+        settings.cloud_owner_path,
+        CloudOwner(user_id=session.user_id, username=session.username),
+    )
+    return (
+        settings.cloud_session_path.read_bytes(),
+        settings.cloud_owner_path.read_bytes(),
+    )
+
+
+def _assert_no_auth_cookies(response: Response) -> None:
+    cookies = response.headers.get("set-cookie", "")
+    assert "flux_auth_token=" not in cookies
+    assert "flux_refresh_token=" not in cookies
+
+
+def _assert_restart_rejected(
+    response: Response, settings: Settings, binding_bytes: tuple[bytes, bytes]
+) -> None:
+    assert response.status_code == 200, response.text
+    payload = response.json()["data"]
+    assert payload["authenticated"] is False
+    assert payload["user"] is None
+    _assert_no_auth_cookies(response)
+    assert settings.cloud_session_path.read_bytes() == binding_bytes[0]
+    assert settings.cloud_owner_path.read_bytes() == binding_bytes[1]
+
+
+def test_loopback_session_restores_saved_session_after_restart(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = _session_for("allowed-user", "Desktop")
+    binding_bytes = _saved_restart_session(configured, saved)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is True
+        assert response.json()["data"]["user"] == {
+            "id": "allowed-user",
+            "username": "Desktop",
+        }
+        assert response.cookies["flux_auth_token"] == saved.access_token
+        assert response.cookies["flux_refresh_token"] == saved.refresh_token
+    assert configured.cloud_session_path.read_bytes() == binding_bytes[0]
+    assert configured.cloud_owner_path.read_bytes() == binding_bytes[1]
+
+
+def test_desktop_without_secret_restores_saved_session_after_restart(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings, cloud_secret_key=None, cloud_login_required=True)
+    saved = _session_for("allowed-user", "Desktop")
+    binding_bytes = _saved_restart_session(configured, saved)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == saved.access_token
+        assert response.cookies["flux_refresh_token"] == saved.refresh_token
+    assert configured.cloud_session_path.read_bytes() == binding_bytes[0]
+    assert configured.cloud_owner_path.read_bytes() == binding_bytes[1]
+
+
+@pytest.mark.parametrize(
+    ("client", "headers"),
+    [(PUBLIC_CLIENT, {}), (LOOPBACK_CLIENT, {"X-Forwarded-For": "203.0.113.9"})],
+    ids=["public", "forwarded-loopback"],
+)
+def test_untrusted_session_restart_cannot_restore_saved_owner(
+    settings: Settings,
+    db_schema: None,
+    client: dict[str, tuple[str, int]],
+    headers: dict[str, str],
+) -> None:
+    configured = _cloud_settings(settings)
+    binding_bytes = _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    with TestClient(create_app(configured), **client) as test_client:
+        response = test_client.get("/api/v1/cloud/session", headers=headers)
+        _assert_restart_rejected(response, configured, binding_bytes)
+        assert "allowed-user" not in response.text
+        assert "Desktop" not in response.text
+
+
+@pytest.mark.parametrize("owner_user_id", [None, "legacy-user"], ids=["no-owner", "wrong-owner"])
+def test_loopback_session_restart_rejects_unbound_saved_session(
+    settings: Settings, db_schema: None, owner_user_id: str | None
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = _session_for("allowed-user", "Desktop")
+    save_session(configured.cloud_session_path, saved)
+    if owner_user_id is not None:
+        save_owner(
+            configured.cloud_owner_path,
+            CloudOwner(user_id=owner_user_id, username="Legacy"),
+        )
+    session_bytes = configured.cloud_session_path.read_bytes()
+    owner_bytes = (
+        configured.cloud_owner_path.read_bytes() if configured.cloud_owner_path.exists() else None
+    )
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is False
+        assert response.json()["data"]["user"] is None
+        _assert_no_auth_cookies(response)
+    assert configured.cloud_session_path.read_bytes() == session_bytes
+    current_owner_bytes = (
+        configured.cloud_owner_path.read_bytes() if configured.cloud_owner_path.exists() else None
+    )
+    assert current_owner_bytes == owner_bytes
+
+
+def test_loopback_session_restart_refreshes_expired_saved_session(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = replace(_session_for("allowed-user", "Desktop"), expires_at=time.time() - 60)
+    _saved_restart_session(configured, saved)
+    refreshed = replace(
+        _session_for("allowed-user", "Desktop"),
+        access_token=make_token(sub="allowed-user", exp=time.time() + 7200),
+        refresh_token="unit-test-new-refresh-token-value",
+    )
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == refreshed.access_token
+        assert response.cookies["flux_refresh_token"] == refreshed.refresh_token
+    stored = load_session(configured.cloud_session_path)
+    assert stored is not None
+    assert stored.access_token == refreshed.access_token
+    assert stored.refresh_token == refreshed.refresh_token
+    owner = load_owner(configured.cloud_owner_path)
+    assert owner is not None and owner.user_id == "allowed-user"
+
+
+@pytest.mark.parametrize("invalid_token", [False, True], ids=["different-user", "invalid-token"])
+def test_loopback_session_restart_rejects_invalid_refresh(
+    settings: Settings,
+    db_schema: None,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_token: bool,
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = replace(_session_for("allowed-user", "Desktop"), expires_at=time.time() - 60)
+    binding_bytes = _saved_restart_session(configured, saved)
+    refreshed = _session_for("allowed-user" if invalid_token else "legacy-user", "Desktop")
+    if invalid_token:
+        refreshed = replace(refreshed, access_token=make_token(secret="wrong-secret"))
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        _assert_restart_rejected(response, configured, binding_bytes)
+
+
+def test_loopback_session_restart_rejects_invalid_unexpired_access(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = replace(_session_for("allowed-user", "Desktop"), access_token=make_token(secret="bad"))
+    binding_bytes = _saved_restart_session(configured, saved)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        _assert_restart_rejected(response, configured, binding_bytes)
