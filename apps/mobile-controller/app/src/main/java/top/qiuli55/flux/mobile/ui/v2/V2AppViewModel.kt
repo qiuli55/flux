@@ -209,6 +209,7 @@ class V2AppViewModel(
                 when (boot) {
                     V2Boot.DEVICES -> loadDevices()
                     V2Boot.READY -> {
+                        accountGeneration += 1
                         refresh()
                         loadBuiltinModels()
                     }
@@ -231,6 +232,8 @@ class V2AppViewModel(
         accountGeneration += 1
         devicesJob?.cancel()
         devicesJob = null
+        builtinModelsJob?.cancel()
+        builtinModelsJob = null
         resetBuiltinModels()
         _state.value = _state.value.copy(boot = V2Boot.DEVICES, account = session, error = null)
         loadDevices()
@@ -240,6 +243,9 @@ class V2AppViewModel(
     fun loadDevices() {
         if (_state.value.account == null) return
         if (devicesJob?.isActive == true || _state.value.busyAction?.startsWith("device:") == true) return
+        if (_state.value.account?.isExpiringSoon == false &&
+            _state.value.devices.isNotEmpty() && _state.value.boot == V2Boot.DEVICES
+        ) return
         val generation = accountGeneration
         devicesJob = viewModelScope.launch {
             _state.value = _state.value.copy(loadingDevices = true, error = null)

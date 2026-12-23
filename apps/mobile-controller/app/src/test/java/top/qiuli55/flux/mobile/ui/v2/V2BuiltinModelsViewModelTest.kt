@@ -62,7 +62,6 @@ class V2BuiltinModelsViewModelTest {
 
         override suspend fun builtinModels(accessToken: String): BuiltinModelStatus {
             tokens += accessToken
-            println("BUILTIN_TEST request=$accessToken")
             val responseGate = gates[accessToken] ?: gate
             if (responseGate != null) {
                 withContext(NonCancellable) { responseGate.await() }
@@ -150,7 +149,6 @@ class V2BuiltinModelsViewModelTest {
         api.tokens.clear()
         api.tokens += "first-token"
         signedIn(vm, "second")
-        println("BUILTIN_TEST after-second state=" + vm.state.value)
         awaitCondition { vm.state.value.builtinModels != null }
         val completedSecondRequests = api.tokens.count { it == "second-token" }
         assertTrue(api.tokens.containsAll(listOf("first-token", "second-token")))
