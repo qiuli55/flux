@@ -8,6 +8,7 @@ import org.junit.Test
 import top.qiuli55.flux.mobile.data.Decision
 import top.qiuli55.flux.mobile.data.NotificationPrefs
 import top.qiuli55.flux.mobile.data.Task
+import top.qiuli55.flux.mobile.ui.v2.V2TaskStatus
 
 /**
  * 提醒规则全部是纯函数：开关、前台抑制、去重键、文案、权限状态。
@@ -16,12 +17,13 @@ import top.qiuli55.flux.mobile.data.Task
 class NotificationPolicyTest {
 
     private fun task(
+        id: String = "t-1",
         status: String = "running",
         decision: Decision? = null,
         runId: String? = "run-1",
         description: String = "生产库迁移方案确认",
     ) = Task(
-        id = "t-1",
+        id = id,
         description = description,
         status = status,
         pendingDecision = decision,
@@ -38,6 +40,316 @@ class NotificationPolicyTest {
         assertTrue(prefs.haptics)
         assertFalse(prefs.reduceMotion)
         assertTrue(prefs.anyAlertEnabled)
+    }
+
+    // ---------------------------------------------------------- 冷启动取消
+
+    @Test
+    fun `cold start defaults never cancel posted alerts before prefs are ready`() {
+        // 冷启动初始值：decisionAlerts=true、taskAlerts=false，但 DataStore 还没读回。
+        val coldStart = NotificationPrefs()
+        assertFalse(shouldCancelPostedAlerts(AlertKind.DECISION, coldStart, prefsReady = false))
+        assertFalse(shouldCancelPostedAlerts(AlertKind.FINISHED, coldStart, prefsReady = false))
+    }
+
+    @Test
+    fun `only a ready and disabled switch cancels its posted alerts`() {
+        val allOff = NotificationPrefs(decisionAlerts = false, taskAlerts = false)
+        assertTrue(shouldCancelPostedAlerts(AlertKind.DECISION, allOff, prefsReady = true))
+        assertTrue(shouldCancelPostedAlerts(AlertKind.FINISHED, allOff, prefsReady = true))
+
+        val allOn = NotificationPrefs(decisionAlerts = true, taskAlerts = true)
+        assertFalse(shouldCancelPostedAlerts(AlertKind.DECISION, allOn, prefsReady = true))
+        assertFalse(shouldCancelPostedAlerts(AlertKind.FINISHED, allOn, prefsReady = true))
+    }
+
+    // ---------------------------------------------------------- 服务启停
+
+    private fun serviceAction(
+        bootReady: Boolean = true,
+        prefsReady: Boolean = true,
+        prefs: NotificationPrefs = NotificationPrefs(decisionAlerts = true, taskAlerts = true),
+        notificationReady: Boolean = true,
+        unfinishedCount: Int? = 1,
+    ) = taskAlertServiceAction(
+        bootReady, prefsReady, prefs, notificationReady, unfinishedCount,
+    )
+
+    @Test
+    fun `service keeps its state until preferences are ready`() {
+        val defaults = NotificationPrefs()
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, prefs = defaults))
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, unfinishedCount = 0))
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, unfinishedCount = null))
+    }
+
+    @Test
+    fun `service stops for unavailable prerequisites`() {
+        assertEquals(TaskAlertServiceAction.STOP, serviceAction(bootReady = false))
+        assertEquals(TaskAlertServiceAction.STOP, serviceAction(notificationReady = false))
+        assertEquals(
+            TaskAlertServiceAction.STOP,
+            serviceAction(prefs = NotificationPrefs(decisionAlerts = false, taskAlerts = false)),
+        )
+    }
+
+    @Test
+    fun `service starts when an old unfinished task is beyond the first home page`() {
+        // 独立分页拉到的进行中的旧任务即使被 50 条更新的已完成任务挤出首页，也要启动。
+        assertEquals(TaskAlertServiceAction.START, serviceAction(unfinishedCount = 1))
+    }
+
+    @Test
+    fun `service keeps running to confirm completion when no tasks are unfinished`() {
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(unfinishedCount = 0))
+    }
+
+    @Test
+    fun `service starts and retries when independent task lookup fails`() {
+        assertEquals(TaskAlertServiceAction.START, serviceAction(unfinishedCount = null))
+    }
+
+    // ---------------------------------------------------------- 轮询差集
+
+    @Test
+    fun `tasks gone from the unfinished list are looked up unless already finished`() {
+        val last = mapOf(
+            "running" to V2TaskStatus.RUNNING,
+            "waiting" to V2TaskStatus.WAITING,
+            "done" to V2TaskStatus.DONE,
+        )
+        // waiting 这轮还在未结束列表里；running 不见了需要回查终态；done 已结束不再回查。
+        assertEquals(listOf("running"), goneWatchedTaskIds(setOf("waiting"), last))
+        // 服务刚启动没有上一轮状态：不会把历史任务补弹一遍。
+        assertTrue(goneWatchedTaskIds(setOf("running", "waiting"), emptyMap()).isEmpty())
+    }
+
+    // ---------------------------------------------------------- 旧后端忽略 unfinished
+
+    @Test
+    fun `unfinished statuses drop every terminal task`() {
+        // 直接测纯函数：混合状态只保留未结束的，已结束的一律剔除。
+        val statuses = unfinishedTaskStatuses(
+            listOf(
+                task(id = "r", status = "running"),
+                task(id = "w", status = "waiting_for_user_decision"),
+                task(id = "q", status = "queued"),
+                task(id = "d", status = "done"),
+                task(id = "f", status = "failed"),
+                task(id = "c", status = "canceled"),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "r" to V2TaskStatus.RUNNING,
+                "w" to V2TaskStatus.WAITING,
+                "q" to V2TaskStatus.QUEUED,
+            ),
+            statuses,
+        )
+    }
+
+    @Test
+    fun `old backend replaying a finished task still surfaces the completion diff`() {
+        // 复刻 evaluate 的取值顺序：先算未结束状态，再 putAll，最后按未结束 id 求差集。
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+
+        // 第一轮：t-1 运行中，另有一条历史 done（旧后端忽略 unfinished 一并返回）。
+        val firstUnfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "t-1", status = "running"),
+                task(id = "old", status = "done"),
+            ),
+        )
+        // 记录到的状态只含未结束任务。
+        assertEquals(mapOf("t-1" to V2TaskStatus.RUNNING), firstUnfinished)
+        lastStatuses.putAll(firstUnfinished)
+        // t-1 还在未结束列表里：本轮差集为空。
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 第二轮：旧后端仍返回 t-1，但状态已是 done；历史 done 仍在。
+        val secondUnfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "t-1", status = "done"),
+                task(id = "old", status = "done"),
+            ),
+        )
+        lastStatuses.putAll(secondUnfinished)
+        // lastStatuses 未被本轮终态覆盖：仍是上一轮的 RUNNING。
+        assertEquals(V2TaskStatus.RUNNING, lastStatuses["t-1"])
+        // activeIds 不含 t-1：已结束任务不进未结束集合。
+        assertFalse("t-1" in secondUnfinished.keys)
+        // t-1 成为「上一轮关注、这一轮消失」的差集，触发回查。
+        assertEquals(listOf("t-1"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+
+        // 回查到的 done 任务：完成去重键非空，开关开 + 后台时会走完成通知路径。
+        val found = task(id = "t-1", status = "done")
+        assertTrue(finishedKey(found) != null)
+        val prefs = NotificationPrefs(taskAlerts = true)
+        assertTrue(shouldSendAlert(AlertKind.FINISHED, prefs, found.id, appForeground = false, viewedTaskId = null))
+    }
+
+    @Test
+    fun `first-seen finished history never enters the tracked state`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        // 首轮就带回一堆历史已结束任务：都不该进 lastStatuses，也就不该补弹。
+        val unfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "a", status = "done"),
+                task(id = "b", status = "failed"),
+                task(id = "c", status = "canceled"),
+            ),
+        )
+        lastStatuses.putAll(unfinished)
+        assertTrue(lastStatuses.isEmpty())
+        assertTrue(goneWatchedTaskIds(unfinished.keys, lastStatuses).isEmpty())
+    }
+
+    @Test
+    fun `old backend first page keeps a displaced running task tracked until lookup finishes`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        val watched = task(id = "watched", status = "running")
+
+        // 第 1 轮：跟踪任务还在列表内，记录 running，本轮无需回查。
+        val firstPage = List(200) { index -> task(id = "old-$index", status = "done") }
+        val firstUnfinished = unfinishedTaskStatuses(listOf(watched) + firstPage.take(199))
+        lastStatuses.putAll(firstUnfinished)
+        assertEquals(mapOf("watched" to V2TaskStatus.RUNNING), lastStatuses)
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 第 2 轮：旧后端忽略 unfinished / offset，只返回前 200 条已结束任务。
+        // 被挤出的任务进入差集，但回查仍是 running；原地迁移必须保留跟踪状态。
+        val secondUnfinished = unfinishedTaskStatuses(firstPage)
+        lastStatuses.putAll(secondUnfinished)
+        val secondGone = goneWatchedTaskIds(secondUnfinished.keys, lastStatuses)
+        assertEquals(listOf("watched"), secondGone)
+        assertTrue(secondUnfinished.isEmpty())
+        assertTrue(applyLookedUpTaskStatus(lastStatuses, watched))
+        assertEquals(mapOf("watched" to V2TaskStatus.RUNNING), lastStatuses)
+        // 列表里没有未结束任务，但保留的跟踪状态表明服务仍不能退出。
+        assertFalse(secondUnfinished.isEmpty() && lastStatuses.isEmpty())
+
+        // 第 3 轮：仍在列表外，差集再次触发回查；这次 done 才移除跟踪并发完成提醒。
+        val thirdUnfinished = unfinishedTaskStatuses(firstPage)
+        lastStatuses.putAll(thirdUnfinished)
+        assertEquals(listOf("watched"), goneWatchedTaskIds(thirdUnfinished.keys, lastStatuses))
+        val finished = task(id = "watched", status = "done")
+        assertFalse(applyLookedUpTaskStatus(lastStatuses, finished))
+        assertTrue(finishedKey(finished) != null)
+        val prefs = NotificationPrefs(taskAlerts = true)
+        assertTrue(
+            shouldSendAlert(
+                AlertKind.FINISHED,
+                prefs,
+                finished.id,
+                appForeground = false,
+                viewedTaskId = null,
+            ),
+        )
+        assertTrue(lastStatuses.isEmpty())
+
+        // 再下一轮：状态已移除，差集为空，不会再次回查或重复通知。
+        assertTrue(goneWatchedTaskIds(thirdUnfinished.keys, lastStatuses).isEmpty())
+    }
+
+    @Test
+    fun `unfinished lookup refreshes the retained task status`() {
+        val last = mutableMapOf(
+            "watched" to V2TaskStatus.RUNNING,
+            "other" to V2TaskStatus.QUEUED,
+        )
+        assertTrue(
+            applyLookedUpTaskStatus(
+                last,
+                task(id = "watched", status = "waiting_for_user_decision"),
+            ),
+        )
+        assertEquals(
+            mapOf("watched" to V2TaskStatus.WAITING, "other" to V2TaskStatus.QUEUED),
+            last,
+        )
+        // 终态必须实际删除对应条目，并保留其他仍在跟踪的任务。
+        assertFalse(
+            applyLookedUpTaskStatus(
+                last,
+                task(id = "watched", status = "done"),
+            ),
+        )
+        assertEquals(mapOf("other" to V2TaskStatus.QUEUED), last)
+    }
+
+    @Test
+    fun `displaced watched task lookup deduplicates its decision alert`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        val watched = task(id = "watched", status = "running")
+        val firstUnfinished = unfinishedTaskStatuses(listOf(watched))
+        lastStatuses.putAll(firstUnfinished)
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 旧后端忽略 unfinished / offset，下一轮只回前 200 条已结束任务。
+        val oldCompleted = List(200) { index -> task(id = "old-$index", status = "done") }
+        val secondUnfinished = unfinishedTaskStatuses(oldCompleted)
+        lastStatuses.putAll(secondUnfinished)
+        assertEquals(listOf("watched"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+
+        val waiting = task(
+            id = "watched",
+            status = "waiting_for_user_decision",
+            decision = Decision(id = "decision-1", question = "是否继续？"),
+        )
+        assertTrue(applyLookedUpTaskStatus(lastStatuses, waiting))
+        assertEquals(V2TaskStatus.WAITING, lastStatuses["watched"])
+        val key = requireNotNull(decisionKey(waiting))
+
+        val prefs = NotificationPrefs(decisionAlerts = true)
+        val allowed = shouldSendAlert(
+            AlertKind.DECISION,
+            prefs,
+            waiting.id,
+            appForeground = false,
+            viewedTaskId = null,
+        )
+        assertTrue(allowed)
+        val dedupe = AlertDeduplicator()
+        assertTrue(dedupe.firstTime(key))
+
+        // 下一轮仍回查同一决策：差集继续回查，但去重键不能再次通过。
+        assertEquals(listOf("watched"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+        assertFalse(dedupe.firstTime(key))
+    }
+
+    @Test
+    fun `suppressed looked up decision does not consume its dedupe key`() {
+        val waiting = task(
+            id = "watched",
+            status = "waiting_for_user_decision",
+            decision = Decision(id = "decision-1", question = "是否继续？"),
+        )
+        val key = requireNotNull(decisionKey(waiting))
+        val prefs = NotificationPrefs(decisionAlerts = true)
+        assertFalse(
+            shouldSendAlert(
+                AlertKind.DECISION,
+                prefs,
+                waiting.id,
+                appForeground = true,
+                viewedTaskId = waiting.id,
+            ),
+        )
+
+        // 与服务一致，shouldSendAlert 为 false 时短路，不调用 firstTime 消耗去重键。
+        val dedupe = AlertDeduplicator()
+        assertFalse(dedupe.contains(key))
+        assertTrue(dedupe.firstTime(key))
+        assertFalse(
+            shouldSendAlert(
+                AlertKind.DECISION,
+                NotificationPrefs(decisionAlerts = false),
+                waiting.id,
+                appForeground = false,
+                viewedTaskId = null,
+            ),
+        )
     }
 
     // ---------------------------------------------------------- 开关

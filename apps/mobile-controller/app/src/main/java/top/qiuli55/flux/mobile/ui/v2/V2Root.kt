@@ -69,7 +69,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import top.qiuli55.flux.mobile.R
 import top.qiuli55.flux.mobile.BuildConfig
@@ -88,8 +90,11 @@ import top.qiuli55.flux.mobile.notify.OpenTaskBus
 import top.qiuli55.flux.mobile.notify.OpenTaskReason
 import top.qiuli55.flux.mobile.notify.PendingOpenTask
 import top.qiuli55.flux.mobile.notify.TaskAlertService
+import top.qiuli55.flux.mobile.notify.TaskAlertServiceAction
 import top.qiuli55.flux.mobile.notify.notificationProblem
 import top.qiuli55.flux.mobile.notify.readNotificationStatus
+import top.qiuli55.flux.mobile.notify.shouldCancelPostedAlerts
+import top.qiuli55.flux.mobile.notify.taskAlertServiceAction
 import top.qiuli55.flux.mobile.update.UpdateCenter
 import top.qiuli55.flux.mobile.update.UpdateKind
 import java.time.LocalTime
@@ -694,32 +699,67 @@ fun FluxV2Root() {
         vm.refresh(quiet = true)
     }
 
-    // 提醒开着且有进行中的任务时，用前台服务把监听保住（离开聊天也能收到）。
-    // 任务全部结束后由服务自己退出，避免常驻一条无意义的「正在关注」。
-    val watchableTaskCount = app.tasks.count { !it.status.toV2TaskStatus().isFinished }
+    // 首页任务只触发重新核查，不能作为启动门控：进行中的旧任务可能不在前 50 条。
+    val taskChangeSignature = app.tasks.map { it.id to it.status }
     LaunchedEffect(
         app.boot,
+        notifPrefsReady,
         notifPrefs.decisionAlerts,
         notifPrefs.taskAlerts,
-        watchableTaskCount,
         notificationStatus.ready,
+        taskChangeSignature,
     ) {
-        val alertsEnabled = notifPrefs.decisionAlerts || notifPrefs.taskAlerts
-        when {
-            // 退出登录 / 权限被关 / 两种提醒都关：立刻停掉后台监听。
-            !alertsEnabled || !notificationStatus.ready || app.boot != V2Boot.READY ->
+        // 前置条件不满足时不请求接口。此处计数只用于取得与计数无关的前置决策。
+        if (!notifPrefsReady || app.boot != V2Boot.READY ||
+            !notifPrefs.anyAlertEnabled || !notificationStatus.ready
+        ) {
+            if (taskAlertServiceAction(
+                    bootReady = app.boot == V2Boot.READY,
+                    prefsReady = notifPrefsReady,
+                    prefs = notifPrefs,
+                    notificationReady = notificationStatus.ready,
+                    unfinishedCount = 0,
+                ) == TaskAlertServiceAction.STOP
+            ) {
                 TaskAlertService.stop(context)
-            watchableTaskCount > 0 -> TaskAlertService.start(context)
+            }
+            return@LaunchedEffect
+        }
+
+        val unfinishedCount = try {
+            val config = FluxEnv.configWithFreshToken()
+            // 配置不完整时服务只会空转；这与拉取失败后先启动并重试不同。
+            if (!config.isComplete) return@LaunchedEffect
+            FluxEnv.api(config).listUnfinishedTasks().size
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        // 阻塞请求可能在取消后才返回；先检查协程活性，防止过期结果误启服务。
+        ensureActive()
+        when (taskAlertServiceAction(
+            bootReady = true,
+            prefsReady = true,
+            prefs = notifPrefs,
+            notificationReady = true,
+            unfinishedCount = unfinishedCount,
+        )) {
+            TaskAlertServiceAction.START -> TaskAlertService.start(context)
+            TaskAlertServiceAction.STOP -> TaskAlertService.stop(context)
+            TaskAlertServiceAction.KEEP -> Unit
         }
     }
     // 关掉开关立即停止该类提醒；已发出的同类通知也一并取消。
-    LaunchedEffect(notifPrefs.decisionAlerts) {
-        if (!notifPrefs.decisionAlerts) {
+    // 必须等 DataStore 读回（notifPrefsReady）后再判断：初始值里 taskAlerts 默认
+    // false，冷启动时按初始值取消会把用户还没点的完成通知误清掉。
+    LaunchedEffect(notifPrefs.decisionAlerts, notifPrefsReady) {
+        if (shouldCancelPostedAlerts(AlertKind.DECISION, notifPrefs, notifPrefsReady)) {
             FluxNotificationCenter.cancelKind(context, AlertKind.DECISION)
         }
     }
-    LaunchedEffect(notifPrefs.taskAlerts) {
-        if (!notifPrefs.taskAlerts) {
+    LaunchedEffect(notifPrefs.taskAlerts, notifPrefsReady) {
+        if (shouldCancelPostedAlerts(AlertKind.FINISHED, notifPrefs, notifPrefsReady)) {
             FluxNotificationCenter.cancelKind(context, AlertKind.FINISHED)
         }
     }
