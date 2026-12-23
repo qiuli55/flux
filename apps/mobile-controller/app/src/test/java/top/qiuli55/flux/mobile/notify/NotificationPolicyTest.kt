@@ -17,12 +17,13 @@ import top.qiuli55.flux.mobile.ui.v2.V2TaskStatus
 class NotificationPolicyTest {
 
     private fun task(
+        id: String = "t-1",
         status: String = "running",
         decision: Decision? = null,
         runId: String? = "run-1",
         description: String = "生产库迁移方案确认",
     ) = Task(
-        id = "t-1",
+        id = id,
         description = description,
         status = status,
         pendingDecision = decision,
@@ -121,6 +122,87 @@ class NotificationPolicyTest {
         assertEquals(listOf("running"), goneWatchedTaskIds(setOf("waiting"), last))
         // 服务刚启动没有上一轮状态：不会把历史任务补弹一遍。
         assertTrue(goneWatchedTaskIds(setOf("running", "waiting"), emptyMap()).isEmpty())
+    }
+
+    // ---------------------------------------------------------- 旧后端忽略 unfinished
+
+    @Test
+    fun `unfinished statuses drop every terminal task`() {
+        // 直接测纯函数：混合状态只保留未结束的，已结束的一律剔除。
+        val statuses = unfinishedTaskStatuses(
+            listOf(
+                task(id = "r", status = "running"),
+                task(id = "w", status = "waiting_for_user_decision"),
+                task(id = "q", status = "queued"),
+                task(id = "d", status = "done"),
+                task(id = "f", status = "failed"),
+                task(id = "c", status = "canceled"),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "r" to V2TaskStatus.RUNNING,
+                "w" to V2TaskStatus.WAITING,
+                "q" to V2TaskStatus.QUEUED,
+            ),
+            statuses,
+        )
+    }
+
+    @Test
+    fun `old backend replaying a finished task still surfaces the completion diff`() {
+        // 复刻 evaluate 的取值顺序：先算未结束状态，再 putAll，最后按未结束 id 求差集。
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+
+        // 第一轮：t-1 运行中，另有一条历史 done（旧后端忽略 unfinished 一并返回）。
+        val firstUnfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "t-1", status = "running"),
+                task(id = "old", status = "done"),
+            ),
+        )
+        // 记录到的状态只含未结束任务。
+        assertEquals(mapOf("t-1" to V2TaskStatus.RUNNING), firstUnfinished)
+        lastStatuses.putAll(firstUnfinished)
+        // t-1 还在未结束列表里：本轮差集为空。
+        assertTrue(goneWatchedTaskIds(firstUnfinished.keys, lastStatuses).isEmpty())
+
+        // 第二轮：旧后端仍返回 t-1，但状态已是 done；历史 done 仍在。
+        val secondUnfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "t-1", status = "done"),
+                task(id = "old", status = "done"),
+            ),
+        )
+        lastStatuses.putAll(secondUnfinished)
+        // lastStatuses 未被本轮终态覆盖：仍是上一轮的 RUNNING。
+        assertEquals(V2TaskStatus.RUNNING, lastStatuses["t-1"])
+        // activeIds 不含 t-1：已结束任务不进未结束集合。
+        assertFalse("t-1" in secondUnfinished.keys)
+        // t-1 成为「上一轮关注、这一轮消失」的差集，触发回查。
+        assertEquals(listOf("t-1"), goneWatchedTaskIds(secondUnfinished.keys, lastStatuses))
+
+        // 回查到的 done 任务：完成去重键非空，开关开 + 后台时会走完成通知路径。
+        val found = task(id = "t-1", status = "done")
+        assertTrue(finishedKey(found) != null)
+        val prefs = NotificationPrefs(taskAlerts = true)
+        assertTrue(shouldSendAlert(AlertKind.FINISHED, prefs, found.id, appForeground = false, viewedTaskId = null))
+    }
+
+    @Test
+    fun `first-seen finished history never enters the tracked state`() {
+        val lastStatuses = mutableMapOf<String, V2TaskStatus>()
+        // 首轮就带回一堆历史已结束任务：都不该进 lastStatuses，也就不该补弹。
+        val unfinished = unfinishedTaskStatuses(
+            listOf(
+                task(id = "a", status = "done"),
+                task(id = "b", status = "failed"),
+                task(id = "c", status = "canceled"),
+            ),
+        )
+        lastStatuses.putAll(unfinished)
+        assertTrue(lastStatuses.isEmpty())
+        assertTrue(goneWatchedTaskIds(unfinished.keys, lastStatuses).isEmpty())
     }
 
     // ---------------------------------------------------------- 开关

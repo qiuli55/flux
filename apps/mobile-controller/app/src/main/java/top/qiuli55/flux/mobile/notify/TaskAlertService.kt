@@ -178,14 +178,19 @@ class TaskAlertService : Service() {
         prefs: NotificationPrefs,
         api: FluxApi,
     ): Boolean {
-        val watchCount = tasks.count { !it.status.toV2TaskStatus().isFinished }
+        // 只以未结束任务为准：旧后端会忽略 unfinished 参数、把已结束任务一起返回，
+        // 若照单记录就会覆盖掉上一轮的运行态、又留在 activeIds 里，导致
+        // goneWatchedTaskIds 永远为空、永远不回查发完成通知（见 unfinishedTaskStatuses）。
+        val unfinished = unfinishedTaskStatuses(tasks)
+        val watchCount = unfinished.size
         updateOngoing(watchCount)
 
         val foreground = AppVisibility.foreground
         val viewedTaskId = AppVisibility.viewedTaskId
         var changed = false
 
-        tasks.forEach { task ->
+        // 决策提醒只对未结束任务评估：已结束任务不再需要决策，也不该被弹。
+        tasks.filter { it.id in unfinished }.forEach { task ->
             if (prefs.decisionAlerts) {
                 val key = decisionKey(task)
                 if (key != null &&
@@ -199,12 +204,14 @@ class TaskAlertService : Service() {
                     }
                 }
             }
-            lastStatuses[task.id] = task.status.toV2TaskStatus()
         }
+        // 用同一份未结束状态更新 lastStatuses：已结束任务不写 / 不覆盖，
+        // 保留上一轮的运行态，本轮差集里才能被 goneWatchedTaskIds 认成「消失」。
+        lastStatuses.putAll(unfinished)
 
         // 只轮询未结束任务后，结束的任务会直接从列表消失。对「上一轮还在关注、
         // 这一轮不见了」的任务回查一次详情，确认终态才能发出完成 / 失败 / 取消提醒。
-        val activeIds = tasks.mapTo(HashSet()) { it.id }
+        val activeIds = unfinished.keys
         var unresolved = false
         goneWatchedTaskIds(activeIds, lastStatuses).forEach { taskId ->
             when (val found = lookupTask(api, taskId)) {

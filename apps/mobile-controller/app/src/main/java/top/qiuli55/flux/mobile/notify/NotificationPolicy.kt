@@ -130,6 +130,22 @@ fun goneWatchedTaskIds(
     .keys
     .toList()
 
+/**
+ * 只保留未结束任务的状态：id → 状态。
+ *
+ * 服务用 listUnfinishedTasks() 轮询，本意是「后端只回未结束任务」；但旧后端会忽略
+ * unfinished 参数，把已结束任务（done / failed / canceled）也一起返回。若照单记录
+ * lastStatuses，刚结束的任务会先被本轮终态覆盖、又仍留在 activeIds 里，
+ * goneWatchedTaskIds 永远为空，永远不回查、永远不发完成通知。所以这里过滤掉已结束
+ * 任务：已结束任务既不写/覆盖 lastStatuses，也不进入 activeIds，下一轮才能作为
+ * 「上一轮关注、这一轮消失」的差集被回查补发。首次见到即已结束的历史任务因此
+ * 不会进 lastStatuses，也就不会被补弹。
+ */
+fun unfinishedTaskStatuses(tasks: List<Task>): Map<String, V2TaskStatus> =
+    tasks
+        .filter { !it.status.toV2TaskStatus().isFinished }
+        .associate { it.id to it.status.toV2TaskStatus() }
+
 // ------------------------------------------------------------------ 去重键
 
 /**
