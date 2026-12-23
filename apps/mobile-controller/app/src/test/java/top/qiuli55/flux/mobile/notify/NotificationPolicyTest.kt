@@ -62,6 +62,52 @@ class NotificationPolicyTest {
         assertFalse(shouldCancelPostedAlerts(AlertKind.FINISHED, allOn, prefsReady = true))
     }
 
+    // ---------------------------------------------------------- 服务启停
+
+    private fun serviceAction(
+        bootReady: Boolean = true,
+        prefsReady: Boolean = true,
+        prefs: NotificationPrefs = NotificationPrefs(decisionAlerts = true, taskAlerts = true),
+        notificationReady: Boolean = true,
+        unfinishedCount: Int? = 1,
+    ) = taskAlertServiceAction(
+        bootReady, prefsReady, prefs, notificationReady, unfinishedCount,
+    )
+
+    @Test
+    fun `service keeps its state until preferences are ready`() {
+        val defaults = NotificationPrefs()
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, prefs = defaults))
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, unfinishedCount = 0))
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(prefsReady = false, unfinishedCount = null))
+    }
+
+    @Test
+    fun `service stops for unavailable prerequisites`() {
+        assertEquals(TaskAlertServiceAction.STOP, serviceAction(bootReady = false))
+        assertEquals(TaskAlertServiceAction.STOP, serviceAction(notificationReady = false))
+        assertEquals(
+            TaskAlertServiceAction.STOP,
+            serviceAction(prefs = NotificationPrefs(decisionAlerts = false, taskAlerts = false)),
+        )
+    }
+
+    @Test
+    fun `service starts when an old unfinished task is beyond the first home page`() {
+        // 独立分页拉到的进行中的旧任务即使被 50 条更新的已完成任务挤出首页，也要启动。
+        assertEquals(TaskAlertServiceAction.START, serviceAction(unfinishedCount = 1))
+    }
+
+    @Test
+    fun `service keeps running to confirm completion when no tasks are unfinished`() {
+        assertEquals(TaskAlertServiceAction.KEEP, serviceAction(unfinishedCount = 0))
+    }
+
+    @Test
+    fun `service starts and retries when independent task lookup fails`() {
+        assertEquals(TaskAlertServiceAction.START, serviceAction(unfinishedCount = null))
+    }
+
     // ---------------------------------------------------------- 轮询差集
 
     @Test

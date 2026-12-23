@@ -11,6 +11,32 @@ import kotlinx.serialization.json.JsonPrimitive
 /** 两类系统提醒：决策到达、任务结束。 */
 enum class AlertKind { DECISION, FINISHED }
 
+enum class TaskAlertServiceAction { START, STOP, KEEP }
+
+/**
+ * 决定关注服务是否启停。启动判断必须独立分页拉取全部未结束任务，不能依赖首页
+ * 默认只返回的前 50 条：进行中的旧任务被更新的已完成任务挤出首页后仍要关注。
+ */
+fun taskAlertServiceAction(
+    bootReady: Boolean,
+    prefsReady: Boolean,
+    prefs: NotificationPrefs,
+    notificationReady: Boolean,
+    unfinishedCount: Int?,
+): TaskAlertServiceAction {
+    // DataStore 尚未读回时不能按默认开关误启或误停。
+    if (!prefsReady) return TaskAlertServiceAction.KEEP
+    if (!bootReady || !prefs.anyAlertEnabled || !notificationReady) {
+        return TaskAlertServiceAction.STOP
+    }
+    // 独立拉取失败也先启动，由服务每 5 秒重试，避免网络抖动漏掉提醒。
+    if (unfinishedCount == null) return TaskAlertServiceAction.START
+    if (unfinishedCount > 0) return TaskAlertServiceAction.START
+    // 0 不能直接 STOP：服务可能正在回查刚结束的任务、尚未发完成提醒；
+    // 让它自行轮询确认没有未结束任务后退出。
+    return TaskAlertServiceAction.KEEP
+}
+
 /** 一条系统通知的标题与正文（全部 zh-CN）。 */
 data class NotificationContent(val title: String, val body: String)
 
