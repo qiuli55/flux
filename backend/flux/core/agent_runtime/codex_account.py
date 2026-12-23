@@ -709,7 +709,7 @@ class CodexAccountService:
     def _settle(self, session: _LoginSession, returncode: int | None) -> None:
         if session.status not in _PENDING_STATUSES:
             return
-        if not session.account_id:
+        if not getattr(session, "account_id", ""):
             # 兼容旧会话（未带账号槽）：登录态已在主账号目录 / 旧单账号目录里，
             # 直接按成功收尾；不再新建空槽。
             existing = self.primary_account_id()
@@ -722,7 +722,7 @@ class CodexAccountService:
                 self._ensure_primary_after_login(existing)
                 self._schedule_billing_snapshot()
                 return
-        staging_id = session.account_id or self._allocate_account_id()
+        staging_id = getattr(session, "account_id", "") or self._allocate_account_id()
         session.account_id = staging_id
         staging_auth = self._staging_home(staging_id) / "auth.json"
         if returncode == 0 and staging_auth.is_file():
@@ -786,7 +786,8 @@ class CodexAccountService:
             return staging_id, False, ""
         self._write_meta(staging_id, provider_account_id=provider_account_id)
         message = ""
-        if session.target_account_id and session.target_account_id != staging_id:
+        target_account_id = getattr(session, "target_account_id", "")
+        if target_account_id and target_account_id != staging_id:
             # 显式指定了原槽，但登录出来的服务方账号与它记录的不一致：不能覆盖原槽。
             message = "登录得到的 ChatGPT 账号与指定账号不一致，已作为新账号保存"
         return staging_id, False, message

@@ -691,9 +691,11 @@ class ClaudeAccountService:
 
     def _session_account_id(self, session: _LoginSession) -> str:
         """给旧会话（未带 account_id）补一个账号槽，保证令牌写入隔离目录。"""
-        if not session.account_id:
-            session.account_id = self.primary_account_id() or self._allocate_account_id()
-        return session.account_id
+        account_id = getattr(session, "account_id", "")
+        if not account_id:
+            account_id = self.primary_account_id() or self._allocate_account_id()
+            session.account_id = account_id
+        return account_id
 
     async def submit_code(self, login_id: str, code: str) -> dict[str, Any]:
         """把用户在浏览器里拿到的 `code#state` 粘回 CLI 的授权提示。"""
@@ -831,13 +833,13 @@ class ClaudeAccountService:
         只能靠令牌完全一致来判断（常量时间比较）。显式指定原槽时无法校验服务方
         身份，按调用方意图就地更新该槽。
         """
-        staging_id = session.account_id
+        staging_id = getattr(session, "account_id", "") or self._session_account_id(session)
         existing = self._slot_with_token(token, exclude=staging_id)
         if existing is not None:
             self._store_token(token, existing)
             self._write_meta(existing)
             return existing, True, ""
-        target = session.target_account_id
+        target = getattr(session, "target_account_id", "")
         if target:
             self._store_token(token, target)
             self._write_meta(target)

@@ -438,6 +438,10 @@ def test_claude_account_settle_redacts_literal_and_token_via_container(
             token_captured=False,
             output=f"setup failed: {LITERAL} and also padding",
             message="",
+            account_id="",
+            target_account_id="",
+            final_account_id="",
+            updated=False,
         )
         service._settle(session, 1)  # noqa: SLF001 - 验证明文不进入用户可见摘要
         assert LITERAL not in session.message
@@ -450,6 +454,10 @@ def test_claude_account_settle_redacts_literal_and_token_via_container(
             token_captured=False,
             output="token: sk-ant-oat01-abcdefghij",
             message="",
+            account_id="",
+            target_account_id="",
+            final_account_id="",
+            updated=False,
         )
         service._settle(token_session, 1)  # noqa: SLF001
         assert "sk-ant" not in token_session.message
