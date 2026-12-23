@@ -221,6 +221,108 @@ def _mock_refresh(monkeypatch: pytest.MonkeyPatch, session: CloudSession) -> Non
     monkeypatch.setattr(CloudClient, "refresh", fake_refresh)
 
 
+def _existing_binding_bytes(settings: Settings) -> tuple[bytes, bytes]:
+    save_session(settings.cloud_session_path, _session_for("owner-user", "Owner"))
+    save_owner(settings.cloud_owner_path, CloudOwner(user_id="owner-user", username="Owner"))
+    return (
+        settings.cloud_session_path.read_bytes(),
+        settings.cloud_owner_path.read_bytes(),
+    )
+
+
+def _assert_rejected_preserves_binding(
+    response: object,
+    settings: Settings,
+    binding_bytes: tuple[bytes, bytes],
+) -> None:
+    assert response.status_code == 401, response.text
+    cookies = response.headers.get("set-cookie", "")
+    assert "flux_auth_token=" not in cookies
+    assert "flux_refresh_token=" not in cookies
+    assert settings.cloud_session_path.read_bytes() == binding_bytes[0]
+    assert settings.cloud_owner_path.read_bytes() == binding_bytes[1]
+
+
+def test_loopback_exchange_invalid_token_preserves_existing_binding(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """无效 access token 不能借回环信任改写已有服务器会话或主人绑定。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    session = replace(
+        _session_for("attacker", "Mallory"),
+        access_token=make_token(sub="attacker", secret="unit-test-wrong-secret"),
+    )
+    _mock_exchange(monkeypatch, session)
+    app = create_app(configured)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
+def test_exchange_token_identity_mismatch_cannot_bypass_allowlist(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """可信令牌的 sub 为 attacker 时，响应里的 allowed-user 不能绕过允许名单。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    session = replace(_session_for("allowed-user"), access_token=make_token(sub="attacker"))
+    _mock_exchange(monkeypatch, session)
+    app = create_app(configured)
+    with TestClient(app, **PUBLIC_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
+def test_loopback_exchange_token_identity_mismatch_cannot_rebind_owner(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """响应里的 attacker 不能借 allowed-user 的令牌改写本机主人。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    session = replace(_session_for("attacker"), access_token=make_token(sub="allowed-user"))
+    _mock_exchange(monkeypatch, session)
+    app = create_app(configured)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
+def test_loopback_refresh_invalid_token_preserves_existing_binding(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST refresh 收到无效令牌时返回 401，不写绑定或鉴权 cookie。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    session = replace(
+        _session_for("attacker"),
+        access_token=make_token(sub="attacker", secret="unit-test-wrong-secret"),
+    )
+    _mock_refresh(monkeypatch, session)
+    app = create_app(configured)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post(
+            "/api/v1/cloud/refresh", json={"refresh_token": "unit-test-refresh-token-value"}
+        )
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
+def test_loopback_refresh_token_identity_mismatch_preserves_existing_binding(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST refresh 的令牌 sub 与 user.id 不一致时不能串号绑定。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    session = replace(_session_for("attacker"), access_token=make_token(sub="allowed-user"))
+    _mock_refresh(monkeypatch, session)
+    app = create_app(configured)
+    with TestClient(app, **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post(
+            "/api/v1/cloud/refresh", json={"refresh_token": "unit-test-refresh-token-value"}
+        )
+        _assert_rejected_preserves_binding(response, configured, binding_bytes)
+
+
 def test_public_exchange_allowed_user_only_sets_client_cookies(
     settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -611,6 +713,44 @@ def test_loopback_session_refresh_invalid_access_preserves_binding_and_sets_no_c
         assert "flux_refresh_token=" not in cookies
         assert configured.cloud_session_path.read_bytes() == session_bytes
         assert configured.cloud_owner_path.read_bytes() == owner_bytes
+
+
+@pytest.mark.parametrize(
+    ("client", "user_id", "token_sub"),
+    [
+        (LOOPBACK_CLIENT, "attacker", "allowed-user"),
+        (PUBLIC_CLIENT, "attacker", "allowed-user"),
+    ],
+    ids=["loopback-owner-binding", "public-allowlist-bypass"],
+)
+def test_session_refresh_token_identity_mismatch_is_unauthenticated(
+    settings: Settings,
+    db_schema: None,
+    monkeypatch: pytest.MonkeyPatch,
+    client: dict[str, tuple[str, int]],
+    user_id: str,
+    token_sub: str,
+) -> None:
+    """续期令牌与响应身份串号时，无论回环或公网都按未登录处理。"""
+    configured = _cloud_settings(settings)
+    binding_bytes = _existing_binding_bytes(configured)
+    refreshed = replace(_session_for(user_id), access_token=make_token(sub=token_sub))
+    _mock_refresh(monkeypatch, refreshed)
+    app = create_app(configured)
+    with TestClient(app, **client) as test_client:
+        test_client.cookies.set(
+            "flux_refresh_token", "unit-test-old-refresh-token", path="/api/v1/cloud"
+        )
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        payload = response.json()["data"]
+        assert payload["authenticated"] is False
+        assert payload["user"] is None
+        cookies = response.headers.get("set-cookie", "")
+        assert "flux_auth_token=" not in cookies
+        assert "flux_refresh_token=" not in cookies
+        assert configured.cloud_session_path.read_bytes() == binding_bytes[0]
+        assert configured.cloud_owner_path.read_bytes() == binding_bytes[1]
 
 
 def test_public_session_refresh_allowed_user_preserves_existing_binding(

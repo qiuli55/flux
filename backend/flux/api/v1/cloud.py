@@ -145,6 +145,19 @@ def _remember_server_session(settings: Settings, session: CloudSession) -> None:
         )
 
 
+def _validated_cloud_claims(settings: Settings, session: CloudSession) -> dict[str, object] | None:
+    claims = cloud_access_claims(settings, session.access_token)
+    if claims is None:
+        return None
+    user_id = (session.user_id or "").strip()
+    sub = str(claims.get("sub") or "").strip()
+    # 账号云返回的 user.id 只是响应中的声明，不能代替本地验签；两者不一致时
+    # 直接信任 user.id 会绑错本机主人，或用可信令牌携带另一身份绕过允许名单。
+    if not user_id or user_id != sub:
+        return None
+    return claims
+
+
 #: 账号云可能用来携带展示名的常见 claim；只用于回填**当前客户端自己**的用户名。
 _USERNAME_CLAIMS = ("username", "name", "preferred_username")
 
@@ -230,7 +243,7 @@ async def cloud_session(
         except (CloudError, httpx.HTTPError):
             refreshed = None
         if refreshed is not None:
-            claims = cloud_access_claims(settings, refreshed.access_token)
+            claims = _validated_cloud_claims(settings, refreshed)
             sub = str((claims or {}).get("sub") or "")
             if trusted and claims is not None:
                 _remember_server_session(settings, refreshed)
@@ -264,10 +277,14 @@ async def cloud_exchange(
     except (CloudError, httpx.HTTPError) as exc:
         raise AuthenticationError(f"登录码兑换失败：{exc}") from exc
 
+    claims = _validated_cloud_claims(settings, session)
+    if claims is None:
+        raise AuthenticationError("账号云返回的令牌无效或身份不一致")
+
     # 只有本机主人（回环直连 / 有效 FLUX_AUTH_TOKEN）能写服务器单例与绑定主人。
     if is_local_owner_request(settings, request):
         _remember_server_session(settings, session)
-    elif not is_cloud_user_allowed(settings, session.user_id):
+    elif not is_cloud_user_allowed(settings, str(claims["sub"]).strip()):
         # 验签通过但用户不属于本实例：不能假装登录成功。
         # 不种 cookie、不写服务器单例，返回可读错误让前端直接展示——否则前端会
         # 因为随后 GET /session 仍是未登录而把用户送回登录页，形成循环跳转。
@@ -300,9 +317,13 @@ async def cloud_refresh(
     except (CloudError, httpx.HTTPError) as exc:
         raise AuthenticationError(f"令牌续期失败：{exc}") from exc
 
+    claims = _validated_cloud_claims(settings, session)
+    if claims is None:
+        raise AuthenticationError("账号云返回的令牌无效或身份不一致")
+
     if is_local_owner_request(settings, request):
         _remember_server_session(settings, session)
-    elif not is_cloud_user_allowed(settings, session.user_id):
+    elif not is_cloud_user_allowed(settings, str(claims["sub"]).strip()):
         # 与 exchange 对称：续期回来的用户也必须属于本实例，否则不种登录 cookie。
         raise PermissionDeniedError(_not_allowed_message(settings))
 
