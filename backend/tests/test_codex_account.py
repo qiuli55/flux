@@ -422,3 +422,65 @@ def test_available_models_keeps_explicit_profile_home(
     assert asyncio.run(service.available_models()) == ["gpt-test"]
     assert captured["env"]["CODEX_HOME"] == str(profile)
     assert captured["cwd"] == profile
+
+
+def test_available_models_preserves_configured_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    proxy = "http://10.99.0.1:7890"
+    service = CodexAccountService(_settings(tmp_path, codex_proxy=proxy), home=profile)
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["HTTP_PROXY"] == proxy
+    assert captured["env"]["https_proxy"] == proxy
+
+
+def test_explicit_profile_auth_path_and_refresh_writeback_stay_in_profile(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    _write_auth(tmp_path)
+    global_service = CodexAccountService(settings)
+    global_service.primary_account_id()
+    global_home = codex_module.primary_codex_account_home(settings)
+    global_before = (global_home / "auth.json").read_bytes()
+    profile = tmp_path / "profile"
+    profile_auth = global_home / "auth.json"
+    profile.mkdir()
+    profile_auth = profile / "auth.json"
+    profile_auth.write_bytes(global_before)
+    revision = profile_auth.stat().st_mtime_ns
+    run_home = tmp_path / "run"
+    run_home.mkdir()
+    refreshed = json.loads(global_before)
+    refreshed["tokens"]["refresh_token"] = "profile-refreshed-token"
+    (run_home / "auth.json").write_text(json.dumps(refreshed), encoding="utf-8")
+
+    profile_service = CodexAccountService(settings, home=profile)
+    assert profile_service.auth_path == profile_auth
+    codex_module.save_refreshed_account_auth(str(run_home), profile_service.home, revision)
+
+    assert json.loads(profile_auth.read_text())["tokens"]["refresh_token"] == (
+        "profile-refreshed-token"
+    )
+    assert (global_home / "auth.json").read_bytes() == global_before

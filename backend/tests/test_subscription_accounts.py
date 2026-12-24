@@ -220,6 +220,59 @@ def test_same_codex_account_relogin_updates_original_slot_in_place(client: TestC
     assert service._account_ids() == [original]  # noqa: SLF001
 
 
+def test_legacy_first_login_deduplicates_existing_primary_slot(client: TestClient) -> None:
+    service: CodexAccountService = _container(client).codex_account
+    original = _new_slot()
+    _write_codex_auth(service.account_home(original), "acc-same", access_token="old-token")
+    service._write_meta(original, provider_account_id="acc-same")  # noqa: SLF001
+    service.set_primary(original)
+    staging = _new_slot()
+    _write_codex_auth(
+        service._staging_home(staging),  # noqa: SLF001
+        "acc-same",
+        access_token="new-token",
+    )
+    # 旧接口没有 account_id/new_account 语义，登录完成前不预绑定主槽。
+    session = _codex_session(staging)
+
+    service._settle(session, 0)  # noqa: SLF001
+
+    assert session.status == "success"
+    assert session.updated is True
+    assert session.final_account_id == original
+    assert service._account_ids() == [original]  # noqa: SLF001
+    stored = json.loads((service.account_home(original) / "auth.json").read_text())
+    assert stored["tokens"]["access_token"] == "new-token"
+
+
+def test_profile_logout_cancels_pending_login_and_prevents_late_restore(
+    tmp_path: Path,
+) -> None:
+    service = CodexAccountService(Settings(env="test"), home=tmp_path / "profile")
+    staging = _new_slot()
+    _write_codex_auth(service._staging_home(staging), "acc-profile")  # noqa: SLF001
+
+    class Process:
+        terminated = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    process = Process()
+    session = _codex_session(staging)
+    session.process = process
+    session.status = "pending"
+    service._logins[session.login_id] = session  # noqa: SLF001
+
+    asyncio.run(service.logout())
+    service._settle(session, 0)  # noqa: SLF001
+
+    assert process.terminated is True
+    assert session.status == "cancelled"
+    assert not service.auth_path.exists()
+    assert not service._staging_home(staging).exists()  # noqa: SLF001
+
+
 def test_codex_login_with_different_provider_account_never_overwrites_named_slot(
     client: TestClient,
 ) -> None:

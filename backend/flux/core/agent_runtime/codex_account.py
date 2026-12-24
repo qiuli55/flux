@@ -313,6 +313,8 @@ class CodexAccountService:
     @property
     def auth_path(self) -> Path:
         """主账号的 auth.json；没有账号时退回旧目录，兼容旧调用方。"""
+        if self._home is not None:
+            return self.home / "auth.json"
         account_id = self.primary_account_id()
         return self._account_auth_path(account_id) if account_id else self.home / "auth.json"
 
@@ -628,7 +630,7 @@ class CodexAccountService:
 
         - `account_id` 指定账号槽（重新登录已有账号）；
         - `new_account=True` 新建一个账号槽（多账号入口）；
-        - 都不传时沿用旧接口语义：作用于主账号，没有账号则新建。
+        - 都不传时沿用旧接口语义：不预先绑定主账号，成功后按服务方账号去重。
         不同 account_id 的 pending 登录互不共享；同一账号进行中的登录返回同一会话。
         """
         self._reap()
@@ -647,7 +649,7 @@ class CodexAccountService:
         elif new_account:
             target_account = ""
         else:
-            target_account = self.primary_account_id() or ""
+            target_account = ""
         if target_account:
             existing = self._latest_pending(target_account)
             if existing is not None:
@@ -702,6 +704,7 @@ class CodexAccountService:
         env = {**os.environ, "CODEX_HOME": str(home), "TERM": "dumb", "NO_COLOR": "1"}
         env.pop("OPENAI_API_KEY", None)
         env.pop("OPENAI_BASE_URL", None)
+        env.update(codex_proxy_env(self._settings))
         argv = executable_argv(
             (
                 self.binary_path(),
@@ -977,6 +980,7 @@ class CodexAccountService:
         self._ensure_migrated()
         if self._home is not None and not account_id:
             # 命名订阅档案：只删自己目录的 auth.json，不动账号槽与主账号标记。
+            self._cancel_logins()
             removed = False
             path = self.home / "auth.json"
             try:
@@ -992,12 +996,7 @@ class CodexAccountService:
         wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
         if wanted is None:
             return {"removed": False, "status": self.status()}
-        for session in list(self._logins.values()):
-            if session.status in _PENDING_STATUSES and session.target_account_id == wanted:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    session.process.terminate()
-                session.status = "cancelled"
-                session.message = "已退出登录"
+        self._cancel_logins(wanted)
         # 先确认它是不是 primary：删掉 primary 才需要提升剩余账号。
         was_primary = self.primary_account_id() == wanted
         removed = False
@@ -1028,6 +1027,18 @@ class CodexAccountService:
             }
         logger.info("codex 账号已退出 account=%s removed=%s path=%s", wanted, removed, path)
         return body
+
+    def _cancel_logins(self, account_id: str | None = None) -> None:
+        for session in list(self._logins.values()):
+            if session.status not in _PENDING_STATUSES:
+                continue
+            if account_id is not None and session.target_account_id != account_id:
+                continue
+            session.status = "cancelled"
+            session.message = "已退出登录"
+            with contextlib.suppress(ProcessLookupError, OSError, AttributeError):
+                session.process.terminate()
+            self._discard_staging(session.account_id)
 
 
 def _valid_account_id(value: str) -> bool:
