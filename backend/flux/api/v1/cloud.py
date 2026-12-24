@@ -46,7 +46,7 @@ from flux.cloud.session import (
     save_session,
 )
 from flux.config import Settings
-from flux.errors import AuthenticationError, PermissionDeniedError
+from flux.errors import AIOSError, AuthenticationError, PermissionDeniedError
 from flux.logging import get_logger
 
 logger = get_logger(__name__)
@@ -158,8 +158,13 @@ def _mark_logged_out(settings: Settings) -> None:
         tmp.write_text(json.dumps({"logged_out_at": time.time()}), encoding="utf-8")
         os.chmod(tmp, 0o600)
         tmp.replace(path)
-    except OSError as exc:  # 退出仍须成功：磁盘异常只影响阻止自动恢复
+    except OSError as exc:
         logger.warning("写入账号云退出标记失败 %s: %s", path, exc)
+        raise AIOSError(
+            "退出标记写入失败，退出未生效，请重试",
+            http_status=500,
+            code="logout_marker_write_failed",
+        ) from exc
 
 
 def _clear_logged_out(settings: Settings) -> None:
@@ -173,7 +178,7 @@ def _clear_logged_out(settings: Settings) -> None:
 
 
 def _remember_server_session(settings: Settings, session: CloudSession) -> None:
-    """只有本机主人鉴权通过后才写服务器单例、同步绑定主人并允许再次自动恢复。"""
+    """写服务器单例并同步绑定主人；退出标记仅在主动登录或解绑时清除。"""
     save_session(settings.cloud_session_path, session)
     user_id = (session.user_id or "").strip()
     if user_id:
@@ -181,7 +186,6 @@ def _remember_server_session(settings: Settings, session: CloudSession) -> None:
             settings.cloud_owner_path,
             CloudOwner(user_id=user_id, username=session.username),
         )
-    _clear_logged_out(settings)
 
 
 def _validated_cloud_claims(settings: Settings, session: CloudSession) -> dict[str, object] | None:
@@ -266,7 +270,8 @@ async def cloud_session(
     公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。
     唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的
     单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期。
-    本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到重新登录或续期成功；
+    本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到本机主人主动重新登录
+    （exchange）或解绑；
     显式 access / refresh 凭据的校验和续期不受此标记影响。
     客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的
     refresh cookie 续一次——续期结果仍只回给该客户端；只有本机主人鉴权通过时才顺带
@@ -379,6 +384,7 @@ async def cloud_exchange(
     # 只有本机主人（回环直连 / 有效 FLUX_AUTH_TOKEN）能写服务器单例与绑定主人。
     if is_local_owner_request(settings, request):
         _remember_server_session(settings, session)
+        _clear_logged_out(settings)
     elif not is_cloud_user_allowed(settings, str(claims["sub"]).strip()):
         # 验签通过但用户不属于本实例：不能假装登录成功。
         # 不种 cookie、不写服务器单例，返回可读错误让前端直接展示——否则前端会
@@ -442,9 +448,9 @@ async def cloud_logout(
     if not same_origin_request(request):
         raise AuthenticationError("跨站请求被拒绝")
 
-    _clear_auth_cookies(response, request)
     if is_local_owner_request(settings, request):
         _mark_logged_out(settings)
+    _clear_auth_cookies(response, request)
     return ok({"authenticated": False})
 
 

@@ -4357,7 +4357,7 @@
     },
     "/api/v1/cloud/session": {
       "get": {
-        "description": "只反映**发起请求的这个客户端**的登录态。\n\n公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。\n唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的\n单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期。\n本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到重新登录或续期成功；\n显式 access / refresh 凭据的校验和续期不受此标记影响。\n客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的\nrefresh cookie 续一次——续期结果仍只回给该客户端；只有本机主人鉴权通过时才顺带\n更新服务器单例。",
+        "description": "只反映**发起请求的这个客户端**的登录态。\n\n公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。\n唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的\n单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期。\n本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到本机主人主动重新登录\n（exchange）或解绑；\n显式 access / refresh 凭据的校验和续期不受此标记影响。\n客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的\nrefresh cookie 续一次——续期结果仍只回给该客户端；只有本机主人鉴权通过时才顺带\n更新服务器单例。",
         "operationId": "cloud_session_api_v1_cloud_session_get",
         "responses": {
           "200": {

@@ -1164,6 +1164,96 @@ def test_loopback_exchange_clears_logout_marker_and_allows_restore(
         assert response.cookies["flux_refresh_token"] == saved.refresh_token
 
 
+def test_loopback_refresh_does_not_clear_logout_marker(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings)
+    _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    _mock_refresh(monkeypatch, _session_for("allowed-user", "Desktop"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+        assert _logout_path(configured).exists()
+        response = test_client.post(
+            "/api/v1/cloud/refresh", json={"refresh_token": "unit-test-refresh-token-value"}
+        )
+        assert response.status_code == 200, response.text
+    assert _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is False
+        assert response.json()["data"]["user"] is None
+        _assert_no_auth_cookies(response)
+        assert _logout_path(configured).exists()
+
+
+def test_loopback_session_refresh_does_not_clear_logout_marker(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings)
+    _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    refreshed = _session_for("allowed-user", "Desktop")
+    _mock_refresh(monkeypatch, refreshed)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+        assert _logout_path(configured).exists()
+        response = test_client.get(
+            "/api/v1/cloud/session",
+            cookies={"flux_refresh_token": refreshed.refresh_token},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is True
+        assert _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["authenticated"] is False
+        _assert_no_auth_cookies(response)
+        assert _logout_path(configured).exists()
+
+
+def test_loopback_unbind_clears_logout_marker(settings: Settings, db_schema: None) -> None:
+    configured = _cloud_settings(settings)
+    _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+        assert _logout_path(configured).exists()
+        response = test_client.post("/api/v1/cloud/unbind")
+        assert response.status_code == 200, response.text
+    assert not _logout_path(configured).exists()
+
+
+def test_public_exchange_does_not_clear_logout_marker(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings)
+    _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    _mock_exchange(monkeypatch, _session_for("allowed-user", "Public"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+    assert _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **PUBLIC_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 200, response.text
+    assert _logout_path(configured).exists()
+
+
+def test_loopback_logout_marker_write_failure_returns_error(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings)
+    _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    _logout_path(configured).with_name("cloud-logged-out.json.tmp").mkdir(parents=True)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.post("/api/v1/cloud/logout")
+        assert response.status_code == 500, response.text
+        assert response.json()["code"] == "logout_marker_write_failed"
+    assert not _logout_path(configured).exists()
+
+
 def test_public_logout_does_not_prevent_loopback_session_restore(
     settings: Settings, db_schema: None
 ) -> None:
