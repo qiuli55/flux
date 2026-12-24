@@ -174,6 +174,27 @@ def test_organize_without_attachment_asks_for_one() -> None:
         "千万别整理成文档",
         "这个别整理成文档",
         "这部分别整理成文档",
+        "别乱整理成文档",
+        "别继续整理成文档",
+        "别一起整理成文档",
+        "别瞎整理成文档",
+        "别光整理成文档",
+        "别只整理成文档",
+        "别同时整理成文档",
+        "别开始整理成文档",
+        "别急整理成文档",
+        "别急着整理成文档",
+        "别单整理成文档",
+        "别净整理成文档",
+        "别尽整理成文档",
+        "别老是整理成文档",
+        "别一直整理成文档",
+        "别乱把图做成网页",
+        # 左侧构词字放行后，常见名词 + 否定仍须判否定。
+        "学生别整理成文档",
+        "报告别整理成文档",
+        "说话别整理成文档",
+        "可惜别整理成文档",
     ],
 )
 def test_negated_organize_with_attachment_goes_to_the_computer(text: str) -> None:
@@ -223,10 +244,28 @@ def test_unrelated_negation_does_not_block_organize() -> None:
         "按级别把这份文件做成文档",
         "先识别这份文件再做成文档",
         "别忘了把这份文件整理成文档",
+        "把告别整理成文档",
+        "把送别整理成文档",
+        "把离别整理成文档",
+        "把诀别整理成文档",
+        "把永别整理成文档",
+        "把辞别整理成文档",
+        "把拜别整理成文档",
+        "把惜别整理成文档",
+        "把话别整理成文档",
+        "把暂别整理成文档",
+        "把阔别整理成文档",
+        "把久别整理成文档",
+        "把死别整理成文档",
+        "把生别整理成文档",
+        "把小别整理成文档",
+        # 告别作修饰语时中心词是「信」，整理 / 做成两种说法都不误伤。
+        "把告别信整理成文档",
+        "把告别信做成文档",
     ],
 )
 def test_bie_compounds_are_not_negation_for_documents(text: str) -> None:
-    """分别 / 特别 / 类别 / 识别 / 级别等含「别」的词不是单字否定「别」。"""
+    """分别 / 特别 / 类别 / 识别 / 级别 / 告别等含「别」的词不是单字否定「别」。"""
     decision = decide_turn(text, attachment_count=1)
     assert decision.route is TurnRoute.ORGANIZE_DOCUMENT
     assert decision.organize_target == "doc"
