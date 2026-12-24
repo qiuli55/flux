@@ -92,6 +92,19 @@ def primary_codex_account_id(settings: Settings) -> str | None:
     return service.primary_account_id()
 
 
+def primary_codex_account_snapshot(settings: Settings) -> tuple[str | None, Path]:
+    """主账号 (account_id, home) 一次快照：primary 只读一次，两者必然同槽。
+
+    Run 注入用它：先读 home 复制 auth、再读 id 做 last_used / auth_expired 标记
+    的两次读法之间主账号可能被切换，标记会落到错误账号上。无账号时 id 为
+    None、home 退回旧单账号目录（迁移失败兜底，与旧接口一致）。
+    """
+    service = CodexAccountService(settings)
+    account_id = service.primary_account_id()
+    home = service.account_home(account_id) if account_id else codex_account_home(settings)
+    return account_id, home
+
+
 def primary_codex_account_home(settings: Settings) -> Path:
     """旧接口 / Run 注入使用的「主账号」目录；没有账号时退回旧单账号目录。"""
     service = CodexAccountService(settings)
@@ -1069,10 +1082,13 @@ def _secure_dir(path: Path, *, create: bool = False) -> None:
 
 
 def _write_private_marker(path: Path, content: str) -> bool:
-    """原子写入 0600 的账号标记文件；失败返回 False（调用方决定是否只记 warning）。"""
+    """原子写入 0600 的账号标记文件；失败返回 False（调用方决定是否只记 warning）。
+
+    tmp 名带 uuid 唯一后缀：并发写同一标记时互不踩踏，失败只清理自己的 tmp。
+    """
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.parent / f".{path.name}.tmp"
         tmp.write_text(content, encoding="utf-8")
         secure_file(tmp)
         os.replace(tmp, path)
@@ -1080,7 +1096,7 @@ def _write_private_marker(path: Path, content: str) -> bool:
         return True
     except OSError:
         with contextlib.suppress(OSError):
-            (path.parent / f".{path.name}.tmp").unlink()
+            tmp.unlink()
         return False
 
 
@@ -1109,6 +1125,7 @@ __all__ = [
     "decode_jwt_claims",
     "parse_device_auth_output",
     "primary_codex_account_home",
+    "primary_codex_account_snapshot",
     "primary_codex_account_id",
     "sync_account_auth",
 ]

@@ -45,14 +45,12 @@ from flux.config import Settings
 from flux.core.agent_runtime.adapters.acp import ACP_COMMANDS
 from flux.core.agent_runtime.claude_account import (
     ClaudeAccountService,
-    claude_account_env,
-    primary_claude_account_id,
+    claude_account_env_with_account,
 )
 from flux.core.agent_runtime.codex_account import (
     CodexAccountService,
     codex_proxy_env,
-    primary_codex_account_home,
-    primary_codex_account_id,
+    primary_codex_account_snapshot,
     save_refreshed_account_auth,
     sync_account_auth,
 )
@@ -727,6 +725,35 @@ async def shutdown_cli_process_pool() -> None:
         logger.info("cli.pool 已清空常驻进程 count=%d", len(entries))
 
 
+def _remember_subscription_account(runtime: Any, config_dir: Path, account_id: str | None) -> None:
+    """把注入时实际用的订阅账号 id 按 config_dir 存到实例上（竞态收口）。
+
+    `prepare` 标记 auth_expired 时只认这份快照，不再二次读 primary——注入与
+    标记之间主账号可能被切换。池化复用同一 config_dir 时快照沿用；重新注入
+    （含切到密钥通道）时覆盖 / 清除。模块级函数而非方法：测试里用
+    SimpleNamespace 假 runtime 直接调 `_write_runtime_config` 也能工作。
+    """
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        store = {}
+        with contextlib.suppress(AttributeError):
+            runtime._subscription_account_by_config_dir = store
+    if account_id:
+        store[str(config_dir)] = account_id
+    else:
+        store.pop(str(config_dir), None)
+
+
+def _recall_subscription_account(runtime: Any, config_dir: Path, *, pop: bool) -> str:
+    """取注入快照的账号 id；非池化（config_dir 不再复用）时顺手清掉防泄漏。"""
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        return ""
+    if pop:
+        return str(store.pop(str(config_dir), "") or "")
+    return str(store.get(str(config_dir), "") or "")
+
+
 class CliRuntime:
     """外部 CLI Agent 的运行时（Codex / OpenCode / Claude Code 共用同一实现）。"""
 
@@ -785,6 +812,8 @@ class CliRuntime:
         self._pooled_runs: dict[str, _PooledServe] = {}
         #: run_id → 本轮停止标志（池化进程不杀进程，只置位让客户端 abort + 静默）
         self._stop_flags: dict[str, threading.Event] = {}
+        #: config_dir → 注入时实际用的订阅账号 id（prepare 标记只认这份快照）
+        self._subscription_account_by_config_dir: dict[str, str] = {}
 
     # --- AgentRuntime ---
 
@@ -1045,16 +1074,14 @@ class CliRuntime:
         if pool_key:
             self._pool_keys[run_id] = pool_key
         # 订阅通道本轮实际注入的账号槽：Run 鉴权失败时据此被动标记 auth_expired。
+        # 只认注入时按 config_dir 存的快照，不二次读 primary（期间主账号可能已
+        # 切换）；池化复用同一 config_dir 沿用快照，非池化取后清除。channel
+        # 非空（密钥通道 / 命名档案）不标记，保持既有语义。
         subscription_account_id = ""
-        if channel is None:
-            if self.runtime_id == RUNTIME_CODEX:
-                codex_home = env.get("CODEX_HOME")
-                if codex_home and (Path(codex_home) / "auth.json").is_file():
-                    with contextlib.suppress(Exception):
-                        subscription_account_id = primary_codex_account_id(self._settings) or ""
-            elif self.runtime_id == RUNTIME_CLAUDE_CODE and env.get("CLAUDE_CODE_OAUTH_TOKEN"):
-                with contextlib.suppress(Exception):
-                    subscription_account_id = primary_claude_account_id(self._settings) or ""
+        if channel is None and self.runtime_id in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE):
+            subscription_account_id = _recall_subscription_account(
+                self, config_dir, pop=not pool_key
+            )
         # 密钥通道的探测配置版本快照：Run 终态写首次探测结果时用它丢弃过期结果。
         key_generation: int | None = None
         key_id = str(getattr(channel, "key_id", "") or "") if channel is not None else ""
@@ -1424,7 +1451,11 @@ class CliRuntime:
             if channel is None:
                 # 订阅通道：只把 Flux 隔离目录里的长期令牌注入环境，不碰用户全局 ~/.claude。
                 # 有 Flux 登录态时它优先于父进程里可能存在的 ANTHROPIC_* 变量。
-                env.update(claude_account_env(self._settings))
+                account_env, account_id = claude_account_env_with_account(self._settings)
+                env.update(account_env)
+                _remember_subscription_account(self, run_dir, account_id)
+            else:
+                _remember_subscription_account(self, run_dir, None)
             config = run_dir / "claude-mcp.json"
             config.write_text(
                 claude_mcp_config(url, token_raw, run_id, extra_servers=custom_mcp),
@@ -1462,13 +1493,15 @@ class CliRuntime:
                 account_home = channel.account_home
                 if account_home is None or not sync_account_auth(account_home, home):
                     raise ConfigurationError("所选 Codex 订阅需要重新登录")
+                _remember_subscription_account(self, run_dir, None)
             elif channel is None:
                 # 隔离 CODEX_HOME 默认没有 auth.json；把 Flux 账号目录的登录态复制一份进去，
                 # ChatGPT 订阅额度才能生效。密钥库通道（channel）优先，不注入账号。
-                self._inject_account_auth(home)
+                _remember_subscription_account(self, run_dir, self._inject_account_auth(home))
             else:
                 # 密钥只进子进程环境：config.toml 里只写 env_key 变量名
                 env["FLUX_MODEL_API_KEY"] = channel.api_key
+                _remember_subscription_account(self, run_dir, None)
             env.update(codex_proxy_env(self._settings))
             return env
         config = run_dir / "opencode.json"
@@ -1504,23 +1537,25 @@ class CliRuntime:
             )
         return env
 
-    def _inject_account_auth(self, home: Path) -> None:
+    def _inject_account_auth(self, home: Path) -> str | None:
         """把 Flux 账号目录的 ChatGPT 登录态复制进本次 Run 的隔离 CODEX_HOME。
 
         默认供应商（openai / 空）：有账号就注入，订阅额度优先；没有账号则维持原行为
         （OPENAI_API_KEY 或 codex 自带默认），不阻断既有通道。
         显式 `chatgpt` 供应商：没有账号直接报错——否则要等 Run 跑起来才看到「未登录」。
+
+        返回本次实际注入的账号槽 id（未注入 / 旧目录兜底时 None）：(id, home)
+        一次快照，touch 与调用方的 auth_expired 标记都用同一 id，不二次读 primary。
         """
         provider = (self._settings.codex_provider or "").strip().lower()
         # 多账号：Run 使用主账号的隔离目录（无账号时退回旧目录）。
-        account_home = primary_codex_account_home(self._settings)
+        account_id, account_home = primary_codex_account_snapshot(self._settings)
         if sync_account_auth(account_home, home):
             logger.info("%s：已注入 ChatGPT 账号登录态 account=%s", self.runtime_id, account_home)
             # 记录「最近使用」：删掉 primary 时按它挑下一个主账号。
-            account_id = primary_codex_account_id(self._settings)
             if account_id:
                 CodexAccountService(self._settings).touch_last_used(account_id)
-            return
+            return account_id
         if provider == "chatgpt":
             raise ConfigurationError(
                 "还没有登录 ChatGPT 账号，无法使用 Codex 订阅额度",
@@ -1529,6 +1564,7 @@ class CliRuntime:
                     "account_home": str(account_home),
                 },
             )
+        return None
 
     def _secure(self, path: Path) -> None:
         # 平台原语：POSIX chmod 0600 / Windows icacls 收权；失败如实记 warning，不静默降级

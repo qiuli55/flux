@@ -128,8 +128,11 @@ def test_jwt_rule_does_not_touch_dotted_filenames_or_versions() -> None:
 
 
 def test_short_literal_is_not_redacted_by_default() -> None:
-    """没有前缀、熵也不够高的短密钥，未配置清单时保持不误伤。"""
-    text = "secret=TEST_SECRET_12345"
+    """没有前缀、熵也不够高的短密钥，未配置清单时保持不误伤。
+
+    裸字面量仍靠清单；`secret=…` 赋值形态则由字段规则直接打码（见字段赋值一节）。
+    """
+    text = "value TEST_SECRET_12345"
     result = redact(text)
     assert result.text == text
     assert result.matches == ()
@@ -425,6 +428,91 @@ def test_entropy_spares_natural_long_directory_names() -> None:
     assert redact("path data-2024-11-28-backup-x/file.txt").text == (
         "path data-2024-11-28-backup-x/file.txt"
     )
+
+
+# --- 字段赋值（键名即强信号：短值低熵也挡，只换值保留键名）---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "kind"),
+    [
+        ("access_token=abc123def456", "access_token=[REDACTED:token]", RedactionKind.TOKEN),
+        (
+            '"access_token": "abc123def456", "scope": "read"',
+            '"access_token": "[REDACTED:token]", "scope": "read"',
+            RedactionKind.TOKEN,
+        ),
+        (
+            "'refresh_token': 'abc123def456'",
+            "'refresh_token': '[REDACTED:token]'",
+            RedactionKind.TOKEN,
+        ),
+        ('"id_token": "abc123def456"', '"id_token": "[REDACTED:token]"', RedactionKind.TOKEN),
+        ("auth_token=abc123def456.", "auth_token=[REDACTED:token].", RedactionKind.TOKEN),
+        ("csrf_token=abc123def456", "csrf_token=[REDACTED:token]", RedactionKind.TOKEN),
+        ("api_key=abc123def456", "api_key=[REDACTED:key]", RedactionKind.KEY),
+        ("apikey: abc123def456", "apikey: [REDACTED:key]", RedactionKind.KEY),
+        ("x-api-key: abc123def456", "x-api-key: [REDACTED:key]", RedactionKind.KEY),
+        ("OPENAI_API_KEY=abc123def456", "OPENAI_API_KEY=[REDACTED:key]", RedactionKind.KEY),
+        ("client_secret=abc123def456", "client_secret=[REDACTED:key]", RedactionKind.KEY),
+        ("secret_key=abc123def456", "secret_key=[REDACTED:key]", RedactionKind.KEY),
+        ("password=hunter2secret", "password=[REDACTED:key]", RedactionKind.KEY),
+        ('password="my pass phrase"', 'password="[REDACTED:key]"', RedactionKind.KEY),
+        ("api_key = abc123def456", "api_key = [REDACTED:key]", RedactionKind.KEY),
+        (
+            "https://x.test/cb?access_token=abc123def456&next=/home",
+            "https://x.test/cb?access_token=[REDACTED:token]&next=/home",
+            RedactionKind.TOKEN,
+        ),
+    ],
+)
+def test_field_assignment_redacts_value_keeps_key(
+    text: str, expected: str, kind: RedactionKind
+) -> None:
+    result = redact(text)
+    assert result.text == expected
+    assert result.matches[0].kind == kind
+    assert "abc123def456" not in result.text
+    assert "hunter2secret" not in result.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: abc123def456",
+        "Authorization: Basic dXNlcjpwYXNz",
+        "Authorization: Token abc123def456",
+        '"Authorization": "abc123def456"',
+    ],
+)
+def test_authorization_non_bearer_forms_redacted(text: str) -> None:
+    result = redact(text)
+    assert "abc123def456" not in result.text
+    assert "dXNlcjpwYXNz" not in result.text
+    assert "[REDACTED:token]" in result.text
+    assert "Authorization" in result.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token_count=5",
+        "the secretary keeps the password field and the secret recipe",
+        "access_token=null",
+        '"access_token": null',
+        '"access_token": ""',
+        "api_key=true",
+        "secret=123",
+        "password=1234567",
+        "secret= other=1",
+        "Authorization: Basic",
+        "monkey=banana sort_key=name",
+    ],
+)
+def test_field_assignment_spares_non_secret_values(text: str) -> None:
+    result = redact(text)
+    assert result.text == text
+    assert result.matches == ()
 
 
 # --- 占位符编号与复用（映射 1:1）---

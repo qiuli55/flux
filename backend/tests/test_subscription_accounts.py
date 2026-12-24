@@ -652,3 +652,132 @@ def test_claude_target_save_failure_preserves_original_and_primary(
     assert original_token.read_bytes() == before
     assert service.primary_account_id() == original
     assert not service._staging_home(staging).exists()  # noqa: SLF001
+
+
+# --- 注入快照竞态 / 标记并发写 ---
+
+
+def test_write_runtime_config_snapshot_survives_primary_switch_claude(tmp_path: Path) -> None:
+    """注入后切换 primary，prepare 按 config_dir 取到的仍是注入时的账号。"""
+    from types import SimpleNamespace
+
+    from flux.core.agent_runtime.runtimes.cli import (
+        CliRuntime,
+        _recall_subscription_account,
+    )
+
+    settings = Settings(
+        env="test",
+        claude_account_home=str(tmp_path / "claude-account"),
+        dsh_mcp_url="http://127.0.0.1:8000/mcp",
+    )
+    service = ClaudeAccountService(settings)
+    first, second = _new_slot(), _new_slot()
+    _write_claude_token(service.account_home(first), CLAUDE_TOKEN)
+    _write_claude_token(service.account_home(second), "sk-ant-oat01-second-token-1234567890")
+    service.set_primary(first)
+
+    runtime = SimpleNamespace(
+        runtime_id="claude-code", _settings=settings, _secure=lambda path: None
+    )
+    config_dir = tmp_path / "run"
+    config_dir.mkdir()
+    env = CliRuntime._write_runtime_config(runtime, config_dir, "tok", "run-1")  # type: ignore[arg-type]
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == CLAUDE_TOKEN
+
+    service.set_primary(second)
+    # 池化复用（pop=False）沿用快照；非池化取后清除
+    assert _recall_subscription_account(runtime, config_dir, pop=False) == first
+    assert _recall_subscription_account(runtime, config_dir, pop=True) == first
+    assert _recall_subscription_account(runtime, config_dir, pop=True) == ""
+
+
+def test_write_runtime_config_snapshot_survives_primary_switch_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from flux.core.agent_runtime.codex_account import primary_codex_account_snapshot
+    from flux.core.agent_runtime.runtimes.cli import (
+        CliRuntime,
+        _recall_subscription_account,
+    )
+
+    monkeypatch.setenv("FLUX_CODEX_USER_HOME", str(tmp_path / "user-codex"))
+    settings = Settings(
+        env="test",
+        codex_account_home=str(tmp_path / "codex-account"),
+        dsh_mcp_url="http://127.0.0.1:8000/mcp",
+    )
+    service = CodexAccountService(settings)
+    first, second = _new_slot(), _new_slot()
+    _write_codex_auth(service.account_home(first), "acc-first")
+    _write_codex_auth(service.account_home(second), "acc-second")
+    service.set_primary(first)
+    assert primary_codex_account_snapshot(settings) == (first, service.account_home(first))
+
+    runtime = SimpleNamespace(
+        runtime_id="codex",
+        _settings=settings,
+        _secure=lambda path: None,
+        _inject_account_auth=lambda home: CliRuntime._inject_account_auth(runtime, home),  # type: ignore[arg-type]
+    )
+    config_dir = tmp_path / "run"
+    config_dir.mkdir()
+    CliRuntime._write_runtime_config(runtime, config_dir, "tok", "run-1")  # type: ignore[arg-type]
+    assert (config_dir / "codex-home" / "auth.json").is_file()
+    assert service.last_used_at(first) is not None
+
+    service.set_primary(second)
+    assert _recall_subscription_account(runtime, config_dir, pop=False) == first
+    assert service.last_used_at(second) is None
+
+
+def test_channel_write_clears_subscription_snapshot(tmp_path: Path) -> None:
+    """channel 非空不标记：切到密钥通道重写配置后旧快照必须清掉。"""
+    from types import SimpleNamespace
+
+    from flux.core.agent_runtime.runtimes.cli import (
+        CliRuntime,
+        _recall_subscription_account,
+        _remember_subscription_account,
+    )
+
+    settings = Settings(
+        env="test",
+        claude_account_home=str(tmp_path / "claude-account"),
+        dsh_mcp_url="http://127.0.0.1:8000/mcp",
+    )
+    runtime = SimpleNamespace(
+        runtime_id="claude-code", _settings=settings, _secure=lambda path: None
+    )
+    config_dir = tmp_path / "run"
+    config_dir.mkdir()
+    _remember_subscription_account(runtime, config_dir, _new_slot())
+    channel = SimpleNamespace(
+        provider="anthropic",
+        key_id="k1",
+        api_key="sk-ant-api03-test",
+        base_url="https://api.anthropic.com",
+        anthropic_base_url="",
+        label="test",
+    )
+    CliRuntime._write_runtime_config(  # type: ignore[arg-type]
+        runtime, config_dir, "tok", "run-1", model="claude-sonnet-4-5", channel=channel
+    )
+    assert _recall_subscription_account(runtime, config_dir, pop=False) == ""
+
+
+@pytest.mark.parametrize("module", [claude_module, codex_module])
+def test_private_marker_concurrent_writes_do_not_collide(tmp_path: Path, module: object) -> None:
+    """tmp 名带 uuid：并发写同一标记不报错、不留 tmp 残骸。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    write = module._write_private_marker  # type: ignore[attr-defined]  # noqa: SLF001
+    target = tmp_path / "slot" / ".last_used"
+    values = [f"{index}\n" for index in range(32)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda value: write(target, value), values))
+    assert all(results)
+    assert target.read_text(encoding="utf-8") in values
+    assert list(target.parent.glob(".*.tmp")) == []

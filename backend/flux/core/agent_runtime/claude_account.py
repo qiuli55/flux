@@ -280,6 +280,10 @@ class ClaudeAccountService:
         else:
             wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
         path = self._account_token_path(wanted) if wanted else self.home / "token"
+        return self._read_token_path(path)
+
+    def _read_token_path(self, path: Path) -> str | None:
+        """按路径读令牌（不查 primary）：快照调用方已定账号时避免二次读主账号。"""
         try:
             if not path.is_file() or path.stat().st_size > _MAX_TOKEN_BYTES:
                 return None
@@ -524,13 +528,20 @@ class ClaudeAccountService:
     # --- 状态 ---
 
     def status(self, account_id: str | None = None) -> dict[str, Any]:
-        """账号状态；不传 account_id 时读取主账号（旧接口语义）。"""
+        """账号状态；不传 account_id 时读取主账号（旧接口语义）。
+
+        显式目录（命名订阅档案）不走账号槽：直接读该目录的 token，与 codex 对称。
+        """
         self._ensure_migrated()
-        if self._home is not None and not account_id:
-            wanted = None
-        else:
-            wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
-        has_token = self.has_token(wanted) if wanted else False
+        explicit = self._home is not None and not account_id
+        wanted = (
+            None
+            if explicit
+            else (_safe_account_id(account_id) if account_id else self.primary_account_id())
+        )
+        has_token = (
+            self.token() is not None if explicit else bool(wanted and self.has_token(wanted))
+        )
         payload: dict[str, Any] = {
             "logged_in": has_token,
             "auth_mode": "subscription" if has_token else None,
@@ -543,10 +554,11 @@ class ClaudeAccountService:
             "created_at": None,
             "pending_login": self._latest_pending(wanted),
         }
-        if has_token and wanted is not None:
+        if has_token:
+            token_path = self.home / "token" if explicit else self._account_token_path(wanted)  # type: ignore[arg-type]
             with contextlib.suppress(OSError):
                 payload["created_at"] = datetime.fromtimestamp(
-                    self._account_token_path(wanted).stat().st_mtime, tz=timezone.utc
+                    token_path.stat().st_mtime, tz=timezone.utc
                 ).isoformat()
         return payload
 
@@ -1096,10 +1108,13 @@ def _secure_dir(path: Path, *, create: bool = False) -> None:
 
 
 def _write_private_marker(path: Path, content: str) -> bool:
-    """原子写入 0600 的账号标记文件；失败返回 False（调用方决定是否只记 warning）。"""
+    """原子写入 0600 的账号标记文件；失败返回 False（调用方决定是否只记 warning）。
+
+    tmp 名带 uuid 唯一后缀：并发写同一标记时互不踩踏，失败只清理自己的 tmp。
+    """
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.parent / f".{path.name}.tmp"
         tmp.write_text(content, encoding="utf-8")
         secure_file(tmp)
         os.replace(tmp, path)
@@ -1107,33 +1122,53 @@ def _write_private_marker(path: Path, content: str) -> bool:
         return True
     except OSError:
         with contextlib.suppress(OSError):
-            (path.parent / f".{path.name}.tmp").unlink()
+            tmp.unlink()
         return False
 
 
-def claude_account_env(settings: Settings, *, home: Path | None = None) -> dict[str, str]:
-    """Run 注入：有订阅令牌时返回 `CLAUDE_CODE_OAUTH_TOKEN` 环境变量。
+def claude_account_env_with_account(
+    settings: Settings, *, home: Path | None = None
+) -> tuple[dict[str, str], str | None]:
+    """Run 注入 + 本次实际注入的账号槽 id（无令牌 / 显式档案时 id 为 None）。
 
     这是 Claude Code 官方支持的无头/无人值守订阅通道。令牌只进子进程环境，
-    不写 run 配置、不进日志。
+    不写 run 配置、不进日志。调用方用返回的 id 做 auth_expired 标记，不要在
+    注入后二次读 primary——期间主账号可能已被切换，标记会落到错误账号上。
+
+    - 显式 `home`（命名订阅档案）：只读该档案，不读 / 不迁移全局账号槽，
+      也不 touch 全局 primary 的 last_used；
+    - 默认路径：primary 只读一次，(account_id, token) 取同一快照，
+      touch 的也是同一 id。无账号槽时退回旧单账号目录（迁移失败兜底）。
     """
-    service = ClaudeAccountService(settings)
-    token = service.token()
     if home is not None:
-        service = ClaudeAccountService(settings, home=home)
-        token = service.token()
-    if not token:
-        return {}
-    # Run 注入主账号即记录「最近使用」：删掉 primary 时按它挑下一个主账号。
+        token = ClaudeAccountService(settings, home=home).token()
+        if not token:
+            return {}, None
+        return {"CLAUDE_CODE_OAUTH_TOKEN": token}, None
+    service = ClaudeAccountService(settings)
     account_id = service.primary_account_id()
     if account_id:
+        token = service.token(account_id)
+    else:
+        token = service._read_token_path(service.home / "token")  # noqa: SLF001
+    if not token:
+        return {}, None
+    if account_id:
+        # Run 注入主账号即记录「最近使用」：删掉 primary 时按它挑下一个主账号。
         service.touch_last_used(account_id)
-    return {"CLAUDE_CODE_OAUTH_TOKEN": token}
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token}, account_id
+
+
+def claude_account_env(settings: Settings, *, home: Path | None = None) -> dict[str, str]:
+    """Run 注入环境变量（兼容入口；需要账号 id 的调用方用 `_with_account` 版）。"""
+    env, _account_id = claude_account_env_with_account(settings, home=home)
+    return env
 
 
 __all__ = [
     "ClaudeAccountService",
     "claude_account_env",
+    "claude_account_env_with_account",
     "claude_account_home",
     "claude_accounts_root",
     "parse_authorize_url",
