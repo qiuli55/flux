@@ -95,6 +95,7 @@ ORGANIZE_CLARIFY_QUESTION = "要整理成 Markdown 文档，还是可交互页�
 # ---------------------------------------------------------------------------
 
 #: 用户明确说「整理」（而不是让 Agent 分析文件）。
+#: 这些词本身就把已有材料重新组织，不依赖上下文即可认定整理。
 _ORGANIZE_CUES: tuple[str, ...] = (
     "整理成",
     "整理为",
@@ -108,22 +109,82 @@ _ORGANIZE_CUES: tuple[str, ...] = (
     "归纳成",
     "汇总成",
     "总结成",
+    "沉淀成",
+)
+
+#: 过宽的中转词：「做成 / 生成一个 / 写成 / 转成 / 保存为」也可能是从零创建或
+#: 让 Agent 干活。只有带附件且明确指向「已有材料」（见 _MATERIAL_REF_RE）才算整理。
+_ORGANIZE_TRANSITION_CUES: tuple[str, ...] = (
     "转成",
-    "转成文档",
-    "转成页面",
+    "变成",
     "保存为",
     "存成",
     "做成",
     "生成一份",
     "生成一个",
     "写成",
-    "变成",
-    "沉淀成",
 )
+
+#: 否定只作用于同一分句里的整理动作；「不要犹豫，把图做成网页」不会被误伤。
+#: 单字「别」必须收紧左右边界，否则分别 / 特别 / 类别 / 识别 / 级别 / 告别 /
+#: 送别 / 离别等含「别」的词会被当成否定（如「把这份文件分别整理成文档」
+#: 「把告别整理成文档」）：左侧不能是与「别」构词的字（「这个别整理」
+#: 「部分别整理」「学生别整理」「报告别整理」是指示 / 名词 + 否定，单独放行；
+#: 「长别 / 大别」未收——长与校长 / 家长 / 成长等高频词碰撞，大别非独立词），
+#: 右侧须紧跟动词或副词（别整理 / 别乱整理 / 别继续整理 / 别光整理 /
+#: 别把…做成 / 别给我整理 / 别再整理；「别老是…」由「老」覆盖），
+#: 「别的文件」「别名」这类「别 + 名词」不算否定。
+_NEGATED_ORGANIZE_RE = re.compile(
+    r"(?:不要再|不要|不用|不必|不需要|无需)"
+    r"[^，,。；;]{0,20}?(?:整理|归纳|汇总|总结|沉淀|转成|变成|保存为|存成|做成|生成|写成)"
+    r"|(?:(?<![分特个类识级性区差派组班国户科辨鉴甄判告送离诀永辞拜惜话暂阔久死生小])别"
+    r"|(?<=这个|那个|哪个|部分|报告|公告|发送|分离|距离|推辞|可惜|说话|听话|很久"
+    r"|学生|先生|医生|考生|师生|招生|人生|业生|大小|从小)别)"
+    r"(?=(?:再三|再)?\s*(?:直接|马上|立刻|立即|赶紧|急着|急|总是|一直|一味|擅自|私自|"
+    r"自行|随便|随意|任意|轻易|盲目|胡乱|乱|瞎|反复|重复|频繁|过度|继续|一起|一同|"
+    r"同时|开始|光|只|单|独|仅|净|尽|试图|尝试|考虑|打算|准备|通过|整理|归纳|汇总|"
+    r"总结|沉淀|转成|变成|保存为|存成|做成|生成|写成|把|将|给|帮|替|为|用|拿|去|来|"
+    r"让|叫|动|碰|在|对|向|以|先|老|总|就|还|也|都|管|理|想))"
+    r"[^，,。；;]{0,20}?(?:整理|归纳|汇总|总结|沉淀|转成|变成|保存为|存成|做成|生成|写成)"
+)
+
+#: 来源短语首尾不参与中心词判定的虚词和插入语。
+_SOURCE_PREFIX_RE = re.compile(
+    r"^(?:根据|参考|按照|依照|用|帮我|给我|帮忙|直接|也|重新|稍微|改一下|"
+    r"先识别|识别|先)\s*"
+)
+_SOURCE_SUFFIX_RE = re.compile(
+    r"\s*(?:帮我|给我|帮忙|直接|也|重新|稍微|改一下|修改一下|调整一下|优化一下|"
+    r"整体|全部|分别|特别|个别|然后|之后|再|"
+    r"(?:按|按照|依|根据)?(?:类别|级别|性别|组别|班别|国别|派别|户别|科别|差别|区别))$"
+)
+
+#: 中心名词及其前面的修饰语；修饰语不限定固定词表。
+_MATERIAL_REF_RE = re.compile(
+    r"^(?:它|它们|.*(?:设计图|草图|会议记录|截图|设计稿|原型图|效果图|图片|照片|"
+    r"文件|文档|附件|材料|资料|内容|对话|记录|表格|数据|文字|分享|信|图|pdf|excel))$",
+    re.IGNORECASE,
+)
+
+_WORKSPACE_PAGE_REF_RE = re.compile(
+    r"^(?:(?:html\s*页面|落地页|网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|"
+    r"设置页面?)(?:\s*的?\s*(?:导航栏?|菜单|页眉|页脚|按钮|表单|布局|样式))?"
+    r"(?:\s*(?:和|与|及)\s*(?:顶部\s*)?(?:导航栏?|菜单|页眉|页脚|按钮|表单))?"
+    r"|(?:顶部\s*)?(?:导航栏?|页眉|页脚)|.*(?:html\s*页面|落地页|网页|登录页面?|"
+    r"首页|主页|注册页面?|详情页面?|设置页面?|页面))$",
+    re.IGNORECASE,
+)
+
+_BARE_PAGE_TARGET_RE = re.compile(r"^(?:一个|一份|个)?\s*(?:网页|页面)$")
 
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
 _DOC_TARGETS: tuple[str, ...] = (
     "文档",
+    "word",
+    "docx",
+    "ppt",
+    "pptx",
+    "幻灯片",
     "markdown",
     "md 文档",
     "md文档",
@@ -180,7 +241,8 @@ _EXPLICIT_START_RE = re.compile(
     r"(开始执行|开始动手|动手吧|执行吧|跑起来|开跑|开干)"
     r"|(继续|接着)(上次|上一轮|刚才|之前)"
     r"|(交给|让|叫)\s*(电脑上?)?\s*(的)?\s*(Agent|agent|智能体)"
-    r"|(照着|按).{0,12}(做|执行|改)"
+    # 「按类别把文件做成文档」是整理方式，不是「按方案做」的明确执行信号。
+    r"|(照着|按).{0,12}(做(?!成)|执行|改)"
     r"|\b(hand (it|this) (over|off) to (the )?agent|start executing|"
     r"go ahead and (do|run|build|implement))\b",
     re.IGNORECASE,
@@ -241,13 +303,108 @@ def _normalize(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def _has_organize_cue(text: str) -> tuple[str, ...]:
-    return tuple(cue for cue in _ORGANIZE_CUES if cue in text)
+def _source_center(source: str) -> str:
+    center = source.strip(" ，,。；;")
+    previous = None
+    while center != previous:
+        previous = center
+        center = _SOURCE_PREFIX_RE.sub("", center)
+        center = _SOURCE_SUFFIX_RE.sub("", center).strip()
+    container = re.fullmatch(r"(.+?)\s*[里上]\s*的?\s*.+", center)
+    if container and _MATERIAL_REF_RE.fullmatch(container.group(1).strip()):
+        return container.group(1).strip()
+    return center
+
+
+def _is_decorated_page_target(target_text: str) -> bool:
+    """目标是「深色页面」这类带修饰的页面，而不是文档，也不是裸「网页 / 页面」。"""
+    return (
+        bool(_target_hits(target_text, _PAGE_TARGETS))
+        and not _target_hits(target_text, _DOC_TARGETS)
+        and _BARE_PAGE_TARGET_RE.fullmatch(target_text.strip()) is None
+    )
+
+
+def _strip_negated_organize_clauses(text: str) -> str:
+    """按分句剔除「不要 / 别 / 不用 + 整理」这类否定表达。
+
+    否定词只否定它所在分句里的整理动作，因此「不要整理成文档，整理成页面」
+    仍会保留后半句的正向请求；「不要犹豫，把这张图做成网页」里的否定词不直接
+    修饰整理动作，同样不会被剔除。
+    """
+    return "，".join(
+        clause
+        for clause in re.split(r"[，,。；;]", text)
+        if clause and not _NEGATED_ORGANIZE_RE.search(clause)
+    )
+
+
+def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...]:
+    if not text:
+        return ()
+    cues = tuple(cue for cue in _ORGANIZE_CUES if cue in text)
+    if cues:
+        return cues
+    # 「做成 / 生成一个 / 写成 / 转成」单独出现时可能只是从零创建，
+    # 只有带附件且上下文明确是在处理已有材料时才按整理处理。
+    if attachment_count == 0:
+        return ()
+    transition_cues = tuple(cue for cue in _ORGANIZE_TRANSITION_CUES if cue in text)
+    if not transition_cues:
+        return ()
+    target_text = _transition_target_text(text, transition_cues)
+    # 宽泛中转词后没有明确的文档 / 页面目标，就交给 Agent 执行。
+    if not _target_hits(target_text, _DOC_TARGETS + _PAGE_TARGETS):
+        return ()
+    source = _source_center(_transition_source_text(text, transition_cues))
+    # 工作区已有页面改成另一个页面属于页面改造，与目标是否为样式词无关。
+    if (
+        not _MATERIAL_REF_RE.fullmatch(source)
+        and _WORKSPACE_PAGE_REF_RE.fullmatch(source)
+        and _target_hits(target_text, _PAGE_TARGETS)
+    ):
+        return ()
+    if (
+        _MATERIAL_REF_RE.fullmatch(source)
+        and not re.search(r"[把将]", text[: text.find(min(transition_cues, key=text.find))])
+        and _SOURCE_PREFIX_RE.match(_transition_source_text(text, transition_cues))
+        # 虚词引入（参考 / 根据 / 用）只有指向带修饰的页面目标时才算页面改造；
+        # 目标是文档时正常按材料来源整理。
+        and _is_decorated_page_target(target_text)
+    ):
+        return ()
+    # 「地图」是地理对象，不是用户附图；「地图截图」仍以中心词「截图」命中材料。
+    if source.endswith("地图"):
+        return ()
+    return transition_cues if _MATERIAL_REF_RE.fullmatch(source) else ()
+
+
+def _transition_source_text(text: str, cues: tuple[str, ...]) -> str:
+    position = min(text.find(cue) for cue in cues)
+    prefix = text[:position]
+    objects = list(re.finditer(r"[把将]", prefix))
+    source = prefix[objects[-1].end() :] if objects else re.split(r"[，,。；;]", prefix)[-1]
+    return source.strip(" ，,。；;")
+
+
+def _transition_target_text(text: str, cues: tuple[str, ...]) -> str:
+    positions = ((text.find(cue), cue) for cue in cues)
+    position, cue = min(positions, key=lambda item: item[0])
+    return text[position + len(cue) :]
 
 
 def _target_hits(text: str, targets: tuple[str, ...]) -> tuple[str, ...]:
     lowered = text.lower()
-    return tuple(item for item in targets if item.lower() in lowered)
+    # Word / PPT 按完整英文单词匹配，避免 password 这类词仅因包含 word 被当成目标。
+    return tuple(
+        item
+        for item in targets
+        if (
+            re.search(rf"(?<![a-z]){re.escape(item)}(?![a-z])", lowered)
+            if item.isascii() and item.isalnum()
+            else item.lower() in lowered
+        )
+    )
 
 
 def _is_long(text: str) -> bool:
@@ -263,10 +420,7 @@ def _looks_like_direct_question(text: str) -> bool:
     if _CLARIFICATION_RE.search(text):
         return True
     return bool(
-        _QUESTION_ZH_RE.search(text)
-        or "?" in text
-        or "？" in text
-        or _QUESTION_EN_RE.search(text)
+        _QUESTION_ZH_RE.search(text) or "?" in text or "？" in text or _QUESTION_EN_RE.search(text)
     )
 
 
@@ -306,10 +460,17 @@ def decide_turn(
             explicit_start=True,
         )
 
-    # 1) 用户说要「整理」。
-    if body and _has_organize_cue(body):
-        doc_hits = _target_hits(body, _DOC_TARGETS)
-        page_hits = _target_hits(body, _PAGE_TARGETS)
+    # 1) 用户说要「整理」；宽泛中转词只有带附件时才算整理，且先剔除否定分句。
+    organize_body = _strip_negated_organize_clauses(body) if body else ""
+    organize_cues = (
+        _has_organize_cue(organize_body, attachment_count=attachments) if organize_body else ()
+    )
+    if organize_cues:
+        target_text = organize_body
+        if not any(cue in organize_cues for cue in _ORGANIZE_CUES):
+            target_text = _transition_target_text(organize_body, organize_cues)
+        doc_hits = _target_hits(target_text, _DOC_TARGETS)
+        page_hits = _target_hits(target_text, _PAGE_TARGETS)
         if doc_hits and page_hits:
             return TurnDecision(
                 TurnRoute.CLARIFY,
@@ -320,7 +481,7 @@ def decide_turn(
             return TurnDecision(
                 TurnRoute.CLARIFY,
                 TurnReason.ORGANIZE_NEEDS_TARGET,
-                matched=_has_organize_cue(body),
+                matched=organize_cues,
             )
         if attachments == 0:
             return TurnDecision(
@@ -352,9 +513,7 @@ def decide_turn(
 
     # 3) 长需求 / 指向工作区：电脑 Agent。
     if _is_long(length_source):
-        return TurnDecision(
-            TurnRoute.COMPUTER_AGENT, TurnReason.LONG_REQUEST, needs_computer=True
-        )
+        return TurnDecision(TurnRoute.COMPUTER_AGENT, TurnReason.LONG_REQUEST, needs_computer=True)
     workspace = _WORKSPACE_REF_RE.search(body) or _LOOK_AT_RE.search(body)
     if workspace is not None:
         return TurnDecision(
@@ -392,6 +551,4 @@ def decide_turn(
         )
 
     # 6) 拿不准：宁可交给电脑 Agent，也不要把该跑的活留在聊天里。
-    return TurnDecision(
-        TurnRoute.COMPUTER_AGENT, TurnReason.CONSERVATIVE, needs_computer=True
-    )
+    return TurnDecision(TurnRoute.COMPUTER_AGENT, TurnReason.CONSERVATIVE, needs_computer=True)
