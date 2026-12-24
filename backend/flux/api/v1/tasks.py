@@ -69,6 +69,7 @@ from flux.core.task_engine.context_usage import (
 from flux.core.task_engine.coordination import AssistantPreferences
 from flux.core.task_engine.decisions import build_decision, reject_decision, resolve_decision
 from flux.core.task_engine.repository import MessageDraft
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.enums import (
     DecisionMode,
     DecisionStatus,
@@ -1063,6 +1064,8 @@ async def create_task_message(
     """
     task_uuid = _task_id(task_id)
     task = await container.task_repo.get(task_uuid)
+    # 来源已移除：助手回复同样走模型通道，必须先拒绝（不落用户消息、不调任何 provider）。
+    ensure_task_source_usable(task)
     if task.team_job_id:
         raise ConflictError("子 Agent 仅供查看，请通过主对话协调")
     if task.origin != TaskOrigin.ASSISTANT.value:
@@ -1080,6 +1083,7 @@ async def _reply_to_task(
 ) -> dict[str, object]:
     task_uuid = task.id
     task_id = str(task_uuid)
+    ensure_task_source_usable(task)
     content = payload.content.strip()
     coordinator = task.origin == TaskOrigin.ASSISTANT.value
     request_id = payload.request_id if coordinator else None
@@ -1655,6 +1659,8 @@ async def _continue(task, payload, container, launch_key=None, context=""):
         else None
     )
     content = payload.content.strip() or ("继续修复失败提案" if failed_change_id else "")
+    # 包括 queue / wake 在内的所有续跑入口都在调用模型前拒绝已移除来源。
+    ensure_task_source_usable(task)
     files = resolve_uploads(container.settings, payload.attachment_ids)
     if not content and not files:
         raise ValidationError(
@@ -2067,6 +2073,8 @@ async def start_task(
     require_assistant_owner(request, container.settings)
     task_uuid = _task_id(task_id)
     task = await _require_open_task(container, task_uuid, task_id)
+    # 来源已移除：在改决策策略 / 预登记 run 之前统一 422 拒绝。
+    ensure_task_source_usable(task)
     if task.team_job_id:
         raise ConflictError("子 Agent 仅供查看，请通过主对话协调")
     if task.origin == TaskOrigin.ASSISTANT.value:

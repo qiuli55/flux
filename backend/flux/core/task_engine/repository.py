@@ -410,6 +410,8 @@ class TaskRepository:
             task = await self._require(session, task_id)
             task.agent_id = agent_id
             _reset_selection(task)
+            task.source_removed = False
+            task.removed_source_id = None
             task.pending_agent_id = None
             await self._commit(session)
             return task
@@ -444,6 +446,8 @@ class TaskRepository:
             task.agent_id = pending
             task.pending_agent_id = None
             _reset_selection(task)
+            task.source_removed = False
+            task.removed_source_id = None
             await self._commit(session)
             return task, pending
 
@@ -453,11 +457,16 @@ class TaskRepository:
         model: str | None,
         api_key_id: uuid.UUID | None = None,
     ) -> Task:
-        """设置任务级模型选择；`api_key_id=None` 表示原生模型，`model=None` 表示回默认。"""
+        """设置任务级模型选择；`api_key_id=None` 表示原生模型，`model=None` 表示回默认。
+
+        用户重新选择模型 / 密钥即视为修复了「来源已移除」，同时清掉提示字段。
+        """
         async with self._session_factory() as session:
             task = await self._require(session, task_id)
             task.model = (model or "").strip() or None
             task.api_key_id = api_key_id if task.model else None
+            task.source_removed = False
+            task.removed_source_id = None
             # 旧契约（model + key_id）只会产出 native / byok：付费来源必须先显式切换。
             task.model_source = (
                 ModelSource.BYOK.value if task.api_key_id is not None else ModelSource.NATIVE.value
@@ -518,6 +527,9 @@ class TaskRepository:
             task.price_version = price_version
             task.selection_revision = int(current or 0) + 1
             task.selection_state = SelectionState.READY.value
+            # 显式重选即解除「来源已移除」拦截（BE-03），与 set_model 保持一致。
+            task.source_removed = False
+            task.removed_source_id = None
             await self._commit(session)
             await session.refresh(task)
             return task

@@ -22,6 +22,7 @@ from flux.core.agent_runtime.model_catalog import (
 from flux.core.agent_runtime.runtimes.base import RUNTIME_DSH
 from flux.core.agent_runtime.thinking import ensure_thinking_level_supported
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.schemas.dsh import DshRunCreateRequest
 
 router = APIRouter(prefix="/dsh", tags=["dsh"])
@@ -54,6 +55,7 @@ async def start_run(
     if payload.task_id is not None:
         require_assistant_owner(request, container.settings)
         task = await container.task_repo.get(payload.task_id)
+        ensure_task_source_usable(task)
         package, instruction = await container.task_run_service.context_instruction(
             task,
             followup=instruction,

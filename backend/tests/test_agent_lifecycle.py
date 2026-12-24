@@ -340,7 +340,6 @@ def test_recipes_follow_official_sources() -> None:
     assert opencode.argv == ("opencode", "uninstall", "--force")
     npm = build_recipe("codex", "uninstall", os_name="linux", source="npm")
     assert npm.argv == ("npm", "uninstall", "-g", "@openai/codex")
-
     # 回归锁：遍历所有 Agent × 平台 × 安装来源的卸载配方（3 × 3 × 5 = 45 组）。
     # 卸载 CLI 绝不能被实现成删除 ~/.claude / ~/.codex 等用户配置 / 登录态目录；
     # 目录判断不区分大小写，且只针对「目录本身」，不误伤「只删除目录里的可执行文件」。

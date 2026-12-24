@@ -62,6 +62,26 @@ class ValidationError(AIOSError):
     http_status = 422
 
 
+class SourceUnavailableError(AIOSError):
+    """任务引用的模型来源已不可用（来源被删除 / 授权失效）。
+
+    与"配置不完整"（503 ConfigurationError）区分：这是用户需要重新选择来源的
+    业务状态，统一 422；`code` 用机器码区分原因，`details` 带 `source_id` / `task_id`。
+
+    `auth_expired` 目前只预留给后续把授权失效接入执行入口的包，本轮执行入口只会
+    返回 `source_removed`。
+    """
+
+    code = "source_removed"
+    http_status = 422
+
+
+class SourceAuthExpiredError(SourceUnavailableError):
+    """模型来源的服务方授权已失效（预留给后续包，本轮不接到执行入口）。"""
+
+    code = "auth_expired"
+
+
 class BadRequestError(AIOSError):
     """请求语义非法（如标识串不是合法 UUID）。主规格 §12.10 错误码 400。"""
 
