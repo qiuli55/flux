@@ -167,6 +167,13 @@ def test_organize_without_attachment_asks_for_one() -> None:
         "无需把这份资料写成文档",
         "不要再把这张图转成网页",
         "别再整理成文档",
+        "别整理成文档",
+        "别给我整理成文档",
+        "别将这份文件整理成文档",
+        "请别整理成文档",
+        "千万别整理成文档",
+        "这个别整理成文档",
+        "这部分别整理成文档",
     ],
 )
 def test_negated_organize_with_attachment_goes_to_the_computer(text: str) -> None:
@@ -194,6 +201,53 @@ def test_negation_is_limited_to_its_clause() -> None:
 def test_unrelated_negation_does_not_block_organize() -> None:
     decision = decide_turn("不要犹豫，把这张图做成网页", attachment_count=1)
     assert decision.route is TurnRoute.ORGANIZE_PAGE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把这份文件分别整理成文档",
+        "特别把这份文件整理成文档",
+        "按类别把这份文件整理成文档",
+        "把这份文件按类别整理成文档",
+        "先识别这份文件再整理成文档",
+        "按级别把这份文件整理成文档",
+        "把这份文件按级别整理成文档",
+        "把这份文件按性别整理成文档",
+        "把这份文件按差别整理成文档",
+        "把别的文件整理成文档",
+        "把别名整理成文档",
+        "把这份文件分别做成文档",
+        "把这份文件按类别做成文档",
+        "按类别把这份文件做成文档",
+        "按级别把这份文件做成文档",
+        "先识别这份文件再做成文档",
+        "别忘了把这份文件整理成文档",
+    ],
+)
+def test_bie_compounds_are_not_negation_for_documents(text: str) -> None:
+    """分别 / 特别 / 类别 / 识别 / 级别等含「别」的词不是单字否定「别」。"""
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_DOCUMENT
+    assert decision.organize_target == "doc"
+    assert decision.needs_computer is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把这张截图分别做成网页",
+        "特别把这张截图做成网页",
+        "把这张截图特别做成网页",
+        "把这张截图按类别做成页面",
+        "先识别这张截图再做成网页",
+    ],
+)
+def test_bie_compounds_are_not_negation_for_pages(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_PAGE
+    assert decision.organize_target == "page"
+    assert decision.needs_computer is False
 
 
 @pytest.mark.parametrize(
