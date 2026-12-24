@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
@@ -44,7 +47,9 @@ from flux.cloud.session import (
 )
 from flux.config import Settings
 from flux.errors import AuthenticationError, PermissionDeniedError
+from flux.logging import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/cloud", tags=["cloud"])
 
 #: access token 放在整站路径上：REST 与同源 WebSocket 都要读它。
@@ -135,8 +140,40 @@ def _clear_auth_cookies(response: Response, request: Request) -> None:
     )
 
 
+def _logged_out_path(settings: Settings) -> Path:
+    return settings.cloud_session_path.with_name("cloud-logged-out.json")
+
+
+def _has_logged_out(settings: Settings) -> bool:
+    """退出标记存在即阻止恢复；内容损坏也按已退出处理（fail-closed）。"""
+    return _logged_out_path(settings).exists()
+
+
+def _mark_logged_out(settings: Settings) -> None:
+    """记录本机主人主动退出，避免无凭据的桌面端状态查询立即恢复登录。"""
+    path = _logged_out_path(settings)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"logged_out_at": time.time()}), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except OSError as exc:  # 退出仍须成功：磁盘异常只影响阻止自动恢复
+        logger.warning("写入账号云退出标记失败 %s: %s", path, exc)
+
+
+def _clear_logged_out(settings: Settings) -> None:
+    path = _logged_out_path(settings)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:  # pragma: no cover - 权限异常等，记账即可
+        logger.warning("删除账号云退出标记失败 %s: %s", path, exc)
+
+
 def _remember_server_session(settings: Settings, session: CloudSession) -> None:
-    """只有本机主人鉴权通过后才写服务器单例，并同步绑定主人。"""
+    """只有本机主人鉴权通过后才写服务器单例、同步绑定主人并允许再次自动恢复。"""
     save_session(settings.cloud_session_path, session)
     user_id = (session.user_id or "").strip()
     if user_id:
@@ -144,6 +181,7 @@ def _remember_server_session(settings: Settings, session: CloudSession) -> None:
             settings.cloud_owner_path,
             CloudOwner(user_id=user_id, username=session.username),
         )
+    _clear_logged_out(settings)
 
 
 def _validated_cloud_claims(settings: Settings, session: CloudSession) -> dict[str, object] | None:
@@ -228,6 +266,8 @@ async def cloud_session(
     公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。
     唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的
     单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期。
+    本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到重新登录或续期成功；
+    显式 access / refresh 凭据的校验和续期不受此标记影响。
     客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的
     refresh cookie 续一次——续期结果仍只回给该客户端；只有本机主人鉴权通过时才顺带
     更新服务器单例。
@@ -266,7 +306,7 @@ async def cloud_session(
             if claims is not None and is_cloud_user_allowed(settings, sub):
                 authenticated = True
                 user = _client_user(settings, claims, username=refreshed.username)
-    elif trusted and not access and not refresh:
+    elif trusted and not access and not refresh and not _has_logged_out(settings):
         saved = load_session(settings.cloud_session_path)
         owner = load_owner(settings.cloud_owner_path)
         saved_user_id = ((saved.user_id if saved is not None else "") or "").strip()
@@ -390,17 +430,21 @@ async def cloud_refresh(
 async def cloud_logout(
     request: Request,
     response: Response,
-    settings: Settings = Depends(get_settings_dep),  # noqa: ARG001 - 保留依赖以复用配置注入
+    settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, object]:
     """只清**这个浏览器 / 客户端**的登录 cookie。
 
     即使用户是同机直连的本机主人，也不在这里清服务器单例或解绑主人——那会影响
     其它设备与后台同步。解除本机绑定是独立且需要显式确认的操作（`POST /cloud/unbind`）。
+    本机主人退出时额外持久化退出标记，阻止无凭据查询自动恢复登录；公网未鉴权退出
+    只清自己的 cookie，不写此标记。
     """
     if not same_origin_request(request):
         raise AuthenticationError("跨站请求被拒绝")
 
     _clear_auth_cookies(response, request)
+    if is_local_owner_request(settings, request):
+        _mark_logged_out(settings)
     return ok({"authenticated": False})
 
 
@@ -423,6 +467,7 @@ async def cloud_unbind(
 
     clear_session(settings.cloud_session_path)
     clear_owner(settings.cloud_owner_path)
+    _clear_logged_out(settings)
     _clear_auth_cookies(response, request)
     return ok({"bound": False})
 

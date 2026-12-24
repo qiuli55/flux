@@ -21,6 +21,7 @@ import os
 import time
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1108,6 +1109,75 @@ def _assert_restart_rejected(
     _assert_no_auth_cookies(response)
     assert settings.cloud_session_path.read_bytes() == binding_bytes[0]
     assert settings.cloud_owner_path.read_bytes() == binding_bytes[1]
+
+
+def _logout_path(settings: Settings) -> Path:
+    return settings.cloud_session_path.with_name("cloud-logged-out.json")
+
+
+def test_loopback_logout_prevents_session_restore(settings: Settings, db_schema: None) -> None:
+    configured = _cloud_settings(settings)
+    binding_bytes = _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        restored = test_client.get("/api/v1/cloud/session")
+        assert restored.json()["data"]["authenticated"] is True
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+    assert _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        _assert_restart_rejected(
+            test_client.get("/api/v1/cloud/session"), configured, binding_bytes
+        )
+
+
+def test_loopback_logout_prevents_session_restore_after_restart(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings)
+    binding_bytes = _saved_restart_session(configured, _session_for("allowed-user", "Desktop"))
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        _assert_restart_rejected(
+            test_client.get("/api/v1/cloud/session"), configured, binding_bytes
+        )
+
+
+def test_loopback_exchange_clears_logout_marker_and_allows_restore(
+    settings: Settings, db_schema: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = _session_for("allowed-user", "Desktop")
+    _saved_restart_session(configured, saved)
+    _mock_exchange(monkeypatch, saved)
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+        response = test_client.post("/api/v1/cloud/exchange", json={"code": "code-12345678"})
+        assert response.status_code == 200, response.text
+    assert not _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == saved.access_token
+        assert response.cookies["flux_refresh_token"] == saved.refresh_token
+
+
+def test_public_logout_does_not_prevent_loopback_session_restore(
+    settings: Settings, db_schema: None
+) -> None:
+    configured = _cloud_settings(settings)
+    saved = _session_for("allowed-user", "Desktop")
+    _saved_restart_session(configured, saved)
+    with TestClient(create_app(configured), **PUBLIC_CLIENT) as test_client:
+        assert test_client.post("/api/v1/cloud/logout").status_code == 200
+    assert not _logout_path(configured).exists()
+
+    with TestClient(create_app(configured), **LOOPBACK_CLIENT) as test_client:
+        response = test_client.get("/api/v1/cloud/session")
+        assert response.json()["data"]["authenticated"] is True
+        assert response.cookies["flux_auth_token"] == saved.access_token
 
 
 def test_loopback_session_restores_saved_session_after_restart(
