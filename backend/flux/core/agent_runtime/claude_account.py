@@ -605,7 +605,8 @@ class ClaudeAccountService:
         elif new_account:
             target_account = ""
         else:
-            target_account = ""
+            # Claude 令牌不透明、无法按服务方账号去重；旧接口必须就地刷新主账号。
+            target_account = self.primary_account_id() or ""
         legacy = not account_id and not new_account and self._home is None
         if self._home is not None and not account_id:
             existing = self._latest_pending()

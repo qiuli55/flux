@@ -913,3 +913,34 @@ def test_claude_profile_logout_cancels_pending_login(tmp_path: Path) -> None:
     service._settle(session, 0)  # noqa: SLF001
     assert session.status == "cancelled"
     assert not (service.home / "token").exists()
+
+
+def test_claude_legacy_login_refreshes_primary_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ClaudeAccountService(
+        Settings(env="test", claude_accounts_root=str(tmp_path / "claude"))
+    )
+    primary = _new_slot()
+    _write_claude_token(service.account_home(primary), "sk-ant-oat01-" + "a" * 32)
+    service._write_primary_marker(primary)  # noqa: SLF001
+    monkeypatch.setattr(claude_module.shutil, "which", lambda binary: binary)
+    monkeypatch.setattr(
+        ClaudeAccountService, "_spawn", lambda self, binary, staging: (_FakeProcess(), None, False)
+    )
+    monkeypatch.setattr(ClaudeAccountService, "_pump", lambda self, session: _noop())
+    monkeypatch.setattr(ClaudeAccountService, "_enforce_deadline", lambda self, session: _noop())
+    started = asyncio.run(service.start_login())
+    session = service._logins[started["login_id"]]  # noqa: SLF001
+    assert session.legacy is True
+    assert session.target_account_id == primary
+    new_token = "sk-ant-oat01-" + "b" * 32
+    final_id, updated, _ = service._finalize_login(session, new_token)  # noqa: SLF001
+    assert (final_id, updated) == (primary, True)
+    assert service._account_ids() == [primary]  # noqa: SLF001
+    assert service.primary_account_id() == primary
+    assert (service.account_home(primary) / "token").read_text().strip() == new_token
+
+
+async def _noop() -> None:
+    return None
