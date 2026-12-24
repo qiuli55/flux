@@ -21,7 +21,14 @@ from typing import Any
 
 import httpx
 
-from flux.cloud.session import CloudClient, CloudError, load_session, save_session
+from flux.cloud.session import (
+    CloudClient,
+    CloudError,
+    CloudSession,
+    load_session,
+    save_session,
+    verify_hs256,
+)
 from flux.config import Settings
 from flux.logging import get_logger, run_log_file, run_started_at
 from flux.version import VERSION
@@ -76,6 +83,30 @@ def _pending_entry(entries: list[dict[str, Any]], log_dir: Path) -> dict[str, An
     return None
 
 
+def _valid_refreshed_session(
+    settings: Settings, previous: CloudSession, refreshed: CloudSession
+) -> bool:
+    """续期后仍属于原账号；有共享密钥时再校验 access token 与响应身份。"""
+    user_id = (refreshed.user_id or "").strip()
+    if not user_id:
+        return False
+    previous_user_id = (previous.user_id or "").strip()
+    if previous_user_id and previous_user_id != user_id:
+        return False
+    secret = (settings.cloud_secret_key or "").strip()
+    if not secret:
+        return True
+    claims = verify_hs256(
+        refreshed.access_token,
+        secret,
+        issuer=settings.cloud_issuer,
+        audience=settings.cloud_audience,
+    )
+    return bool(
+        claims and claims.get("typ") == "access" and str(claims.get("sub") or "").strip() == user_id
+    )
+
+
 async def upload_previous_run(settings: Settings) -> None:
     """启动时调用。吞掉一切异常——后台任务不能把启动流程带崩。"""
     log_dir = settings.log_dir_path
@@ -118,10 +149,14 @@ async def _upload(settings: Settings, log_dir: Path) -> None:
     client = CloudClient(settings.cloud_base_url)
     if session.expired:
         try:
-            session = await client.refresh(session.refresh_token)
+            refreshed = await client.refresh(session.refresh_token)
         except (CloudError, httpx.HTTPError) as exc:
             logger.warning("续期账号云会话失败：%s", exc)
             return
+        if not _valid_refreshed_session(settings, session, refreshed):
+            logger.warning("续期账号云会话的身份或令牌校验失败，跳过保存与日志上传")
+            return
+        session = refreshed
         save_session(session_path, session)
 
     path = log_dir / str(pending["file"])
