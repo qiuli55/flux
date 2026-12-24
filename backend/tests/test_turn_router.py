@@ -159,6 +159,104 @@ def test_organize_without_attachment_asks_for_one() -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "不要整理成文档",
+        "别把这张图做成网页",
+        "不用把这份文件做成文档",
+        "不要把这张截图整理成页面",
+        "不用整理成PPT",
+        "无需把这份资料写成文档",
+        "不要再把这张图转成网页",
+        "别再整理成文档",
+    ],
+)
+def test_negated_organize_with_attachment_goes_to_the_computer(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.reason not in {
+        TurnReason.ORGANIZE_DOCUMENT,
+        TurnReason.ORGANIZE_PAGE,
+        TurnReason.ORGANIZE_NEEDS_TARGET,
+        TurnReason.ORGANIZE_WITHOUT_ATTACHMENT,
+    }
+
+
+def test_negated_organize_without_attachment_does_not_ask_for_files() -> None:
+    decision = decide_turn("不要整理成文档")
+    assert decision.route is not TurnRoute.CLARIFY
+    assert decision.reason is not TurnReason.ORGANIZE_WITHOUT_ATTACHMENT
+
+
+def test_negation_is_limited_to_its_clause() -> None:
+    decision = decide_turn("不要整理成文档，整理成页面", attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_PAGE
+
+
+def test_unrelated_negation_does_not_block_organize() -> None:
+    decision = decide_turn("不要犹豫，把这张图做成网页", attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_PAGE
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["把地图做成网页", "把这张地图做成页面", "地图做成文档", "把中国地图做成网页"],
+)
+def test_map_is_not_an_image_material(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["把地图截图做成网页", "把这张图做成网页", "把流程图做成网页", "把热力图做成网页"],
+)
+def test_actual_image_materials_still_organize(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_PAGE
+
+
+def test_explicit_organize_map_is_allowed() -> None:
+    decision = decide_turn("把地图整理成文档", attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_DOCUMENT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把这份文件做成Word",
+        "把这份文件做成 WORD 文档",
+        "整理成PPT",
+        "把这份会议记录做成ppt",
+        "把这张图做成幻灯片",
+        "整理成幻灯片",
+        "把这份文件做成docx",
+        "把这份文件做成pptx",
+    ],
+)
+def test_word_and_ppt_targets_organize_documents(text: str) -> None:
+    decision = decide_turn(text, attachment_count=1)
+    assert decision.route is TurnRoute.ORGANIZE_DOCUMENT
+
+
+def test_password_is_not_a_word_document_target() -> None:
+    decision = decide_turn("把这份文件做成password", attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+
+
+@pytest.mark.parametrize("text", ["生成一个PPT", "做成一个Word文档"])
+def test_word_and_ppt_creation_without_attachment_stays_with_agent(text: str) -> None:
+    decision = decide_turn(text)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+    assert decision.reason is not TurnReason.ORGANIZE_WITHOUT_ATTACHMENT
+
+
+def test_word_and_ppt_creation_without_material_stays_with_agent() -> None:
+    decision = decide_turn("生成一个PPT", attachment_count=1)
+    assert decision.route is TurnRoute.COMPUTER_AGENT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "做成一个可交互页面",
         "生成一个登录页面",
         "写成一份文档",

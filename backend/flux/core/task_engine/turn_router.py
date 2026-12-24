@@ -125,6 +125,12 @@ _ORGANIZE_TRANSITION_CUES: tuple[str, ...] = (
     "写成",
 )
 
+#: 否定只作用于同一分句里的整理动作；「不要犹豫，把图做成网页」不会被误伤。
+_NEGATED_ORGANIZE_RE = re.compile(
+    r"(?:不要再|别再|不要|别|不用|不必|不需要|无需)"
+    r"[^，,。；;]{0,20}?(?:整理|归纳|汇总|总结|沉淀|转成|变成|保存为|存成|做成|生成|写成)"
+)
+
 #: 来源短语首尾不参与中心词判定的虚词和插入语。
 _SOURCE_PREFIX_RE = re.compile(
     r"^(?:根据|参考|按照|依照|用|帮我|给我|帮忙|直接|也|重新|稍微|改一下)\s*"
@@ -155,6 +161,11 @@ _BARE_PAGE_TARGET_RE = re.compile(r"^(?:一个|一份|个)?\s*(?:网页|页面)$
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
 _DOC_TARGETS: tuple[str, ...] = (
     "文档",
+    "word",
+    "docx",
+    "ppt",
+    "pptx",
+    "幻灯片",
     "markdown",
     "md 文档",
     "md文档",
@@ -294,7 +305,23 @@ def _is_decorated_page_target(target_text: str) -> bool:
     )
 
 
+def _strip_negated_organize_clauses(text: str) -> str:
+    """按分句剔除「不要 / 别 / 不用 + 整理」这类否定表达。
+
+    否定词只否定它所在分句里的整理动作，因此「不要整理成文档，整理成页面」
+    仍会保留后半句的正向请求；「不要犹豫，把这张图做成网页」里的否定词不直接
+    修饰整理动作，同样不会被剔除。
+    """
+    return "，".join(
+        clause
+        for clause in re.split(r"[，,。；;]", text)
+        if clause and not _NEGATED_ORGANIZE_RE.search(clause)
+    )
+
+
 def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...]:
+    if not text:
+        return ()
     cues = tuple(cue for cue in _ORGANIZE_CUES if cue in text)
     if cues:
         return cues
@@ -326,6 +353,9 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
         and _is_decorated_page_target(target_text)
     ):
         return ()
+    # 「地图」是地理对象，不是用户附图；「地图截图」仍以中心词「截图」命中材料。
+    if source.endswith("地图"):
+        return ()
     return transition_cues if _MATERIAL_REF_RE.fullmatch(source) else ()
 
 
@@ -345,7 +375,16 @@ def _transition_target_text(text: str, cues: tuple[str, ...]) -> str:
 
 def _target_hits(text: str, targets: tuple[str, ...]) -> tuple[str, ...]:
     lowered = text.lower()
-    return tuple(item for item in targets if item.lower() in lowered)
+    # Word / PPT 按完整英文单词匹配，避免 password 这类词仅因包含 word 被当成目标。
+    return tuple(
+        item
+        for item in targets
+        if (
+            re.search(rf"(?<![a-z]){re.escape(item)}(?![a-z])", lowered)
+            if item.isascii() and item.isalnum()
+            else item.lower() in lowered
+        )
+    )
 
 
 def _is_long(text: str) -> bool:
@@ -401,12 +440,15 @@ def decide_turn(
             explicit_start=True,
         )
 
-    # 1) 用户说要「整理」；宽泛中转词只有带附件时才算整理。
-    organize_cues = _has_organize_cue(body, attachment_count=attachments) if body else ()
+    # 1) 用户说要「整理」；宽泛中转词只有带附件时才算整理，且先剔除否定分句。
+    organize_body = _strip_negated_organize_clauses(body) if body else ""
+    organize_cues = (
+        _has_organize_cue(organize_body, attachment_count=attachments) if organize_body else ()
+    )
     if organize_cues:
-        target_text = body
+        target_text = organize_body
         if not any(cue in organize_cues for cue in _ORGANIZE_CUES):
-            target_text = _transition_target_text(body, organize_cues)
+            target_text = _transition_target_text(organize_body, organize_cues)
         doc_hits = _target_hits(target_text, _DOC_TARGETS)
         page_hits = _target_hits(target_text, _PAGE_TARGETS)
         if doc_hits and page_hits:
