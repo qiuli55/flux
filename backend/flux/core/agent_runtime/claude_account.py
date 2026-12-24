@@ -928,7 +928,9 @@ class ClaudeAccountService:
                 final_id, updated, message = self._finalize_login(session, captured)
             except (OSError, ValidationError) as exc:
                 session.status = "failed"
-                session.message = f"订阅令牌保存失败：{exc}"
+                detail = _redact(session.output, literals=self._literals)
+                session.output = _display_text(session.output, self._literals)
+                session.message = f"订阅令牌保存失败：{exc}" + (f"；{detail}" if detail else "")
                 self._discard_staging(staging_id)
                 return
             session.final_account_id = final_id
@@ -966,7 +968,9 @@ class ClaudeAccountService:
                 return
             except (OSError, ValidationError) as exc:
                 session.status = "failed"
-                session.message = f"订阅令牌保存失败：{exc}"
+                detail = _redact(session.output, literals=self._literals)
+                session.output = _display_text(session.output, self._literals)
+                session.message = f"订阅令牌保存失败：{exc}" + (f"；{detail}" if detail else "")
                 self._discard_staging(staging_id)
                 return
         self._discard_staging(staging_id)
