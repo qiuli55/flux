@@ -174,6 +174,8 @@ class _LoginSession:
     final_account_id: str = ""
     #: 是否就地更新了已有槽（同一令牌再次登录 / 显式指定原槽）。
     updated: bool = False
+    #: 旧接口（未指定槽、非新建）发起：成功前未绑定，复用/状态/退出按此识别。
+    legacy: bool = False
     master_fd: int | None = None
     using_pty: bool = False
     created_at: float = field(default_factory=time.monotonic)
@@ -553,7 +555,11 @@ class ClaudeAccountService:
             "binary": self.binary_path(),
             "binary_found": shutil.which(self.binary_path()) is not None,
             "created_at": None,
-            "pending_login": self._latest_pending(wanted),
+            "pending_login": self._latest_pending(
+                wanted,
+                include_legacy=not account_id,
+                legacy_only=not account_id and wanted is None and not explicit,
+            ),
         }
         if has_token:
             token_path = self.home / "token" if explicit else self._account_token_path(wanted)  # type: ignore[arg-type]
@@ -576,6 +582,14 @@ class ClaudeAccountService:
         不同 account_id 的 pending 登录互不共享；同一账号进行中的登录返回同一会话。
         """
         self._reap()
+        if self._home is not None and not account_id:
+            existing = self._latest_pending()
+            if existing is not None:
+                return existing
+        if not account_id and not new_account and self._home is None:
+            existing = self._latest_pending(legacy_only=True)
+            if existing is not None:
+                return existing
         binary = self.binary_path()
         if shutil.which(binary) is None:
             raise ConfigurationError(
@@ -591,9 +605,18 @@ class ClaudeAccountService:
         elif new_account:
             target_account = ""
         else:
-            target_account = self.primary_account_id() or ""
-        # 同一槽已有进行中的登录：直接复用；新开账号每次独立。
-        if target_account:
+            target_account = ""
+        legacy = not account_id and not new_account and self._home is None
+        if self._home is not None and not account_id:
+            existing = self._latest_pending()
+            if existing is not None:
+                return existing
+        # 同一槽/旧接口已有进行中的登录：直接复用；新开账号每次独立。
+        if legacy:
+            existing = self._latest_pending(legacy_only=True)
+            if existing is not None:
+                return existing
+        elif target_account:
             existing = self._latest_pending(target_account)
             if existing is not None:
                 return existing
@@ -609,6 +632,7 @@ class ClaudeAccountService:
             process=process,
             account_id=staging_id,
             target_account_id=target_account,
+            legacy=legacy,
             master_fd=master_fd,
             using_pty=using_pty,
         )
@@ -701,12 +725,24 @@ class ClaudeAccountService:
             self._settle(session, session.process.returncode)
         return session.public()
 
-    def _latest_pending(self, account_id: str | None = None) -> dict[str, Any] | None:
+    def _latest_pending(
+        self,
+        account_id: str | None = None,
+        *,
+        include_legacy: bool = False,
+        legacy_only: bool = False,
+    ) -> dict[str, Any] | None:
         pending = [
             item
             for item in self._logins.values()
             if item.status in _PENDING_STATUSES
-            and (account_id is None or item.target_account_id == account_id)
+            and (
+                getattr(item, "legacy", False)
+                if legacy_only
+                else account_id is None
+                or item.target_account_id == account_id
+                or (include_legacy and getattr(item, "legacy", False))
+            )
         ]
         if not pending:
             return None
@@ -1021,13 +1057,43 @@ class ClaudeAccountService:
             if finished and now - session.created_at > _LOGIN_KEEP_SECONDS:
                 self._logins.pop(login_id, None)
 
+    def _cancel_logins(
+        self,
+        account_id: str | None = None,
+        *,
+        include_legacy: bool = False,
+        legacy_only: bool = False,
+    ) -> None:
+        for session in list(self._logins.values()):
+            if session.status not in _PENDING_STATUSES:
+                continue
+            if legacy_only:
+                if not getattr(session, "legacy", False):
+                    continue
+            elif (
+                account_id is not None
+                and session.target_account_id != account_id
+                and not (include_legacy and getattr(session, "legacy", False))
+            ):
+                continue
+            session.status = "cancelled"
+            session.message = "已退出登录"
+            with contextlib.suppress(ProcessLookupError, OSError, AttributeError):
+                session.process.terminate()
+            if session.master_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(session.master_fd)
+                session.master_fd = None
+            self._discard_staging(session.account_id)
+
     # --- 退出 ---
 
     async def logout(self, account_id: str | None = None) -> dict[str, Any]:
         """删除指定账号（默认主账号）的订阅令牌，只终止该账号进行中的登录。"""
         self._ensure_migrated()
         if self._home is not None and not account_id:
-            # 命名订阅档案：只删自己目录的令牌，不动账号槽与主账号标记。
+            # 命名订阅档案：取消进行中登录，只删自己目录的令牌。
+            self._cancel_logins()
             removed = False
             token_path = self.home / "token"
             try:
@@ -1041,13 +1107,9 @@ class ClaudeAccountService:
             return {"removed": removed, "status": self.status()}
         wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
         if wanted is None:
+            self._cancel_logins(legacy_only=True)
             return {"removed": False, "status": self.status()}
-        for session in list(self._logins.values()):
-            if session.status in _PENDING_STATUSES and session.target_account_id == wanted:
-                with contextlib.suppress(ProcessLookupError, OSError):
-                    session.process.terminate()
-                session.status = "cancelled"
-                session.message = "已退出登录"
+        self._cancel_logins(wanted, include_legacy=not account_id)
         was_primary = self.primary_account_id() == wanted
         removed = False
         token_path = self._account_token_path(wanted)

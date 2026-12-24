@@ -233,6 +233,8 @@ class _LoginSession:
     final_account_id: str = ""
     #: 是否就地更新了已有槽（同一服务方账号再次登录 / 显式指定原槽）。
     updated: bool = False
+    #: 旧接口（未指定槽、非新建）发起：成功前未绑定，复用/状态/退出按此识别。
+    legacy: bool = False
     created_at: float = field(default_factory=time.monotonic)
     status: str = "starting"
     url: str = ""
@@ -569,7 +571,11 @@ class CodexAccountService:
             "home": str(self.account_home(wanted) if wanted else self.home),
             "binary": binary,
             "binary_found": shutil.which(binary) is not None,
-            "pending_login": self._latest_pending(wanted),
+            "pending_login": self._latest_pending(
+                wanted,
+                include_legacy=not account_id,
+                legacy_only=not account_id and wanted is None and not explicit,
+            ),
         }
         if wanted is None and not explicit:
             return payload
@@ -634,6 +640,14 @@ class CodexAccountService:
         不同 account_id 的 pending 登录互不共享；同一账号进行中的登录返回同一会话。
         """
         self._reap()
+        if self._home is not None and not account_id:
+            existing = self._latest_pending()
+            if existing is not None:
+                return existing
+        if not account_id and not new_account and self._home is None:
+            existing = self._latest_pending(legacy_only=True)
+            if existing is not None:
+                return existing
         binary = self.binary_path()
         if shutil.which(binary) is None:
             raise ConfigurationError(
@@ -650,7 +664,16 @@ class CodexAccountService:
             target_account = ""
         else:
             target_account = ""
-        if target_account:
+        legacy = not account_id and not new_account and self._home is None
+        if self._home is not None and not account_id:
+            existing = self._latest_pending()
+            if existing is not None:
+                return existing
+        if legacy:
+            existing = self._latest_pending(legacy_only=True)
+            if existing is not None:
+                return existing
+        elif target_account:
             existing = self._latest_pending(target_account)
             if existing is not None:
                 return existing
@@ -679,6 +702,7 @@ class CodexAccountService:
             process=process,
             account_id=staging_id,
             target_account_id=target_account,
+            legacy=legacy,
         )
         self._logins[session.login_id] = session
         logger.info(
@@ -753,12 +777,24 @@ class CodexAccountService:
         """分配一个账号槽 id：固定 UUID，生成后永不改名。"""
         return str(uuid.uuid4())
 
-    def _latest_pending(self, account_id: str | None = None) -> dict[str, Any] | None:
+    def _latest_pending(
+        self,
+        account_id: str | None = None,
+        *,
+        include_legacy: bool = False,
+        legacy_only: bool = False,
+    ) -> dict[str, Any] | None:
         pending = [
             session
             for session in self._logins.values()
             if session.status in _PENDING_STATUSES
-            and (account_id is None or session.target_account_id == account_id)
+            and (
+                getattr(session, "legacy", False)
+                if legacy_only
+                else account_id is None
+                or session.target_account_id == account_id
+                or (include_legacy and getattr(session, "legacy", False))
+            )
         ]
         if not pending:
             return None
@@ -995,8 +1031,9 @@ class CodexAccountService:
             return {"removed": removed, "status": self.status()}
         wanted = _safe_account_id(account_id) if account_id else self.primary_account_id()
         if wanted is None:
+            self._cancel_logins(legacy_only=True)
             return {"removed": False, "status": self.status()}
-        self._cancel_logins(wanted)
+        self._cancel_logins(wanted, include_legacy=not account_id)
         # 先确认它是不是 primary：删掉 primary 才需要提升剩余账号。
         was_primary = self.primary_account_id() == wanted
         removed = False
@@ -1028,11 +1065,24 @@ class CodexAccountService:
         logger.info("codex 账号已退出 account=%s removed=%s path=%s", wanted, removed, path)
         return body
 
-    def _cancel_logins(self, account_id: str | None = None) -> None:
+    def _cancel_logins(
+        self,
+        account_id: str | None = None,
+        *,
+        include_legacy: bool = False,
+        legacy_only: bool = False,
+    ) -> None:
         for session in list(self._logins.values()):
             if session.status not in _PENDING_STATUSES:
                 continue
-            if account_id is not None and session.target_account_id != account_id:
+            if legacy_only:
+                if not getattr(session, "legacy", False):
+                    continue
+            elif (
+                account_id is not None
+                and session.target_account_id != account_id
+                and not (include_legacy and getattr(session, "legacy", False))
+            ):
                 continue
             session.status = "cancelled"
             session.message = "已退出登录"

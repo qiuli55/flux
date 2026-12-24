@@ -855,3 +855,61 @@ def test_private_marker_retries_replace_permission_error(
     assert module._write_private_marker(target, "1\n") is True  # type: ignore[attr-defined]  # noqa: SLF001
     assert attempts["count"] == 4
     assert target.read_text(encoding="utf-8") == "1\n"
+
+
+class _FakeProcess:
+    terminated = False
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+def test_legacy_pending_login_reused_shown_and_cancelled_without_primary(
+    tmp_path: Path, kind: str
+) -> None:
+    if kind == "codex":
+        service = CodexAccountService(
+            Settings(env="test", codex_accounts_root=str(tmp_path / "codex"))
+        )
+        session = _codex_session(_new_slot())
+    else:
+        service = ClaudeAccountService(
+            Settings(env="test", claude_accounts_root=str(tmp_path / "claude"))
+        )
+        session = _claude_session(_new_slot())
+    session.legacy = True
+    session.status = "pending"
+    session.process = _FakeProcess()
+    service._logins[session.login_id] = session  # noqa: SLF001
+
+    # 旧 status（无主账号）能看到未绑定进行中登录；旧 start 复用同一会话。
+    assert service.status()["pending_login"]["login_id"] == session.login_id
+    reused = asyncio.run(service.start_login())
+    assert reused["login_id"] == session.login_id
+
+    # 旧 logout（无主账号）取消未绑定登录，迟到 settle 不复活。
+    result = asyncio.run(service.logout())
+    assert result["removed"] is False
+    assert session.status == "cancelled"
+    assert session.process.terminated is True
+    service._settle(session, 0)  # noqa: SLF001
+    assert session.status == "cancelled"
+
+
+def test_claude_profile_logout_cancels_pending_login(tmp_path: Path) -> None:
+    service = ClaudeAccountService(Settings(env="test"), home=tmp_path / "profile")
+    _write_claude_token(service.home)
+    session = _claude_session(_new_slot())
+    session.status = "pending"
+    session.process = _FakeProcess()
+    service._logins[session.login_id] = session  # noqa: SLF001
+
+    result = asyncio.run(service.logout())
+
+    assert result["removed"] is True
+    assert session.status == "cancelled"
+    assert session.process.terminated is True
+    service._settle(session, 0)  # noqa: SLF001
+    assert session.status == "cancelled"
+    assert not (service.home / "token").exists()
