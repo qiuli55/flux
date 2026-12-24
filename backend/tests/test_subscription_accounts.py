@@ -781,3 +781,24 @@ def test_private_marker_concurrent_writes_do_not_collide(tmp_path: Path, module:
     assert all(results)
     assert target.read_text(encoding="utf-8") in values
     assert list(target.parent.glob(".*.tmp")) == []
+
+
+@pytest.mark.parametrize("module", [claude_module, codex_module])
+def test_private_marker_retries_replace_permission_error(
+    tmp_path: Path, module: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows 并发 replace 抛 PermissionError 时退避重试，而非直接失败。"""
+    real_replace = module.os.replace  # type: ignore[attr-defined]
+    attempts = {"count": 0}
+
+    def flaky_replace(src: object, dst: object) -> None:
+        attempts["count"] += 1
+        if attempts["count"] <= 3:
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", flaky_replace)  # type: ignore[attr-defined]
+    target = tmp_path / "slot" / ".last_used"
+    assert module._write_private_marker(target, "1\n") is True  # type: ignore[attr-defined]  # noqa: SLF001
+    assert attempts["count"] == 4
+    assert target.read_text(encoding="utf-8") == "1\n"

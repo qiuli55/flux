@@ -1081,18 +1081,43 @@ def _secure_dir(path: Path, *, create: bool = False) -> None:
         os.chmod(path, 0o700)
 
 
+_MARKER_LOCKS: dict[str, threading.Lock] = {}
+_MARKER_LOCKS_GUARD = threading.Lock()
+
+
+def _marker_lock(path: Path) -> threading.Lock:
+    """同一标记文件的进程内串行锁（跨进程靠 os.replace 重试兜底）。"""
+    key = os.path.normcase(os.path.abspath(path))
+    with _MARKER_LOCKS_GUARD:
+        return _MARKER_LOCKS.setdefault(key, threading.Lock())
+
+
 def _write_private_marker(path: Path, content: str) -> bool:
     """原子写入 0600 的账号标记文件；失败返回 False（调用方决定是否只记 warning）。
 
     tmp 名带 uuid 唯一后缀：并发写同一标记时互不踩踏，失败只清理自己的 tmp。
+    Windows 上并发 os.replace 同一目标会抛 PermissionError（WinError 5/32，
+    目标正被另一写者替换 / icacls 收紧权限），故同进程先串行、跨进程对
+    replace 做退避重试（上限约 5 秒），而不是直接报失败。
     """
     tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(content, encoding="utf-8")
         secure_file(tmp)
-        os.replace(tmp, path)
-        secure_file(path)
+        with _marker_lock(path):
+            delay = 0.005
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.1)
+            secure_file(path)
         return True
     except OSError:
         with contextlib.suppress(OSError):
