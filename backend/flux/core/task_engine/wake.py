@@ -16,7 +16,8 @@ from sqlalchemy import select
 from flux.core.context.projection import redact_text
 from flux.core.task_engine import pending
 from flux.core.task_engine.repository import MessageDraft
-from flux.errors import ConflictError
+from flux.core.task_engine.source_guard import ensure_task_source_usable
+from flux.errors import ConflictError, SourceUnavailableError
 from flux.models.task import PendingMessage, Task
 
 log = logging.getLogger(__name__)
@@ -307,6 +308,14 @@ async def analyze_event(c, tid):
     async with lock:
         async with pending.locked(c, tid) as (_, t, _rows):
             p = dict(t.wake_policy or {})
+            try:
+                ensure_task_source_usable(t)
+            except SourceUnavailableError:
+                # 来源已移除：后台分析不调用模型，清掉待分析事件避免每轮重复报错。
+                p.pop("analysis", None)
+                p.pop("started", None)
+                t.wake_policy = {**p, "error": "模型来源已被移除，重新选择后才能继续跟进"}
+                return
             event = p.get("analysis")
             if not event or not p.get("analyze_events"):
                 return

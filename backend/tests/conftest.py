@@ -90,7 +90,9 @@ def settings(tmp_path) -> Settings:
         # 采集器与账号指纹不能读开发机的真实凭据：否则账本账号随机器漂移
         opencode_config_file="",
         codex_account_home=str(tmp_path / "codex-account"),
+        codex_accounts_root=str(tmp_path / "codex-accounts"),
         claude_account_home=str(tmp_path / "claude-account"),
+        claude_accounts_root=str(tmp_path / "claude-accounts"),
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
         # GitHub 登录态同理：不能读开发机 ~/.flux/github/account.json 的真实账号
         github_account_file=str(tmp_path / "github-account.json"),

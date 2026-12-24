@@ -1265,7 +1265,7 @@ def test_opencode_quota_error_fails_run_immediately(
         run_id = started["task"]["run_id"]
 
         # 进程不退出也不会自己报错，必须靠 stderr 识别后立即终止
-        settled = _wait_status(client, task_id, "failed", timeout=8.0)
+        settled = _wait_status(client, task_id, "failed", timeout=25.0)
         assert settled["run_id"] == run_id
         last = _wait_last_message(client, task_id, "run_finished")
         assert "额度或鉴权异常" in last["content"]

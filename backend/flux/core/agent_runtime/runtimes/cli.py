@@ -43,10 +43,14 @@ except ModuleNotFoundError:  # pragma: no cover - 3.10 用 tomli（见 pyproject
 
 from flux.config import Settings
 from flux.core.agent_runtime.adapters.acp import ACP_COMMANDS
-from flux.core.agent_runtime.claude_account import claude_account_env
+from flux.core.agent_runtime.claude_account import (
+    ClaudeAccountService,
+    claude_account_env_with_account,
+)
 from flux.core.agent_runtime.codex_account import (
-    codex_account_home,
+    CodexAccountService,
     codex_proxy_env,
+    primary_codex_account_snapshot,
     save_refreshed_account_auth,
     sync_account_auth,
 )
@@ -149,6 +153,146 @@ _FATAL_UPSTREAM_HINTS: tuple[str, ...] = (
     "余额",
     "额度",
 )
+
+#: 鉴权失败特征：只有这些才把订阅账号被动标记为 auth_expired（额度/网络不标记）。
+#: 这里只放「自带失败语义、无需额外上下文即可判定」的短语——裸 "401"、裸 "authentication"、
+#: 裸 "oauth token" 这类会误伤普通日志行的形态一律不在此列，改由下面的正则要求上下文。
+_AUTH_UPSTREAM_HINTS: tuple[str, ...] = (
+    "unauthorized",
+    "invalid api key",
+    "invalid_grant",
+    "token expired",
+    "token has expired",
+    "not logged in",
+    "login required",
+    # authentication 必须带失败语义才算鉴权错误（成功/加载/启用类日志不算）。
+    "authentication failed",
+    "authentication failure",
+    "authentication error",
+    "authentication_error",
+    "authentication required",
+    "invalid authentication",
+    "failed to authenticate",
+    "unable to authenticate",
+)
+
+#: 裸 "401" 太宽（端口、耗时、行号、文件计数都会命中）：只有与明确的状态码
+#: 上下文相邻时才算鉴权错误——HTTP 401 / HTTP/1.1 401 / status 401 /
+#: status code 401 / "status":401 这类才算；code 须带 : / = 分隔
+#: （"code: 401"、"status_code: 401"）。裸 error / 裸 code 旁的 401 不算：
+#: "error 401 files failed"、"code 401 files failed"、"exit code 401" 都不带
+#: 状态码语义。真实形态 'API Error: 401 {...authentication_error...}' 靠
+#: authentication_error 强短语命中，不依赖这里。401 须是独立数字——
+#: "HTTP/1.1 40123"、"status 401ms"、"port 40123"、单独的 "401" 都不算。
+#: ("401 Unauthorized" 已被上面的 "unauthorized" 短语覆盖，无需在此重复。)
+_AUTH_STATUS_401_PATTERN = re.compile(
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)401(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*401(?!\w))",
+    re.IGNORECASE,
+)
+
+#: 裸 "oauth token" 同理收紧：必须伴随 expired / invalid / revoked / refresh failed
+#: 等失败语义才算鉴权错误（"oauth token refreshed successfully" 不算）。
+#: 否定语义要排除：失败词（expired / invalid / revoked / refresh failed）前若有
+#: not / never / hasn't 等否定词（允许隔着 yet / been），则不算失败
+#: （"oauth token not expired"、"oauth token is not invalid"、
+#: "oauth token has not been revoked" 都不算）。
+#: 否定只否决这一个失败词、不否决整行——所以 "oauth token not expired; unauthorized"
+#: 仍靠上面的 "unauthorized" 强短语命中，"not logged in" 也绝不会被否定处理误杀。
+_OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
+    r"(?:\boauth[\s_]*token\b[^.\n]{0,32}?(?:expired|invalid|revoked|refresh failed)"
+    r"|\b(?:expired|invalid|revoked|refresh failed)\b[^.\n]{0,32}?\boauth[\s_]*token\b)",
+    re.IGNORECASE,
+)
+
+#: 否定掉的失败词或鉴权短语（"not expired" / "hasn't been revoked" /
+#: "refresh not failed" / "no authentication error"）：
+#: 判定前先把这类片段抹掉，只否决被否定的那个失败词、不否决整行——
+#: "oauth token not expired but refresh failed" 仍靠 refresh failed 命中，
+#: "oauth token not expired; unauthorized" 仍靠 unauthorized 强短语命中，
+#: "no authentication error occurred but token expired" 仍靠 token expired 命中，
+#: "not logged in" 不在抹除之列、绝不会被误杀。
+_NEGATED_FAILURE_PATTERN = re.compile(
+    r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t|"
+    r"aren['\u2019]t|doesn['\u2019]t)"
+    r"(?:\s+(?:appear|appears|appearing|seem|seems|yet|been))*\s+"
+    r"(?:expired|invalid|revoked)(?:\s+or\s+revoked)?\b"
+    r"|\brefresh\s+(?:not|never)\s+failed\b",
+    re.IGNORECASE,
+)
+_NEGATED_AUTH_PHRASE_PATTERN = re.compile(
+    r"\b(?:no|never|not(?:\s+an?)?|0)\s+authentication[\s_]+(?:errors?|failures?|failed)\b"
+    r"|\bwithout\s+authentication[\s_]+(?:errors?|failures?)\b"
+    r"|\bauthentication[\s_]+(?:errors?|failures?)\s*[:=]\s*(?:none|false|null|0)\b",
+    re.IGNORECASE,
+)
+_NEGATED_EXPIRY_FLAG_PATTERN = re.compile(
+    r"\b(?:token|oauth(?:[\s_]+token)?)[\s_]+expired\s*[:=]\s*(?:false|no|none|null|0)\b",
+    re.IGNORECASE,
+)
+
+#: 额度 / 限流 / 计费特征：首次运行即探测时写 provider_rate_limited，绝不当成鉴权失效。
+_QUOTA_UPSTREAM_HINTS: tuple[str, ...] = (
+    "usage limit",
+    "insufficient",
+    "quota",
+    "billing",
+    "rate limit",
+    "too many requests",
+    "余额",
+    "额度",
+)
+
+#: 与 401 同理，裸 429 可能是请求 id、文件数、耗时或端口，必须有状态码上下文。
+_QUOTA_STATUS_429_PATTERN = re.compile(
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)429(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*429(?!\w)"
+    r"|(?<!\w)429\s+too\s+many\s+requests\b)",
+    re.IGNORECASE,
+)
+
+
+#: stderr 里裸状态码日志很多：401 必须另有错误语义，且不能是良性级别或计数单位。
+_STDERR_AUTH_ERROR_SEMANTICS = re.compile(
+    r"error|fail|unauthori[sz]ed|authentication|invalid[ _]api[ _]key|invalid_grant|"
+    r"token[ _](?:has[ _])?expired|not logged in|login required",
+    re.IGNORECASE,
+)
+_STDERR_BENIGN_LEVEL = re.compile(r"(?:^|[\s\[=(])(?:INFO|DEBUG|WARN(?:ING)?)(?:$|[\s\]=):])")
+_STDERR_401_COUNTER = re.compile(r"\b401\s*(?:files?|ms|bytes?|items?)\b", re.IGNORECASE)
+
+
+def _stderr_looks_like_auth_failure(text: str, runtime_id: str) -> bool:
+    if _STDERR_BENIGN_LEVEL.search(text) or _STDERR_401_COUNTER.search(text):
+        return False
+    if re.search(r"(?<!\w)401(?!\w)", text) and not _STDERR_AUTH_ERROR_SEMANTICS.search(text):
+        return False
+    return _looks_like_auth_failure(text, runtime_id)
+
+
+def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
+    """判断一段错误文本是不是鉴权失败（额度 / 网络类一律排除）。"""
+    lowered = (text or "").lower()
+    if not lowered:
+        return False
+    lowered = _NEGATED_FAILURE_PATTERN.sub(" ", lowered)
+    lowered = _NEGATED_AUTH_PHRASE_PATTERN.sub(" ", lowered)
+    lowered = _NEGATED_EXPIRY_FLAG_PATTERN.sub(" ", lowered)
+    if _looks_like_quota_failure(lowered):
+        return False
+    if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
+        return True
+    if _AUTH_STATUS_401_PATTERN.search(lowered):
+        return True
+    return bool(_OAUTH_TOKEN_FAILURE_PATTERN.search(lowered))
+
+
+def _looks_like_quota_failure(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS) or bool(
+        _QUOTA_STATUS_429_PATTERN.search(lowered)
+    )
+
 
 #: opencode 的日志是 logfmt：`ts=... level=ERROR ... small=false agent=build error.error="..."`
 _LOG_SMALL_RE = re.compile(r"\bsmall=(true|false)\b")
@@ -581,6 +725,35 @@ async def shutdown_cli_process_pool() -> None:
         logger.info("cli.pool 已清空常驻进程 count=%d", len(entries))
 
 
+def _remember_subscription_account(runtime: Any, config_dir: Path, account_id: str | None) -> None:
+    """把注入时实际用的订阅账号 id 按 config_dir 存到实例上（竞态收口）。
+
+    `prepare` 标记 auth_expired 时只认这份快照，不再二次读 primary——注入与
+    标记之间主账号可能被切换。池化复用同一 config_dir 时快照沿用；重新注入
+    （含切到密钥通道）时覆盖 / 清除。模块级函数而非方法：测试里用
+    SimpleNamespace 假 runtime 直接调 `_write_runtime_config` 也能工作。
+    """
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        store = {}
+        with contextlib.suppress(AttributeError):
+            runtime._subscription_account_by_config_dir = store
+    if account_id:
+        store[str(config_dir)] = account_id
+    else:
+        store.pop(str(config_dir), None)
+
+
+def _recall_subscription_account(runtime: Any, config_dir: Path, *, pop: bool) -> str:
+    """取注入快照的账号 id；非池化（config_dir 不再复用）时顺手清掉防泄漏。"""
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        return ""
+    if pop:
+        return str(store.pop(str(config_dir), "") or "")
+    return str(store.get(str(config_dir), "") or "")
+
+
 class CliRuntime:
     """外部 CLI Agent 的运行时（Codex / OpenCode / Claude Code 共用同一实现）。"""
 
@@ -620,6 +793,9 @@ class CliRuntime:
         self._stderr_threads: dict[str, threading.Thread] = {}
         #: run_id → 已识别的上游致命错误（落终态时作为失败原因，替代「退出码 -9」）
         self._fail_reasons: dict[str, str] = {}
+        #: 本轮 stderr 命中鉴权 / 额度特征（Run 终态据此标记账号或写首次探测结果）
+        self._auth_failed_runs: set[str] = set()
+        self._quota_failed_runs: set[str] = set()
         #: run_id → 原生用量累计（终态时写进 run 记录，供预算报表读取）
         self._usage: dict[str, _RunUsage] = {}
         #: run_id → opencode serve 监听端口（server 模式下不再走 run 子命令）
@@ -636,6 +812,8 @@ class CliRuntime:
         self._pooled_runs: dict[str, _PooledServe] = {}
         #: run_id → 本轮停止标志（池化进程不杀进程，只置位让客户端 abort + 静默）
         self._stop_flags: dict[str, threading.Event] = {}
+        #: config_dir → 注入时实际用的订阅账号 id（prepare 标记只认这份快照）
+        self._subscription_account_by_config_dir: dict[str, str] = {}
 
     # --- AgentRuntime ---
 
@@ -895,6 +1073,23 @@ class CliRuntime:
             self._pool_entries[run_id] = pooled
         if pool_key:
             self._pool_keys[run_id] = pool_key
+        # 订阅通道本轮实际注入的账号槽：Run 鉴权失败时据此被动标记 auth_expired。
+        # 只认注入时按 config_dir 存的快照，不二次读 primary（期间主账号可能已
+        # 切换）；池化复用同一 config_dir 沿用快照，非池化取后清除。channel
+        # 非空（密钥通道 / 命名档案）不标记，保持既有语义。
+        subscription_account_id = ""
+        if channel is None and self.runtime_id in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE):
+            subscription_account_id = _recall_subscription_account(
+                self, config_dir, pop=not pool_key
+            )
+        # 密钥通道的探测配置版本快照：Run 终态写首次探测结果时用它丢弃过期结果。
+        key_generation: int | None = None
+        key_id = str(getattr(channel, "key_id", "") or "") if channel is not None else ""
+        key_vault = getattr(getattr(self, "_container", None), "key_vault", None)
+        if key_id and key_vault is not None:
+            with contextlib.suppress(Exception):
+                row = await key_vault.get(key_id)
+                key_generation = int(row.probe_generation or 0)
         return RuntimeLaunch(
             runtime_id=self.runtime_id,
             run_id=run_id,
@@ -911,6 +1106,8 @@ class CliRuntime:
             # 池化时令牌归常驻进程所有，不进本轮 Run 的生命周期（否则本轮结束就被撤销）
             token_id=None if pool_key else token_id,
             channel=channel,
+            subscription_account_id=subscription_account_id,
+            key_generation=key_generation,
             permission_mode=mode,
             thinking_level=thinking_level,
             limits=limits,
@@ -1254,7 +1451,11 @@ class CliRuntime:
             if channel is None:
                 # 订阅通道：只把 Flux 隔离目录里的长期令牌注入环境，不碰用户全局 ~/.claude。
                 # 有 Flux 登录态时它优先于父进程里可能存在的 ANTHROPIC_* 变量。
-                env.update(claude_account_env(self._settings))
+                account_env, account_id = claude_account_env_with_account(self._settings)
+                env.update(account_env)
+                _remember_subscription_account(self, run_dir, account_id)
+            else:
+                _remember_subscription_account(self, run_dir, None)
             config = run_dir / "claude-mcp.json"
             config.write_text(
                 claude_mcp_config(url, token_raw, run_id, extra_servers=custom_mcp),
@@ -1292,13 +1493,15 @@ class CliRuntime:
                 account_home = channel.account_home
                 if account_home is None or not sync_account_auth(account_home, home):
                     raise ConfigurationError("所选 Codex 订阅需要重新登录")
+                _remember_subscription_account(self, run_dir, None)
             elif channel is None:
                 # 隔离 CODEX_HOME 默认没有 auth.json；把 Flux 账号目录的登录态复制一份进去，
                 # ChatGPT 订阅额度才能生效。密钥库通道（channel）优先，不注入账号。
-                self._inject_account_auth(home)
+                _remember_subscription_account(self, run_dir, self._inject_account_auth(home))
             else:
                 # 密钥只进子进程环境：config.toml 里只写 env_key 变量名
                 env["FLUX_MODEL_API_KEY"] = channel.api_key
+                _remember_subscription_account(self, run_dir, None)
             env.update(codex_proxy_env(self._settings))
             return env
         config = run_dir / "opencode.json"
@@ -1334,18 +1537,25 @@ class CliRuntime:
             )
         return env
 
-    def _inject_account_auth(self, home: Path) -> None:
+    def _inject_account_auth(self, home: Path) -> str | None:
         """把 Flux 账号目录的 ChatGPT 登录态复制进本次 Run 的隔离 CODEX_HOME。
 
         默认供应商（openai / 空）：有账号就注入，订阅额度优先；没有账号则维持原行为
         （OPENAI_API_KEY 或 codex 自带默认），不阻断既有通道。
         显式 `chatgpt` 供应商：没有账号直接报错——否则要等 Run 跑起来才看到「未登录」。
+
+        返回本次实际注入的账号槽 id（未注入 / 旧目录兜底时 None）：(id, home)
+        一次快照，touch 与调用方的 auth_expired 标记都用同一 id，不二次读 primary。
         """
         provider = (self._settings.codex_provider or "").strip().lower()
-        account_home = codex_account_home(self._settings)
+        # 多账号：Run 使用主账号的隔离目录（无账号时退回旧目录）。
+        account_id, account_home = primary_codex_account_snapshot(self._settings)
         if sync_account_auth(account_home, home):
             logger.info("%s：已注入 ChatGPT 账号登录态 account=%s", self.runtime_id, account_home)
-            return
+            # 记录「最近使用」：删掉 primary 时按它挑下一个主账号。
+            if account_id:
+                CodexAccountService(self._settings).touch_last_used(account_id)
+            return account_id
         if provider == "chatgpt":
             raise ConfigurationError(
                 "还没有登录 ChatGPT 账号，无法使用 Codex 订阅额度",
@@ -1354,6 +1564,7 @@ class CliRuntime:
                     "account_home": str(account_home),
                 },
             )
+        return None
 
     def _secure(self, path: Path) -> None:
         # 平台原语：POSIX chmod 0600 / Windows icacls 收权；失败如实记 warning，不静默降级
@@ -2119,6 +2330,11 @@ class CliRuntime:
                         # 日志句柄是二进制追加模式：不转码会在非 ASCII 行上写失败
                         log.write(line.encode("utf-8", "replace"))
                         log.flush()
+                text = line.decode("utf-8", errors="replace")
+                if _stderr_looks_like_auth_failure(text, self.runtime_id):
+                    self._auth_failed_runs.add(launch.run_id)
+                elif _looks_like_quota_failure(text):
+                    self._quota_failed_runs.add(launch.run_id)
                 reason = _upstream_failure(line, self.runtime_id)
                 if reason is not None and launch.run_id not in self._fail_reasons:
                     self._fail_reasons[launch.run_id] = reason
@@ -2213,6 +2429,21 @@ class CliRuntime:
             # 看护器改写了终态（取消/超时先落定）：本线程算出的失败原因不串进结果
             error = None
             finish_reason = None
+        # 鉴权 / 额度特征只认本轮 stderr 与失败原因；额度、网络类绝不标记 auth_expired。
+        auth_failed = launch.run_id in self._auth_failed_runs or _looks_like_auth_failure(
+            reason or "", self.runtime_id
+        )
+        quota_failed = launch.run_id in self._quota_failed_runs or _looks_like_quota_failure(
+            reason or ""
+        )
+        self._auth_failed_runs.discard(launch.run_id)
+        self._quota_failed_runs.discard(launch.run_id)
+        if final is DshRunStatus.FAILED and auth_failed:
+            self._mark_subscription_auth_expired(launch)
+        # 第一次运行即探测：unprobed 的密钥用本轮真实结果补一条 last_probe（失败不影响 Run）。
+        await self._record_run_probe(
+            launch, final, auth_failed=auth_failed, quota_failed=quota_failed
+        )
         try:
             await self._supervisor.record_metrics(launch.run_id, metrics)
         except Exception:  # noqa: BLE001 - 指标写失败不能改变 Run 终态，但必须留痕
@@ -2247,6 +2478,66 @@ class CliRuntime:
             )
         )
         queue.put_nowait(_SENTINEL)
+
+    def _mark_subscription_auth_expired(self, launch: RuntimeLaunch) -> None:
+        """Run 真实返回鉴权失败时，被动标记本轮注入的订阅账号（不主动探测）。"""
+        account_id = (launch.subscription_account_id or "").strip()
+        if not account_id:
+            return
+        try:
+            if self.runtime_id == RUNTIME_CODEX:
+                CodexAccountService(self._settings).mark_auth_expired(account_id)
+            elif self.runtime_id == RUNTIME_CLAUDE_CODE:
+                ClaudeAccountService(self._settings).mark_auth_expired(account_id)
+        except Exception:  # noqa: BLE001 - 标记失败绝不能影响 Run 终态
+            logger.warning("%s 标记账号 auth_expired 失败 account=%s", self.runtime_id, account_id)
+
+    async def _record_run_probe(
+        self,
+        launch: RuntimeLaunch,
+        status: DshRunStatus,
+        *,
+        auth_failed: bool,
+        quota_failed: bool,
+    ) -> None:
+        """第一次运行即探测：仅对从未探测过的密钥、按启动时的配置版本写回结果。"""
+        if launch.channel is None or launch.key_generation is None:
+            return
+        key_id = str(getattr(launch.channel, "key_id", "") or "")
+        vault = getattr(getattr(self, "_container", None), "key_vault", None)
+        if not key_id or vault is None:
+            return
+        try:
+            row = await vault.get(key_id)
+            if row.last_probe is not None:
+                return
+            result: dict[str, Any] | None = None
+            if status is DshRunStatus.COMPLETED:
+                result = {
+                    "ok": True,
+                    "error_code": None,
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            elif status is DshRunStatus.FAILED and auth_failed:
+                result = {
+                    "ok": False,
+                    "error_code": "provider_auth_error",
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            elif status is DshRunStatus.FAILED and quota_failed:
+                result = {
+                    "ok": False,
+                    "error_code": "provider_rate_limited",
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            if result is None:
+                return
+            await vault.record_probe(key_id, result, expected_generation=launch.key_generation)
+        except Exception:  # noqa: BLE001 - 首次探测写入失败不能影响 Run
+            logger.warning("cli.run 首次运行探测写入失败 run=%s key=%s", launch.run_id, key_id)
 
     async def _revoke(self, token_id: str | None) -> None:
         if not token_id or self._token_service is None:
