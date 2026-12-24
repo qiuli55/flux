@@ -125,32 +125,32 @@ _ORGANIZE_TRANSITION_CUES: tuple[str, ...] = (
     "写成",
 )
 
-#: 指向已有材料的说法，例如「这张图」「这份分享」「把这段内容」。
+#: 来源短语首尾不参与中心词判定的虚词和插入语。
+_SOURCE_PREFIX_RE = re.compile(
+    r"^(?:根据|参考|按照|依照|用|帮我|给我|帮忙|直接|也|重新|稍微|改一下)\s*"
+)
+_SOURCE_SUFFIX_RE = re.compile(
+    r"\s*(?:帮我|给我|帮忙|直接|也|重新|稍微|改一下|修改一下|调整一下|优化一下|"
+    r"整体|全部)$"
+)
+
+#: 中心名词及其前面的修饰语；修饰语不限定固定词表。
 _MATERIAL_REF_RE = re.compile(
-    r"(?:"
-    r"(?:它|它们|(?:(?:这|那|该|上面|刚才|前面|现有|已有|原有)\s*"
-    r"(?:张|份|段|个|些|篇|条)?\s*的?\s*)?"
-    r"(?:图|图片|照片|截图|设计稿|设计图|原型图|效果图|文件|文档|附件|材料|内容|对话|记录|表格|数据|文字|分享))"
-    r"(?:\s*里\s*的?\s*(?:网页|页面|首页|主页))?"
-    r"|(?:(?:这|那|该)\s*个\s*的\s*)?"
-    r"(?:[\u4e00-\u9fff]{0,8}\s*)?"
-    r"(?:网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
-    r"\s*(?:的\s*)?(?:截图|图片|照片)"
-    r")"
+    r"^(?:它|它们|.*(?:设计图|草图|会议记录|截图|设计稿|原型图|效果图|图片|照片|"
+    r"文件|文档|附件|材料|资料|内容|对话|记录|表格|数据|文字|分享|图|pdf|excel))$",
+    re.IGNORECASE,
 )
 
 _WORKSPACE_PAGE_REF_RE = re.compile(
-    r"(?:(?:当前\s*)?"
-    r"(?:(?:这|那|该|上面|刚才|前面|现有|已有|原有|本地)\s*个?\s*的?\s*)?"
-    r"(?:[\u4e00-\u9fff]{0,8}\s*)?"
-    r"(?:(?:html\s*页面|落地页|网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|设置页面?)"
-    r"(?:\s*的?\s*(?:导航栏?|菜单|页眉|页脚|按钮|表单|布局|样式))?"
+    r"^(?:(?:html\s*页面|落地页|网页|页面|登录页面?|首页|主页|注册页面?|详情页面?|"
+    r"设置页面?)(?:\s*的?\s*(?:导航栏?|菜单|页眉|页脚|按钮|表单|布局|样式))?"
     r"(?:\s*(?:和|与|及)\s*(?:顶部\s*)?(?:导航栏?|菜单|页眉|页脚|按钮|表单))?"
-    r"|(?:顶部\s*)?(?:导航栏?|页眉|页脚))"
-    r")"
-    r"(?:\s*(?:整体|全部|重新|也))*"
-    r"(?:\s*(?:帮我|给我|帮忙|稍微|改一下|修改一下|调整一下|优化一下))*"
+    r"|(?:顶部\s*)?(?:导航栏?|页眉|页脚)|.*(?:html\s*页面|落地页|网页|登录页面?|"
+    r"首页|主页|注册页面?|详情页面?|设置页面?|页面))$",
+    re.IGNORECASE,
 )
+
+_BARE_PAGE_TARGET_RE = re.compile(r"^(?:一个|一份|个)?\s*(?:网页|页面)$")
 
 #: 明确的目标类型。只有带这些词才认定用户选了 doc / page。
 _DOC_TARGETS: tuple[str, ...] = (
@@ -272,6 +272,28 @@ def _normalize(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
+def _source_center(source: str) -> str:
+    center = source.strip(" ，,。；;")
+    previous = None
+    while center != previous:
+        previous = center
+        center = _SOURCE_PREFIX_RE.sub("", center)
+        center = _SOURCE_SUFFIX_RE.sub("", center).strip()
+    container = re.fullmatch(r"(.+?)\s*[里上]\s*的?\s*.+", center)
+    if container and _MATERIAL_REF_RE.fullmatch(container.group(1).strip()):
+        return container.group(1).strip()
+    return center
+
+
+def _is_decorated_page_target(target_text: str) -> bool:
+    """目标是「深色页面」这类带修饰的页面，而不是文档，也不是裸「网页 / 页面」。"""
+    return (
+        bool(_target_hits(target_text, _PAGE_TARGETS))
+        and not _target_hits(target_text, _DOC_TARGETS)
+        and _BARE_PAGE_TARGET_RE.fullmatch(target_text.strip()) is None
+    )
+
+
 def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...]:
     cues = tuple(cue for cue in _ORGANIZE_CUES if cue in text)
     if cues:
@@ -287,12 +309,21 @@ def _has_organize_cue(text: str, *, attachment_count: int = 0) -> tuple[str, ...
     # 宽泛中转词后没有明确的文档 / 页面目标，就交给 Agent 执行。
     if not _target_hits(target_text, _DOC_TARGETS + _PAGE_TARGETS):
         return ()
-    source = _transition_source_text(text, transition_cues)
+    source = _source_center(_transition_source_text(text, transition_cues))
     # 工作区已有页面改成另一个页面属于页面改造，与目标是否为样式词无关。
     if (
         not _MATERIAL_REF_RE.fullmatch(source)
         and _WORKSPACE_PAGE_REF_RE.fullmatch(source)
         and _target_hits(target_text, _PAGE_TARGETS)
+    ):
+        return ()
+    if (
+        _MATERIAL_REF_RE.fullmatch(source)
+        and not re.search(r"[把将]", text[: text.find(min(transition_cues, key=text.find))])
+        and _SOURCE_PREFIX_RE.match(_transition_source_text(text, transition_cues))
+        # 虚词引入（参考 / 根据 / 用）只有指向带修饰的页面目标时才算页面改造；
+        # 目标是文档时正常按材料来源整理。
+        and _is_decorated_page_target(target_text)
     ):
         return ()
     return transition_cues if _MATERIAL_REF_RE.fullmatch(source) else ()
