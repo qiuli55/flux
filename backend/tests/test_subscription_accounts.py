@@ -579,3 +579,76 @@ def test_run_injection_updates_last_used_for_both_account_types(
     claude.set_primary(claude_slot)
     assert claude_account_env(settings) == {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_TOKEN}
     assert claude.last_used_at(claude_slot) is not None
+
+
+def test_codex_in_place_save_failure_preserves_original_and_primary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service: CodexAccountService = _container(client).codex_account
+    original = _new_slot()
+    original_auth = _write_codex_auth(
+        service.account_home(original), "acc-same", access_token="old-token"
+    )
+    service._write_meta(original, provider_account_id="acc-same")  # noqa: SLF001
+    service.set_primary(original)
+    before = original_auth.read_bytes()
+    staging = _new_slot()
+    _write_codex_auth(service._staging_home(staging), "acc-same", access_token="new-token")  # noqa: SLF001
+    session = _codex_session(staging)
+    monkeypatch.setattr(
+        service, "_overwrite_auth", lambda *args: (_ for _ in ()).throw(OSError("disk"))
+    )
+    monkeypatch.setattr(
+        service,
+        "_schedule_billing_snapshot",
+        lambda: (_ for _ in ()).throw(AssertionError("must not schedule billing")),
+    )
+
+    service._settle(session, 0)  # noqa: SLF001
+
+    assert session.status == "failed"
+    assert "登录态保存失败" in session.message
+    assert original_auth.read_bytes() == before
+    assert service.primary_account_id() == original
+    assert not service._staging_home(staging).exists()  # noqa: SLF001
+
+
+def test_codex_new_account_archive_failure_is_not_success(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service: CodexAccountService = _container(client).codex_account
+    staging = _new_slot()
+    _write_codex_auth(service._staging_home(staging), "acc-new")  # noqa: SLF001
+    session = _codex_session(staging)
+    monkeypatch.setattr(
+        codex_module.shutil, "move", lambda *args: (_ for _ in ()).throw(OSError("disk"))
+    )
+
+    service._settle(session, 0)  # noqa: SLF001
+
+    assert session.status == "failed"
+    assert "登录态保存失败" in session.message
+    assert service.primary_account_id() is None
+
+
+def test_claude_target_save_failure_preserves_original_and_primary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service: ClaudeAccountService = _container(client).claude_account
+    original = _new_slot()
+    original_token = _write_claude_token(service.account_home(original))
+    service.set_primary(original)
+    before = original_token.read_bytes()
+    staging = _new_slot()
+    session = _claude_session(staging, target=original)
+    monkeypatch.setattr(
+        service, "_store_token", lambda *args: (_ for _ in ()).throw(OSError("disk"))
+    )
+
+    service._consume(session, CLAUDE_TOKEN)  # noqa: SLF001
+
+    assert session.status == "failed"
+    assert "订阅令牌保存失败" in session.message
+    assert original_token.read_bytes() == before
+    assert service.primary_account_id() == original
+    assert not service._staging_home(staging).exists()  # noqa: SLF001

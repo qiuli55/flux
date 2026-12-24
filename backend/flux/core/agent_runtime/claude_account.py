@@ -817,7 +817,15 @@ class ClaudeAccountService:
                     session.ready.set()
                     return
                 session.token_captured = True
-                final_id, updated, message = self._finalize_login(session, token)
+                try:
+                    final_id, updated, message = self._finalize_login(session, token)
+                except (OSError, ValidationError) as exc:
+                    session.status = "failed"
+                    session.message = f"订阅令牌保存失败：{exc}"
+                    session.output = _display_text(session.output, self._literals)
+                    self._discard_staging(session.account_id)
+                    session.ready.set()
+                    return
                 session.final_account_id = final_id
                 session.updated = updated
                 session.status = "success"
@@ -869,11 +877,7 @@ class ClaudeAccountService:
             return target, True, ""
         # 新账号：令牌落到最终 UUID 槽；暂存目录保留到登录进程退出后再清理，
         # 避免 CLi 的 cwd / CLAUDE_CONFIG_DIR 在进程仍在运行时被移走。
-        try:
-            self._store_token(token, staging_id)
-        except OSError:
-            logger.warning("claude 账号令牌归档失败 account=%s", staging_id)
-            return staging_id, False, ""
+        self._store_token(token, staging_id)
         self._write_meta(staging_id)
         return staging_id, False, ""
 
@@ -920,7 +924,13 @@ class ClaudeAccountService:
             with contextlib.suppress(OSError):
                 captured = staging_token.read_text(encoding="utf-8").strip()
         if captured:
-            final_id, updated, message = self._finalize_login(session, captured)
+            try:
+                final_id, updated, message = self._finalize_login(session, captured)
+            except (OSError, ValidationError) as exc:
+                session.status = "failed"
+                session.message = f"订阅令牌保存失败：{exc}"
+                self._discard_staging(staging_id)
+                return
             session.final_account_id = final_id
             session.updated = updated
             session.status = "success"
@@ -954,8 +964,11 @@ class ClaudeAccountService:
                 )
                 self._discard_staging(staging_id)
                 return
-            except (OSError, ValidationError):
-                pass
+            except (OSError, ValidationError) as exc:
+                session.status = "failed"
+                session.message = f"订阅令牌保存失败：{exc}"
+                self._discard_staging(staging_id)
+                return
         self._discard_staging(staging_id)
         session.status = "failed"
         literals = self._literals

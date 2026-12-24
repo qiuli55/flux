@@ -8,7 +8,7 @@
   `native` 一栏（当前只有 OpenCode）；密钥库里每把已启用且与 runtime 协议兼容的
   密钥一栏。停用密钥不出现。
 - 模型：来源不可选时仍返回，由 `status` / `selectable` 标记，不删模型。
-- 原因只用机器码：来源层 `unavailable_reason` 为 null / auth_expired；Agent 层为
+- 原因只用机器码：来源层 `unavailable_reason` 为 null / auth_expired / not_primary；Agent 层为
   null / not_integrated / not_installed。界面文案由前端按机器码显示。
 - 思考：直接复用 `thinking_capability(runtime, model).to_dict()`（none/low/medium/high），
   不在这里发明第二套枚举；未知能力返回 `supported=false` + 中文 `reason`。
@@ -191,17 +191,19 @@ def _account_source(
     source_id: str,
     display_name: str,
     auth_expired: bool,
+    is_primary: bool,
     fix_route: str,
     models: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """订阅账号来源：授权失效是唯一不可选状态（由 Run 鉴权错误被动标记）。"""
+    """订阅账号来源：仅主账号可运行；授权失效原因优先于非主账号。"""
+    unavailable_reason = "auth_expired" if auth_expired else None if is_primary else "not_primary"
     return {
         "source_id": source_id,
         "kind": "subscription_account",
         "display_name": display_name,
         "status": "auth_expired" if auth_expired else "logged_in",
-        "unavailable_reason": "auth_expired" if auth_expired else None,
-        "selectable": not auth_expired,
+        "unavailable_reason": unavailable_reason,
+        "selectable": is_primary and not auth_expired,
         "warning": None,
         "fix_route": fix_route,
         "models": models,
@@ -220,6 +222,7 @@ def _codex_account_sources(container: Container) -> list[dict[str, Any]]:
                 source_id=f"account:{account['account_id']}",
                 display_name=account.get("email") or "ChatGPT 账号",
                 auth_expired=bool(account.get("auth_expired")),
+                is_primary=bool(account.get("primary")),
                 fix_route="me/subscriptions/codex",
                 models=models,
             )
@@ -239,6 +242,7 @@ def _claude_account_sources(container: Container) -> list[dict[str, Any]]:
                 source_id=f"account:{account['account_id']}",
                 display_name="Claude 订阅",
                 auth_expired=bool(account.get("auth_expired")),
+                is_primary=bool(account.get("primary")),
                 fix_route="me/subscriptions/claude",
                 models=models,
             )

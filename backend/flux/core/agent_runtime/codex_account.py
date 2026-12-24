@@ -685,7 +685,8 @@ class CodexAccountService:
     async def available_models(self) -> list[str]:
         from flux.core.agent_runtime.runtimes.codex_server import CodexAppServerSession
 
-        env = {**os.environ, "CODEX_HOME": str(self.home), "TERM": "dumb", "NO_COLOR": "1"}
+        home = self.home if self._home is not None else primary_codex_account_home(self._settings)
+        env = {**os.environ, "CODEX_HOME": str(home), "TERM": "dumb", "NO_COLOR": "1"}
         env.pop("OPENAI_API_KEY", None)
         env.pop("OPENAI_BASE_URL", None)
         argv = executable_argv(
@@ -706,7 +707,7 @@ class CodexAccountService:
             text=True,
             encoding="utf-8",
             env=env,
-            cwd=self.home,
+            cwd=home,
             **popen_kwargs(),
         )
         try:
@@ -833,9 +834,16 @@ class CodexAccountService:
             return
         if returncode == 0 and staging_auth.is_file():
             auth = _load_json_dict(staging_auth)
-            final_id, updated, message = self._finalize_login(
-                session, staging_id, _derive_provider_account_id(auth)
-            )
+            try:
+                final_id, updated, message = self._finalize_login(
+                    session, staging_id, _derive_provider_account_id(auth)
+                )
+            except (OSError, ValidationError) as exc:
+                session.status = "failed"
+                session.message = f"登录态保存失败：{exc}"
+                self._discard_staging(staging_id)
+                logger.warning("codex 账号登录态保存失败 login=%s", session.login_id)
+                return
             session.final_account_id = final_id
             session.updated = updated
             session.status = "success"
@@ -881,15 +889,12 @@ class CodexAccountService:
             return existing, True, ""
         # 暂存槽归档为新的账号槽：槽 id 就是登录开始时分配的 UUID，生成后永不改名。
         target = self.account_home(staging_id)
-        try:
-            _secure_dir(self.accounts_root)
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-            shutil.move(str(staging_home), str(target))
-            secure_file(target / "auth.json")
-        except OSError:
-            logger.warning("codex 账号暂存槽归档失败 staging=%s target=%s", staging_home, target)
-            return staging_id, False, ""
+        # 归档失败向上抛：调用方落 failed，绝不能在凭据未保存时记 success。
+        _secure_dir(self.accounts_root)
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        shutil.move(str(staging_home), str(target))
+        secure_file(target / "auth.json")
         self._write_meta(staging_id, provider_account_id=provider_account_id)
         message = ""
         target_account_id = getattr(session, "target_account_id", "")

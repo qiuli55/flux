@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from flux.config import Settings
+from flux.core.agent_runtime import codex_account as codex_module
 from flux.core.agent_runtime.codex_account import (
     CodexAccountService,
     codex_proxy_env,
@@ -22,6 +24,7 @@ from flux.core.agent_runtime.codex_account import (
     parse_device_auth_output,
     sync_account_auth,
 )
+from flux.core.agent_runtime.runtimes import codex_server
 from flux.core.agent_runtime.runtimes.base import RUNTIME_CODEX
 from flux.core.agent_runtime.runtimes.cli import CliRuntime, _codex_config, _codex_provider_lines
 from flux.errors import ConfigurationError
@@ -357,3 +360,65 @@ def test_api_login_poll_never_return_tokens(client, monkeypatch: pytest.MonkeyPa
     assert state.status_code == 200
     assert state.json()["data"]["status"] == "pending"
     assert "secret" not in state.text
+
+
+def test_available_models_uses_primary_slot_for_implicit_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_auth(tmp_path)
+    settings = _settings(tmp_path)
+    service = CodexAccountService(settings)
+    primary_home = codex_module.primary_codex_account_home(settings)
+    assert primary_home != service.home
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["CODEX_HOME"] == str(primary_home)
+    assert captured["cwd"] == primary_home
+
+
+def test_available_models_keeps_explicit_profile_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    service = CodexAccountService(_settings(tmp_path), home=profile)
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["CODEX_HOME"] == str(profile)
+    assert captured["cwd"] == profile

@@ -454,9 +454,36 @@ def test_two_account_bars_return_the_same_models(
     second = _new_slot()
     _write_codex_auth(tuned.codex_accounts_root_path, first, email="a@example.com")
     _write_codex_auth(tuned.codex_accounts_root_path, second, email="b@example.com")
+    # 运行时固定主账号：显式把 first 设为 primary，不靠 mtime 推导。
+    assert client.post(f"{PREFIX}/codex-accounts/{first}/primary").status_code == 200
 
     agent = _agent(_catalog(client, "codex"), "codex")
     first_source = _source(agent, f"account:{first}")
     second_source = _source(agent, f"account:{second}")
     assert first_source["models"] == second_source["models"]
     assert [model["model"] for model in first_source["models"]] == ["gpt-5-codex"]
+    assert first_source["selectable"] is True
+    assert first_source["unavailable_reason"] is None
+    assert second_source["selectable"] is False
+    assert second_source["unavailable_reason"] == "not_primary"
+
+
+def test_only_primary_claude_account_is_selectable(
+    catalog_client: tuple[TestClient, Settings],
+) -> None:
+    client, tuned = catalog_client
+    first = _new_slot()
+    second = _new_slot()
+    for slot in (first, second):
+        home = tuned.claude_accounts_root_path / slot
+        home.mkdir(parents=True)
+        (home / "token").write_text("sk-ant-oat01-" + slot * 2, encoding="utf-8")
+    assert client.post(f"{PREFIX}/claude-accounts/{first}/primary").status_code == 200
+
+    agent = _agent(_catalog(client, "claude"), "claude")
+    assert _source(agent, f"account:{first}")["selectable"] is True
+    assert _source(agent, f"account:{first}")["unavailable_reason"] is None
+    assert _source(agent, f"account:{second}")["selectable"] is False
+    assert _source(agent, f"account:{second}")["unavailable_reason"] == "not_primary"
+    # 非主账号模型仍返回，只标不可选。
+    assert _source(agent, f"account:{second}")["models"]
