@@ -87,6 +87,9 @@ def require_rest_auth(
     )
     # 第 0 条：账号云登录态。放在最前，让"登录后可用的接口"不依赖 FLUX_AUTH_TOKEN 是否配置。
     if is_cloud_access_token(settings, provided):
+        claims = verify_hs256(provided or "", settings.cloud_secret_key or "")
+        if claims:
+            request.state.cloud_user_id = str(claims.get("sub") or "")
         return
 
     expected = (settings.auth_token or "").strip()
