@@ -805,12 +805,31 @@
             "title": "Client Request Id",
             "type": "string"
           },
+          "expires_in": {
+            "anyOf": [
+              {
+                "maximum": 604800.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
+          },
           "expires_in_seconds": {
-            "default": 604800,
-            "maximum": 604800.0,
-            "minimum": 60.0,
-            "title": "Expires In Seconds",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 604800.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Seconds"
           },
           "fields": {
             "items": {
@@ -834,22 +853,56 @@
             "title": "Summary"
           },
           "target_chat_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Target Chat Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Chat Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
           },
           "target_node_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Target Node Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Node Id"
           },
           "target_user_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Target User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target User Id"
           },
           "task_id": {
             "title": "Task Id",
@@ -870,13 +923,25 @@
         },
         "required": [
           "task_id",
-          "target_node_id",
-          "target_chat_id",
-          "target_user_id",
           "fields",
           "client_request_id"
         ],
         "title": "BotLinkCreateRequest",
+        "type": "object"
+      },
+      "BotLinkResolveRequest": {
+        "properties": {
+          "ref": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "BotLinkResolveRequest",
         "type": "object"
       },
       "BrainSection": {
@@ -7138,6 +7203,82 @@
           }
         ],
         "summary": "Claim Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/resolve": {
+      "post": {
+        "operationId": "resolve_link_reference_api_v1_bot_links_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resolve Link Reference Api V1 Bot Links Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Link Reference",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/targets": {
+      "get": {
+        "operationId": "list_targets_api_v1_bot_links_targets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Targets Api V1 Bot Links Targets Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Targets",
         "tags": [
           "bot-links"
         ]

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from flux.core.agent_runtime.run_repository import as_utc, utcnow
@@ -134,8 +134,6 @@ class FluxBotLinkService:
             raise BadRequestError(
                 "包含不支持的字段", code="unsupported_field", details={"fields": unknown}
             )
-        if not fields:
-            raise BadRequestError("至少选择一个分享字段", code="unsupported_field")
         if expires_in_seconds < 60 or expires_in_seconds > DEFAULT_LINK_SECONDS:
             raise BadRequestError(
                 "有效期必须在 60 秒到 7 天之间",
@@ -259,14 +257,38 @@ class FluxBotLinkService:
                 return link, True
             return link, link.revision > after_revision
 
-    async def resolve(self, *, link_ref: str, owner_id: str) -> FluxBotLink:
+    async def resolve(self, *, ref: str, owner_id: str) -> FluxBotLink:
         async with self._session_factory() as session:
-            link = await session.scalar(select(FluxBotLink).where(FluxBotLink.link_ref == link_ref))
+            link = await session.scalar(
+                select(FluxBotLink).where(
+                    or_(FluxBotLink.link_ref == ref, FluxBotLink.open_ref == ref)
+                )
+            )
             if link is None or link.owner_id != owner_id or link.state != LINK_ACTIVE:
                 raise NotFoundError("关联不存在或已失效", code="link_unavailable")
             if link.expires_at is not None and as_utc(link.expires_at) <= utcnow():
                 raise NotFoundError("关联已过期", code="link_expired")
             return link
+
+    async def claimed_targets(self, *, owner_id: str) -> list[FluxBotLink]:
+        now = utcnow()
+        statement = (
+            select(FluxBotLink)
+            .where(
+                FluxBotLink.owner_id == owner_id,
+                FluxBotLink.state == LINK_ACTIVE,
+                FluxBotLink.claimed_at.is_not(None),
+                or_(FluxBotLink.expires_at.is_(None), FluxBotLink.expires_at > now),
+            )
+            .order_by(FluxBotLink.updated_at.desc())
+        )
+        async with self._session_factory() as session:
+            links = list(await session.scalars(statement))
+        targets: dict[tuple[str, str, str], FluxBotLink] = {}
+        for link in links:
+            key = (link.target_node_id, link.target_chat_id, link.target_user_id)
+            targets.setdefault(key, link)
+        return list(targets.values())
 
     async def revoke(
         self, *, link_ref: str, owner_id: str, reason: str = "owner_revoked"

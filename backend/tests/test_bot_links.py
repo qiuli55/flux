@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import datetime
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -74,6 +75,139 @@ def test_create_and_replay_return_one_link(settings: Settings, db_schema: None) 
     assert replay.json()["metadata"]["created"] is False
     assert replay.json()["data"]["invite_token"] is None
     assert replay.json()["data"]["link"]["link_ref"] == link["link_ref"]
+
+
+def test_client_contract_targets_create_fields_and_expiry(
+    settings: Settings, db_schema: None
+) -> None:
+    client = _client(settings)
+    empty = client.get(f"{PREFIX}/bot-links/targets")
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["data"] == []
+
+    task_id = _task(client)
+    first = client.post(
+        f"{PREFIX}/bot-links",
+        json={
+            "task_id": task_id,
+            "target_id": "bot-node-1",
+            "fields": ["status", "checks", "locator"],
+            "expires_in": 604800,
+            "client_request_id": "client-contract",
+        },
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    data = body["data"]
+    assert body["metadata"]["created"] is True
+    assert data["link_ref"] == data["link"]["link_ref"]
+    assert data["bot_target"] == {
+        "id": data["bot_target"]["id"],
+        "alias": "bot-node-1",
+        "verified": False,
+    }
+    assert data["fields"] == ["status", "verification", "checks", "locator"]
+    assert datetime.fromisoformat(data["expires_at"])
+    assert data["invite"] == data["invite_token"]
+    assert data["link"]["fields"] == ["status", "verification"]
+
+    replay = client.post(
+        f"{PREFIX}/bot-links",
+        json={
+            "task_id": task_id,
+            "target_id": data["bot_target"]["id"],
+            "fields": ["status", "checks", "locator"],
+            "expires_in_seconds": 604800,
+            "expires_in": 604800,
+            "client_request_id": "client-contract",
+        },
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["metadata"]["created"] is False
+    assert replay.json()["data"]["invite"] is None
+    assert replay.json()["data"]["bot_target"]["id"] == data["bot_target"]["id"]
+
+    locator_only = client.post(
+        f"{PREFIX}/bot-links",
+        json={
+            "task_id": _task(client),
+            "target_id": data["bot_target"]["id"],
+            "fields": ["locator"],
+            "expires_in_seconds": 604800,
+            "expires_in": 604800,
+            "client_request_id": "client-contract-locator",
+        },
+    )
+    assert locator_only.status_code == 200, locator_only.text
+    assert locator_only.json()["data"]["link"]["fields"] == []
+
+    mismatch = client.post(
+        f"{PREFIX}/bot-links",
+        json={
+            "task_id": task_id,
+            "target_id": "bot-node-1",
+            "fields": ["locator"],
+            "expires_in": 60,
+            "expires_in_seconds": 61,
+            "client_request_id": "mismatched-expiry",
+        },
+    )
+    assert mismatch.status_code == 400, mismatch.text
+
+    claimed = client.post(
+        f"{PREFIX}/bot-links/claim",
+        json={
+            "link_ref": data["link_ref"],
+            "invite_token": data["invite"],
+            "claim_request_id": "claim-client-contract",
+            "bot_user_id": OWNER,
+        },
+        headers=_headers(),
+    )
+    assert claimed.status_code == 200, claimed.text
+    targets = client.get(f"{PREFIX}/bot-links/targets")
+    assert targets.status_code == 200, targets.text
+    assert targets.json()["data"] == [
+        {"id": data["bot_target"]["id"], "alias": "bot-node-1", "verified": True}
+    ]
+
+
+def test_resolve_contract_accepts_open_and_link_refs_without_description(
+    settings: Settings, db_schema: None
+) -> None:
+    client = _client(settings)
+    task_id = _task(client, secret="PRIVATE-DESCRIPTION")
+    created = _create(client, task_id)
+    assert created.status_code == 200, created.text
+    link = created.json()["data"]["link"]
+    for ref in (link["open_ref"], link["link_ref"]):
+        response = client.post(f"{PREFIX}/bot-links/resolve", json={"ref": ref})
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["task_id"] == task_id
+        assert data["title"] == "Flux 任务"
+        assert isinstance(data["status"], str)
+        assert isinstance(data["source_revision"], int)
+        assert isinstance(data["checks"]["passed"], int)
+        assert isinstance(data["checks"]["total"], int)
+        assert data["summary"] is None
+        assert data["target_version"] == data["source_revision"]
+        assert "PRIVATE-DESCRIPTION" not in response.text
+        assert "description" not in response.text
+
+    legacy = client.post(f"{PREFIX}/bot-links/{link['link_ref']}/resolve")
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["data"]["title"] == "Flux 任务"
+
+
+def test_revoke_response_includes_client_confirmation(settings: Settings, db_schema: None) -> None:
+    client = _client(settings)
+    created = _create(client, _task(client))
+    link_ref = created.json()["data"]["link_ref"]
+    revoked = client.delete(f"{PREFIX}/bot-links/{link_ref}")
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["data"]["revoked"] is True
+    assert revoked.json()["data"]["link"]["link_ref"] == link_ref
 
 
 def test_snapshot_hides_task_description_paths_and_tokens(
