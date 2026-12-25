@@ -1,0 +1,90 @@
+{
+  "id": "073-mcp-connectors-get-success",
+  "spec_id": "073",
+  "spec_section": "13.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/mcp-connectors",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "442150c5-d90a-41f9-ad89-be879b75f90c"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "items": [
+          {
+            "id": "github",
+            "name": "GitHub",
+            "kind": "builtin",
+            "description": "读写仓库、提交代码与创建 Pull Request",
+            "available": true,
+            "status": "disconnected",
+            "featured": false,
+            "action": "github",
+            "account": null,
+            "error": null
+          },
+          {
+            "id": "figma",
+            "name": "Figma",
+            "kind": "builtin",
+            "description": "读取设计稿与组件信息",
+            "available": false,
+            "status": "coming_soon",
+            "featured": true,
+            "action": ""
+          },
+          {
+            "id": "gmail",
+            "name": "Gmail",
+            "kind": "builtin",
+            "description": "搜索与读取邮件",
+            "available": false,
+            "status": "coming_soon",
+            "featured": true,
+            "action": ""
+          },
+          {
+            "id": "google-calendar",
+            "name": "Google Calendar",
+            "kind": "builtin",
+            "description": "查看日程与安排会议",
+            "available": false,
+            "status": "coming_soon",
+            "featured": true,
+            "action": ""
+          },
+          {
+            "id": "google-drive",
+            "name": "Google Drive",
+            "kind": "builtin",
+            "description": "读取云端文件与文档",
+            "available": false,
+            "status": "coming_soon",
+            "featured": true,
+            "action": ""
+          }
+        ]
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

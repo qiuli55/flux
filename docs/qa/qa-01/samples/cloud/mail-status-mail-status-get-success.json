@@ -1,0 +1,31 @@
+{
+  "id": "mail-status-mail-status-get-success",
+  "spec_id": "mail-status",
+  "spec_section": "main C3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient-tmp-copy",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:30:01+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/auth/mail-status",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "c59209d4-ee8a-4db7-bbb0-7cac490a03aa"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "enabled": true
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "在 /tmp 临时拷贝 + 临时 SQLite 上用 TestClient 录制，SMTP 为假实现，未连接线上账号云，也未改动 /workspace/b-account-service。旧接口保持原响应形状（不是五段式信封）。"
+}

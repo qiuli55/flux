@@ -1,0 +1,41 @@
+{
+  "id": "079-github-oauth-start-post-success",
+  "spec_id": "079",
+  "spec_section": "13.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/github/oauth/start",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "bac4436e-94d7-42f7-bba7-658e7ca2eb43"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "state": "eXPniFa7oZQhVTu1dm-K1hqZLUvYQAbT9Z1z5LnJL-4",
+        "authorize_url": "https://github.com/login/oauth/authorize?client_id=Ov23li4zYbYUuu07mqB0&redirect_uri=flux%3A%2F%2Fgithub-link&scope=repo+read%3Aorg&state=eXPniFa7oZQhVTu1dm-K1hqZLUvYQAbT9Z1z5LnJL-4&code_challenge=AOJ3B_4T0yg7PpMiW9wLr70ceS4PkAuwlpVihm4UBck&code_challenge_method=S256&allow_signup=true",
+        "redirect_uri": "flux://github-link",
+        "expires_in": 600,
+        "oauth_ready": true
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "本地生成 state + PKCE 与授权 URL，不打开浏览器。"
+}

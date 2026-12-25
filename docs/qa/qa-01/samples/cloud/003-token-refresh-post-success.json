@@ -1,0 +1,47 @@
+{
+  "id": "003-token-refresh-post-success",
+  "spec_id": "003",
+  "spec_section": "3.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient-tmp-copy",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:30:01+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/auth/token",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "fbf4aacf-63f9-40ca-9081-f0bb3c5d3c49",
+      "Content-Type": "application/json"
+    },
+    "query": {},
+    "body": {
+      "refresh_token": "<redacted>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "access_token": "<redacted>",
+      "refresh_token": "<redacted>",
+      "token_type": "Bearer",
+      "expires_in": 1800,
+      "user": {
+        "id": 1,
+        "email": "user@example.com",
+        "username": "example-user",
+        "display_name": "example-user",
+        "avatar_url": null,
+        "must_change_password": false,
+        "created_at": "2026-12-01T17:30:03Z",
+        "last_login_at": "2026-12-01T17:30:03Z"
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "在 /tmp 临时拷贝 + 临时 SQLite 上用 TestClient 录制，SMTP 为假实现，未连接线上账号云，也未改动 /workspace/b-account-service。旧接口保持原响应形状（不是五段式信封）。"
+}

@@ -1,0 +1,41 @@
+{
+  "id": "016-tasks-post-error-bad-agent",
+  "spec_id": "016",
+  "spec_section": "6.3",
+  "outcome": "error-bad-agent",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "117721db-1185-484c-9695-c018acf32d6f"
+    },
+    "query": {},
+    "body": {
+      "description": "x",
+      "agent_id": "not-a-uuid",
+      "start": false
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "bad_request",
+      "message": "agent_id 不是合法 UUID：not-a-uuid",
+      "data": {
+        "agent_id": "not-a-uuid"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

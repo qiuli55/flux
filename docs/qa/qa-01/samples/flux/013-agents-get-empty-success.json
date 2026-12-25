@@ -1,0 +1,37 @@
+{
+  "id": "013-agents-get-empty-success",
+  "spec_id": "013",
+  "spec_section": "5.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agents",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "123bc623-1a16-4c00-95b8-aeba9fcfc55a"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [],
+      "metadata": {
+        "count": 0
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "全新测试库默认没有已登记的执行 Agent。下面再录一份创建后的列表。"
+}

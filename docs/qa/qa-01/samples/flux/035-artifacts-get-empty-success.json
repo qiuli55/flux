@@ -1,0 +1,40 @@
+{
+  "id": "035-artifacts-get-empty-success",
+  "spec_id": "035",
+  "spec_section": "8.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/artifacts",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "9517b876-470c-465e-84a0-50ac62b52018"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [],
+      "metadata": {
+        "count": 0,
+        "total": 0,
+        "type": "all",
+        "next_page_token": null
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "设计工作室不可用时列表仍返回文档类，并在日志里跳过 design。"
+}

@@ -1,0 +1,40 @@
+{
+  "id": "019-messages-get-empty-success",
+  "spec_id": "019",
+  "spec_section": "6.6",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/tasks/6bf1d33d-86e3-44b9-b7b9-60195a429813/messages",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "4bcb2562-470f-4ea0-9da3-32cda942c2e5"
+    },
+    "query": {
+      "limit": 50
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [],
+      "metadata": {
+        "count": 0,
+        "has_more": false
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}
