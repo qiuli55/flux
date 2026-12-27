@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { getAuth } from "../api/auth";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
@@ -30,13 +30,12 @@ export function Shell({
   navigate: (v: View) => void;
 }) {
   const navigateWithSection = (next: View, section: string) => {
-    const query = new URLSearchParams(window.location.search);
-    query.set("section", section);
-    window.history.pushState(null, "", window.location.pathname + "?" + query.toString());
+    routerNavigate({ pathname: window.location.pathname, search: new URLSearchParams({ section }).toString() }, { replace: false });
     navigate(next);
   };
   const accountName = getAuth()?.user?.username || "Flux 账号";
   const prefs = usePrefs();
+  const routerNavigate = useNavigate();
   const workspace = useDesktopWorkspace();
   const desktop = Boolean(workspace);
   const embedded = view === "solo" || view === "ide";
