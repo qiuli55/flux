@@ -44,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.fluxDesktop;
   clearAuth();
   vi.resetAllMocks();
 });
