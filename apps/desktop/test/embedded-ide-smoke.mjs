@@ -106,7 +106,7 @@ try {
   assert.equal(workbench.isClosed(), false);
   assert.equal(await workbench.locator(".tab").filter({ hasText: "sample.txt" }).count(), 1);
 
-  await flux.getByRole("button", { name: "Flux 审核界面", exact: true }).click();
+  await flux.getByRole("menuitem", { name: "Flux 审核界面", exact: true }).click();
   await flux.getByRole("button", { name: "终端", exact: true }).click();
   await flux.locator(".ht-statusbar .is-connected").waitFor();
   const rows = flux.locator(".ht-pane.is-focused .xterm-rows");
