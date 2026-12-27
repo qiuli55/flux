@@ -8,6 +8,8 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from deepseek_harness import Notification, RunResult
 from fastapi.testclient import TestClient
@@ -199,3 +201,58 @@ def test_get_missing_run_returns_404(settings: Settings, tmp_path, db_schema: No
 
     assert response.status_code == 404
     assert response.json()["code"] == "not_found"
+
+
+def test_dsh_flux_selection_does_not_use_native_deepseek_catalog(
+    settings: Settings, tmp_path, db_schema: None
+) -> None:
+    enabled = settings.model_copy(update={"dsh_enabled": True, "dsh_model": "deepseek-v4-flash"})
+    app = create_app(enabled)
+    captured: list[str] = []
+
+    def behavior(
+        harness: FakeDshHarness,
+        instruction: str,
+        session_id: str | None,
+        on_notification: Callable[[Notification], None] | None,
+    ) -> RunResult:
+        return default_dsh_behavior(harness, instruction, session_id, on_notification)
+
+    original = FluxDshClient.start_run
+
+    async def fake_start(self, instruction: str, **kwargs):
+        captured.append(kwargs["model"] or "")
+        return await original(self, instruction, **kwargs)
+
+    with TestClient(app) as client:
+        container = app.state.container
+        container.commerce = SimpleNamespace(
+            ensure_offer=AsyncMock(return_value={"wire_api": "chat"}),
+            open_paid_run=AsyncMock(return_value=SimpleNamespace(channel=None, close=AsyncMock())),
+            aclose=AsyncMock(),
+        )
+        container.commerce.flux_allowed_for_runtime = lambda **kwargs: True
+        container.commerce.verified_runtimes = lambda: ("dsh",)
+        container.commerce.wire_api_for = lambda runtime: "chat"
+        container.commerce.client = SimpleNamespace(mock=False)
+        container.commerce_runs = SimpleNamespace(add=lambda *args: None, aclose=AsyncMock())
+        container.dsh = FluxDshClient(
+            enabled,
+            bus=container.bus,
+            harness_factory=FakeDshHarnessFactory(behavior),
+            token_service=container.agent_tokens,
+        )
+        container.dsh.start_run = fake_start.__get__(container.dsh, FluxDshClient)
+        response = client.post(
+            f"{PREFIX}/dsh/runs",
+            json={
+                "instruction": "只回复 GLM_OK",
+                "model_source": "flux",
+                "model": "GLM-5-Free",
+                "offer_id": "na_glm",
+                "price_version": "v1",
+                "grant_id": "na_grant",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert captured == ["GLM-5-Free"]

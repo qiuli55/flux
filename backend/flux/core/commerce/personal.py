@@ -12,6 +12,22 @@ from flux.cloud.memory_sync import load_device_credentials
 from flux.core.commerce.local_adapter import LocalModelAdapter, _respond, _sse_head, _write_raw
 from flux.errors import ConfigurationError, ProviderError
 
+# 内置模型目录当前只开放国模；外部网关模型暂不进入 Flux。
+DOMESTIC_MODEL_PREFIXES = (
+    "deepseek-",
+    "glm-",
+    "kimi-",
+    "mimo-",
+    "minimax-",
+    "qwen",
+    "seed-",
+    "step-",
+)
+
+
+def is_domestic_model(model: object) -> bool:
+    return isinstance(model, str) and model.strip().lower().startswith(DOMESTIC_MODEL_PREFIXES)
+
 
 def connection(settings):
     credentials = load_device_credentials(settings.device_credentials_path)
@@ -30,7 +46,11 @@ async def personal_catalog(settings):
         async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
             response = await client.get(url + "/models", headers=headers)
             response.raise_for_status()
-            return response.json()["items"]
+            return [
+                item
+                for item in response.json()["items"]
+                if isinstance(item, dict) and is_domestic_model(item.get("model_id"))
+            ]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise ProviderError("网关模型目录不可用，请检查账号绑定") from None
 
@@ -133,8 +153,29 @@ class PersonalAdapter(LocalModelAdapter):
                         if response.status_code in (401, 402, 403, 429)
                         else 502
                     )
+                    detail = ""
+                    try:
+                        raw = await response.aread()
+                        data = json.loads(raw.decode("utf-8", errors="replace"))
+                        if isinstance(data, dict):
+                            error = data.get("error")
+                            if isinstance(error, dict):
+                                detail = str(error.get("message") or "")
+                            else:
+                                detail = str(data.get("message") or data.get("detail") or "")
+                    except (ValueError, TypeError):
+                        detail = ""
                     await _respond(
-                        writer, status, {"error": {"message": "网关请求失败，请检查个人绑定和额度"}}
+                        writer,
+                        status,
+                        {
+                            "error": {
+                                "message": (
+                                    f"网关请求失败（HTTP {response.status_code}）："
+                                    f"{detail[:600] or '上游未提供错误说明'}"
+                                )
+                            }
+                        },
                     )
                     return
                 await _write_raw(writer, _sse_head())

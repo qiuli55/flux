@@ -155,7 +155,10 @@ def test_saved_session_restores_browser_identity_and_refresh_token(cloud_api):
 
 def test_builtin_status_uses_saved_session_and_preserves_payload(cloud_api, monkeypatch):
     client, settings = cloud_api
-    save_session(settings.cloud_session_path, CloudSession("saved-access", "saved-refresh", time.time() + 1800))
+    save_session(
+        settings.cloud_session_path,
+        CloudSession("saved-access", "saved-refresh", time.time() + 1800),
+    )
     calls = []
 
     class StubResponse:
@@ -184,10 +187,12 @@ def test_builtin_status_uses_saved_session_and_preserves_payload(cloud_api, monk
     response = client.get("/api/v1/cloud/builtin-models/status")
     assert response.status_code == 200
     assert response.json()["state"] == "ready"
-    assert calls == [(
-        "https://cloud.example.test/api/me/builtin-models/status",
-        {"headers": {"Authorization": "Bearer saved-access"}},
-    )]
+    assert calls == [
+        (
+            "https://cloud.example.test/api/me/builtin-models/status",
+            {"headers": {"Authorization": "Bearer saved-access"}},
+        )
+    ]
 
 
 @pytest.mark.parametrize("status", [401, 403, 429])
@@ -199,3 +204,141 @@ def test_refresh_preserves_cloud_rejection_status(cloud_api, monkeypatch, status
     client, _ = cloud_api
     response = client.post("/api/v1/cloud/refresh", json={"refresh_token": "previous-refresh"})
     assert response.status_code == status
+
+
+def test_builtin_permit_relays_saved_session_without_exposing_token(cloud_api, monkeypatch):
+    client, settings = cloud_api
+    save_session(
+        settings.cloud_session_path,
+        CloudSession("saved-access", "saved-refresh", time.time() + 1800),
+    )
+    calls = []
+
+    class StubResponse:
+        is_success = True
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"grant_id": "na_test_grant"}
+
+    class StubClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return StubResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", StubClient)
+    payload = {
+        "device_id": "device-test",
+        "model": "GLM-5-Free",
+        "price_version": "price-test",
+        "client_message_id": "message-test",
+    }
+    response = client.post("/api/v1/cloud/newapi/permit", json=payload)
+    assert response.status_code == 200
+    assert response.json() == {"grant_id": "na_test_grant"}
+    assert calls == [
+        (
+            "https://cloud.example.test/api/me/newapi/permit",
+            {"headers": {"Authorization": "Bearer saved-access"}, "json": payload},
+        )
+    ]
+    assert "saved-access" not in response.text
+
+
+def test_builtin_permit_refreshes_expired_session(cloud_api, monkeypatch):
+    client, settings = cloud_api
+    save_session(
+        settings.cloud_session_path,
+        CloudSession("expired-access", "refresh-token", time.time() - 1),
+    )
+
+    async def refresh(_self, _refresh_token):
+        return CloudSession("fresh-access", "fresh-refresh", time.time() + 1800)
+
+    monkeypatch.setattr(CloudClient, "refresh", refresh)
+    calls = []
+
+    class StubResponse:
+        is_success = True
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"grant_id": "na_fresh_grant"}
+
+    class StubClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return StubResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", StubClient)
+    payload = {
+        "device_id": "device-test",
+        "model": "GLM-5-Free",
+        "price_version": "v1",
+        "client_message_id": "message-test",
+    }
+    response = client.post("/api/v1/cloud/newapi/permit", json=payload)
+    assert response.status_code == 200
+    assert calls[0][1]["headers"] == {"Authorization": "Bearer fresh-access"}
+    assert load_session(settings.cloud_session_path).access_token == "fresh-access"
+
+
+def test_builtin_permit_rejects_invalid_grant_without_echoing_token(cloud_api, monkeypatch):
+    client, settings = cloud_api
+    save_session(
+        settings.cloud_session_path,
+        CloudSession("saved-access", "saved-refresh", time.time() + 1800),
+    )
+
+    class StubResponse:
+        is_success = True
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"grant_id": "unexpected"}
+
+    class StubClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, _url, **_kwargs):
+            return StubResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", StubClient)
+    payload = {
+        "device_id": "device-test",
+        "model": "GLM-5-Free",
+        "price_version": "v1",
+        "client_message_id": "message-test",
+    }
+    response = client.post("/api/v1/cloud/newapi/permit", json=payload)
+    assert response.status_code == 502
+    assert response.json()["code"] == "cloud_invalid_response"
+    assert "saved-access" not in response.text

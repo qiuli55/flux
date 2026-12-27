@@ -32,7 +32,9 @@ router = APIRouter(prefix="/cloud", tags=["cloud"])
 
 
 @router.get("/builtin-models/status", summary="通过本机会话读取内置模型状态")
-async def builtin_models_status(settings: Settings = Depends(get_settings_dep)) -> dict[str, object]:
+async def builtin_models_status(
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
     session = load_session(settings.cloud_session_path)
     if session is None or session.expired:
         await _refresh_if_expired(settings)
@@ -48,17 +50,74 @@ async def builtin_models_status(settings: Settings = Depends(get_settings_dep)) 
                 headers={"Authorization": f"Bearer {session.access_token}"},
             )
     except httpx.HTTPError as exc:
-        raise AIOSError("暂时无法读取内置模型状态，请稍后重试", code="cloud_unavailable", http_status=503) from exc
+        raise AIOSError(
+            "暂时无法读取内置模型状态，请稍后重试", code="cloud_unavailable", http_status=503
+        ) from exc
     if response.status_code == 401:
         raise AuthenticationError("Flux 登录已过期，请重新登录")
     if response.status_code in (404, 405, 501):
-        raise AIOSError("当前账号云暂未提供内置模型服务", code="builtin_models_unavailable", http_status=response.status_code)
+        raise AIOSError(
+            "当前账号云暂未提供内置模型服务",
+            code="builtin_models_unavailable",
+            http_status=response.status_code,
+        )
     if not response.is_success:
-        raise AIOSError("内置模型状态暂时不可用，请稍后重试", code="cloud_unavailable", http_status=502)
+        raise AIOSError(
+            "内置模型状态暂时不可用，请稍后重试", code="cloud_unavailable", http_status=502
+        )
     try:
         return response.json()
     except ValueError as exc:
-        raise AIOSError("账号云返回了无法解析的内置模型状态", code="cloud_invalid_response", http_status=502) from exc
+        raise AIOSError(
+            "账号云返回了无法解析的内置模型状态", code="cloud_invalid_response", http_status=502
+        ) from exc
+
+
+class BuiltinPermitIn(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=128)
+    price_version: str = Field(min_length=1, max_length=64)
+    client_message_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/newapi/permit", summary="通过本机会话受理一条内置模型消息")
+async def builtin_permit(
+    payload: BuiltinPermitIn, settings: Settings = Depends(get_settings_dep)
+) -> dict[str, object]:
+    session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        await _refresh_if_expired(settings)
+        session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if settings.cloud_base_url.split("://", 1)[0] != "https":
+        raise AIOSError("账号云地址必须使用 HTTPS", code="cloud_unavailable", http_status=503)
+    try:
+        async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+            response = await client.post(
+                f"{settings.cloud_base_url.rstrip('/')}/api/me/newapi/permit",
+                headers={"Authorization": f"Bearer {session.access_token}"},
+                json=payload.model_dump(),
+            )
+    except httpx.HTTPError as exc:
+        raise AIOSError(
+            "暂时无法受理内置模型消息，请稍后重试", code="cloud_unavailable", http_status=503
+        ) from exc
+    if response.status_code == 401:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if not response.is_success:
+        raise AIOSError(
+            "内置模型授权未完成，请检查设备和模型权限", code="grant_denied", http_status=403
+        )
+    try:
+        body = response.json()
+        if not isinstance(body.get("grant_id"), str) or not body["grant_id"].startswith("na_"):
+            raise ValueError
+        return body
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AIOSError(
+            "账号云返回了无法解析的内置模型授权", code="cloud_invalid_response", http_status=502
+        ) from exc
 
 
 class CloudLoginIn(BaseModel):

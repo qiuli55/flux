@@ -175,8 +175,8 @@ export async function fetchBuiltinModelStatus(): Promise<BuiltinModelStatus> {
 async function cloudRequest(path: string, init: RequestInit = {}): Promise<unknown> {
   const auth = getAuth();
   if (!auth) throw new BuiltinModelsError("登录 Flux 后才能使用内置模型", 401);
-  const send = (token: string) => fetch(window.fluxDesktop?.isDesktop && path === "/api/me/builtin-models/status"
-    ? `${API_BASE}/cloud/builtin-models/status`
+  const send = (token: string) => fetch(window.fluxDesktop?.isDesktop && (path === "/api/me/builtin-models/status" || path === "/api/me/newapi/permit")
+    ? `${API_BASE}/cloud${path === "/api/me/builtin-models/status" ? "/builtin-models/status" : "/newapi/permit"}`
     : `${CLOUD_BASE_URL}${path}`, {
     ...init,
     headers: { Accept: "application/json", ...(window.fluxDesktop?.isDesktop ? {} : { Authorization: `Bearer ${token}` }), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },

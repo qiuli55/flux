@@ -53,6 +53,7 @@ import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 import { agentDisplayName } from "../utils/agentDisplayName";
 import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
+import { ComposerAttachmentMenu, type AttachmentItem } from "../components/solo/ComposerAttachmentMenu";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -495,11 +496,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
   /** 首条需求先创建普通对话，再沿正常消息链发送。 */
-  const pendingSendRef = useRef<{ content: string; payload: string } | null>(null);
+  const pendingSendRef = useRef<{ content: string; payload: string; attachments: string[] } | null>(null);
 
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -1120,11 +1122,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」
 
 ${content}` : content;
-    if (!target) {
+    const handleConversationCreated = async () => {
       // 首条需求直接创建普通对话，不经过 Flux Bot 的名称和头像流程。
-      pendingSendRef.current = { content, payload };
+      pendingSendRef.current = { content, payload, attachments: attachments.map((item) => item.id) };
       setSending(true);
       try {
+        const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
         const created = await api.createTask({
           description: content,
           project_id: projectId,
@@ -1133,19 +1136,28 @@ ${content}` : content;
             model_source: "flux",
             offer_id: builtin.selectedOffer.offerId,
             price_version: builtin.selectedOffer.priceVersion,
+            grant_id: authorization?.grantId,
+            client_message_id: authorization?.clientMessageId,
           } : {}),
           decision_mode: strategy,
           permission_mode: permissionMode,
+          attachment_ids: attachments.map((item) => item.id),
         });
         setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+        setAttachments([]);
         openTaskScreen(created);
-        await handleConversationCreated(created);
+        pendingSendRef.current = null;
+        setDraft("");
+        await Promise.all([loadTasks(), reloadMessages()]);
       } catch (error) {
         pendingSendRef.current = null;
         toast(errorMessage(error), "error");
       } finally {
         setSending(false);
       }
+    };
+    if (!target) {
+      await handleConversationCreated();
       return;
     }
 
@@ -1833,36 +1845,6 @@ ${content}` : content;
     setMScreen("solo");
   }, [deepTaskId, desktopWorkspace, searchParams, setSearchParams]);
 
-  /** 普通对话建好后，沿正常消息链发送首条需求。 */
-  const handleConversationCreated = useCallback(async (created: Task) => {
-    setQuote(null);
-    setTasks((prev) => [created, ...prev]);
-    if (selectTask) selectTask(created);
-    else setTaskId(created.id);
-    setMScreen("task");
-    const pending = pendingSendRef.current;
-    pendingSendRef.current = null;
-    if (!pending) {
-      window.setTimeout(() => inputRef.current?.focus(), 120);
-      return;
-    }
-    setSending(true);
-    try {
-      const authorization = await builtin.authorizeTask(created);
-      const paid = authorization ? { ...authorization, selectionRevision: created.selection_revision ?? 1 } : null;
-      const outcome = await api.sendTaskMessage(created.id, pending.payload, paid ?? undefined);
-      setTasks((prev) => prev.map((item) => (item.id === created.id ? outcome.task : item)));
-      const page = await api.listTaskMessages(created.id, { limit: 30 });
-      setMessages(page.items);
-      setHasMore(page.hasMore);
-    } catch (error) {
-      toast(errorMessage(error), "error");
-      setDraft(pending.content);
-    } finally {
-      setSending(false);
-    }
-  }, [selectTask, builtin]);
-
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });
     onOpenWorkspace();
@@ -2349,6 +2331,18 @@ ${content}` : content;
               </div>
             )}
             <div className="solo-crumb-actions">
+              {desktopMode ? (
+                <button
+                  type="button"
+                  className="icon-btn solo-side-toggle"
+                  aria-label={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  title={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  aria-expanded={toolsOpen}
+                  onClick={() => setToolsOpen((open) => !open)}
+                >
+                  <Icon name="panel" />
+                </button>
+              ) : null}
               {desktopMode && pendingChanges.length > 0 ? (
                 <button
                   type="button"
@@ -2743,33 +2737,6 @@ ${content}` : content;
           ) : null}
 
           <div className="s-compose s-compose-card">
-            <div className="s-compose-settings" aria-label="模型与权限">
-              <select
-                aria-label="模型来源"
-                className="strat-pill"
-                value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
-                disabled={builtin.loading || Boolean(task?.model_source === "flux")}
-                onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
-              >
-                <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
-                {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
-                {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
-              </select>
-              <PermissionModeSelect value={permissionMode} onChange={(next) => void changePermissionMode(next)} disabled={permissionBusy} />
-              {builtin.selectedOffer && builtin.devices.length > 1 ? (
-                <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
-                  <option value="">选择执行设备</option>
-                  {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
-                </select>
-              ) : null}
-              {builtin.loginRequired ? (
-                <button type="button" className="strat-pill" onClick={() => {
-                  try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
-                  toast("登录后请重新确认发送，当前文字已保留");
-                  window.location.assign(buildLoginUrl(window.location.href));
-                }}>登录 Flux 使用内置模型</button>
-              ) : null}
-            </div>
             {quote ? (
               <div className="compose-quote">
                 <span className="cq-ic">引用</span>
@@ -2798,9 +2765,47 @@ ${content}` : content;
               }}
             />
             {desktopMode ? <div className="s-compose-bottom">
-              <button type="button" className="strat-pill s-compose-tools-button" onClick={() => setToolsOpen(true)}>
-                <Icon name="layers" /> 附件与工具
-              </button>
+              <div className="s-compose-controls">
+                <ComposerAttachmentMenu attachments={attachments} onChange={setAttachments} onOpenTools={() => setToolsOpen(true)} />
+                <select
+                  aria-label="执行 Agent"
+                  className="strat-pill solo-agent-select"
+                  title={task ? "切换当前任务的 Agent；执行中在下一轮生效" : "选择新对话的执行 Agent"}
+                  value={task?.pending_agent_id ?? (task ? task.agent_id : taskAgentId) ?? ""}
+                  disabled={switchingAgent || sending}
+                  onChange={(event) => {
+                    const agentId = event.target.value || null;
+                    if (task) {
+                      if (agentId) void switchEngine(agentId);
+                    } else pickEngine(agentId);
+                  }}
+                >
+                  {!task ? <option value="">内置 DSH（默认）</option> : null}
+                  {agents.map((agent) => {
+                    const runtime = agent.spec.runtime ?? "dsh";
+                    const ready = runtimeReady(runtime);
+                    return <option key={agent.id} value={agent.id} disabled={!ready} title={ready ? ROLE_LABELS[agent.spec.role] ?? agent.spec.role : RUNTIME_LABELS[runtime] + " 尚未接入"}>{agentDisplayName(agent.spec.name)}{runtime === "dsh" ? "" : ` · ${RUNTIME_LABELS[runtime] ?? runtime}`}{ready ? "" : "（未接入）"}</option>;
+                  })}
+                </select>
+                <select
+                  aria-label="模型来源"
+                  className="strat-pill"
+                  value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                  disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                  onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                >
+                  <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                  {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                  {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                </select>
+                <PermissionModeSelect value={permissionMode} onChange={(next) => void changePermissionMode(next)} disabled={permissionBusy} />
+                {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                  <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                    <option value="">选择执行设备</option>
+                    {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                  </select>
+                ) : null}
+              </div>
               <div className="compose-actions s-compose-send">
               <button
                 type="button"

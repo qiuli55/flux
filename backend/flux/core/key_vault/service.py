@@ -199,6 +199,7 @@ class KeyVaultService:
         runtime: str | None,
         model: str,
         key_id: str | None,
+        native_catalog: bool = True,
     ) -> tuple[str | None, uuid.UUID | None]:
         """校验任务级模型选择，返回 (模型 id, key 库 UUID)。
 
@@ -210,6 +211,9 @@ class KeyVaultService:
         wanted = (model or "").strip()
         if not wanted and not key_id:
             return None, None
+        if not key_id and not native_catalog:
+            # 内置国模由 Commerce 的商品目录与启动授权校验，不受 DSH 原生模型白名单限制。
+            return wanted, None
         if not key_id:
             allowed = models_for_runtime(self._settings, runtime)
             if allowed and wanted not in allowed:

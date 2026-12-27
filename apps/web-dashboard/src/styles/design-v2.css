@@ -340,6 +340,7 @@ kbd {
   max-width: 260px; overflow: hidden; text-overflow: ellipsis;
 }
 .ag-compose-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ag-compose-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .strat-pill .sp-caret { font-style: normal; color: var(--text-3); font-size: 11px; line-height: 1; transition: transform .18s ease; }
 .strat-pill.is-open .sp-caret { transform: rotate(180deg); }
 /* 弹层默认向上弹出；窗口太矮时（.is-down）翻到下方，并加 max-height 兜底不被裁切 */

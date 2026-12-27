@@ -784,6 +784,42 @@
         "title": "BrainSection",
         "type": "string"
       },
+      "BuiltinPermitIn": {
+        "properties": {
+          "client_message_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Client Message Id",
+            "type": "string"
+          },
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "price_version": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Price Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "model",
+          "price_version",
+          "client_message_id"
+        ],
+        "title": "BuiltinPermitIn",
+        "type": "object"
+      },
       "Capability": {
         "description": "Capability 权限项（主规格 §5.5 / §8.4）。",
         "enum": [
@@ -1792,6 +1828,36 @@
             ],
             "title": "Agent Id"
           },
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
           "instruction": {
             "minLength": 1,
             "title": "Instruction",
@@ -1821,9 +1887,52 @@
             ],
             "title": "Model"
           },
+          "model_source": {
+            "default": "native",
+            "enum": [
+              "native",
+              "byok",
+              "flux"
+            ],
+            "title": "Model Source",
+            "type": "string"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
           "permission_mode": {
             "$ref": "#/components/schemas/PermissionMode",
             "default": "normal"
+          },
+          "price_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Version"
+          },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
           },
           "session_id": {
             "anyOf": [
@@ -7430,6 +7539,29 @@
         ]
       }
     },
+    "/api/v1/cloud/builtin-models/status": {
+      "get": {
+        "operationId": "builtin_models_status_api_v1_cloud_builtin_models_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Builtin Models Status Api V1 Cloud Builtin Models Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "通过本机会话读取内置模型状态",
+        "tags": [
+          "cloud"
+        ]
+      }
+    },
     "/api/v1/cloud/exchange": {
       "post": {
         "operationId": "cloud_exchange_api_v1_cloud_exchange_post",
@@ -7534,6 +7666,49 @@
           }
         },
         "summary": "清除本机保存的账号云会话",
+        "tags": [
+          "cloud"
+        ]
+      }
+    },
+    "/api/v1/cloud/newapi/permit": {
+      "post": {
+        "operationId": "builtin_permit_api_v1_cloud_newapi_permit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuiltinPermitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Builtin Permit Api V1 Cloud Newapi Permit Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "通过本机会话受理一条内置模型消息",
         "tags": [
           "cloud"
         ]

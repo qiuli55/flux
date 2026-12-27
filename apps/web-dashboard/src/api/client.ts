@@ -143,6 +143,7 @@ export type SubscriptionProfile = { id: string; name: string; logged_in: boolean
 const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
 
 export const api = {
+  uploadAttachment: (file: File) => getData<{ id: string; name: string; size: number; path: string }>("POST", `/uploads?name=${encodeURIComponent(file.name)}&mime=${encodeURIComponent(file.type)}`, file),
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */
@@ -227,6 +228,8 @@ export const api = {
     permissionMode?: PermissionMode,
     thinkingLevel?: ThinkingLevel,
     taskId?: string | null,
+    paid?: { grantId: string; clientMessageId: string; model: string; offerId: string; priceVersion: string; selectionRevision: number },
+    attachmentIds: string[] = [],
   ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
@@ -237,6 +240,8 @@ export const api = {
       ...(permissionMode ? { permission_mode: permissionMode } : {}),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(taskId ? { task_id: taskId } : {}),
+      ...(paid ? { model_source: "flux", model: paid.model, offer_id: paid.offerId, price_version: paid.priceVersion, grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+      attachment_ids: attachmentIds,
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
   getCommerceCatalog: (runtime: string) => getData<unknown>("GET", `/commerce/catalog${query({ runtime, mode: "normal" })}`),
@@ -284,6 +289,7 @@ export const api = {
     selection_revision?: number;
     client_message_id?: string;
     grant_id?: string;
+    attachment_ids?: string[];
     key_id?: string | null;
     source_ref?: string;
     /** bot 自定义名称（对话即 bot） */
@@ -414,9 +420,10 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  sendTaskMessage: (taskId: string, content: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }) =>
+  sendTaskMessage: (taskId: string, content: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }, attachmentIds: string[] = []) =>
     getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
       content,
+      attachment_ids: attachmentIds,
       ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
     }),
   continueTask: (taskId: string, content: string, failedChangeId?: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }) =>

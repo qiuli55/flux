@@ -23,6 +23,13 @@ class DshRunCreateRequest(BaseModel):
     task_id: UUID | None = None
     #: 任务级模型选择（Web Solo 对话用）：key_id 非空 = 使用密钥库中的模型
     model: str | None = Field(default=None, max_length=128)
+    model_source: Literal["native", "byok", "flux"] = "native"
+    offer_id: str | None = None
+    price_version: str | None = None
+    grant_id: str | None = None
+    client_message_id: str | None = None
+    selection_revision: int | None = None
+    attachment_ids: list[str] = Field(default_factory=list, max_length=5)
     key_id: str | None = Field(default=None, max_length=64)
     #: 本轮权限模式（共享工作台输入栏旁的选择器）：内置 DSH 四种模式均由 Flux 闸门执行。
     permission_mode: PermissionMode = PermissionMode.NORMAL

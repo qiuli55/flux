@@ -80,8 +80,7 @@ export function useBuiltinModelSelection(runtime: string) {
   const authorize = useCallback(async (): Promise<(PaidMessageAuthorization & { offer: BuiltinOffer }) | null> => {
     if (!selectedOffer) throw new Error("内置模型目录暂不可用，请刷新后重新选择，未切换其他费用来源");
     if (!status || !["ready", "zero_balance", "rate_limited"].includes(status.state)) throw new Error("内置模型尚未开通，请稍后再试");
-    if (status.balance_minor === null) throw new Error("内置模型余额暂不可用，请重新查询后再发送");
-    if (status.balance_minor <= 0) throw new Error("内置模型余额不足，请先充值");
+    if (status.balance_minor !== null && status.balance_minor <= 0) throw new Error("内置模型余额不足，请先充值");
     if (!status.models.some((model) => model.id === selectedOffer.model)) throw new Error("所选内置模型当前不可用，请重新选择");
     if (!deviceId) throw new Error("请选择当前账号下用于执行的设备");
     return { ...await authorizeBuiltinMessage(selectedOffer, deviceId), offer: selectedOffer };
@@ -93,7 +92,7 @@ export function useBuiltinModelSelection(runtime: string) {
     if (!model || !offers.some((offer) => offer.model === model)) {
       throw new Error("当前内置模型目录无法确认本次选择，请恢复连接后重试");
     }
-    if (!status || !["ready", "zero_balance", "rate_limited"].includes(status.state) || status.balance_minor === null || status.balance_minor <= 0 ||
+    if (!status || !["ready", "zero_balance", "rate_limited"].includes(status.state) || (status.balance_minor !== null && status.balance_minor <= 0) ||
       !status.models.some((item) => item.id === model)) {
       throw new Error("内置模型状态或余额已变化，请重新查询后再发送");
     }
