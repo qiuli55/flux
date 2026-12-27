@@ -2743,6 +2743,33 @@ ${content}` : content;
           ) : null}
 
           <div className="s-compose s-compose-card">
+            <div className="s-compose-settings" aria-label="模型与权限">
+              <select
+                aria-label="模型来源"
+                className="strat-pill"
+                value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+              >
+                <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+              </select>
+              <PermissionModeSelect value={permissionMode} onChange={(next) => void changePermissionMode(next)} disabled={permissionBusy} />
+              {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                  <option value="">选择执行设备</option>
+                  {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                </select>
+              ) : null}
+              {builtin.loginRequired ? (
+                <button type="button" className="strat-pill" onClick={() => {
+                  try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
+                  toast("登录后请重新确认发送，当前文字已保留");
+                  window.location.assign(buildLoginUrl(window.location.href));
+                }}>登录 Flux 使用内置模型</button>
+              ) : null}
+            </div>
             {quote ? (
               <div className="compose-quote">
                 <span className="cq-ic">引用</span>
@@ -2770,7 +2797,11 @@ ${content}` : content;
                 }
               }}
             />
-            {desktopMode ? <div className="compose-actions s-compose-send">
+            {desktopMode ? <div className="s-compose-bottom">
+              <button type="button" className="strat-pill s-compose-tools-button" onClick={() => setToolsOpen(true)}>
+                <Icon name="layers" /> 附件与工具
+              </button>
+              <div className="compose-actions s-compose-send">
               <button
                 type="button"
                 className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
@@ -2783,6 +2814,7 @@ ${content}` : content;
               >
                 {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
               </button>
+              </div>
             </div> : null}
             {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
@@ -2915,7 +2947,7 @@ ${content}` : content;
                     </div>
                   </div>
                 </div>
-                <div className="strat-wrap">
+                {!desktopMode ? <div className="strat-wrap">
                   <select
                     aria-label="模型来源"
                     className="strat-pill"
@@ -2942,7 +2974,7 @@ ${content}` : content;
                   ) : null}
                   {builtin.selectedOffer && builtin.status?.balance_minor === 0 ? <span className="fx-d" role="alert">内置模型余额不足，请先充值</span> : null}
                   {builtin.error ? <span className="fx-d" title={builtin.error}>内置模型暂不可用</span> : null}
-                </div>
+                </div> : null}
                 {desktopMode ? (
                   <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>
                     <Icon name="layers" /> 工具与上下文
@@ -2964,11 +2996,11 @@ ${content}` : content;
                     <Icon name="users" /> 团队{task.team_mode ? "已开" : "关闭"}
                   </button>
                 ) : null}
-                <PermissionModeSelect
+                {!desktopMode ? <PermissionModeSelect
                   value={permissionMode}
                   onChange={(next) => void changePermissionMode(next)}
                   disabled={permissionBusy}
-                />
+                /> : null}
               </div>
               <div className="compose-actions s-compose-send">
                 <button

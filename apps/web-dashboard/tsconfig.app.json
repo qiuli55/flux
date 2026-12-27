@@ -18,6 +18,7 @@
 
     /* 严格类型检查 */
     "strict": true,
+    "types": ["node"],
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,
