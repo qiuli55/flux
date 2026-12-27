@@ -33,9 +33,10 @@ describe("desktop login", () => {
     vi.mocked(bootstrapAuth).mockResolvedValue("login-required");
     vi.mocked(native.beginLogin).mockRejectedValue(new Error("账号云暂不可用"));
     render(<AuthGate><p>workbench</p></AuthGate>);
-    fireEvent.click(await screen.findByRole("button", { name: "在浏览器中登录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "使用 GitHub 登录" }));
     await screen.findByText("账号云暂不可用");
     expect(native.beginLogin).toHaveBeenCalledOnce();
+    expect(native.beginLogin).toHaveBeenCalledWith("github");
     expect(screen.queryByText("workbench")).toBeNull();
   });
 
@@ -43,7 +44,7 @@ describe("desktop login", () => {
     vi.mocked(bootstrapAuth).mockResolvedValue("no-cloud");
     render(<AuthGate><p>workbench</p></AuthGate>);
     await screen.findByText("workbench");
-    expect(screen.queryByRole("button", { name: "在浏览器中登录" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "使用 GitHub 登录" })).toBeNull();
   });
 
   it("provides password login in Web and preserves the requested route", async () => {
@@ -89,9 +90,9 @@ describe("desktop login", () => {
   it("keeps browser waiting and return paths available", async () => {
     const native = bridge(); vi.mocked(bootstrapAuth).mockResolvedValue("login-required");
     render(<AuthGate><p>workbench</p></AuthGate>);
-    fireEvent.click(await screen.findByRole("button", { name: "在浏览器中登录" }));
-    await screen.findByText("浏览器已打开。完成授权后会自动返回 Flux。");
-    expect(screen.getByRole("button", { name: "再次打开浏览器" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "使用 Google 登录" }));
+    await screen.findByText("授权页面已打开。完成后会自动返回 Flux 并保持登录。");
+    expect(native.beginLogin).toHaveBeenCalledWith("google");
     vi.mocked(bootstrapAuth).mockResolvedValue("authenticated");
     fireEvent.click(screen.getByRole("button", { name: "我已完成登录" }));
     await screen.findByText("workbench");

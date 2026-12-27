@@ -252,6 +252,7 @@ internal fun V2ChatScreen(
     onSwitchModel: (V2ModelOption) -> Unit = {},
     /** 用户确认权限模式变更后，一次性切到正常模式并选择内置模型。 */
     onSwitchBuiltinModel: (V2ModelOption) -> Unit = onSwitchModel,
+    onRefreshModels: () -> Unit = {},
     /** 上下文占用：真实任务对话才有；新建对话传 null，不显示占用条。 */
     contextUsage: TaskContextUsage? = null,
     /** 「上下文快满」提示条是否可见（页面按等级与用户是否选择继续计算）。 */
@@ -1291,7 +1292,9 @@ internal fun V2ChatScreen(
             currentModel = chat.model,
             currentModelKeyId = chat.modelKeyId,
             onPick = { option ->
-                if (option.builtin != null && chat.permissionMode != "normal") {
+                if (option.builtin == null && option.keyId == "flux:builtin") {
+                    onRefreshModels()
+                } else if (option.builtin != null && chat.permissionMode != "normal") {
                     builtinModeConfirm = option
                 } else {
                     onSwitchModel(option)

@@ -31,6 +31,36 @@ from flux.errors import AIOSError, AuthenticationError
 router = APIRouter(prefix="/cloud", tags=["cloud"])
 
 
+@router.get("/builtin-models/status", summary="通过本机会话读取内置模型状态")
+async def builtin_models_status(settings: Settings = Depends(get_settings_dep)) -> dict[str, object]:
+    session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        await _refresh_if_expired(settings)
+        session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if settings.cloud_base_url.split("://", 1)[0] != "https":
+        raise AIOSError("账号云地址必须使用 HTTPS", code="cloud_unavailable", http_status=503)
+    try:
+        async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+            response = await client.get(
+                f"{settings.cloud_base_url.rstrip('/')}/api/me/builtin-models/status",
+                headers={"Authorization": f"Bearer {session.access_token}"},
+            )
+    except httpx.HTTPError as exc:
+        raise AIOSError("暂时无法读取内置模型状态，请稍后重试", code="cloud_unavailable", http_status=503) from exc
+    if response.status_code == 401:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if response.status_code in (404, 405, 501):
+        raise AIOSError("当前账号云暂未提供内置模型服务", code="builtin_models_unavailable", http_status=response.status_code)
+    if not response.is_success:
+        raise AIOSError("内置模型状态暂时不可用，请稍后重试", code="cloud_unavailable", http_status=502)
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise AIOSError("账号云返回了无法解析的内置模型状态", code="cloud_invalid_response", http_status=502) from exc
+
+
 class CloudLoginIn(BaseModel):
     identifier: str = Field(min_length=3, max_length=255)
     # Login accepts existing passwords; registration complexity rules do not apply.
@@ -96,6 +126,9 @@ def _token_payload(session: CloudSession) -> dict[str, object]:
 async def cloud_session(settings: Settings = Depends(get_settings_dep)) -> dict[str, object]:
     await _refresh_if_expired(settings)
     payload = _user_payload(settings)
+    session = load_session(settings.cloud_session_path)
+    if session is not None and not session.expired:
+        payload.update(_token_payload(session))
     secret_ok = bool((settings.cloud_secret_key or "").strip())
     payload["configured"] = secret_ok or settings.cloud_login_required
     payload["login_url"] = _login_url(settings)

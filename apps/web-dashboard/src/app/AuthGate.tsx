@@ -61,10 +61,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     } catch (reason) { if (alive.current) setError(messageFrom(reason)); }
     finally { submitLock.current = false; if (alive.current) setSubmitting(false); }
   }
-  async function openBrowser() {
+  async function openBrowser(provider?: "github" | "google") {
     if (!desktop || browserLock.current || submitLock.current) return;
     browserLock.current = true; setOpening(true); setError("");
-    try { await desktop.beginLogin(); if (alive.current) setBrowserWaiting(true); }
+    try { await desktop.beginLogin(provider); if (alive.current) setBrowserWaiting(true); }
     catch (reason) { if (alive.current) setError(messageFrom(reason)); }
     finally { browserLock.current = false; if (alive.current) setOpening(false); }
   }
@@ -95,8 +95,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
             <button type="submit" className="flux-login-submit" disabled={busy}>{submitting ? <><span className="flux-login-spinner" aria-hidden="true" />登录中…</> : "登录"}<span aria-hidden="true">↗</span></button>
           </form>
           <div className="flux-login-divider"><span>或</span></div>
-          {desktop ? <button type="button" className="flux-login-browser" disabled={busy} onClick={() => { void openBrowser(); }}>{opening ? "打开浏览器…" : browserWaiting ? "再次打开浏览器" : "在浏览器中登录"}<span aria-hidden="true">↗</span></button> : <a className="flux-login-browser" href={browserUrl}>在浏览器中继续授权<span aria-hidden="true">↗</span></a>}
-          {browserWaiting ? <div className="flux-login-return" role="status"><p>浏览器已打开。完成授权后会自动返回 Flux。</p><button type="button" onClick={() => { void checkAgain(); }} disabled={busy}>我已完成登录</button></div> : null}
+          {desktop ? <div className="flux-login-providers">
+            <button type="button" className="flux-login-browser" disabled={busy} onClick={() => { void openBrowser("github"); }}>{opening ? "正在连接 GitHub…" : "使用 GitHub 登录"}<span aria-hidden="true">↗</span></button>
+            <button type="button" className="flux-login-browser" disabled={busy} onClick={() => { void openBrowser("google"); }}>{opening ? "正在连接 Google…" : "使用 Google 登录"}<span aria-hidden="true">↗</span></button>
+          </div> : <a className="flux-login-browser" href={browserUrl}>使用 Flux 账号登录<span aria-hidden="true">↗</span></a>}
+          {browserWaiting ? <div className="flux-login-return" role="status"><p>授权页面已打开。完成后会自动返回 Flux 并保持登录。</p><button type="button" onClick={() => { void checkAgain(); }} disabled={busy}>我已完成登录</button></div> : null}
           <p className="flux-login-note">还没有账号，或忘记了密码？{desktop ? <button type="button" disabled={busy} onClick={() => { void openBrowser(); }}>注册或找回密码 ↗</button> : <a href={browserUrl}>注册或找回密码 ↗</a>}</p>
           <p className="flux-login-security">账号由 Flux 账号云验证，密码不会保存在本机。</p>
         </div>

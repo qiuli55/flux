@@ -23,6 +23,34 @@ internal fun builtinLoginChoices(signedIn: Boolean): List<V2ModelOption> = if (s
     )
 }
 
+internal fun builtinModelChoices(
+    status: BuiltinModelStatus?,
+    offers: List<top.qiuli55.flux.mobile.data.BuiltinOffer>,
+    directoryError: Boolean,
+): List<V2ModelOption> {
+    val entitled = status?.takeIf { it.isReady && !it.hasInsufficientBalance }?.models.orEmpty()
+    val available = offers.filter { offer -> entitled.any { it.id == offer.model } }.map {
+        V2ModelOption(it.model, it.label.ifBlank { it.model }, it.selector,
+            "Flux 内置模型", "使用账号余额", it)
+    }
+    if (available.isNotEmpty()) return available
+    val reason = when {
+        directoryError -> "模型目录读取失败，点击重试"
+        status == null -> "正在读取模型状态"
+        status.hasInsufficientBalance -> "余额不足，请先充值"
+        !status.isReady -> status.reason.orEmpty().ifBlank { "等待模型服务恢复" }
+        else -> "正在同步模型目录，点击重试"
+    }
+    return listOf(V2ModelOption(
+        model = "flux-builtin",
+        label = "Flux 内置模型",
+        keyId = "flux:builtin",
+        sourceLabel = "Flux 内置模型",
+        sourceKind = reason,
+        loginRequired = false,
+    ))
+}
+
 @Composable
 internal fun personalModelChoices(
     agentId: String,
@@ -31,27 +59,24 @@ internal fun personalModelChoices(
     nodeKey: String,
     status: BuiltinModelStatus?,
 ): List<V2ModelOption> {
-    if (!enabled || agentId.isBlank()) return emptyList()
-    val runtime = V2Registry.agents.firstOrNull { it.id == agentId }?.runtime ?: return emptyList()
+    if (!enabled) return emptyList()
+    val runtime = if (agentId.isBlank()) "dsh" else V2Registry.agents.firstOrNull { it.id == agentId }?.runtime ?: "dsh"
     return key(accountKey, nodeKey, agentId, runtime, status?.observedAt, status?.models) {
         val options by produceState<List<V2ModelOption>>(emptyList()) {
-            val entitled = status?.takeIf { it.isReady && !it.hasInsufficientBalance }?.models.orEmpty()
-            if (entitled.isEmpty()) return@produceState
+            var directoryFailed = false
             repeat(2) { attempt ->
                 try {
                     val catalog = FluxEnv.api(FluxEnv.configWithFreshToken()).personalModels(runtime)
-                    value = catalog.filter { offer -> entitled.any { model -> model.id == offer.model } }.map {
-                        V2ModelOption(it.model, it.label.ifBlank { it.model }, it.selector,
-                            "Flux 内置模型", "使用账号余额", it)
-                    }
+                    value = builtinModelChoices(status, catalog, directoryError = false)
                     return@produceState
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
-                    // 老节点不支持目录，仍可使用原生模型和自备密钥。
+                    directoryFailed = true
                     if (attempt == 0) kotlinx.coroutines.delay(1500)
                 }
             }
+            value = builtinModelChoices(status, emptyList(), directoryError = true)
         }
         options
     }

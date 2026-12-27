@@ -149,6 +149,18 @@ async function runBootstrap(): Promise<AuthBootstrap> {
   const session = await cloudRequest("/cloud/session") as { configured?: unknown; authenticated?: unknown } | null;
   if (!session || typeof session.configured !== "boolean") throw new Error("无法读取登录状态，请重新连接");
   if (!session.configured) return "no-cloud";
+  const desktopUser = (session as { user?: unknown }).user;
+  const desktopTokens = session as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
+  if (desktop && session.authenticated === true && typeof desktopTokens.access_token === "string" && typeof desktopTokens.refresh_token === "string") {
+    const restored = toAuth({
+      access_token: desktopTokens.access_token,
+      refresh_token: desktopTokens.refresh_token,
+      expires_in: desktopTokens.expires_in,
+      user: desktopUser,
+    });
+    if (restored && !isAuthValid(getAuth())) setAuth(restored);
+    if (restored && (!getAuth()?.user || !getAuth()?.user?.username)) setAuth(restored);
+  }
   // Desktop's loopback backend owns and renews the durable cloud session.
   if (desktop && session.authenticated === true) return "authenticated";
   return "login-required";

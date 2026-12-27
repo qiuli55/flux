@@ -34,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.fluxDesktop;
   clearAuth();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -94,6 +95,15 @@ it("queries the account cloud with the current bearer token", async () => {
   expect((await fetchBuiltinModelStatus()).balance_minor).toBe(12345);
   expect(fetch.mock.calls[0]?.[0]).toBe("https://flux.qiuli55.top/api/me/builtin-models/status");
   expect(fetch.mock.calls[0]?.[1].headers.Authorization).toBe("Bearer access");
+});
+
+it("uses the authenticated local session proxy on desktop", async () => {
+  window.fluxDesktop = { isDesktop: true } as Window["fluxDesktop"];
+  const fetch = vi.fn().mockResolvedValue(Response.json(fixture()));
+  vi.stubGlobal("fetch", fetch);
+  expect((await fetchBuiltinModelStatus()).balance_minor).toBe(12345);
+  expect(fetch.mock.calls[0]?.[0]).toBe("/api/v1/cloud/builtin-models/status");
+  expect(fetch.mock.calls[0]?.[1].headers.Authorization).toBeUndefined();
 });
 
 it("renews an expired session once and does not invent a balance after failure", async () => {

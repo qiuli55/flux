@@ -131,6 +131,65 @@ def test_refresh_network_failure_keeps_durable_session_for_retry(cloud_api, monk
     assert load_session(settings.cloud_session_path) == session
 
 
+def test_saved_session_restores_browser_identity_and_refresh_token(cloud_api):
+    client, settings = cloud_api
+    save_session(
+        settings.cloud_session_path,
+        CloudSession(
+            "saved-access",
+            "saved-refresh",
+            time.time() + 1800,
+            user_id="7",
+            username="member",
+        ),
+    )
+    response = client.get("/api/v1/cloud/session")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["authenticated"] is True
+    assert data["user"] == {"id": "7", "username": "member"}
+    assert data["access_token"] == "saved-access"
+    assert data["refresh_token"] == "saved-refresh"
+    assert data["expires_in"] > 0
+
+
+def test_builtin_status_uses_saved_session_and_preserves_payload(cloud_api, monkeypatch):
+    client, settings = cloud_api
+    save_session(settings.cloud_session_path, CloudSession("saved-access", "saved-refresh", time.time() + 1800))
+    calls = []
+
+    class StubResponse:
+        is_success = True
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"state": "ready", "balance_minor": None, "currency": "", "models": []}
+
+    class StubClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return StubResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", StubClient)
+    response = client.get("/api/v1/cloud/builtin-models/status")
+    assert response.status_code == 200
+    assert response.json()["state"] == "ready"
+    assert calls == [(
+        "https://cloud.example.test/api/me/builtin-models/status",
+        {"headers": {"Authorization": "Bearer saved-access"}},
+    )]
+
+
 @pytest.mark.parametrize("status", [401, 403, 429])
 def test_refresh_preserves_cloud_rejection_status(cloud_api, monkeypatch, status):
     async def post(*_args, **_kwargs):

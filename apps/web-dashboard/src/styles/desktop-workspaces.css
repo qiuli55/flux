@@ -4,6 +4,35 @@
   height: 100%;
 }
 
+.flx-desktop-mode .s-compose-card {
+  position: relative;
+  padding: 10px 12px;
+}
+
+.flx-desktop-mode .s-compose-card > .s-compose-input {
+  min-height: 66px;
+  padding-right: 66px;
+}
+
+.flx-desktop-mode .s-compose-card > .s-compose-bar[hidden] {
+  display: none !important;
+}
+
+.flx-desktop-mode .s-compose-card > .s-compose-bar > .s-compose-send {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.flx-desktop-mode .s-compose-card .btn-send {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+
 .fx-mode-page[hidden] {
   display: none;
 }
@@ -457,9 +486,45 @@
   margin-left: auto;
 }
 
-.flx-desktop-mode .s-side,
-.flx-desktop-mode .side-resize {
+.flx-desktop-mode .s-body:not([data-side-open="true"]) .side-resize {
   display: none;
+}
+
+.flx-desktop-mode .s-body[data-side-open="true"] {
+  grid-template-columns: clamp(168px, 18vw, 244px) minmax(0, 1fr) 8px minmax(320px, var(--side-w, 440px));
+}
+
+.flx-desktop-mode .s-body[data-side-open="true"] .s-side {
+  display: flex;
+  min-width: 0;
+  border-left: 1px solid var(--tn-line);
+  background: var(--tn-panel);
+}
+
+.flx-desktop-mode .s-side .sb-page {
+  padding: 12px;
+}
+
+.flx-desktop-mode .s-side .sb-browser {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.flx-desktop-mode .s-side .sb-browser > .side-head,
+.flx-desktop-mode .s-side .sb-browser > .sb-address,
+.flx-desktop-mode .s-side .sb-browser > .ext-agent-note {
+  display: none;
+}
+
+.flx-desktop-mode .s-side .sb-browser-frame {
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+
+.flx-desktop-mode .s-side .sb-browser-meta {
+  padding: 8px 2px;
+  font-size: 11px;
 }
 
 .solo-workspace-links button,
@@ -1003,4 +1068,8 @@ body.m-agent-open:not(.focus-mode) .is-narrow-workspace.is-desktop-workspace .id
   background: var(--tn-panel);
   color: var(--tn-text);
   padding: 16px;
+}
+
+body.files-collapsed .ide-embedded-surface {
+  visibility: hidden;
 }

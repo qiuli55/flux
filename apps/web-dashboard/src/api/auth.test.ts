@@ -91,6 +91,25 @@ it("renews an expired Web session before requesting configuration", async () => 
   expect(getAuth()?.refreshToken).toBe("successor");
 });
 
+it("restores desktop identity and refresh token after reopening with empty browser storage", async () => {
+  window.fluxDesktop = { isDesktop: true } as Window["fluxDesktop"];
+  const fetch = vi.fn().mockResolvedValue(Response.json({ success: true, data: {
+    configured: true,
+    authenticated: true,
+    access_token: "saved-access",
+    refresh_token: "saved-refresh",
+    expires_in: 1800,
+    user: { id: 7, username: "member" },
+  } }));
+  vi.stubGlobal("fetch", fetch);
+  const { bootstrapAuth, getAuth } = await import("./auth");
+  expect(await bootstrapAuth()).toBe("authenticated");
+  expect(getAuth()?.accessToken).toBe("saved-access");
+  expect(getAuth()?.refreshToken).toBe("saved-refresh");
+  expect(getAuth()?.user?.username).toBe("member");
+  expect(JSON.parse(localStorage.getItem("flux.cloud.session") ?? "{}").user.username).toBe("member");
+});
+
 it("preserves a refresh token on a temporary connection failure and supports explicit retry", async () => {
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({ success: false, message: "连接暂不可用" }, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ success: true, data: { access_token: "renewed", refresh_token: "successor", expires_in: 1800 } }));

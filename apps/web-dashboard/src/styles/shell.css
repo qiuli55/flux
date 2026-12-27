@@ -452,6 +452,20 @@
   padding: 14px 9px 0;
   font-size: 11px;
 }
+
+.flx-instance {
+  width: 100%;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--tn-r);
+}
+
+.flx-instance:hover {
+  background: var(--tn-panel-2);
+}
 .flx-instance-avatar {
   display: grid;
   place-items: center;

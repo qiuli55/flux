@@ -52,7 +52,7 @@ export interface FluxDesktopBridge {
   onWorkspaceChanged: (callback: (root: string) => void) => () => void;
   getState: () => Promise<FluxDesktopState>;
   restartBackend: () => Promise<void>;
-  beginLogin: () => Promise<void>;
+  beginLogin: (provider?: "github" | "google") => Promise<void>;
   /** Public device ID for account-cloud permits. The device token stays in Electron. */
   getBuiltinDevice?: () => Promise<{ deviceId: string }>;
   onStateChanged: (callback: (state: FluxDesktopState) => void) => () => void;

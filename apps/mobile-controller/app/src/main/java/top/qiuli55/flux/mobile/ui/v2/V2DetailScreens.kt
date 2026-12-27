@@ -567,6 +567,7 @@ fun V2TaskChatScreen(
     draftAccountKey: String = "local",
     draftNodeKey: String = "default",
     builtinStatus: top.qiuli55.flux.mobile.data.BuiltinModelStatus? = null,
+    onRefreshBuiltin: () -> Unit = {},
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
@@ -779,6 +780,7 @@ fun V2TaskChatScreen(
                 task?.pendingAgentId == null, draftAccountKey, draftNodeKey, builtinStatus) +
                 modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
             onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
+            onRefreshModels = onRefreshBuiltin,
             onSwitchBuiltinModel = {
                 vm.switchModel(it.model, null, it.builtin, useNormalMode = true)
             },

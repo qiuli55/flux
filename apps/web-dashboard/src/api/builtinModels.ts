@@ -1,4 +1,4 @@
-import { CLOUD_BASE_URL } from "./base";
+import { API_BASE, CLOUD_BASE_URL } from "./base";
 import { getAuth, refreshAuth } from "./auth";
 import { api } from "./client";
 
@@ -132,9 +132,11 @@ export function parseBuiltinModelStatus(value: unknown): BuiltinModelStatus {
 
 async function requestStatus(token: string, signal: AbortSignal): Promise<Response> {
   try {
-    return await fetch(`${CLOUD_BASE_URL}/api/me/builtin-models/status`, {
+    return await fetch(window.fluxDesktop?.isDesktop
+      ? `${API_BASE}/cloud/builtin-models/status`
+      : `${CLOUD_BASE_URL}/api/me/builtin-models/status`, {
       cache: "no-store",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: { Accept: "application/json", ...(window.fluxDesktop?.isDesktop ? {} : { Authorization: `Bearer ${token}` }) },
       redirect: "error",
       signal,
     });
@@ -173,9 +175,11 @@ export async function fetchBuiltinModelStatus(): Promise<BuiltinModelStatus> {
 async function cloudRequest(path: string, init: RequestInit = {}): Promise<unknown> {
   const auth = getAuth();
   if (!auth) throw new BuiltinModelsError("登录 Flux 后才能使用内置模型", 401);
-  const send = (token: string) => fetch(`${CLOUD_BASE_URL}${path}`, {
+  const send = (token: string) => fetch(window.fluxDesktop?.isDesktop && path === "/api/me/builtin-models/status"
+    ? `${API_BASE}/cloud/builtin-models/status`
+    : `${CLOUD_BASE_URL}${path}`, {
     ...init,
-    headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+    headers: { Accept: "application/json", ...(window.fluxDesktop?.isDesktop ? {} : { Authorization: `Bearer ${token}` }), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     redirect: "error",
     signal: init.signal ?? AbortSignal.timeout(20_000),
   }).catch(() => { throw new BuiltinModelsError("无法连接 Flux 账号云，请检查网络后重试"); });

@@ -432,6 +432,10 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   const taskRefreshRef = useRef<(() => void) | null>(null);
   const taskBound = desktopMode && Boolean(sharedTaskId);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectFolders, setProjectFolders] = useState<Record<string, string[]>>(() => {
+    try { return JSON.parse(window.localStorage.getItem("flux.workspace.project-folders") ?? "{}") as Record<string, string[]>; }
+    catch { return {}; }
+  });
   const [localProjectId, setProjectId] = useState<string | null>(null);
   const projectId = desktopWorkspace ? desktopWorkspace.projectId : localProjectId;
   const agentScope = sharedTaskId ? `task:${sharedTaskId}` : projectId;
@@ -1734,6 +1738,19 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
 
   const tree = useMemo(() => buildTree(entries), [entries]);
   const rootName = treeRoot ? (treeRoot.split("/").filter(Boolean).pop() ?? treeRoot) : "工作区";
+  const activeProjectName = projects.find((project) => project.id === projectId)?.name ?? "未登记项目";
+  const activeProjectFolders = projectFolders[projectId ?? ""] ?? [];
+  const visibleProjectFolders = activeProjectFolders.length > 0
+    ? activeProjectFolders
+    : treeRoot ? [treeRoot] : [];
+  useEffect(() => {
+    const refresh = () => {
+      try { setProjectFolders(JSON.parse(window.localStorage.getItem("flux.workspace.project-folders") ?? "{}") as Record<string, string[]>); }
+      catch { setProjectFolders({}); }
+    };
+    window.addEventListener("flux:workspace-folders-changed", refresh);
+    return () => window.removeEventListener("flux:workspace-folders-changed", refresh);
+  }, []);
 
   useEffect(() => {
     const keyword = search.trim();
@@ -2337,7 +2354,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       </header> : null}
 
       <div className="ide-body">
-        {active && desktopWorkspace?.embeddedEnabled ? (
+        {active && desktopWorkspace?.embeddedEnabled && !filesCollapsed ? (
           <EmbeddedIdeSurface projectId={projectId} taskId={sharedTaskId ?? null} changeId={activeTab === CHANGES_TAB ? focusedChangeId : null} />
         ) : null}
         {desktopMode ? (
@@ -2468,9 +2485,14 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
                     <div className="t-row" tabIndex={0} aria-label="工作区根目录">
                       <span className="t-chev">▾</span>
                       <FileIcon kind="folder-open" />
-                      <span className="t-name">{rootName}</span>
+                      <span className="t-name">{activeProjectName}</span>
                     </div>
-                    <ul>{renderNodes(tree)}</ul>
+                    <ul>
+                      {visibleProjectFolders.map((folder) => <li key={folder} className="open">
+                        <div className="t-row" title={folder}><span className="t-chev">▾</span><FileIcon kind="folder-open" /><span className="t-name">{folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder}</span></div>
+                        {folder.replace(/[\\/]+$/, "") === treeRoot.replace(/[\\/]+$/, "") ? <ul>{renderNodes(tree)}</ul> : null}
+                      </li>)}
+                    </ul>
                   </li>
                 </ul>
               )}

@@ -1115,6 +1115,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                             builtinLoginOpen = true
                                             return@V2ChatScreen
                                         }
+                                        if (option.builtin == null && option.keyId == "flux:builtin") {
+                                            vm.loadBuiltinModels(force = true)
+                                            draftAttachmentError = "正在重新读取内置模型目录，请稍后再次选择"
+                                            return@V2ChatScreen
+                                        }
                                         if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
                                         chat = chat?.copy(
                                             model = option.model,
@@ -1125,6 +1130,11 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         if (option.loginRequired) {
                                             draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
                                             builtinLoginOpen = true
+                                            return@V2ChatScreen
+                                        }
+                                        if (option.builtin == null && option.keyId == "flux:builtin") {
+                                            vm.loadBuiltinModels(force = true)
+                                            draftAttachmentError = "正在重新读取内置模型目录，请稍后再次选择"
                                             return@V2ChatScreen
                                         }
                                         if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null

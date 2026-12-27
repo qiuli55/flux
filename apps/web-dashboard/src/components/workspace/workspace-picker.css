@@ -93,3 +93,9 @@
   font-size: 11px;
   line-height: 1.8;
 }
+
+.flux-workspace-project-actions { display: flex; gap: 8px; margin-bottom: 10px; }
+.flux-workspace-project-actions > button { flex: 1; justify-content: center; }
+.flux-workspace-folders { display: grid; gap: 4px; margin: 12px 0; }
+.flux-workspace-folder { display: flex; align-items: center; gap: 8px; padding: 6px 8px; color: var(--tn-text-2); font-size: 12px; }
+.flux-workspace-folder span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

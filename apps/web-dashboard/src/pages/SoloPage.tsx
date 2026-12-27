@@ -2263,6 +2263,7 @@ ${content}` : content;
 
       <div
         className={`s-body${isMobile && mScreen !== "task" ? " is-hidden" : ""}`}
+        data-side-open={toolsOpen ? "true" : "false"}
         style={sideWidth === null ? undefined : ({ "--side-w": `${sideWidth}px` } as CSSProperties)}
       >
         <nav className="s-nav">
@@ -2764,7 +2765,7 @@ ${content}` : content;
                 }
               }}
             />
-            <div className="s-compose-bar">
+            {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
                 {!task || desktopMode ? (
                   <div className="strat-wrap" ref={engineRef}>
@@ -2950,7 +2951,7 @@ ${content}` : content;
                   disabled={permissionBusy}
                 />
               </div>
-              <div className="compose-actions">
+              <div className="compose-actions s-compose-send">
                 <button
                   type="button"
                   className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
@@ -2964,7 +2965,7 @@ ${content}` : content;
                   {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
                 </button>
               </div>
-            </div>
+            </div> : null}
           </div>
             </>
           )}
@@ -2976,7 +2977,7 @@ ${content}` : content;
           onMouseDown={onSideResizeDown}
         />
 
-        <aside className="s-side">
+        {toolsOpen ? <aside className="s-side">
           <SoloSidePanel
             state={sideState}
             installations={installations}
@@ -2986,15 +2987,15 @@ ${content}` : content;
             onRemove={(name) => void removeInstallation(name)}
             onCreateAgent={(runtime) => void createAgentForRuntime(runtime)}
           />
-        </aside>
+        </aside> : null}
       </div>
 
       {/* 移动端底部 Tab（任务详情屏不显示，与设计稿一致） */}
-      <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
+      {!desktopMode ? <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
         <SoloSidePanel state={sideState} installations={installations} installBusy={installBusy}
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
-      </Drawer>
+      </Drawer> : null}
       {active && task && handoffTaskId === task.id ? (
         <HandoffDialog
           task={task}
