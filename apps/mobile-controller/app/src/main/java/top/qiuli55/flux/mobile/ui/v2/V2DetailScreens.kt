@@ -567,6 +567,7 @@ fun V2TaskChatScreen(
     draftAccountKey: String = "local",
     draftNodeKey: String = "default",
     builtinStatus: top.qiuli55.flux.mobile.data.BuiltinModelStatus? = null,
+    builtinStatusError: String? = null,
     onRefreshBuiltin: () -> Unit = {},
 ) {
     val vm = taskViewModel(taskId)
@@ -777,7 +778,7 @@ fun V2TaskChatScreen(
             onSwitchAgent = { vm.switchAgent(it) },
             // 当前 Agent 支持的模型下拉（原生模型 + 密钥库模型），跟随待切换 Agent。
             modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId,
-                task?.pendingAgentId == null, draftAccountKey, draftNodeKey, builtinStatus) +
+                task?.pendingAgentId == null, draftAccountKey, draftNodeKey, builtinStatus, builtinStatusError) +
                 modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
             onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
             onRefreshModels = onRefreshBuiltin,

@@ -1092,7 +1092,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     },
                                     modelOptions = personalModelChoices(active.agentId,
                                         !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey,
-                                        app.builtinModels) + builtinLoginChoices(app.account != null) + modelsForAgent(
+                                        app.builtinModels, app.builtinModelsError) + builtinLoginChoices(app.account != null) + modelsForAgent(
                                         agentsForDevice(active.device),
                                         active.agentId,
                                     ),
@@ -1219,6 +1219,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             draftAccountKey = draftAccountKey,
                             draftNodeKey = draftNodeKey,
                             builtinStatus = app.builtinModels,
+                            builtinStatusError = app.builtinModelsError,
                         )
 
                         is V2Route.Confirmation -> V2ConfirmationScreen(

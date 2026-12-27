@@ -58,10 +58,11 @@ internal fun personalModelChoices(
     accountKey: String,
     nodeKey: String,
     status: BuiltinModelStatus?,
+    statusError: String? = null,
 ): List<V2ModelOption> {
     if (!enabled) return emptyList()
     val runtime = if (agentId.isBlank()) "dsh" else V2Registry.agents.firstOrNull { it.id == agentId }?.runtime ?: "dsh"
-    return key(accountKey, nodeKey, agentId, runtime, status?.observedAt, status?.models) {
+    return key(accountKey, nodeKey, agentId, runtime, status?.observedAt, status?.models, statusError) {
         val options by produceState<List<V2ModelOption>>(emptyList()) {
             var directoryFailed = false
             repeat(2) { attempt ->
@@ -76,7 +77,17 @@ internal fun personalModelChoices(
                     if (attempt == 0) kotlinx.coroutines.delay(1500)
                 }
             }
-            value = builtinModelChoices(status, emptyList(), directoryError = true)
+            if (statusError != null) {
+                value = listOf(V2ModelOption(
+                    model = "flux-builtin",
+                    label = "Flux 内置模型",
+                    keyId = "flux:builtin",
+                    sourceLabel = "Flux 内置模型",
+                    sourceKind = statusError,
+                ))
+            } else {
+                value = builtinModelChoices(status, emptyList(), directoryError = directoryFailed)
+            }
         }
         options
     }
