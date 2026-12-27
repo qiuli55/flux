@@ -275,6 +275,7 @@ export function Shell({
                             <div className="flx-pop-caption">工作区与账号</div>
                             {view === "solo" ? <button type="button" role="menuitem" onClick={() => { setAppMenuOpen(false); queueSoloIntent("tools"); }}><Icon name="panelright" /><span>打开侧边栏</span></button> : null}
                             {view === "ide" && workspace ? <>
+                              {workspace.embeddedAvailable ? <button type="button" role="menuitem" onClick={() => { workspace.setEmbeddedEnabled(!workspace.embeddedEnabled); setAppMenuOpen(false); }}><Icon name="code" /><span>{workspace.embeddedEnabled ? "Flux 审核界面" : "打开同窗 IDE"}</span></button> : null}
                               <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleLeft(); setAppMenuOpen(false); }}><Icon name="panelleft" /><span>{workspace.ideLayout.leftOpen ? "收起资源管理器" : "展开资源管理器"}</span></button>
                               <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleBottom(); setAppMenuOpen(false); }}><Icon name="panelbottom" /><span>切换底部面板</span></button>
                               <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleAgent(); setAppMenuOpen(false); }}><Icon name="panelright" /><span>切换 Flux AI 面板</span></button>

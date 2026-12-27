@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 it("authorizes an existing paid task even when its selection is not locally active", async () => {
-  const { result } = renderHook(() => useBuiltinModelSelection("codex"));
+  const { result, unmount } = renderHook(() => useBuiltinModelSelection("codex"));
   await waitFor(() => expect(result.current.offers).toHaveLength(1));
   expect(result.current.selectedOffer).toBeNull();
   await expect(result.current.authorizeTask({ model_source: "flux", model: "model-a" })).resolves.toEqual({
@@ -58,18 +58,20 @@ it("authorizes an existing paid task even when its selection is not locally acti
     grantId: "na_grant",
   });
   expect(authorizeBuiltinMessage).toHaveBeenCalledWith(offer, "device-1");
+  unmount();
 });
 
 it("never falls back when a paid task is absent from the current account catalog", async () => {
-  const { result } = renderHook(() => useBuiltinModelSelection("codex"));
+  const { result, unmount } = renderHook(() => useBuiltinModelSelection("codex"));
   await waitFor(() => expect(result.current.offers).toHaveLength(1));
   await expect(result.current.authorizeTask({ model_source: "flux", model: "other" })).rejects.toThrow("目录");
   expect(authorizeBuiltinMessage).not.toHaveBeenCalled();
+  unmount();
 });
 
 it("blocks a zero balance and clears selection after account switching", async () => {
   vi.mocked(fetchBuiltinModelStatus).mockResolvedValue({ ...account, balance_minor: 0 });
-  const { result } = renderHook(() => useBuiltinModelSelection("codex"));
+  const { result, unmount } = renderHook(() => useBuiltinModelSelection("codex"));
   await waitFor(() => expect(result.current.offers).toHaveLength(1));
   act(() => result.current.setSelectedModel("model-a"));
   await expect(result.current.authorize()).rejects.toThrow("余额不足");
@@ -77,4 +79,7 @@ it("blocks a zero balance and clears selection after account switching", async (
   act(() => clearAuth());
   expect(result.current.selectedModel).toBe("");
   expect(result.current.offers).toEqual([]);
+  await waitFor(() => expect(result.current.offers).toEqual([]));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  unmount();
 });

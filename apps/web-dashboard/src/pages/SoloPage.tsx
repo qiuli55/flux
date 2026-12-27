@@ -2765,6 +2765,20 @@ ${content}` : content;
                 }
               }}
             />
+            {desktopMode ? <div className="compose-actions s-compose-send">
+              <button
+                type="button"
+                className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
+                disabled={composerAction === "disabled" || composerAction === "stopping"}
+                aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                onClick={() => {
+                  if (composerAction === "stop") void stopStreamRun();
+                  else if (composerAction === "send") void send();
+                }}
+              >
+                {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
+              </button>
+            </div> : null}
             {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
                 {!task || desktopMode ? (
