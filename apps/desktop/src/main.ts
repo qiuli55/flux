@@ -1208,6 +1208,8 @@ async function restartBackend(): Promise<void> {
     const command = app.isPackaged ? executable : await findPython(repoRoot);
     if (app.isPackaged) await access(command);
     await mkdir(join(dataDir, "workspace"), { recursive: true });
+    await mkdir(join(dataDir, "dsh"), { recursive: true });
+    await mkdir(join(dataDir, "dsh-workspace"), { recursive: true });
     const env = {
       ...process.env,
       PATH: process.env.FLUX_GIT_PATH ? `${dirname(process.env.FLUX_GIT_PATH)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? process.env.Path ?? ""}` : (process.env.PATH ?? process.env.Path),
@@ -1228,6 +1230,8 @@ async function restartBackend(): Promise<void> {
       FLUX_COMPLETION_PREFS_FILE: join(dataDir, "completion-prefs.json"),
       FLUX_COMPLETION_STATS_FILE: join(dataDir, "completion-stats.json"),
       FLUX_DSH_HOME: join(dataDir, "dsh"), FLUX_DSH_WORKSPACE: join(dataDir, "dsh-workspace"),
+      FLUX_DSH_ENABLED: process.env.FLUX_DSH_ENABLED ?? "1",
+      DSH_BIN: process.env.DSH_BIN ?? join(process.resourcesPath, "dsh-runtime", process.platform === "win32" ? "dsh.exe" : "dsh"),
       FLUX_UPLOADS_DIR: join(dataDir, "uploads"), FLUX_DELIVERIES_DIR: join(dataDir, "deliveries"),
       FLUX_CODEX_ACCOUNT_HOME: join(dataDir, "codex-account"), FLUX_CLAUDE_ACCOUNT_HOME: join(dataDir, "claude-account"),
       FLUX_GITHUB_ACCOUNT_FILE: join(dataDir, "github/account.json"),

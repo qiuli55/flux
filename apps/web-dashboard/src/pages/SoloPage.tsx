@@ -37,8 +37,6 @@ import { setSoloIntentHandler } from "../app/soloIntent";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
-import { BotAvatar } from "../components/group/BotAvatar";
-import { CreateBotDialog } from "../components/group/CreateBotDialog";
 import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
@@ -128,14 +126,9 @@ function taskTitle(description: string): string {
   return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
-/** 对话即 bot：有自定义名称时优先用它，否则退回需求首行 */
+/** Solo 是普通对话；bot_name 等字段只属于 Flux Bot 项目。 */
 function botTitle(task: Task): string {
-  return (task.bot_name ?? "").trim() || taskTitle(task.description);
-}
-
-/** 从需求首行提一个 bot 默认名（创建弹窗的预填） */
-function botNameSeed(content: string): string {
-  return taskTitle(content).replace(/…$/, "").slice(0, 24);
+  return taskTitle(task.description);
 }
 
 type StepState = "done" | "active" | "todo";
@@ -499,16 +492,13 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
-  const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
+  const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
-  /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
-  const [createBotOpen, setCreateBotOpen] = useState(false);
-  const [createBotSeed, setCreateBotSeed] = useState("");
-  /** 在空对话里直接发需求时，先建 bot，建完再把这条补发出去 */
+  /** 首条需求先创建普通对话，再沿正常消息链发送。 */
   const pendingSendRef = useRef<{ content: string; payload: string } | null>(null);
 
   const [messages, setMessages] = useState<TaskMessage[]>([]);
@@ -1078,8 +1068,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       if (intent === "tools") setToolsOpen(true);
       if (intent === "new-task") {
         pendingSendRef.current = null;
-        setCreateBotSeed("");
-        setCreateBotOpen(true);
+        setDraft("");
+        startNewTask();
       }
       if (intent.startsWith("open-task:")) {
         const id = intent.slice("open-task:".length);
@@ -1131,11 +1121,31 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
 ${content}` : content;
     if (!target) {
-      // 还没有对话：先让用户给这个新 bot 起名、挑头像，创建成功后自动补发这条消息
+      // 首条需求直接创建普通对话，不经过 Flux Bot 的名称和头像流程。
       pendingSendRef.current = { content, payload };
-      setCreateBotSeed(botNameSeed(content));
-      setCreateBotOpen(true);
-      setDraft("");
+      setSending(true);
+      try {
+        const created = await api.createTask({
+          description: content,
+          project_id: projectId,
+          ...(builtin.selectedOffer ? {
+            model: builtin.selectedOffer.model,
+            model_source: "flux",
+            offer_id: builtin.selectedOffer.offerId,
+            price_version: builtin.selectedOffer.priceVersion,
+          } : {}),
+          decision_mode: strategy,
+          permission_mode: permissionMode,
+        });
+        setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+        openTaskScreen(created);
+        await handleConversationCreated(created);
+      } catch (error) {
+        pendingSendRef.current = null;
+        toast(errorMessage(error), "error");
+      } finally {
+        setSending(false);
+      }
       return;
     }
 
@@ -1808,14 +1818,23 @@ ${content}` : content;
     setMScreen("task");
   };
 
-  const startNewTask = () => {
+  const startNewTask = useCallback(() => {
     pendingSendRef.current = null;
-    setCreateBotSeed("");
-    setCreateBotOpen(true);
-  };
+    requestedTaskId.current = null;
+    if (desktopWorkspace) desktopWorkspace.startNewConversation();
+    else setTaskId(null);
+    if (deepTaskId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("task");
+      setSearchParams(next, { replace: true });
+    }
+    setQuote(null);
+    setDraft("");
+    setMScreen("solo");
+  }, [deepTaskId, desktopWorkspace, searchParams, setSearchParams]);
 
-  /** 新 bot 建好：进入它的对话；若是从空对话直接发需求触发，补发那条消息 */
-  const handleBotCreated = useCallback(async (created: Task) => {
+  /** 普通对话建好后，沿正常消息链发送首条需求。 */
+  const handleConversationCreated = useCallback(async (created: Task) => {
     setQuote(null);
     setTasks((prev) => [created, ...prev]);
     if (selectTask) selectTask(created);
@@ -1956,7 +1975,7 @@ ${content}` : content;
           </button>
           {mScreen === "solo" ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={startNewTask}>
-              ＋ 新建 Bot
+              ＋ 新建对话
             </button>
           ) : mScreen === "agents" ? (
             <button
@@ -2277,7 +2296,7 @@ ${content}` : content;
             onClick={startNewTask}
           >
             {desktopMode ? <Icon name="plus" /> : <span className="n-ic i-solo" />}
-            {desktopMode ? "新建对话" : "新建 Bot"}
+            新建对话
           </button>
           {desktopMode ? (
             <div className="solo-nav-head">
@@ -2299,12 +2318,6 @@ ${content}` : content;
                     title={botTitle(item)}
                     style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
                   >
-                    <BotAvatar
-                      shape={item.avatar_shape}
-                      color={item.avatar_color}
-                      size={26}
-                      name={botTitle(item)}
-                    />
                     <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
                       <span className="s-task-title">{botTitle(item)}</span>
                       <span className="s-task-meta">
@@ -2400,14 +2413,6 @@ ${content}` : content;
 
           {!isMobile && !desktopMode ? (
             <section className="s-head card">
-              {task ? (
-                <BotAvatar
-                  shape={task.avatar_shape}
-                  color={task.avatar_color}
-                  size={26}
-                  name={botTitle(task)}
-                />
-              ) : null}
               <h1>{task ? botTitle(task) : "新建任务"}</h1>
               <span className="chip chip-dim">
                 {projects.find((project) => project.id === (task?.project_id ?? projectId))?.name ??
@@ -3132,7 +3137,7 @@ ${content}` : content;
             </div>
             <div className="dialog-body">
               {tasksLoading ? <div role="status" className="empty-note">正在读取任务…</div> : tasksError ? <div role="alert" className="empty-note">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
-                <div className="empty-note wide">还没有对话：点下方「新建 Bot」创建一个。</div>
+                <div className="empty-note wide">还没有对话：点上方「新建对话」创建一个。</div>
               ) : (
                 <ul className="tasks">
                   {tasks.map((item) => (
@@ -3147,12 +3152,6 @@ ${content}` : content;
                         setTaskListOpen(false);
                       }}
                     >
-                      <BotAvatar
-                        shape={item.avatar_shape}
-                        color={item.avatar_color}
-                        size={28}
-                        name={botTitle(item)}
-                      />
                       <div className="tk-main">
                         <b>{botTitle(item)}</b>
                         <i>
@@ -3174,7 +3173,7 @@ ${content}` : content;
                   startNewTask();
                 }}
               >
-                新建 Bot
+                新建对话
               </button>
             </div>
         </Modal>
@@ -3217,25 +3216,6 @@ ${content}` : content;
         </Modal>
       ) : null}
 
-      <CreateBotDialog
-        open={active && createBotOpen}
-        initialName={createBotSeed}
-        projectId={projectId}
-        decisionMode={strategy}
-        permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
-        thinkingLevel={thinkingCapability?.supported ? thinkingLevel : undefined}
-        agentId={taskAgentId}
-        builtinOffer={builtin.selectedOffer}
-        builtinDeviceId={builtin.deviceId}
-        onClose={() => {
-          setCreateBotOpen(false);
-          const pending = pendingSendRef.current;
-          pendingSendRef.current = null;
-          // 取消创建时把用户刚写的需求放回输入框，别让它跟着弹窗一起消失
-          if (pending) setDraft(pending.content);
-        }}
-        onCreated={(task) => void handleBotCreated(task)}
-      />
     </div>
   );
 }

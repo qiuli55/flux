@@ -614,6 +614,7 @@ class FluxDshClient:
                 model=run.model or self._settings.dsh_model,
                 max_tokens=self._settings.dsh_max_tokens,
                 patches=(str(patch_path),) if patch_path is not None else (),
+                dsh_bin=os.environ.get("DSH_BIN") or None,
                 initialize_timeout_seconds=self._settings.dsh_init_timeout_seconds,
                 request_timeout_seconds=self._settings.dsh_run_timeout_seconds or None,
                 env=self._agent_env(run),
