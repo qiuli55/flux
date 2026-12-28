@@ -1,5 +1,4 @@
 import os
-from types import SimpleNamespace
 
 from flux.config import Settings
 from flux.core.agent_runtime.dsh_client import FluxDshClient
