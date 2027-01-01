@@ -99,9 +99,7 @@ class TeamService:
     def enabled_members(self, settings: TeamSettings) -> list[dict[str, Any]]:
         return [m for m in (settings.members or []) if m.get("enabled", True)]
 
-    def _members_for_parent(
-        self, settings: TeamSettings, parent_task: Any
-    ) -> list[dict[str, Any]]:
+    def _members_for_parent(self, settings: TeamSettings, parent_task: Any) -> list[dict[str, Any]]:
         members = self.enabled_members(settings)
         if settings.members or members:
             return members
@@ -116,9 +114,7 @@ class TeamService:
             ]
         return []
 
-    async def _inherit_builtin_selection(
-        self, container: Any, parent_task: Any, task: Any
-    ) -> Any:
+    async def _inherit_builtin_selection(self, container: Any, parent_task: Any, task: Any) -> Any:
         """Restore the Flux selection after the legacy repository create defaults to native."""
         if str(parent_task.model_source or "") != ModelSource.FLUX.value:
             return task
@@ -148,8 +144,7 @@ class TeamService:
             raise BadRequestError("仅开启团队模式的主对话可派发")
         members = self._members_for_parent(settings, parent_task)
         inherit_builtin = (
-            not settings.members
-            and str(parent_task.model_source or "") == ModelSource.FLUX.value
+            not settings.members and str(parent_task.model_source or "") == ModelSource.FLUX.value
         )
         identities = {
             (str(x.get("title", "")).strip(), str(x.get("instruction", "")).strip())
@@ -551,8 +546,7 @@ class TeamService:
             raise BadRequestError("仅开启团队模式的主对话可派发")
         members = self._members_for_parent(settings, parent_task)
         inherit_builtin = (
-            not settings.members
-            and str(parent_task.model_source or "") == ModelSource.FLUX.value
+            not settings.members and str(parent_task.model_source or "") == ModelSource.FLUX.value
         )
         if not members:
             return ""

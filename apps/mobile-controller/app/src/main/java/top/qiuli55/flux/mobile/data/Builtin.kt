@@ -67,7 +67,7 @@ private fun String?.validActionUrl(actions: List<String>, vararg action: String)
     val value = this?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val uri = runCatching { URI(value) }.getOrNull() ?: return null
     return value.takeIf {
-        (uri.scheme == "https" || uri.scheme == "http") &&
+        uri.scheme == "https" &&
             !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null
     }
 }
@@ -77,7 +77,8 @@ internal fun parseBuiltinModelStatus(text: String): BuiltinModelStatus {
     val actions = status.availableActions.mapNotNull {
         when (it) {
             "top_up", "recharge" -> "top_up"
-            "refresh", "usage_records" -> "refresh"
+            "refresh" -> "refresh"
+            "usage_records" -> "usage_records"
             else -> null
         }
     }.distinct()

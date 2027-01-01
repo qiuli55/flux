@@ -27,10 +27,10 @@ from __future__ import annotations
 
 import hmac
 
-from fastapi import Request, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from flux.api.deps import get_container
+from flux.api.deps import get_settings_dep
 from flux.cloud.session import verify_hs256
 from flux.config import Settings
 from flux.errors import AuthenticationError, PermissionDeniedError
@@ -77,9 +77,9 @@ def is_cloud_access_token(settings: Settings, token: str | None) -> bool:
 def require_rest_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+    settings: Settings = Depends(get_settings_dep),
 ) -> None:
     """`/api/v1` 的统一鉴权依赖。未配置 `FLUX_AUTH_TOKEN` 时整体跳过。"""
-    settings = get_container(request).settings
     provided = (
         credentials.credentials
         if credentials is not None

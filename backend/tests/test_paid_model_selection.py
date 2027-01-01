@@ -743,9 +743,7 @@ def test_builtin_team_worker_uses_device_permit_for_personal_gateway(tmp_path: P
                     }
                 ]
 
-            monkeypatch.setattr(
-                "flux.core.commerce.personal.personal_catalog", fake_catalog
-            )
+            monkeypatch.setattr("flux.core.commerce.personal.personal_catalog", fake_catalog)
             created = client.post(
                 f"{PREFIX}/tasks",
                 json={
@@ -766,9 +764,7 @@ def test_builtin_team_worker_uses_device_permit_for_personal_gateway(tmp_path: P
                 permits.append(kwargs)
                 return "na_team_permit"
 
-            monkeypatch.setattr(
-                "flux.core.commerce.personal.personal_permit", fake_permit
-            )
+            monkeypatch.setattr("flux.core.commerce.personal.personal_permit", fake_permit)
 
             async def fake_start(task, **_kwargs):
                 await container.task_repo.set_status(task.id, TaskStatus.COMPLETED)

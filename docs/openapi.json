@@ -7556,6 +7556,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "通过本机会话读取内置模型状态",
         "tags": [
           "cloud"
@@ -7708,6 +7713,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "通过本机会话受理一条内置模型消息",
         "tags": [
           "cloud"

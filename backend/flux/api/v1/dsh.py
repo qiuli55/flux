@@ -22,26 +22,15 @@ from flux.core.agent_runtime.model_catalog import (
     models_for_runtime,
     vault_models_for_runtime,
 )
-from flux.core.attachment_store import resolve_uploads
-from flux.core.commerce.turns import TurnRequest, TurnService
-
-if __import__("os").name == "nt":
-    import asyncio
-
-    # 本机流式模型适配器使用 Proactor 收发；Windows Selector 可避免监听循环退出。
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 from flux.core.agent_runtime.runtimes.base import RUNTIME_DSH
 from flux.core.agent_runtime.thinking import ensure_thinking_level_supported
+from flux.core.attachment_store import resolve_uploads
+from flux.core.commerce.turns import TurnRequest, TurnService
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.enums import ModelSource, TurnState
-from flux.models.task import Task, TaskTurn
+from flux.errors import ConflictError
+from flux.models.task import TaskTurn
 from flux.schemas.dsh import DshRunCreateRequest
-
-if __import__("os").name == "nt":
-    import asyncio
-
-    # 本机流式模型适配器使用 Proactor 收发；Windows Selector 可避免监听循环退出。
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 router = APIRouter(prefix="/dsh", tags=["dsh"])
 
@@ -96,51 +85,72 @@ async def start_run(
         if key_id is not None and model
         else None
     )
+    files = (
+        resolve_uploads(container.settings, payload.attachment_ids)
+        if payload.attachment_ids
+        else []
+    )
     paid = None
     paid_run_id = run_id or uuid.uuid4().hex
     paid_turn = None
+    paid_task_id = None
     if payload.model_source == "flux":
         commerce = getattr(container, "commerce", None)
-        if commerce is None:
-            raise ValueError("内置模型暂不可用")
+        if (
+            commerce is None
+            or not commerce.flux_allowed_for_runtime(permission_mode=mode)
+            or RUNTIME_DSH not in commerce.verified_runtimes()
+        ):
+            raise ConflictError(
+                "本节点当前不能执行内置模型",
+                code="unsupported_route",
+                details={"model_source": ModelSource.FLUX.value, "runtime": RUNTIME_DSH},
+            )
         offer = await commerce.ensure_offer(
             offer_id=str(payload.offer_id or ""),
             price_version=str(payload.price_version or ""),
             model=str(payload.model or ""),
-            runtime="dsh",
+            runtime=RUNTIME_DSH,
             mode=mode,
         )
         client_message_id = payload.client_message_id or uuid.uuid4().hex
-        agent_id = None
         if payload.task_id is not None:
-            agent_id = payload.task_id
-        else:
-            standalone = Task(
-                id=uuid.uuid5(uuid.NAMESPACE_OID, f"dsh-paid:{client_message_id}"),
-                description=payload.instruction,
-                status="pending",
-                origin="chat",
-                model_source="flux",
-                model=model,
-                offer_id=payload.offer_id,
-                price_version=payload.price_version,
-                selection_revision=payload.selection_revision,
+            paid_task_id = payload.task_id
+            paid = await commerce.open_paid_run(
+                run_id=paid_run_id,
+                task=SimpleNamespace(id=str(paid_task_id or "")),
+                turn_id=uuid.uuid4(),
+                client_message_id=client_message_id,
+                model=str(payload.model or ""),
+                wire_api=str(offer.get("wire_api") or "messages"),
                 permission_mode=mode,
+                offer_id=str(payload.offer_id or ""),
+                price_version=str(payload.price_version or ""),
+                selection_revision=payload.selection_revision,
+                grant_id=str(payload.grant_id or ""),
+                runtime_id=RUNTIME_DSH,
+                content_commitment="sha256:"
+                + hashlib.sha256(payload.instruction.encode()).hexdigest(),
             )
+            channel = paid.channel
+        else:
             accepted = await TurnService(container.session_factory).accept(
                 TurnRequest(
                     client_request_id=f"dsh-paid:{client_message_id}",
                     client_message_id=client_message_id,
-                    description=standalone.description,
-                    content=standalone.description,
+                    description=payload.instruction,
+                    content=payload.instruction,
+                    attachment_ids=tuple(payload.attachment_ids),
+                    files=tuple(item.to_dict() for item in files),
                     permission_mode=mode,
+                    thinking_level=thinking_level,
                     model_source=ModelSource.FLUX,
                     model=str(model or ""),
                     offer_id=payload.offer_id,
                     price_version=payload.price_version,
                     selection_revision=payload.selection_revision,
                     grant_ref=_seal_grant(container, payload.grant_id),
-                    runtime="dsh",
+                    runtime=RUNTIME_DSH,
                     wire_api=str(offer.get("wire_api") or "chat"),
                     start=False,
                 )
@@ -155,33 +165,16 @@ async def start_run(
                         + hashlib.sha256(payload.instruction.encode()).hexdigest(),
                     }
                 await session.commit()
-            agent_id = accepted.task.id
+            paid_task_id = accepted.task.id
             paid_turn = accepted.turn
-        paid = await commerce.open_paid_run(
-            run_id=paid_run_id,
-            task=SimpleNamespace(id=str(agent_id or "")),
-            turn_id=paid_turn.id if paid_turn is not None else uuid.uuid4(),
-            client_message_id=client_message_id,
-            model=str(payload.model or ""),
-            wire_api=str(offer.get("wire_api") or "messages"),
-            permission_mode=mode,
-            offer_id=str(payload.offer_id or ""),
-            price_version=str(payload.price_version or ""),
-            selection_revision=payload.selection_revision,
-            grant_id=str(payload.grant_id or ""),
-            runtime_id="dsh",
-            content_commitment="sha256:" + hashlib.sha256(payload.instruction.encode()).hexdigest(),
-        )
-        channel = paid.channel
-    if payload.attachment_ids:
-        files = resolve_uploads(container.settings, payload.attachment_ids)
+    if files and paid_turn is None:
         instruction += "\n\n## 附件\n" + "\n".join(
             f"- {item.path}（{item.name}）" for item in files
         )
     try:
         if paid_turn is not None:
             started = await container.task_run_service.start(
-                await container.task_repo.get(agent_id)
+                await container.task_repo.get(paid_task_id)
             )
             run = container.dsh.get_run(started.task.run_id)
             return ok(run.to_dict())
@@ -189,7 +182,7 @@ async def start_run(
             instruction,
             run_id=paid_run_id if paid is not None else run_id,
             session_id=payload.session_id,
-            task_id=agent_id if paid is not None else payload.task_id,
+            task_id=paid_task_id if paid is not None else payload.task_id,
             agent_id=payload.agent_id,
             model=model,
             channel=channel,

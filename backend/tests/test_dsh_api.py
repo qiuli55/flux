@@ -206,7 +206,14 @@ def test_get_missing_run_returns_404(settings: Settings, tmp_path, db_schema: No
 def test_dsh_flux_selection_does_not_use_native_deepseek_catalog(
     settings: Settings, tmp_path, db_schema: None
 ) -> None:
-    enabled = settings.model_copy(update={"dsh_enabled": True, "dsh_model": "deepseek-v4-flash"})
+    enabled = settings.model_copy(
+        update={
+            "dsh_enabled": True,
+            "dsh_model": "deepseek-v4-flash",
+            "dsh_home": str(tmp_path / "dsh-home"),
+            "dsh_workspace": str(tmp_path / "dsh-ws"),
+        }
+    )
     app = create_app(enabled)
     captured: list[str] = []
 
@@ -256,3 +263,98 @@ def test_dsh_flux_selection_does_not_use_native_deepseek_catalog(
         )
         assert response.status_code == 200, response.text
         assert captured == ["GLM-5-Free"]
+        assert container.commerce.open_paid_run.await_count == 1
+
+
+def test_dsh_flux_unavailable_returns_409_conflict(settings: Settings, db_schema: None) -> None:
+    enabled = settings.model_copy(update={"dsh_enabled": True})
+    app = create_app(enabled)
+    with TestClient(app) as client:
+        app.state.container.commerce = None
+        response = client.post(
+            f"{PREFIX}/dsh/runs",
+            json={
+                "instruction": "hello",
+                "model_source": "flux",
+                "model": "GLM-5-Free",
+                "offer_id": "na_glm",
+                "price_version": "v1",
+                "grant_id": "na_grant",
+            },
+        )
+    assert response.status_code == 409
+    assert response.json()["code"] == "unsupported_route"
+
+
+def test_dsh_flux_standalone_run_persists_attachments(
+    settings: Settings, tmp_path, db_schema: None
+) -> None:
+    enabled = settings.model_copy(
+        update={
+            "dsh_enabled": True,
+            "dsh_home": str(tmp_path / "dsh-home"),
+            "dsh_workspace": str(tmp_path / "dsh-ws"),
+            "uploads_dir": str(tmp_path / "uploads"),
+        }
+    )
+    app = create_app(enabled)
+    captured_instructions: list[str] = []
+
+    def behavior(
+        harness: FakeDshHarness,
+        instruction: str,
+        session_id: str | None,
+        on_notification: Callable[[Notification], None] | None,
+    ) -> RunResult:
+        captured_instructions.append(instruction)
+        return default_dsh_behavior(harness, instruction, session_id, on_notification)
+
+    with TestClient(app) as client:
+        container = app.state.container
+        container.commerce = SimpleNamespace(
+            ensure_offer=AsyncMock(return_value={"wire_api": "chat"}),
+            open_paid_run=AsyncMock(return_value=SimpleNamespace(channel=None, close=AsyncMock())),
+            aclose=AsyncMock(),
+        )
+        container.commerce.flux_allowed_for_runtime = lambda **kwargs: True
+        container.commerce.verified_runtimes = lambda: ("dsh",)
+        container.commerce.wire_api_for = lambda runtime: "chat"
+        container.commerce.client = SimpleNamespace(mock=False)
+        container.commerce_runs = SimpleNamespace(add=lambda *args: None, aclose=AsyncMock())
+        container.dsh = FluxDshClient(
+            enabled,
+            bus=container.bus,
+            harness_factory=FakeDshHarnessFactory(behavior),
+            token_service=container.agent_tokens,
+        )
+        uploaded = client.post(
+            f"{PREFIX}/uploads?name=spec.txt&mime=text/plain",
+            content=b"hello attachment",
+            headers={"Content-Type": "text/plain"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        attachment_id = uploaded.json()["data"]["id"]
+
+        response = client.post(
+            f"{PREFIX}/dsh/runs",
+            json={
+                "instruction": "请查看附件",
+                "model_source": "flux",
+                "model": "GLM-5-Free",
+                "offer_id": "na_glm",
+                "price_version": "v1",
+                "grant_id": "na_grant",
+                "attachment_ids": [attachment_id],
+            },
+        )
+        assert response.status_code == 200, response.text
+        run_id = response.json()["data"]["run_id"]
+        assert container.commerce.open_paid_run.await_count == 1
+        for _ in range(300):
+            detail = client.get(f"{PREFIX}/dsh/runs/{run_id}").json()["data"]
+            if detail["status"] == "completed":
+                break
+            time.sleep(0.01)
+
+    assert captured_instructions
+    assert "spec.txt" in captured_instructions[0]
