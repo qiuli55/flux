@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Flux</string>
+    <string name="shortcut_new">新建对话</string>
+    <string name="shortcut_assistant">打开助理</string>
 </resources>

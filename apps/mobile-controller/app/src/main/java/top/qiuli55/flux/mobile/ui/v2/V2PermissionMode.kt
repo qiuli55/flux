@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -330,6 +331,7 @@ internal fun ApprovalCardMessage(
     time: String,
     onAllow: (String) -> Unit,
     onDeny: (String) -> Unit,
+    busy: Boolean = false,
 ) {
     val protected = card.kind == "protected_access"
     val tone = if (protected) V2Colors.rose else V2Colors.amber
@@ -390,11 +392,13 @@ internal fun ApprovalCardMessage(
                 text = "拒绝",
                 primary = false,
                 onClick = { onDeny(card.id) },
+                enabled = !busy,
             )
             SheetAction(
                 text = if (protected) "仅本次允许" else "允许执行",
                 primary = true,
                 onClick = { onAllow(card.id) },
+                enabled = !busy,
                 tint = tone,
             )
         }
@@ -532,14 +536,16 @@ private fun SheetAction(
     primary: Boolean,
     onClick: () -> Unit,
     tint: Color = V2Colors.accent,
+    enabled: Boolean = true,
 ) {
     Box(
         Modifier
             .widthIn(min = 96.dp)
+            .alpha(if (enabled) 1f else .5f)
             .clip(RoundedCornerShape(12.dp))
             .background(if (primary) tint else V2Colors.surface(.70f))
             .border(1.dp, if (primary) tint else V2Colors.ink(.10f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

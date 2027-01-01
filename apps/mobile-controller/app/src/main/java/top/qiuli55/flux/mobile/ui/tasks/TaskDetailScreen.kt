@@ -175,7 +175,7 @@ fun TaskDetailScreen(
 
                 val run = state.run
                 if (run != null) {
-                    item { RunCard(run = run, onStop = viewModel::interruptRun, busy = state.busyAction == "interrupt") }
+                    item { RunCard(run = run, onStop = { viewModel.interruptRun(run.runId) }, busy = state.busyAction == "interrupt") }
                 }
 
                 val confirmation = task?.confirmation

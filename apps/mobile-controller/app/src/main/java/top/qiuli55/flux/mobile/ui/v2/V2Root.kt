@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.IOException
 import kotlinx.coroutines.delay
@@ -133,6 +137,17 @@ private fun nowTime(): String = LocalTime.now().format(clockFormatter)
 
 private fun nowMinute(): String = nowTime().take(5)
 
+// Backend-local identifiers can repeat. A new workspace must not reuse a previous
+// task, terminal, change, or any Compose state remembered by its screen.
+@Composable
+internal fun WorkspaceSurface(owner: ViewModelStoreOwner, content: @Composable BoxWithConstraintsScope.() -> Unit) {
+    key(owner) {
+        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+            BoxWithConstraints(Modifier.fillMaxSize().shellBackground(), content = content)
+        }
+    }
+}
+
 /**
  * v2 根容器：启动分流（登录 / 选设备 / 主界面）+ 路由 + 全局弹层。
  *
@@ -171,7 +186,6 @@ fun FluxV2Root(interaction: InteractionPreferences) {
     val chatMessages = remember { mutableStateListOf<V2Message>() }
     val draftAttachments = remember { mutableStateListOf<UploadedAttachment>() }
     var draftText by remember { mutableStateOf("") }
-    var draftUploading by remember { mutableStateOf(false) }
     var draftAttachmentError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val draftStore = remember(context) { DraftStore(context) }
@@ -188,6 +202,25 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             },
         )
     }
+
+    val uploadWorkspace = vm.workspaceViewModels
+    val uploads = remember(uploadWorkspace, newChatDraftScope, route, chat?.agentId, chat?.permissionMode, chat?.modelKeyId) {
+        DraftUploads()
+    }
+    DisposableEffect(uploads) { onDispose { uploads.leave() } }
+    val draftUploading = uploads.busy
+
+    BindDraftInbox(
+        boot = app.boot,
+        account = draftAccountKey,
+        node = draftNodeKey,
+        target = when (val current = route) {
+            V2Route.Chat -> newChatDraftScope.storageKey()
+            is V2Route.TaskChat -> DraftScope(draftAccountKey, draftNodeKey, current.taskId).storageKey()
+            else -> null
+        },
+        home = route == V2Route.Home,
+    )
 
     // 切换账号或执行节点时立即隔离草稿与待发附件，不把上一账号的内容带过来；
     // 回到原账号/节点或进程重建后则从 DraftStore 恢复。
@@ -292,7 +325,6 @@ fun FluxV2Root(interaction: InteractionPreferences) {
             chat = null
             chatMessages.clear()
             draftAttachments.clear()
-            draftUploading = false
             draftAttachmentError = null
             device = ALL_DEVICES
             settingsOpen = false
@@ -336,7 +368,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     vm.loadGitHubAccount()
                 }
                 V2Route.Subscriptions -> {
-                    vm.loadBuiltinModels(force = true)
+                    vm.loadBuiltinModels()
                     vm.loadSubscriptionProfiles()
                     vm.loadCodexAccount()
                     vm.loadClaudeAccount()
@@ -354,7 +386,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 Lifecycle.Event.ON_RESUME -> {
                     vm.setForeground(true)
                     vm.refresh(quiet = true)
-                    if (app.account != null) vm.loadBuiltinModels(force = true)
+                    vm.loadBuiltinModels()
                     UpdateCenter.onForeground()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
@@ -393,18 +425,15 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         } else {
             device
         }
-        val firstModel = option?.models?.firstOrNull()
+        val firstModel = option?.models?.nativeDefault()
         val modes = option?.agent?.permissionModes.orEmpty()
         chat = V2ChatState(
             conversationId = null,
             title = if (assistant) "助理" else "新的对话",
             device = chatDevice,
             agentId = option?.agent?.id.orEmpty(),
-            model = when {
-                assistant || modes == listOf("plan") -> firstModel?.model.orEmpty()
-                else -> firstModel?.model ?: V2Registry.models.firstOrNull().orEmpty()
-            },
-            permissionMode = if (modes == listOf("plan")) "plan" else "normal",
+            model = firstModel?.model.orEmpty(),
+            permissionMode = option?.agent?.draftMode() ?: "normal",
             permissionModes = modes,
             modelKeyId = firstModel?.keyId,
             isAssistant = assistant,
@@ -560,7 +589,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 vm.cancelTask(taskId)
             } else if (current.isAssistant) {
                 assistantPrompt = taskId to V2AssistantPrompt(text.trim(), sentAttachments)
-            } else {
+            } else if (current.builtin == null) {
                 vm.startTask(taskId)
             }
         }
@@ -599,6 +628,27 @@ fun FluxV2Root(interaction: InteractionPreferences) {
         agentPickerOpen || manualConnectOpen || route != V2Route.Home ||
         designExitOpen || memoryOpen || customConnectorOpen || githubSheetOpen ||
         connectorDetail != null
+
+    val shortcutInbox = LocalDraftInbox.current
+    LaunchedEffect(shortcutInbox?.shortcut, app.boot) {
+        if (app.boot != V2Boot.READY) return@LaunchedEffect
+        val action = shortcutInbox?.takeShortcut() ?: return@LaunchedEffect
+        val canNavigate = route == V2Route.Home || route == V2Route.Artifacts ||
+            route == V2Route.Profile || route is V2Route.TaskChat
+        // Do not replace an edit, an authorization screen, the first send or an active dialog.
+        if (!canNavigate || newChatSending || draftUploading || update.kind != UpdateKind.HIDDEN ||
+            deleteConversationId != null || settingsOpen || keyVaultOpen || memoryOpen || billingOpen ||
+            newChatOpen || agentPickerOpen || manualConnectOpen || customConnectorOpen ||
+            githubSheetOpen || connectorDetail != null || builtinLoginOpen
+        ) {
+            Toast.makeText(context, "已保留当前页面，可回到「对话」继续", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        when (action) {
+            ChatShortcut.NEW -> newChatOpen = true
+            ChatShortcut.ASSISTANT -> openAssistant()
+        }
+    }
 
     BackHandler(enabled = hasBack) {
         when {
@@ -687,7 +737,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 onManualConnect = { manualConnectOpen = true },
             )
 
-            V2Boot.READY -> BoxWithConstraints(Modifier.fillMaxSize().shellBackground()) {
+            V2Boot.READY -> WorkspaceSurface(workspaceOwner) {
                 val tablet = maxWidth >= 600.dp
                 val insets = Modifier.statusBarsPadding().navigationBarsPadding()
 
@@ -709,6 +759,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             },
                             onNewChat = { newChatOpen = true },
                             onRefresh = { vm.refresh() },
+                            onRetryConversations = { vm.refreshTasks() },
+                            nextStep = app.firstChatStep(),
+                            onRetryAgents = vm::refreshAgents,
                         )
 
                         V2Route.Assistant -> V2AssistantScreen(
@@ -975,6 +1028,21 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                         V2Route.Chat -> {
                             val active = chat
                             if (active != null) {
+                                val agents = agentsForDevice(active.device)
+                                val agent = agents.firstOrNull { it.agent.id == active.agentId }
+                                val personal = personalModelChoices(vm, agent?.agent, !active.isAssistant && active.handoff == null)
+                                val choices = personal.models + agent?.models.orEmpty()
+                                val problem = active.selectionIssue(agent?.agent, choices, draftAttachments.isNotEmpty())
+                                fun startUpload(): DraftUpload? = uploads.begin(
+                                    current = {
+                                        vm.workspaceViewModels === uploadWorkspace && route == V2Route.Chat && chat == active
+                                    },
+                                    receive = {
+                                        draftAttachments.add(it)
+                                        draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
+                                    },
+                                    report = { draftAttachmentError = it },
+                                )?.also { draftAttachmentError = null }
                                 V2ChatScreen(
                                     chat = active,
                                     messages = chatMessages,
@@ -997,7 +1065,8 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         route = V2Route.Home
                                     },
                                     onOpenAgentPicker = { agentPickerOpen = true },
-                                    onSend = { sendDraftMessage(it) },
+                                    onSend = { if (problem == null && chat == active) sendDraftMessage(it) },
+                                    sendBlocked = problem != null,
                                     attachments = draftAttachments,
                                     uploading = draftUploading,
                                     onAddAttachments = { uris ->
@@ -1016,18 +1085,13 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                                     Toast.LENGTH_SHORT,
                                                 ).show()
                                             }
-                                            draftAttachmentError = null
-                                            draftUploading = true
-                                            vm.uploadDraftAttachments(
-                                                uris = uris.take(remaining),
-                                                resolver = context.contentResolver,
-                                                onUploaded = {
-                                                    draftAttachments.add(it)
-                                                    draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
-                                                },
-                                                onError = { draftAttachmentError = it },
-                                                onFinished = { draftUploading = false },
-                                            )
+                                            startUpload()?.let { upload ->
+                                                vm.uploadDraftAttachments(
+                                                    uris = uris.take(remaining),
+                                                    resolver = context.contentResolver,
+                                                    upload = upload,
+                                                )
+                                            }
                                         }
                                     },
                                     onRemoveAttachment = { id ->
@@ -1038,55 +1102,40 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     designsLoading = designState.loading,
                                     onRequestDesigns = { designVm.loadDesigns(quiet = true) },
                                     onPickDesign = { design ->
-                                        draftAttachmentError = null
-                                        draftUploading = true
-                                        vm.uploadDraftDesign(
-                                            designId = design.id,
-                                            name = design.name,
-                                            onUploaded = {
-                                                draftAttachments.add(it)
-                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
-                                            },
-                                            onError = { draftAttachmentError = it },
-                                            onFinished = { draftUploading = false },
-                                        )
+                                        startUpload()?.let { upload ->
+                                            vm.uploadDraftDesign(
+                                                designId = design.id,
+                                                name = design.name,
+                                                upload = upload,
+                                            )
+                                        }
                                     },
                                     creationOptions = artifactsState.artifacts,
                                     creationsLoading = artifactsState.loading,
                                     onRequestCreations = { artifactsVm.load(quiet = true) },
                                     onPickCreation = { artifact ->
-                                        draftAttachmentError = null
-                                        draftUploading = true
-                                        vm.uploadDraftCreation(
-                                            artifact = artifact,
-                                            onUploaded = {
-                                                draftAttachments.add(it)
-                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
-                                            },
-                                            onError = { draftAttachmentError = it },
-                                            onFinished = { draftUploading = false },
-                                        )
+                                        startUpload()?.let { upload ->
+                                            vm.uploadDraftCreation(
+                                                artifact = artifact,
+                                                upload = upload,
+                                            )
+                                        }
                                     },
                                     forwardTaskOptions = app.tasks,
                                     onPickForwardTask = { target ->
-                                        draftAttachmentError = null
-                                        draftUploading = true
-                                        vm.uploadDraftForwardedTask(
-                                            sourceTaskId = target.id,
-                                            onUploaded = {
-                                                draftAttachments.add(it)
-                                                draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
-                                            },
-                                            onError = { draftAttachmentError = it },
-                                            onFinished = { draftUploading = false },
-                                        )
+                                        startUpload()?.let { upload ->
+                                            vm.uploadDraftForwardedTask(
+                                                sourceTaskId = target.id,
+                                                upload = upload,
+                                            )
+                                        }
                                     },
                                     sending = newChatSending,
                                     stopping = newChatStopping,
                                     onStopTask = {
                                         if (newChatSending) newChatStopping = true
                                     },
-                                    notice = draftAttachmentError ?: app.error,
+                                    notice = draftAttachmentError ?: app.error ?: problem,
                                     // 只有建任务/发送失败才保留草稿；附件上传提示不算。
                                     sendError = app.error,
                                     onDismissNotice = {
@@ -1097,7 +1146,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                     showHandoff = false,
                                     // 新对话也在输入栏里就地切 Agent / 模型：
                                     // 切 Agent 后模型清单立刻换成新 Agent 支持的模型（后端注入）。
-                                    agentOptions = if (active.isAssistant) emptyList() else agentsForDevice(active.device),
+                                    agentOptions = if (active.isAssistant) emptyList() else agents,
                                     onOpenAssistantSettings = if (active.isAssistant) { { openAssistantSettings() } } else null,
                                     draftScopeKey = newChatDraftScope.storageKey(),
                                     initialDraft = draftText,
@@ -1105,60 +1154,32 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                                         draftText = next
                                         draftStore.updateDraft(newChatDraftScope, next, draftAttachments.toList())
                                     },
-                                    modelOptions = personalModelChoices(active.agentId,
-                                        !active.isAssistant && active.handoff == null, draftAccountKey, draftNodeKey,
-                                        app.builtinModels, app.builtinModelsError) + builtinLoginChoices(app.account != null) + modelsForAgent(
-                                        agentsForDevice(active.device),
-                                        active.agentId,
-                                    ),
+                                    modelOptions = choices,
+                                    onRefreshModels = { personal.refresh(true) },
+                                    onOpenModels = { personal.refresh(false) },
                                     onSwitchAgent = { agentId ->
-                                        val nextOptions = agentsForDevice(active.device)
-                                        val firstModel = modelsForAgent(nextOptions, agentId).firstOrNull()
-                                        val modes = nextOptions.firstOrNull { it.agent.id == agentId }
-                                            ?.agent?.permissionModes.orEmpty()
-                                        chat = chat?.copy(
-                                            agentId = agentId,
-                                            permissionMode = if (modes == listOf("plan")) "plan" else active.permissionMode,
-                                            permissionModes = modes,
-                                            model = firstModel?.model.orEmpty(),
-                                            modelKeyId = firstModel?.keyId, builtin = null,
-                                        )
+                                        val next = agents.firstOrNull { it.agent.id == agentId }
+                                        if (chat == active && next != null && next.agent.id != active.agentId) {
+                                            chat = active.switchDraftAgent(next.agent).copy(
+                                                model = next.models.nativeDefault()?.model.orEmpty(),
+                                            )
+                                        }
                                     },
-                                    onSwitchModel = { option ->
+                                    onSwitchModel = pick@{ option ->
+                                        if (chat != active || option !in choices) return@pick
                                         if (option.loginRequired) {
                                             draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
                                             builtinLoginOpen = true
-                                            return@V2ChatScreen
+                                            return@pick
                                         }
-                                        if (option.builtin == null && option.keyId == "flux:builtin") {
-                                            vm.loadBuiltinModels(force = true)
-                                            draftAttachmentError = "正在重新读取内置模型目录，请稍后再次选择"
-                                            return@V2ChatScreen
-                                        }
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
-                                        chat = chat?.copy(
-                                            model = option.model,
-                                            modelKeyId = option.keyId, builtin = option.builtin,
-                                        )
+                                        if (draftAttachmentError?.startsWith("内置") == true) draftAttachmentError = null
+                                        chat = active.copy(model = option.model, modelKeyId = option.keyId, builtin = option.builtin)
                                     },
-                                    onSwitchBuiltinModel = { option ->
-                                        if (option.loginRequired) {
-                                            draftStore.updateDraft(newChatDraftScope, draftText, draftAttachments.toList())
-                                            builtinLoginOpen = true
-                                            return@V2ChatScreen
-                                        }
-                                        if (option.builtin == null && option.keyId == "flux:builtin") {
-                                            vm.loadBuiltinModels(force = true)
-                                            draftAttachmentError = "正在重新读取内置模型目录，请稍后再次选择"
-                                            return@V2ChatScreen
-                                        }
-                                        if (draftAttachmentError?.startsWith("内置网关") == true) draftAttachmentError = null
-                                        chat = chat?.copy(
-                                            permissionMode = "normal",
-                                            model = option.model,
-                                            modelKeyId = option.keyId,
-                                            builtin = option.builtin,
-                                        )
+                                    onSwitchBuiltinModel = confirm@{ option ->
+                                        if (chat != active || option.builtin == null || option !in personal.models) return@confirm
+                                        if (draftAttachmentError?.startsWith("内置") == true) draftAttachmentError = null
+                                        chat = active.copy(permissionMode = "normal", model = option.model,
+                                            modelKeyId = option.keyId, builtin = option.builtin)
                                     },
                                     onDecisionModeChange = { mode -> chat = chat?.copy(decisionMode = mode) },
                                     // 新建对话还没有任务：模式只记在本地，发首条消息时随建任务请求带上
@@ -1244,8 +1265,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             onOpenChanges = { route = V2Route.Changes(current.taskId) },
                             draftAccountKey = draftAccountKey,
                             draftNodeKey = draftNodeKey,
-                            builtinStatus = app.builtinModels,
-                            builtinStatusError = app.builtinModelsError,
+                            builtinViewModel = vm,
                         )
 
                         is V2Route.Confirmation -> V2ConfirmationScreen(
@@ -1298,6 +1318,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                 CompositionLocalProvider(
                     LocalSheetMaxWidth provides if (tablet) 560.dp else null,
                     LocalV2Haptics provides hapticsController,
+                    LocalDictationProfile provides rememberDictationProfile(app.account, workspaceOwner),
                     LocalReduceMotion provides FluxTheme.reduceMotion,
                     LocalSoftQueueInterrupt provides (
                         assistantPreferences.data?.preferences?.runningMessageStrategy == "soft_priority" ||
@@ -1576,6 +1597,9 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                         NewChatSheet(
                             device = device,
                             options = agentsForDevice(device),
+                            agentsLoading = app.agentsLoading,
+                            agentsError = app.agentsError,
+                            onRetry = vm::refreshAgents,
                             onPick = { createChat(it) },
                             onDismiss = { newChatOpen = false },
                         )
@@ -1584,7 +1608,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                     if (builtinLoginOpen) {
                         FluxConfirmDialog(
                             title = "登录后使用内置模型",
-                            message = "Flux 会自动开通内置模型。当前文字和附件草稿会保留，登录完成后不会自动发送。",
+                            message = "登录后可查看账号可用的内置模型。草稿会保留，登录后不会自动发送。",
                             confirmLabel = "去登录",
                             dismissLabel = "继续使用其他模型",
                             destructive = false,
@@ -1603,8 +1627,7 @@ fun FluxV2Root(interaction: InteractionPreferences) {
                             chat = currentChat,
                             options = agentsForDevice(currentChat.device),
                             onPick = { agentId, model ->
-                                chat = currentChat.copy(
-                                    agentId = agentId,
+                                chat = currentChat.switchDraftAgent(demoAgent(agentId)).copy(
                                     model = model.model,
                                     modelKeyId = model.keyId, builtin = model.builtin,
                                 )

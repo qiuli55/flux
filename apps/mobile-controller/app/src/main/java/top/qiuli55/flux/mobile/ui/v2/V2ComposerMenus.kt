@@ -94,16 +94,16 @@ internal fun agentMenuModelLabel(
 ): String? {
     val models = option.models
     // 没有可用模型：不给空行，也不拿 role / 内部 id 凑数。
-    if (models.isEmpty()) return null
     if (option.agent.id == pendingAgentId) {
-        return models.firstOrNull()?.label?.takeIf { it.isNotBlank() }
+        return models.nativeDefault()?.label?.takeIf { it.isNotBlank() }
     }
     if (option.agent.id == currentAgentId) {
+        if (currentModelKeyId == "flux:newapi" && currentModel.isNotBlank()) return "$currentModel · Flux 内置模型"
         val inUse = models.firstOrNull { it.model == currentModel && it.keyId == currentModelKeyId }
         return (inUse?.label ?: currentModel).takeIf { it.isNotBlank() }
-            ?: models.firstOrNull()?.label?.takeIf { it.isNotBlank() }
+            ?: models.nativeDefault()?.label?.takeIf { it.isNotBlank() }
     }
-    return models.firstOrNull()?.label?.takeIf { it.isNotBlank() }
+    return models.nativeDefault()?.label?.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -403,7 +403,7 @@ internal fun FluxAgentMenu(
 // ------------------------------------------------------------------ 模型选择
 
 internal fun availableModelChoices(options: List<V2ModelOption>): List<V2ModelOption> =
-    options.filter { it.model.isNotBlank() }.distinctBy { it.keyId.orEmpty() to it.model }
+    visibleBuiltinChoices(options.filter { it.model.isNotBlank() }).distinctBy { it.keyId.orEmpty() to it.model }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -412,6 +412,7 @@ internal fun FluxModelMenu(
     options: List<V2ModelOption>,
     currentModel: String,
     currentModelKeyId: String?,
+    onRefresh: (() -> Unit)? = null,
     onPick: (V2ModelOption) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -433,7 +434,11 @@ internal fun FluxModelMenu(
     }
     SheetFrame(onDismiss = onDismissRequest, maxHeightFraction = if (keyboardVisible) .96f else .78f) {
         Column(Modifier.fillMaxWidth().testTag(V2ComposerTags.MODEL_MENU).padding(horizontal = 20.dp)) {
-            Label("切换模型", 21f, V2Colors.ink, FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Label("切换模型", 21f, V2Colors.ink, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (onRefresh != null) Label("刷新内置模型", 13f, V2Colors.accent,
+                    modifier = Modifier.clickable(onClick = onRefresh).padding(vertical = 8.dp))
+            }
             Spacer(Modifier.height(13.dp))
             val shape = RoundedCornerShape(12.dp)
             BasicTextField(
@@ -483,7 +488,9 @@ internal fun FluxModelMenu(
                     selected = selected,
                     testTag = V2ComposerTags.MODEL_MENU_ROW_PREFIX + option.model + "|" + (option.keyId ?: "native"),
                     onClick = {
-                        if (!selectionSent) {
+                        if (option.keyId == "flux:builtin") {
+                            onPick(option)
+                        } else if (!selectionSent) {
                             selectionSent = true
                             onDismissRequest()
                             if (!selected) onPick(option)

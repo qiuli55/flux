@@ -28,11 +28,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import top.qiuli55.flux.mobile.BuildConfig
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxTextButton
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.update.UpdateChecker
 import top.qiuli55.flux.mobile.update.UpdateKind
 import top.qiuli55.flux.mobile.update.UpdateManifest
 import top.qiuli55.flux.mobile.update.UpdateState
@@ -61,9 +65,9 @@ fun UpdateSheet(
     if (state.kind == UpdateKind.STATUS) {
         SheetFrame(onDismiss = onDismiss, maxHeightFraction = .56f) {
             UpdateHeader(title = "软件更新", subtitle = "GitHub Releases", onClose = onDismiss)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
                 Label("当前版本 v${BuildConfig.VERSION_NAME}", 14f, V2Colors.ink(.92f), FontWeight.SemiBold)
-                state.manifest?.let {
+                state.manifest?.takeUnless { state.checking || state.error != null }?.let {
                     Spacer(Modifier.height(6.dp))
                     Label("GitHub 最新版本 v${it.versionName}", 12f, V2Colors.ink(.65f))
                 }
@@ -76,6 +80,21 @@ fun UpdateSheet(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.checking,
                 )
+                if (state.error != null && !state.checking) {
+                    val uriHandler = LocalUriHandler.current
+                    val context = LocalContext.current
+                    FluxTextButton(
+                        "查看 GitHub 发布页",
+                        onClick = {
+                            try {
+                                uriHandler.openUri(UpdateChecker.RELEASES_PAGE)
+                            } catch (_: IllegalArgumentException) {
+                                android.widget.Toast.makeText(context, "请安装浏览器后重试", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
             }
         }
         return

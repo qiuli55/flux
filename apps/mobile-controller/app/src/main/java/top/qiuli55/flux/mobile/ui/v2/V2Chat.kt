@@ -75,9 +75,13 @@ import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
@@ -137,6 +141,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.data.Artifact
+import top.qiuli55.flux.mobile.data.Decision
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.DesignSummary
@@ -176,6 +181,9 @@ data class V2ChatState(
 internal object V2ChatTags {
     const val MESSAGE_LIST = "v2_chat_message_list"
 }
+
+// A single, in-memory undo boundary. Never keep a separate transcript or an edit history.
+private class DictatedTail(val originalLength: Int, val resultingLength: Int)
 
 @Composable
 internal fun V2ChatScreen(
@@ -239,6 +247,8 @@ internal fun V2ChatScreen(
     sendError: String? = null,
     /** 关掉会话内提示条（上下文/审批类提示可手动收起）。 */
     onDismissNotice: () -> Unit = {},
+    /** 首次加载失败时只重读当前任务，不重发草稿或审批。 */
+    onRetryLoad: (() -> Unit)? = null,
     suggestions: List<String> = demoChatSuggestions,
     /** 真实任务对话没有「从某设备接续」这一层，隐藏那条横幅。 */
     showHandoff: Boolean = true,
@@ -253,6 +263,7 @@ internal fun V2ChatScreen(
     /** 用户确认权限模式变更后，一次性切到正常模式并选择内置模型。 */
     onSwitchBuiltinModel: (V2ModelOption) -> Unit = onSwitchModel,
     onRefreshModels: () -> Unit = {},
+    onOpenModels: () -> Unit = {},
     /** 上下文占用：真实任务对话才有；新建对话传 null，不显示占用条。 */
     contextUsage: TaskContextUsage? = null,
     /** 「上下文快满」提示条是否可见（页面按等级与用户是否选择继续计算）。 */
@@ -271,12 +282,19 @@ internal fun V2ChatScreen(
     /** 审批卡：允许本次执行 / 拒绝本次执行。 */
     onAllowApproval: (String) -> Unit = {},
     onDenyApproval: (String) -> Unit = {},
+    pendingChoice: Decision? = null,
+    onChoose: ((Decision, String?) -> Unit)? = null,
     /** 下拉刷新：真实任务对话 = 重新拉取任务与消息；null 时不启用该手势。 */
     onRefresh: (suspend () -> Unit)? = null,
     /** 任务正在执行：输入区主按钮就地变成停止。 */
     queue: top.qiuli55.flux.mobile.data.ConversationQueue = top.qiuli55.flux.mobile.data.ConversationQueue(),
     onEnqueue: (String, Boolean) -> Unit = { _, _ -> },
     onChangeQueue: (Long?) -> Unit = {},
+    work: ConversationWork? = null,
+    workBusy: Boolean = false,
+    stoppingRunId: String? = null,
+    onRefreshWork: () -> Unit = {},
+    onStopRun: (top.qiuli55.flux.mobile.data.RunTarget) -> Unit = {},
     taskRunning: Boolean = false,
     /** 停止请求已发出、等服务端确认。 */
     stopping: Boolean = false,
@@ -317,23 +335,36 @@ internal fun V2ChatScreen(
     // 草稿跨配置变更/低内存重建保留：按账号/节点/任务作用域隔离，切换账号不串号。
     val effectiveDraftKey = draftScopeKey ?: chat.conversationId
     var input by rememberSaveable(effectiveDraftKey) { mutableStateOf(initialDraft) }
+    val inbox = LocalDraftInbox.current
+    var spokenTail by remember(effectiveDraftKey, chat.conversationId, locked, inbox?.routeToken, inbox?.pending) {
+        mutableStateOf<DictatedTail?>(null)
+    }
     LaunchedEffect(effectiveDraftKey, initialDraft) {
         if (input.isEmpty() && initialDraft.isNotEmpty()) {
+            spokenTail = null
             input = initialDraft
         }
     }
-    LaunchedEffect(input, effectiveDraftKey) {
-        onDraftChange?.invoke(input)
+    // Stored drafts arrive after the first composition. Only user edits may write them
+    // back. Publishing an initial empty field here can erase a restored or failed send.
+    fun editDraft(text: String) {
+        spokenTail = null
+        input = text
+        onDraftChange?.invoke(text)
     }
     var agentMenuOpen by remember { mutableStateOf(false) }
     var modelMenuOpen by remember(chat.conversationId, chat.agentId, pendingAgentId) { mutableStateOf(false) }
-    var builtinModeConfirm by remember { mutableStateOf<V2ModelOption?>(null) }
+    var builtinModeConfirm by remember(effectiveDraftKey, chat.agentId, pendingAgentId, modelOptions) {
+        mutableStateOf<V2ModelOption?>(null)
+    }
     val selectableModels = remember(modelOptions) { availableModelChoices(modelOptions) }
     val modelSelectionEnabled = !chat.isAssistant && canSwitchModel && selectableModels.isNotEmpty() && !locked
     val showModelMenu = modelMenuOpen && modelSelectionEnabled
-    LaunchedEffect(modelSelectionEnabled) {
+    LaunchedEffect(effectiveDraftKey, chat.agentId, modelSelectionEnabled, chat.model.isBlank()) {
         if (!modelSelectionEnabled) modelMenuOpen = false
+        else if (chat.model.isBlank() && pendingAgentId == null) modelMenuOpen = true
     }
+    LaunchedEffect(showModelMenu, chat.agentId) { if (showModelMenu) onOpenModels() }
     var contextInfoOpen by remember { mutableStateOf(false) }
     val swarmId = chat.conversationId?.takeUnless { chat.isAssistant }
     var swarm by remember(swarmId) { mutableStateOf(false) }
@@ -363,15 +394,36 @@ internal fun V2ChatScreen(
     var unseenWhileAway by remember(chat.conversationId) { mutableStateOf(false) }
     var lastSeenRevision by remember(chat.conversationId) { mutableStateOf(stream.revision) }
     val scope = rememberCoroutineScope()
-    // 待审批卡固定在输入框上方：AI 输出再长也不用往回滚
+    // 命令与权限审批只走原消息里的专用卡片。
     val pendingApproval = messages.lastOrNull {
         it.kind == "decision" && it.approvalCard?.status == "pending" && it.approvalCard.expired != true
     }?.approvalCard
+    val choice = pendingChoice?.takeIf {
+        onChoose != null && pendingApproval == null && !chat.conversationId.isNullOrBlank()
+    }
+    var choiceOpen by remember(effectiveDraftKey, chat.conversationId, choice) { mutableStateOf(false) }
     val effectiveRunning = sending || taskRunning
     val canQueue = queue.supported && effectiveRunning && !chat.isAssistant && pendingApproval == null
     val inputEnabled = !locked
+    // Use only the visible editor. An empty field can be intentional after clearing or sending.
+    val dictate = rememberDictate(effectiveDraftKey, input, inputEnabled) { before, after ->
+        if (input == before) {
+            editDraft(after)
+            spokenTail = DictatedTail(before.length, after.length)
+        }
+    }
+    val undoSpeech: (() -> Unit)? = spokenTail?.takeIf { dictate != null && it.resultingLength == input.length }
+        ?.let { tail ->
+            {
+                if (spokenTail === tail && input.length == tail.resultingLength) {
+                    editDraft(input.take(tail.originalLength))
+                }
+            }
+        }
+    SharedTextPreview(effectiveDraftKey, chat, input, inputEnabled, ::editDraft)
     // Plan 模式只读：不允许挂附件（附件通常会触发写盘与执行）
-    val canPickFiles = inputEnabled && !uploading && chat.permissionMode != "plan"
+    val canPickFiles = inputEnabled && !uploading && chat.permissionMode != "plan" &&
+        agent.runtime != CREW_RUNTIME && chat.builtin == null && chat.modelKeyId != "flux:newapi"
 
     val context = LocalContext.current
     val haptics = LocalV2Haptics.current
@@ -379,10 +431,25 @@ internal fun V2ChatScreen(
     val focusManager = LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
-    var bubbleMenu by remember { mutableStateOf<BubbleMenuTarget?>(null) }
+    var bubbleMenu by remember(effectiveDraftKey, chat.conversationId) { mutableStateOf<BubbleMenuTarget?>(null) }
+    var excerpt by remember(effectiveDraftKey, chat.conversationId) { mutableStateOf<V2Message?>(null) }
+    val voiceScope = remember(effectiveDraftKey, chat.conversationId, locked, inbox?.routeToken) { Any() }
+    val voice = rememberReplyReading(voiceScope)
+    var spoken by remember(voice) { mutableStateOf<V2Message?>(null) }
+    // A generated prompt is a suggestion. Only the composer can send or enqueue it.
+    val previewSuggestion: (String) -> Unit = { prompt ->
+        if (!inputEnabled || inbox?.suggest(effectiveDraftKey, prompt) != true) {
+            Toast.makeText(context, "暂时无法加入这条建议，原草稿已保留", Toast.LENGTH_SHORT).show()
+        }
+    }
     // 返回时草稿未发送 / 运行中点停止：都先确认，避免一次误触丢掉内容或中断长任务。
     var discardConfirmOpen by rememberSaveable { mutableStateOf(false) }
-    var stopConfirmOpen by rememberSaveable { mutableStateOf(false) }
+    // A destructive confirmation is tied to this exact workspace and run. Never restore it
+    // across process death or reinterpret it against the next run.
+    var stopConfirmOpen by remember(effectiveDraftKey, currentRunId, taskRunning) { mutableStateOf(false) }
+    val liveWork = work?.takeIf { !locked && it.task.id == chat.conversationId }
+    var workOpen by remember(effectiveDraftKey, chat.conversationId, locked) { mutableStateOf(false) }
+    var reviewedWork by remember(effectiveDraftKey, chat.conversationId, locked) { mutableStateOf<ReviewedWork?>(null) }
     // 所有发送入口共用：连点两次只认第一次（建议 chip、气泡「重发」也走这里）。
     val sendGuard = remember { StopTapGuard(windowMs = 800L) }
     val hasDraft = input.isNotBlank() || attachments.isNotEmpty()
@@ -399,7 +466,10 @@ internal fun V2ChatScreen(
                     "conversationId=${chat.conversationId}",
             )
             if (canQueue) onEnqueue(text, softQueueInterrupt) else onSend(text)
-            if (clearDraft) input = ""
+            if (clearDraft) {
+                spokenTail = null
+                input = ""
+            }
         } else {
             Log.i(
                 FLUX_UX_LOG_TAG,
@@ -409,6 +479,7 @@ internal fun V2ChatScreen(
     }
     LaunchedEffect(initialMessage, inputEnabled, sendBlocked) {
         if (initialMessage != null && inputEnabled && !sendBlocked) {
+            spokenTail = null
             input = initialMessage
             onInitialMessageSent()
             requestSend(initialMessage, true)
@@ -427,7 +498,7 @@ internal fun V2ChatScreen(
         }
     }
     // 本地 Sheet / 菜单打开时，返回先交给它们；只有“裸”对话页才弹丢弃确认。
-    val localOverlayOpen = modeSheetOpen || designSheetOpen || creationSheetOpen || forwardSheetOpen || bubbleMenu != null ||
+    val localOverlayOpen = workOpen || reviewedWork != null || choiceOpen || excerpt != null || modeSheetOpen || designSheetOpen || creationSheetOpen || forwardSheetOpen || bubbleMenu != null ||
         headerMenuOpen || agentMenuOpen || showModelMenu || contextInfoOpen
     // 预览/测试环境可能没有 Activity 的 dispatcher：有才注册，避免组合期崩溃。
     if (LocalOnBackPressedDispatcherOwner.current != null) {
@@ -435,6 +506,8 @@ internal fun V2ChatScreen(
             Log.i(FLUX_UX_LOG_TAG, "system back with draft: confirm discard")
             discardConfirmOpen = true
         }
+        BackHandler(enabled = bubbleMenu != null) { bubbleMenu = null }
+        BackHandler(enabled = choiceOpen) { choiceOpen = false }
         BackHandler(enabled = showModelMenu) {
             focusManager.clearFocus()
             modelMenuOpen = false
@@ -462,6 +535,19 @@ internal fun V2ChatScreen(
     val persistedReply = turn.persistedReply(history.map { it.first })
     val savedReply = persistedReply?.let { it.copy(text = turn.legacyAnswer(it.text)) }
     val displayedMessages = history.filterNot { it.first === persistedReply }
+    fun stillVisible(message: V2Message): Boolean =
+        savedReply == message || displayedMessages.any { it.first == message }
+    // Keep listening independent of the composer and of every task action.
+    // If a saved reply is replaced or removed, stop using the stale text.
+    val audible = spoken?.let(::stillVisible) == true && !locked
+    LaunchedEffect(voice, audible, voice.playing, voice.error) {
+        voice.error?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            voice.stop()
+        }
+        if (!audible && voice.playing) voice.stop()
+        if (!voice.playing) spoken = null
+    }
     val lastDisplayedAgent = displayedMessages.lastOrNull { (message, _) ->
         message.role == V2MessageRole.AGENT
     }?.first
@@ -487,7 +573,7 @@ internal fun V2ChatScreen(
     val timeline = process.stages.timelineRows()
     val currentStageId = stream.stages.lastOrNull()?.id?.takeIf { stream.liveActive }
     val showStreamTurn = stream.liveActive || stream.hasActivity || savedReply != null
-    // 进行中的耗时 / 停止动作都在输入框上方的 Working 行里；列表底部只在结束后留总用时。
+    // 运行时可在任务栏查看进度，列表底部只在结束后留总用时。
     val showStreamFooter = showStreamTurn && !stream.liveActive && !writing &&
         (stream.runEndedAtMs != null || traceRun != null || !replyText.isNullOrBlank())
     val showStreamStatus = stream.terminalError != null ||
@@ -600,9 +686,10 @@ internal fun V2ChatScreen(
         )
         val left = with(density) { leftPx.toDp() }
         val below = with(density) { rect.bottom.toDp() } + 6.dp
-        val above = with(density) { rect.top.toDp() } - 138.dp
-        val top = if (below + 132.dp > maxHeight - 8.dp) above.coerceAtLeast(8.dp) else below
-        bubbleMenu = BubbleMenuTarget(message.text, left, top)
+        val menuHeight = if (message.canPickText()) 204.dp else 156.dp
+        val above = with(density) { rect.top.toDp() } - menuHeight - 6.dp
+        val top = if (below + menuHeight > maxHeight - 8.dp) above.coerceAtLeast(8.dp) else below
+        bubbleMenu = BubbleMenuTarget(message, left, top)
     }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -623,8 +710,14 @@ internal fun V2ChatScreen(
                 Spacer(Modifier.width(34.dp))
             }
             val headerSubtitle = headerStatus ?: if (chat.conversationId == null) null else chat.device
+            val listening = voice.playing && audible
             Column(
-                Modifier.weight(1f).padding(horizontal = 10.dp),
+                Modifier.weight(1f).padding(horizontal = 10.dp).then(
+                    if (listening) Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "停止朗读", onClick = voice::stop)
+                    else Modifier,
+                ),
+                verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Label(
@@ -635,7 +728,18 @@ internal fun V2ChatScreen(
                     maxLines = 1,
                     textAlign = TextAlign.Center,
                 )
-                if (!headerSubtitle.isNullOrBlank()) {
+                if (listening) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!headerStatus.isNullOrBlank()) {
+                            Label(headerStatus, 11f, V2Colors.ink(.60f), modifier = Modifier.weight(1f, fill = false), maxLines = 1)
+                        }
+                        Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(15.dp), tint = V2Colors.accent)
+                        Label("停止朗读", 12f, V2Colors.accent, FontWeight.SemiBold)
+                    }
+                } else if (!headerSubtitle.isNullOrBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Label(
                         headerSubtitle,
@@ -644,6 +748,13 @@ internal fun V2ChatScreen(
                         maxLines = 1,
                         textAlign = TextAlign.Center,
                     )
+                }
+            }
+            if (liveWork?.showButton == true) {
+                ConversationWorkButton(liveWork.liveCount) {
+                    focusManager.clearFocus()
+                    workOpen = true
+                    onRefreshWork()
                 }
             }
             Box {
@@ -696,7 +807,7 @@ internal fun V2ChatScreen(
                             label = "切换 Agent 与模型",
                             onClick = {
                                 headerMenuOpen = false
-                                onOpenAgentPicker()
+                                if (agentOptions.isNotEmpty()) agentMenuOpen = true else onOpenAgentPicker()
                             },
                         )
                     }
@@ -733,19 +844,24 @@ internal fun V2ChatScreen(
             ) {
                 Label(notice, 10f, V2Colors.amber700, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                // 14dp 图标单独点很难命中：外层补到 48dp 触摸目标。
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clickable(onClick = onDismissNotice),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.Close,
-                        contentDescription = "关闭提示",
-                        tint = V2Colors.amber700.copy(alpha = .7f),
-                        modifier = Modifier.size(14.dp),
-                    )
+                if (locked && onRetryLoad != null) {
+                    Box(
+                        Modifier.heightIn(min = 48.dp).clickable(onClick = onRetryLoad)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Label("重新加载", 12f, V2Colors.amber700, FontWeight.SemiBold) }
+                } else {
+                    Box(
+                        Modifier.size(48.dp).clickable(onClick = onDismissNotice),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "关闭提示",
+                            tint = V2Colors.amber700.copy(alpha = .7f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -797,7 +913,7 @@ internal fun V2ChatScreen(
                     if (message.kind == "decision" && pendingApproval != null && message.approvalCard?.id == pendingApproval.id) {
                         ApprovalCardMessage(pendingApproval, message.time,
                             { if (!approvalBusy) onAllowApproval(it) },
-                            { if (!approvalBusy) onDenyApproval(it) })
+                            { if (!approvalBusy) onDenyApproval(it) }, busy = approvalBusy)
                         return@itemsIndexed
                     }
                     MessageRow(
@@ -809,7 +925,7 @@ internal fun V2ChatScreen(
                         onOpenUrl = onOpenUrl,
                         onOpenDesign = onOpenDesign,
                         onOpenArtifact = onOpenArtifact,
-                        onSend = onSend,
+                        onSend = previewSuggestion,
                         onLongPress = openBubbleMenu,
                         onSubmitSecureInput = onSubmitSecureInput,
                         secureInputBusy = secureInputBusy,
@@ -844,7 +960,7 @@ internal fun V2ChatScreen(
                                 live = process.liveActive,
                                 modifier = contentInset,
                                 onOpenUrl = onOpenUrl,
-                                onSend = onSend,
+                                onSend = previewSuggestion,
                                 onInspect = {
                                     // 手动查看中间步骤时，后续输出留在下方。
                                     if (listState.canScrollBackward) followingStream = false
@@ -863,11 +979,11 @@ internal fun V2ChatScreen(
                             Box(Modifier.fillMaxWidth().then(contentInset)) {
                                 if (savedReply != null) {
                                     Column {
-                                        RichMessageBody(savedReply.text, onOpenUrl = onOpenUrl, onAction = onSend)
+                                        RichMessageBody(savedReply.text, onOpenUrl = onOpenUrl, onAction = previewSuggestion)
                                         AssistantReferences(savedReply, onOpenDelegatedTask, onOpenConversationSource)
                                     }
                                 } else {
-                                    RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = onSend)
+                                    RichMessageBody(replyText, streaming = writing, onOpenUrl = onOpenUrl, onAction = previewSuggestion)
                                 }
                             }
                         }
@@ -963,6 +1079,12 @@ internal fun V2ChatScreen(
             }
         }
 
+        if (choice != null) {
+            ChoicePrompt(choice, approvalBusy) {
+                focusManager.clearFocus()
+                choiceOpen = true
+            }
+        }
         // 建议只在新对话里出现；老对话直接继续聊，不再占一行
         if (suggestions.isNotEmpty() && !locked && chat.conversationId == null) {
             Row(
@@ -995,29 +1117,6 @@ internal fun V2ChatScreen(
                 }
             }
             Spacer(Modifier.height(6.dp))
-        }
-
-        if (queue.supported && queue.items.any { it.state == "paused" || it.mode !in setOf("team_report", "wake") }) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                if (!taskRunning && pendingApproval == null && queue.items.any { it.state == "paused" }) {
-                    androidx.compose.material3.TextButton(onClick = { onChangeQueue(null) }) {
-                        androidx.compose.material3.Text("恢复队列")
-                    }
-                }
-                queue.items.filterNot { it.mode == "team_report" || it.mode == "wake" }.forEach { item ->
-                    val label = when {
-                        item.mode == "soft_priority" && item.state == "queued" -> "等待插入"
-                        item.state == "preparing" -> "后台准备中"
-                        item.state == "paused" -> "已暂停"
-                        item.state == "queued" -> "已排队"
-                        else -> "待接棒"
-                    }
-                    val withdraw = item.withdrawable
-                    androidx.compose.material3.TextButton(enabled = withdraw, onClick = { onChangeQueue(item.seq) }) {
-                        androidx.compose.material3.Text("#${item.seq} $label" + if (withdraw) " · 撤回" else "")
-                    }
-                }
-            }
         }
 
         // 权限模式收进输入卡里的盾牌按钮，不再单独占一行
@@ -1094,6 +1193,7 @@ internal fun V2ChatScreen(
                     if (input.isEmpty()) {
                         Label(
                             when {
+                                locked && onRetryLoad != null -> "加载失败，重试后可继续"
                                 locked -> "正在加载对话…"
                                 uploading -> "附件上传中…"
                                 sending -> "等待 ${agent.name} 回复…"
@@ -1106,7 +1206,7 @@ internal fun V2ChatScreen(
                     }
                     BasicTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = { editDraft(it) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag(V2ComposerTags.INPUT)
@@ -1134,6 +1234,9 @@ internal fun V2ChatScreen(
                     swarmId = swarmId,
                     onSwarm = { swarm = it },
                     enabled = canPickFiles,
+                    draftKey = effectiveDraftKey,
+                    onDictate = dictate?.let { launch -> { voice.stop(); launch() } },
+                    onUndoDictation = undoSpeech,
                     onPicked = onAddAttachments,
                     onPickCreation = when {
                         creationOptions != null -> {
@@ -1274,11 +1377,16 @@ internal fun V2ChatScreen(
                         requestSend(input.trim(), true)
                     },
                     onStop = {
-                        Log.i(
-                            FLUX_UX_LOG_TAG,
-                            "stop tapped: ask for confirmation before cancelling run",
-                        )
-                        stopConfirmOpen = true
+                        when {
+                            liveWork == null && !locked && work == null -> stopConfirmOpen = true
+                            liveWork?.target != null && !workBusy -> {
+                                reviewedWork = ReviewedWork.Stop(liveWork.target, chat.title)
+                            }
+                            else -> {
+                                onRefreshWork()
+                                Toast.makeText(context, "正在核对本轮状态，请稍后再试", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     },
                 )
             }
@@ -1286,11 +1394,19 @@ internal fun V2ChatScreen(
         Spacer(Modifier.height(16.dp))
     }
     // SheetFrame 需要整页约束，与输入栏一起布局会挤压消息列表。
+    if (choiceOpen && choice != null && onChoose != null) {
+        ChoiceSheet(choice, approvalBusy, onDismiss = { choiceOpen = false }) { reviewed, label ->
+            choiceOpen = false
+            onChoose(reviewed, label)
+        }
+    }
     if (showModelMenu) {
         FluxModelMenu(
             options = selectableModels,
-            currentModel = chat.model,
+            currentModel = if (chat.builtin != null && (chat.permissionMode != "normal" ||
+                selectableModels.none { it.builtin == chat.builtin })) "" else chat.model,
             currentModelKeyId = chat.modelKeyId,
+            onRefresh = onRefreshModels.takeIf { selectableModels.any { it.builtin != null } },
             onPick = { option ->
                 if (option.builtin == null && option.keyId == "flux:builtin") {
                     onRefreshModels()
@@ -1306,7 +1422,7 @@ internal fun V2ChatScreen(
             },
         )
     }
-    builtinModeConfirm?.let { option ->
+    builtinModeConfirm?.takeIf { modelSelectionEnabled && it in selectableModels }?.let { option ->
         FluxConfirmDialog(
             title = "切换到正常模式？",
             message = "内置网关模型 ${option.label} 仅支持正常模式。确认后会切换权限模式并选择该模型，后续执行使用新设置。",
@@ -1405,7 +1521,28 @@ internal fun V2ChatScreen(
         )
     }
     // 气泡长按菜单：透明遮罩关闭，菜单按气泡位置浮层显示
-    val menu = bubbleMenu
+    val menu = bubbleMenu?.takeIf { stillVisible(it.message) }
+    if (menu == null && bubbleMenu != null) LaunchedEffect(bubbleMenu) { bubbleMenu = null }
+    val request = excerpt
+    if (request != null) {
+        val picked = request
+        // The reviewed reply can disappear or change after a sync, including during the preview.
+        val current = stillVisible(picked)
+        val body = remember(picked) { picked.excerptBody() }
+        if (current && !locked && body != null) {
+            ReplyExcerptSheet(
+                body = body,
+                onDismiss = { excerpt = null },
+                onCopy = { copyChatText(context, it) },
+                onShare = { launchReplyShare(context, it) },
+            )
+        } else {
+            LaunchedEffect(picked) {
+                excerpt = null
+                Toast.makeText(context, "暂无可选正文，或回复已更新", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     if (menu != null) {
         Box(
             Modifier
@@ -1421,20 +1558,43 @@ internal fun V2ChatScreen(
                 modifier = Modifier.offset(x = menu.left, y = menu.top),
             ) {
                 BubbleMenuCard(
-                    canResend = inputEnabled,
+                    canResend = inputEnabled && menu.message.role == V2MessageRole.USER && menu.message.kind == "text",
+                    onSelectText = if (menu.message.canPickText() && !locked) ({ readAloud ->
+                        bubbleMenu = null
+                        voice.stop()
+                        if (readAloud) {
+                            val body = menu.message.excerptBody()
+                            if (body == null || !stillVisible(menu.message)) {
+                                Toast.makeText(context, "暂无可朗读的正文", Toast.LENGTH_SHORT).show()
+                            } else {
+                                spoken = menu.message
+                                voice.play(body)
+                            }
+                        } else {
+                            focusManager.clearFocus()
+                            excerpt = menu.message
+                        }
+                    }) else null,
                     onCopy = {
-                        copyChatText(context, menu.text)
+                        val text = menu.message.menuText()
+                        if (text != null) copyChatText(context, text)
+                        else Toast.makeText(context, "这条回复没有可复制的正文", Toast.LENGTH_SHORT).show()
                         bubbleMenu = null
                     },
                     onQuote = {
-                        input = menu.text
                         bubbleMenu = null
-                        inputFocus.requestFocus()
+                        val next = if (inputEnabled) menu.message.menuText()?.let { appendDraftText(input, it) } else null
+                        if (next != null) {
+                            editDraft(next)
+                            inputFocus.requestFocus()
+                        } else {
+                            Toast.makeText(context, "暂时无法引用这段文字，原草稿已保留", Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onResend = {
                         bubbleMenu = null
-                        if (inputEnabled) {
-                            requestSend(menu.text, false)
+                        if (inputEnabled && menu.message.role == V2MessageRole.USER && menu.message.kind == "text") {
+                            requestSend(menu.message.text, false)
                         } else {
                             Toast.makeText(context, "Agent 正在回复，稍后再重发", Toast.LENGTH_SHORT).show()
                         }
@@ -1452,6 +1612,8 @@ internal fun V2ChatScreen(
             onConfirm = {
                 Log.i(FLUX_UX_LOG_TAG, "draft discarded by user len=${input.length}")
                 discardConfirmOpen = false
+                editDraft("")
+                attachments.toList().forEach { onRemoveAttachment(it.id) }
                 onBack()
             },
             onDismiss = {
@@ -1460,10 +1622,62 @@ internal fun V2ChatScreen(
             },
         )
     }
-    if (stopConfirmOpen) {
+    val reviewed = reviewedWork
+    if (workOpen && liveWork != null) {
+        ConversationWorkPanel(
+            work = liveWork,
+            busy = workBusy,
+            stoppingRunId = stoppingRunId,
+            onDismiss = { workOpen = false; reviewedWork = null },
+            onRefresh = onRefreshWork,
+            onReview = { reviewedWork = it },
+            onOpenTrace = { workOpen = false; onOpenRunTrace(it) },
+            onOpenTask = { workOpen = false; onOpenConversationSource(it) },
+        )
+    }
+    if (reviewed != null) {
+        if (liveWork == null || !reviewed.current(liveWork) || workBusy) {
+            LaunchedEffect(reviewed) {
+                reviewedWork = null
+                Toast.makeText(context, "任务状态已更新，请重新核对", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val (title, message, label) = when (reviewed) {
+                is ReviewedWork.Stop -> Triple(
+                    "停止这一轮？",
+                    "「${reviewed.label.take(60)}」\n只停止选中的运行。已写入的文件和已发出的请求不会撤销。",
+                    "停止运行",
+                )
+                is ReviewedWork.Withdraw -> Triple(
+                    "撤回排队消息？", "「${reviewed.label.take(60)}」\n当前运行不受影响。", "确认撤回",
+                )
+                is ReviewedWork.Resume -> Triple(
+                    "恢复队列？", "设备将继续处理这段对话中暂停的消息。", "确认恢复",
+                )
+            }
+            FluxConfirmDialog(
+                title, message, label, "返回",
+                onConfirm = {
+                    if (reviewedWork === reviewed && !workBusy && reviewed.current(liveWork)) {
+                        reviewedWork = null
+                        workOpen = false
+                        when (reviewed) {
+                            is ReviewedWork.Stop -> onStopRun(reviewed.target)
+                            is ReviewedWork.Withdraw -> onChangeQueue(reviewed.item.seq)
+                            is ReviewedWork.Resume -> onChangeQueue(null)
+                        }
+                    }
+                },
+                onDismiss = { reviewedWork = null },
+                destructive = reviewed !is ReviewedWork.Resume,
+            )
+        }
+    }
+    if (stopConfirmOpen && !locked && (work == null || swarm)) {
         FluxConfirmDialog(
             title = "停止本次运行？",
-            message = "Agent 正在执行。停止后本轮已生成的内容会保留，但不能继续。",
+            message = if (swarm) "团队任务将一起停止。已写入的文件不会撤销。"
+                else "任务创建后会请求停止。已发出的请求不会撤销。",
             confirmLabel = "停止运行",
             dismissLabel = "继续等待",
             onConfirm = {
@@ -1482,7 +1696,7 @@ internal fun V2ChatScreen(
 
 /** 长按气泡后浮出的菜单目标：文案 + 锚点位置。 */
 private data class BubbleMenuTarget(
-    val text: String,
+    val message: V2Message,
     val left: Dp,
     val top: Dp,
 )
@@ -1490,6 +1704,7 @@ private data class BubbleMenuTarget(
 @Composable
 private fun BubbleMenuCard(
     canResend: Boolean,
+    onSelectText: ((Boolean) -> Unit)?,
     onCopy: () -> Unit,
     onQuote: () -> Unit,
     onResend: () -> Unit,
@@ -1500,12 +1715,18 @@ private fun BubbleMenuCard(
             .clip(RoundedCornerShape(16.dp))
             .background(V2Colors.surface(.98f))
             .border(1.dp, V2Colors.ink(.09f), RoundedCornerShape(16.dp))
+            .verticalScroll(rememberScrollState())
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         BubbleMenuItem(Icons.Outlined.ContentCopy, "复制", enabled = true, onClick = onCopy)
         BubbleMenuItem(Icons.Outlined.FormatQuote, "引用", enabled = true, onClick = onQuote)
-        BubbleMenuItem(Icons.Outlined.Refresh, "重发", enabled = canResend, onClick = onResend)
+        if (onSelectText != null) {
+            BubbleMenuItem(Icons.Outlined.SelectAll, "选取文字", enabled = true) { onSelectText(false) }
+            BubbleMenuItem(Icons.AutoMirrored.Outlined.VolumeUp, "朗读", enabled = true) { onSelectText(true) }
+        } else if (canResend) {
+            BubbleMenuItem(Icons.Outlined.Refresh, "重发", enabled = true, onClick = onResend)
+        }
     }
 }
 
@@ -1516,6 +1737,7 @@ private fun BubbleMenuItem(icon: ImageVector, label: String, enabled: Boolean, o
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .v2Pressable(enabled = enabled, pressScale = .97f, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1985,7 +2207,7 @@ private fun MessageRow(
     onOpenDesign: (String) -> Unit = {},
     /** 产物卡片：页面 / 文档点开进入 ArtifactDetail。 */
     onOpenArtifact: (String) -> Unit = {},
-    /** 生成式卡片里的动作胶囊：点一下就把按钮的 prompt 发出去。 */
+    /** 生成式卡片的动作先在本地预览。 */
     onSend: (String) -> Unit = {},
     /** 长按气泡：回传消息与气泡在根容器中的位置，用于浮出复制/引用/重发菜单。 */
     onLongPress: (V2Message, Rect) -> Unit = { _, _ -> },
@@ -2547,7 +2769,10 @@ internal fun findNewerCreationForAttachment(
 @Composable
 internal fun AttachmentPickerButton(
     enabled: Boolean,
+    draftKey: String?,
     onPicked: (List<Uri>) -> Unit,
+    onDictate: (() -> Unit)? = null,
+    onUndoDictation: (() -> Unit)? = null,
     /** 非空时菜单里出现「创作」，由页面弹出创作分区面板（文档 / 设计稿 / 页面）。 */
     onPickCreation: (() -> Unit)? = null,
     /** 非空时菜单里出现「转发对话」，由页面弹出对话列表选择转发上下文。 */
@@ -2557,21 +2782,47 @@ internal fun AttachmentPickerButton(
     onSwarm: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var menuOpen by remember { mutableStateOf(false) }
+    val inbox = LocalDraftInbox.current
+    val token = remember(draftKey, enabled, inbox?.routeToken) { Any() }
+    var menuOpen by remember(token) { mutableStateOf(false) }
+    var waitingFor by remember { mutableStateOf<Any?>(null) }
+    val menuEnabled = waitingFor == null && (enabled || onDictate != null)
+    fun isCurrent() = enabled && (inbox == null || inbox.isCurrent(draftKey))
+    fun accept(uris: List<Uri>, camera: Boolean = false) {
+        val active = waitingFor === token && isCurrent()
+        waitingFor = null
+        if (!active || uris.isEmpty()) return
+        val files = uris.distinct().filter {
+            it.scheme == "content" && !it.authority.isNullOrBlank() &&
+                (camera || it.authority != "${context.packageName}.fileprovider")
+        }
+        if (files.isNotEmpty()) onPicked(files)
+        if (files.size < uris.distinct().size) {
+            Toast.makeText(context, "有文件无法读取，请从系统文件列表重新选择", Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun launchPicker(block: () -> Unit) {
+        if (waitingFor != null || !isCurrent()) return
+        waitingFor = token
+        try {
+            block()
+        } catch (_: RuntimeException) {
+            waitingFor = null
+            Toast.makeText(context, "无法打开对应的系统应用，原草稿已保留", Toast.LENGTH_SHORT).show()
+        }
+    }
     var cameraTarget by remember { mutableStateOf<Uri?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture(),
-    ) { saved ->
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val target = cameraTarget
         cameraTarget = null
-        if (saved && target != null) onPicked(listOf(target))
+        accept(if (saved) listOfNotNull(target) else emptyList(), camera = true)
     }
-    val imageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> if (uri != null) onPicked(listOf(uri)) }
-    val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris -> if (uris.isNotEmpty()) onPicked(uris) }
+    val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        accept(listOfNotNull(uri))
+    }
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        accept(uris)
+    }
 
     // 拍照落盘到私有目录，经 FileProvider 交给相机应用写入
     fun launchCamera() {
@@ -2584,10 +2835,14 @@ internal fun AttachmentPickerButton(
             Toast.makeText(context, "无法准备拍照文件", Toast.LENGTH_SHORT).show()
             return
         }
-        cameraTarget = uri
-        runCatching { cameraLauncher.launch(uri) }.onFailure {
-            cameraTarget = null
-            Toast.makeText(context, "没有可用的相机应用", Toast.LENGTH_SHORT).show()
+        launchPicker {
+            cameraTarget = uri
+            try {
+                cameraLauncher.launch(uri)
+            } catch (error: RuntimeException) {
+                cameraTarget = null
+                throw error
+            }
         }
     }
 
@@ -2598,7 +2853,7 @@ internal fun AttachmentPickerButton(
                 .size(48.dp)
                 .testTag(V2ComposerTags.ATTACH)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = enabled) {
+                .clickable(enabled = menuEnabled) {
                     Log.i(FLUX_UX_LOG_TAG, "attachment menu opened enabled=$enabled")
                     menuOpen = true
                 },
@@ -2614,8 +2869,8 @@ internal fun AttachmentPickerButton(
             ) {
                 Icon(
                     Icons.Outlined.Add,
-                    contentDescription = "添加附件",
-                    tint = if (enabled) V2Colors.cyan700 else V2Colors.ink(.25f),
+                    contentDescription = if (enabled) "添加附件" else "更多输入方式",
+                    tint = if (menuEnabled) V2Colors.cyan700 else V2Colors.ink(.25f),
                     modifier = Modifier.size(17.dp),
                 )
             }
@@ -2626,6 +2881,20 @@ internal fun AttachmentPickerButton(
             width = 200.dp,
             testTag = "v2_chat_plus_menu",
         ) {
+            if (onDictate != null) {
+                FluxMenuRow(icon = Icons.Outlined.Mic, label = "系统语音输入") {
+                    menuOpen = false
+                    onDictate()
+                }
+            }
+            if (onUndoDictation != null) {
+                FluxMenuRow(icon = Icons.AutoMirrored.Outlined.Undo, label = "撤销上次听写") {
+                    menuOpen = false
+                    onUndoDictation()
+                }
+            }
+            // A text-only menu must never re-enable uploads, delegation or team actions.
+            if (!enabled) return@FluxPickerMenu
             swarmId?.let { TeamModeMenuItem(it, onSwarm) { menuOpen = false } }
             FluxMenuRow(icon = Icons.Outlined.PhotoCamera, label = "相机") {
                 menuOpen = false
@@ -2633,13 +2902,16 @@ internal fun AttachmentPickerButton(
             }
             FluxMenuRow(icon = Icons.Outlined.Image, label = "图片") {
                 menuOpen = false
-                imageLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                )
+                launchPicker {
+                    imageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
             }
-            FluxMenuRow(icon = Icons.Outlined.FolderOpen, label = "文件") {
+            FluxMenuRow(
+                icon = Icons.Outlined.FolderOpen, label = "文件",
+                trailing = { Label("本机与云盘", 11f, V2Colors.ink(.62f)) },
+            ) {
                 menuOpen = false
-                fileLauncher.launch(arrayOf("*/*"))
+                launchPicker { fileLauncher.launch(arrayOf("*/*")) }
             }
             val pickCreation = onPickCreation
             if (pickCreation != null) {

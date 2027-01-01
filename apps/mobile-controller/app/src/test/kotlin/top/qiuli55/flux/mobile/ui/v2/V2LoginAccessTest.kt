@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudAuthApi
+import top.qiuli55.flux.mobile.data.MailStatus
 import top.qiuli55.flux.mobile.ui.auth.LoginViewModel
 
 /**
@@ -33,6 +34,7 @@ class V2LoginAccessTest {
     private class FakeCloudAuth(
         private val mailEnabled: Boolean,
         var mailFails: Boolean = false,
+        private val registrationEnabled: Boolean = true,
     ) : CloudAuthApi {
         override fun oauthStartUrl(
             provider: String,
@@ -46,9 +48,9 @@ class V2LoginAccessTest {
         override suspend fun exchange(code: String, codeVerifier: String): AccountSession =
             AccountSession(accessToken = "a", refreshToken = "r")
 
-        override suspend fun mailStatus(): Boolean {
+        override suspend fun mailStatus(): MailStatus {
             if (mailFails) throw IOException("mail status probe failed")
-            return mailEnabled
+            return MailStatus(mailEnabled, registrationEnabled)
         }
 
         override suspend fun sendRegisterCode(email: String) = Unit
@@ -72,8 +74,9 @@ class V2LoginAccessTest {
     private fun render(
         mailEnabled: Boolean,
         mailFails: Boolean = false,
+        registrationEnabled: Boolean = true,
     ): Pair<LoginViewModel, FakeCloudAuth> {
-        val cloud = FakeCloudAuth(mailEnabled, mailFails)
+        val cloud = FakeCloudAuth(mailEnabled, mailFails, registrationEnabled)
         val vm = LoginViewModel(cloud) {}
         rule.setContent {
             V2LoginScreen(
@@ -133,10 +136,20 @@ class V2LoginAccessTest {
     }
 
     @Test
-    fun `register sheet on probe failure asks for retry instead of disabled mail`() {
-        render(mailEnabled = true, mailFails = true)
+    fun closedRegistrationKeepsPasswordRecoveryAndIgnoresStaleRegisterIntent() {
+        val (vm, _) = render(mailEnabled = true, registrationEnabled = false)
+        rule.onNodeWithText("暂未开放邮箱注册").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("注册").assertDoesNotExist()
+        rule.onNodeWithText("忘记密码").performScrollTo().assertIsDisplayed()
+        rule.runOnIdle { vm.openRegister() }
+        rule.onNodeWithText("注册并登录").assertDoesNotExist()
+    }
 
-        rule.onNodeWithText("注册").performScrollTo().performClick()
+    @Test
+    fun staleRegisterIntentOnProbeFailureStillRequiresRetry() {
+        val (vm, _) = render(mailEnabled = true, mailFails = true)
+        rule.onNodeWithText("注册").assertDoesNotExist()
+        rule.runOnIdle { vm.openRegister() }
 
         rule.onNodeWithText("网络异常，无法确认邮件服务是否开启，请返回重试")
             .assertIsDisplayed()

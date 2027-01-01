@@ -70,6 +70,23 @@ class UpdateCheckerTest {
         }
     }
 
+    @Test
+    fun restrictedGitHubIsNotReportedAsCurrentOrAutomaticallyRetried() {
+        MockWebServer().use { server ->
+            for (code in listOf(403, 429, 503)) {
+                server.enqueue(MockResponse().setResponseCode(code))
+                val checker = UpdateChecker(releasesUrl = server.url("/releases").toString())
+                val error = checker.fetch().exceptionOrNull() as ReleaseHttpError
+                assertEquals(code, error.status)
+                assertFalse(checkFailureHint(error).contains("最新版本"))
+                if (code == 403) assertTrue(checkFailureHint(error).contains("403"))
+                assertNull(server.takeRequest().getHeader("Authorization"))
+            }
+            assertEquals(3, server.requestCount)
+            assertEquals("https://github.com/qiuli55/flux/releases", UpdateChecker.RELEASES_PAGE)
+        }
+    }
+
     private fun release(version: String, code: Int): GitHubRelease {
         val tag = "v$version"
         val name = "flux-mobile-$version-vc$code.apk"

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import top.qiuli55.flux.mobile.data.BuiltinPolicy
 import top.qiuli55.flux.mobile.data.DesignPreview
 
 // ------------------------------------------------------------------ 模型
@@ -20,6 +21,7 @@ data class V2Agent(
     /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配官方图标。 */
     val runtime: String = "",
     val permissionModes: List<String> = emptyList(),
+    val sdkReady: Boolean? = null,
 )
 
 /** 模型与来源一起标识可选项，防止不同账号的同名模型互相覆盖。 */
@@ -209,6 +211,8 @@ data class V2Conversation(
     val status: V2TaskStatus? = null,
     /** 状态副行文案（如「已完成，改动已落盘」）；为空时按 [status] 兜底。 */
     val statusNote: String? = null,
+    /** Only a real request may mark a conversation as needing action, never an unknown status. */
+    val needsDecision: Boolean = false,
 )
 
 enum class V2Risk { HIGH, MEDIUM, LOW }
@@ -290,7 +294,7 @@ object V2Registry {
     var agents: List<V2Agent> by mutableStateOf(emptyList())
     var devices: List<V2Device> by mutableStateOf(emptyList())
     var models: List<String> by mutableStateOf(emptyList())
-    /** 后端每个 Agent 的可用模型（原生 + key 库）；空 = 回落到全局模型。 */
+    /** 独立目录为空时，不得借用 DSH 或其他 Agent 的模型。 */
     var agentModels: Map<String, List<V2ModelOption>> by mutableStateOf(emptyMap())
 }
 
@@ -315,42 +319,56 @@ fun demoAgent(id: String): V2Agent =
     V2Registry.agents.firstOrNull { it.id == id }
         ?: if (id.isBlank()) fallbackAgent else unknownAgent.copy(id = id, name = agentDisplayName(id.take(12)))
 
-private fun globalModelOptions(): List<V2ModelOption> = V2Registry.models.map { V2ModelOption(it, it) }
+internal const val CREW_RUNTIME = "kiro-crew"
+internal const val CREW_NAME = "Kiro Crew · Flux"
 
 fun agentsForDevice(deviceName: String): List<V2AgentOption> {
-    fun modelsOf(agentId: String, fallback: List<V2ModelOption>): List<V2ModelOption> =
-        if (demoAgent(agentId).permissionModes == listOf("plan")) {
-            V2Registry.agentModels[agentId].orEmpty()
-        } else
-        V2Registry.agentModels[agentId]?.takeIf { it.isNotEmpty() }
-            ?: fallback.takeIf { it.isNotEmpty() }
-            ?: globalModelOptions()
-
-    val options = if (deviceName == ALL_DEVICES) {
-        val merged = LinkedHashMap<String, MutableList<V2ModelOption>>()
-        V2Registry.devices.forEach { device ->
-            device.agents.forEach { configured ->
-                val bucket = merged.getOrPut(configured.agentId) { mutableListOf() }
-                configured.models.forEach { option ->
-                    if (bucket.none { it.model == option.model && it.keyId == option.keyId }) {
-                        bucket.add(option)
-                    }
-                }
-            }
-        }
-        if (merged.isEmpty()) {
-            V2Registry.agents.map { V2AgentOption(it, modelsOf(it.id, globalModelOptions())) }
-        } else {
-            merged.map { (agentId, models) ->
-                V2AgentOption(demoAgent(agentId), modelsOf(agentId, models.toList()))
-            }
-        }
-    } else {
-        val device = V2Registry.devices.firstOrNull { it.name == deviceName }
-        device?.agents?.map { V2AgentOption(demoAgent(it.agentId), modelsOf(it.agentId, it.models)) }
-            ?: V2Registry.agents.map { V2AgentOption(it, modelsOf(it.id, globalModelOptions())) }
+    val devices = V2Registry.devices
+    val configured = devices.filter { deviceName == ALL_DEVICES || it.name == deviceName }
+        .flatMap { it.agents }.associateBy { it.agentId }
+    return V2Registry.agents.mapNotNull { agent ->
+        if (agent.runtime == "kiro" || (devices.isNotEmpty() && agent.id !in configured)) return@mapNotNull null
+        val models = V2Registry.agentModels[agent.id] ?: configured[agent.id]?.models.orEmpty()
+        V2AgentOption(agent, when {
+            agent.sdkReady == false -> emptyList()
+            agent.runtime == CREW_RUNTIME -> models.filter { !it.keyId.isNullOrBlank() && it.builtin == null }
+            else -> models
+        })
     }
-    return options.ifEmpty { listOf(V2AgentOption(fallbackAgent, globalModelOptions())) }
+}
+
+internal fun List<V2ModelOption>.nativeDefault() =
+    firstOrNull { it.model.isNotBlank() && it.keyId == null && it.builtin == null && !it.loginRequired }
+
+internal fun V2Agent.draftMode(current: String = "normal"): String = when {
+    permissionModes.isEmpty() || current in permissionModes -> current
+    "normal" in permissionModes -> "normal"
+    else -> "plan"
+}
+
+internal fun V2ChatState.switchDraftAgent(next: V2Agent) =
+    if (agentId == next.id) this else copy(agentId = next.id, permissionModes = next.permissionModes,
+        permissionMode = next.draftMode(permissionMode), model = "", modelKeyId = null, builtin = null)
+
+/** A stale selection must not be silently replaced by a different channel or by the server default. */
+internal fun V2ChatState.selectionIssue(agent: V2Agent?, options: List<V2ModelOption>, files: Boolean): String? {
+    if (isAssistant) return null
+    if (agent == null || agent.id != agentId) return "当前 Agent 不可用，请重新选择"
+    if (agent.sdkReady == false) return "此设备的 Agent 尚未就绪，请在电脑端检查接入状态"
+    if (agent.runtime == CREW_RUNTIME && (permissionMode != "normal" || files)) return "$CREW_NAME 仅支持正常模式文字对话"
+    if (agent.permissionModes.isNotEmpty() && permissionMode !in agent.permissionModes) return "请切换到此 Agent 支持的权限模式"
+    if (builtin != null && !BuiltinPolicy.allows(builtin)) return BuiltinPolicy.RESELECT
+    if (builtin != null && (permissionMode != "normal" || files || handoff != null)) return "内置网关仅支持正常模式文字对话"
+    if (model.isBlank()) return when {
+        options.isEmpty() -> "当前 Agent 暂无可用模型，请切换 Agent 或检查配置"
+        options.all { it.keyId == "flux:builtin" } -> options.first().sourceKind
+        else -> "请先选择模型与来源"
+    }
+    if (options.none { !it.loginRequired && it.keyId != "flux:builtin" &&
+            it.model == model && it.keyId == modelKeyId && it.builtin == builtin }) {
+        return "当前模型或授权已变更，请重新选择"
+    }
+    return null
 }
 
 /**

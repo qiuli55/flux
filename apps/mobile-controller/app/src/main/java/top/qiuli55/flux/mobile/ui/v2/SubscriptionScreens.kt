@@ -158,7 +158,7 @@ private fun BuiltinAccountCard(
             status?.rechargeUrl?.let { "充值" to it },
             status?.usageRecordsUrl?.let { "消费记录" to it },
         )
-        if (status?.canRefresh == true) {
+        if (account != null && (status == null || status.canRefresh || error != null)) {
             Spacer(Modifier.height(10.dp))
             Text(
                 "刷新状态",

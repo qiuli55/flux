@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AccountDeviceConnectionTest {
+    @Test fun desktopGuidanceMatchesElectronPlatformsAndNeverTellsAServerToOpenSettings() {
+        val win = DeviceInfo(platform = "win32", version = "desktop")
+        assertEquals("Windows", win.platformLabel)
+        assertEquals("macOS", win.copy(platform = "darwin").platformLabel)
+        assertTrue(win.connectionHint.contains("允许手机访问"))
+        assertTrue(win.copy(platform = "linux").connectionHint.contains("允许手机访问"))
+        assertTrue(DeviceInfo.DESKTOP_SETUP.contains("订阅与账号"))
+        assertTrue(DeviceInfo(platform = "server").connectionHint.contains("服务"))
+        assertEquals("在线", win.copy(status = "online").connectionHint)
+    }
+
     @Test
     fun `same cloud origin serves device discovery and routes to selected backend`() = runBlocking {
         MockWebServer().use { server ->

@@ -10,6 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -22,6 +25,7 @@ import top.qiuli55.flux.mobile.data.SubscriptionProfile
 import top.qiuli55.flux.mobile.data.SubscriptionRuntime
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.AccountSessionExpired
+import top.qiuli55.flux.mobile.data.LOGOUT_UNCONFIRMED
 import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.data.Agent
 import top.qiuli55.flux.mobile.data.ApiKeyEntry
@@ -46,6 +50,9 @@ import top.qiuli55.flux.mobile.data.GitHubRepo
 import top.qiuli55.flux.mobile.data.KeyProbeResult
 import top.qiuli55.flux.mobile.data.McpConnector
 import top.qiuli55.flux.mobile.data.Task
+import top.qiuli55.flux.mobile.data.RunTarget
+import top.qiuli55.flux.mobile.data.stopNotice
+import top.qiuli55.flux.mobile.data.stopReviewedRun
 import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.data.UserMemoryEntry
@@ -77,6 +84,8 @@ data class V2AppState(
     val models: List<String> = emptyList(),
     val deviceLabel: String = "本机",
     val refreshing: Boolean = false,
+    val agentsLoading: Boolean = false,
+    val agentsError: String? = null,
     val conversationsLoaded: Boolean = false,
     val conversationsError: String? = null,
     val loadingDevices: Boolean = false,
@@ -145,6 +154,7 @@ data class V2AppState(
 
 class V2AppViewModel(
     private val builtinModelsApi: (String) -> BuiltinModelsApi = ::CloudApi,
+    private val connectDevice: suspend (DeviceInfo) -> AccountSession = FluxEnv::connectAccountDevice,
     private val startupConfig: suspend () -> ConnectionConfig = { FluxEnv.settings.config.first() },
     private val accountDevices: suspend (AccountSession) -> List<DeviceInfo> = { session ->
         CloudApi(session.cloudUrl).devices(session.accessToken)
@@ -154,12 +164,15 @@ class V2AppViewModel(
     private var bootJob: Job? = null
     private var devicesJob: Job? = null
     private var refreshJob: Job? = null
+    private var agentsJob: Job? = null
     private var pollingJob: Job? = null
     private var codexLoginJob: Job? = null
     private var claudeLoginJob: Job? = null
     private var connectorsJob: Job? = null
     private var billingJob: Job? = null
     private var accountSecurityJob: Job? = null
+    internal val directories = BuiltinDirectories(viewModelScope)
+    private var statusCheckedAt: Long? = null
     private var builtinModelsJob: Job? = null
     private var builtinModelsGeneration = 0L
     private var accountGeneration = 0L
@@ -176,6 +189,16 @@ class V2AppViewModel(
     val state = _state.asStateFlow()
 
     private val accountExpiryJob = viewModelScope.launch {
+        launch {
+            FluxEnv.permitRejected.collect { (cloud, username, device) ->
+                val active = _state.value.account ?: return@collect
+                if (active.cloudUrl != cloud || active.username != username || active.deviceId != device) {
+                    return@collect
+                }
+                resetBuiltinModels(revoke = true)
+                loadBuiltinModels(force = true)
+            }
+        }
         FluxEnv.accountExpired.collect { (cloudUrl, username) ->
             val account = _state.value.account
             if (account?.cloudUrl == cloudUrl && account.username == username) {
@@ -193,11 +216,13 @@ class V2AppViewModel(
 
     fun bootstrap() {
         if (bootJob?.isActive == true) return
+        val stamp = accountGeneration
         bootJob = viewModelScope.launch {
             _state.value = _state.value.copy(boot = V2Boot.LOADING, bootError = null)
             try {
                 val session = FluxEnv.currentAccount()
                 val config = startupConfig()
+                if (stamp != accountGeneration) return@launch
                 val boot = when {
                     session?.hasDevice == true -> V2Boot.READY
                     session != null -> V2Boot.DEVICES
@@ -239,7 +264,7 @@ class V2AppViewModel(
         builtinModelsJob?.cancel()
         builtinModelsJob = null
         resetBuiltinModels()
-        _state.value = _state.value.copy(boot = V2Boot.DEVICES, account = session, error = null)
+        _state.value = V2AppState(boot = V2Boot.DEVICES, account = session)
         loadDevices()
         loadBuiltinModels()
     }
@@ -273,18 +298,30 @@ class V2AppViewModel(
     }
 
     fun selectDevice(device: DeviceInfo) {
-        if (_state.value.account == null || devicesJob?.isActive == true) return
+        val previous = _state.value.account ?: return
+        val stamp = accountGeneration
+        if (devicesJob?.isActive == true) return
         if (!device.isOnline) {
             _state.value = _state.value.copy(
-                error = "设备离线：先在 ${device.name} 上打开 Flux 并登录同一账号",
+                error = device.connectionHint,
             )
             return
         }
         if (_state.value.busyAction != null) return
+        _state.value = _state.value.copy(busyAction = "device:${device.deviceId}", error = null)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busyAction = "device:${device.deviceId}", error = null)
             try {
-                val next = FluxEnv.connectAccountDevice(device)
+                val next = connectDevice(device)
+                currentCoroutineContext().ensureActive()
+                if (stamp != accountGeneration) return@launch
+                if (previous.cloudUrl != next.cloudUrl || previous.username != next.username ||
+                    device.deviceId != next.deviceId) {
+                    _state.value = _state.value.copy(busyAction = null, error = "连接信息已变化，请重新选择设备")
+                    return@launch
+                }
+                // A request started before device selection must never replace this selection.
+                accountGeneration++
+                resetBuiltinModels()
                 _state.value = V2AppState(
                     account = next,
                     boot = V2Boot.READY,
@@ -294,8 +331,10 @@ class V2AppViewModel(
                 refresh()
                 loadBuiltinModels()
             } catch (e: CancellationException) {
+                if (stamp == accountGeneration) _state.value = _state.value.copy(busyAction = null)
                 throw e
             } catch (e: Exception) {
+                if (stamp != accountGeneration) return@launch
                 _state.value = _state.value.copy(busyAction = null, error = readable(e))
             }
         }
@@ -303,16 +342,14 @@ class V2AppViewModel(
 
     /** 手动连接保存成功后进入主界面。 */
     fun onManualConnected() {
-        resetBuiltinModels()
+        leaveWorkspace()
+        val generation = accountGeneration
         viewModelScope.launch {
             val config = runCatching { FluxEnv.settings.config.first() }
                 .getOrDefault(ConnectionConfig())
-            _state.value = _state.value.copy(
-                boot = V2Boot.READY,
-                account = null,
-                deviceLabel = hostLabel(config.baseUrl),
-                error = null,
-            )
+            currentCoroutineContext().ensureActive()
+            if (generation != accountGeneration) return@launch
+            _state.value = V2AppState(boot = V2Boot.READY, deviceLabel = hostLabel(config.baseUrl))
             refresh()
         }
     }
@@ -366,13 +403,18 @@ class V2AppViewModel(
     }
 
     private fun leaveWorkspace() {
+        accountGeneration++
         resetBuiltinModels()
-        // Artifacts, designs and assistant data belong to the selected backend.
+        // All workspace pages, including task and terminal history, belong to the selected backend.
         workspaceViewModels.viewModelStore.clear()
         workspaceViewModels = newWorkspaceViewModels()
         viewModelScope.coroutineContext[Job]?.children?.forEach {
             if (it != accountExpiryJob) it.cancel()
         }
+        clearAgentRegistry()
+    }
+
+    private fun clearAgentRegistry() {
         V2Registry.agents = emptyList()
         V2Registry.devices = emptyList()
         V2Registry.models = emptyList()
@@ -385,8 +427,8 @@ class V2AppViewModel(
         _state.value = V2AppState(boot = V2Boot.LOADING)
         viewModelScope.launch {
             _state.value = try {
-                FluxEnv.signOut()
-                V2AppState(boot = V2Boot.LOGIN)
+                val confirmed = FluxEnv.signOut()
+                V2AppState(boot = V2Boot.LOGIN, bootError = if (confirmed) null else LOGOUT_UNCONFIRMED)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -395,7 +437,9 @@ class V2AppViewModel(
         }
     }
 
-    private fun resetBuiltinModels() {
+    private fun resetBuiltinModels(revoke: Boolean = false) {
+        statusCheckedAt = null
+        directories.reset(revoke)
         builtinModelsGeneration += 1
         builtinModelsJob?.cancel()
         builtinModelsJob = null
@@ -406,51 +450,66 @@ class V2AppViewModel(
         )
     }
 
-    /** Only the latest request for the current account may publish balance or models. */
-    fun loadBuiltinModels(force: Boolean = false) {
-        if (_state.value.account == null) {
-            if (_state.value.builtinModels != null || _state.value.builtinModelsLoading) resetBuiltinModels()
-            return
+    internal fun loadPersonalModels(key: BuiltinScope, force: Boolean = false) {
+        if (!key.matches(_state.value.account)) return
+        loadBuiltinModels(force)
+        val status = _state.value.builtinModels
+        if (force || status == null || (status.isReady && !status.hasInsufficientBalance && status.models.isNotEmpty())) {
+            directories.refresh(key, force)
         }
-        if (builtinModelsJob?.isActive == true) return
-        if (force) resetBuiltinModels()
-        val generation = builtinModelsGeneration
+    }
+
+    /** One request per account generation. Never copy the token or device from an older response. */
+    fun loadBuiltinModels(force: Boolean = false) {
         val account = _state.value.account ?: return
-        val accountRequest = accountGeneration
+        if (builtinModelsJob?.isActive == true) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && statusCheckedAt?.let { now - it in 0 until BUILTIN_TTL_MS } == true) return
+        val generation = builtinModelsGeneration
+        val stamp = accountGeneration
+        fun current() = generation == builtinModelsGeneration && stamp == accountGeneration &&
+            _state.value.account?.let {
+                it.cloudUrl == account.cloudUrl && it.username == account.username && it.deviceId == account.deviceId
+            } == true
         builtinModelsJob = viewModelScope.launch {
             _state.value = _state.value.copy(builtinModelsLoading = true, builtinModelsError = null)
             try {
-                val (active, status) = FluxEnv.withAccount { session ->
-                    session to builtinModelsApi(session.cloudUrl).builtinModels(session.accessToken)
-                }
-                val current = _state.value.account
-                if (generation != builtinModelsGeneration ||
-                    accountRequest != accountGeneration ||
-                    current?.cloudUrl != active.cloudUrl || current.username != active.username
-                ) return@launch
+                val status = withTimeoutOrNull(BUILTIN_TIMEOUT_MS) {
+                    FluxEnv.withAccount { session ->
+                        check(session.cloudUrl == account.cloudUrl && session.username == account.username &&
+                            session.deviceId == account.deviceId)
+                        builtinModelsApi(session.cloudUrl).builtinModels(session.accessToken)
+                    }
+                } ?: throw java.net.SocketTimeoutException()
+                currentCoroutineContext().ensureActive()
+                if (!current()) return@launch
+                statusCheckedAt = android.os.SystemClock.elapsedRealtime()
+                directories.reconcile(status)
                 _state.value = _state.value.copy(
-                    account = active,
-                    builtinModels = status,
-                    builtinModelsLoading = false,
-                    builtinModelsError = null,
+                    builtinModels = status, builtinModelsLoading = false, builtinModelsError = null,
                 )
             } catch (e: CancellationException) {
+                if (current()) _state.value = _state.value.copy(
+                    builtinModelsLoading = false, builtinModelsError = "读取已中断，点击重试",
+                )
                 throw e
             } catch (e: Exception) {
-                if (generation != builtinModelsGeneration || accountRequest != accountGeneration) return@launch
+                if (!current()) return@launch
+                statusCheckedAt = null
                 if (e is AccountSessionExpired || (e is CloudApiException && e.httpStatus == 401)) {
-                    val current = _state.value.account
-                    if (current?.cloudUrl != account.cloudUrl || current.username != account.username) return@launch
                     leaveWorkspace()
+                    directories.reset(revoke = true)
                     _state.value = V2AppState(boot = V2Boot.LOGIN, bootError = SESSION_EXPIRED_MESSAGE)
                     return@launch
                 }
+                val transient = e is java.io.IOException || (e is CloudApiException && (e.httpStatus ?: 0) >= 500)
+                if (!transient) directories.reset(revoke = true)
                 _state.value = _state.value.copy(
-                    builtinModels = null,
-                    builtinModelsLoading = false,
+                    builtinModels = if (transient) _state.value.builtinModels else null, builtinModelsLoading = false,
                     builtinModelsError = when {
-                        e is CloudApiException && e.httpStatus == 401 -> SESSION_EXPIRED_MESSAGE
                         e is CloudApiException && e.httpStatus == 404 -> "当前账号云尚未提供内置模型服务"
+                        e is CloudApiException && e.httpStatus == 403 -> "当前账号没有内置模型权限"
+                        e is java.io.InterruptedIOException -> "内置模型状态读取超时"
                         else -> "内置模型状态暂时无法读取，请检查网络后重试"
                     },
                 )
@@ -462,33 +521,88 @@ class V2AppViewModel(
 
     fun refresh(quiet: Boolean = false) {
         if (_state.value.boot != V2Boot.READY) return
-        if (quiet && refreshJob?.isActive == true) return
+        refreshTasks(quiet)
+        refreshAgents()
+    }
+
+    fun refreshTasks(quiet: Boolean = false) {
+        if (_state.value.boot != V2Boot.READY || (quiet && refreshJob?.isActive == true)) return
         if (!quiet) refreshJob?.cancel()
+        val stamp = accountGeneration
+        // Separate jobs so a slow or unavailable Agent directory cannot hide completed tasks
+        // or cancel the list. The two responses may arrive in either order.
         refreshJob = viewModelScope.launch {
             if (!quiet) _state.value = _state.value.copy(refreshing = true)
             try {
-                val api = api()
-                // 串行请求：并发失败时会整组取消（真机踩过坑）。
-                val tasks = api.listTasks()
-                val agents = runCatching { api.listAgents() }.getOrDefault(emptyList())
-                val models = runCatching { api.dshStatus() }.getOrNull()
-                    ?.model?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList()
-                val mapped = agents.toV2Agents(tasks)
+                val tasks = api().listTasks()
+                currentCoroutineContext().ensureActive()
+                if (stamp != accountGeneration) return@launch
+                val running = tasks.filter { it.status.toV2TaskStatus() == V2TaskStatus.RUNNING }
+                    .groupingBy { it.agentId }.eachCount()
+                val mapped = _state.value.agents.map { agent ->
+                    val count = running[agent.id] ?: 0
+                    agent.copy(running = count, load = if (count > 0) 100 else 0)
+                }
                 V2Registry.agents = mapped
+                _state.value = _state.value.copy(
+                    tasks = tasks,
+                    agents = mapped,
+                    refreshing = false,
+                    conversationsLoaded = true,
+                    conversationsError = null,
+                    // A background read must not erase an action failure before it is shown.
+                    error = if (quiet) _state.value.error else null,
+                )
+                ensurePolling()
+                if (!quiet) loadBilling()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (stamp != accountGeneration) return@launch
+                _state.value = _state.value.copy(refreshing = false, conversationsError = readable(e))
+            }
+        }
+    }
+
+    private fun invalidateAgentSources() {
+        // A response started before a key or subscription change is no longer authoritative.
+        agentsJob?.cancel()
+        agentsJob = null
+        clearAgentRegistry()
+        _state.value = _state.value.copy(agents = emptyList(), models = emptyList())
+        refreshAgents()
+    }
+
+    fun refreshAgents() {
+        if (_state.value.boot != V2Boot.READY || agentsJob?.isActive == true) return
+        val stamp = accountGeneration
+        agentsJob = viewModelScope.launch {
+            _state.value = _state.value.copy(agentsLoading = true, agentsError = null)
+            try {
+                val agents = api().listAgents()
+                currentCoroutineContext().ensureActive()
+                if (stamp != accountGeneration) return@launch
+                val mapped = agents.toV2Agents(_state.value.tasks)
+                // The Agent spec already carries DSH's default. Never block chat on a
+                // second runtime probe or borrow that model for a different Agent.
+                val models = agents.mapNotNull { it.spec?.takeIf { spec -> spec.runtime == "dsh" }?.model }
+                    .filter(String::isNotBlank).distinct()
                 V2Registry.models = models
+                V2Registry.agents = mapped
                 // 每个 Agent 的可用模型 = 原生模型 + 密钥库模型（带 keyId，切换时一起提交）
-                val fallbackOptions = models.map { V2ModelOption(it, it) }
                 V2Registry.agentModels = agents.associate { agent ->
                     val spec = agent.spec
                     agent.id to buildList {
-                        spec?.models?.forEach {
+                        if (spec?.sdkReady == false || spec?.runtime == "kiro") return@buildList
+                        spec?.models?.takeUnless { spec.runtime == CREW_RUNTIME }?.filter(String::isNotBlank)?.forEach {
                             add(V2ModelOption(it, sourceLabel = when (spec.runtime) {
                                 "codex" -> "Codex 默认通道"
                                 "claude-code" -> "Claude 默认通道"
                                 else -> "默认通道"
                             }))
                         }
-                        spec?.keyModels?.forEach {
+                        spec?.keyModels?.filter { it.keyId.isNotBlank() && it.model.isNotBlank() }?.forEach {
                             add(V2ModelOption(
                                 model = it.model,
                                 label = "${it.model} · ${it.keyName}",
@@ -504,26 +618,28 @@ class V2AppViewModel(
                         name = _state.value.deviceLabel,
                         kind = deviceKindOf(_state.value.deviceLabel),
                         agents = mapped.map {
-                            V2DeviceAgent(it.id, V2Registry.agentModels[it.id] ?: fallbackOptions)
+                            V2DeviceAgent(it.id, V2Registry.agentModels[it.id].orEmpty())
                         },
                     ),
                 )
                 _state.value = _state.value.copy(
-                    tasks = tasks,
-                    agents = mapped,
-                    models = models,
-                    refreshing = false,
-                    conversationsLoaded = true,
-                    conversationsError = null,
-                    error = null,
+                    agents = mapped, models = models, agentsLoading = false, agentsError = null,
                 )
-                ensurePolling()
-                // 额度只在显式刷新（进首页 / 切设备 / 下拉刷新）时读，静默轮询不额外打这个接口。
-                if (!quiet) loadBilling()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(refreshing = false, conversationsError = readable(e))
+                currentCoroutineContext().ensureActive()
+                if (stamp != accountGeneration) return@launch
+                // Retain a confirmed, same-workspace directory only through a transient
+                // outage. A denial or changed credential must clear the old selectors.
+                val transient = e is java.io.IOException || (e is FluxApiException &&
+                    e.code in setOf("network_error", "http_500", "http_502", "http_503", "http_504"))
+                val keep = transient && _state.value.agents.isNotEmpty()
+                if (!keep) clearAgentRegistry()
+                _state.value = _state.value.copy(
+                    agents = V2Registry.agents, models = V2Registry.models, agentsLoading = false,
+                    agentsError = if (keep) "刷新失败，显示上次读取的 Agent" else "暂时无法读取 Agent 列表",
+                )
             }
         }
     }
@@ -541,7 +657,7 @@ class V2AppViewModel(
                 val current = _state.value
                 if (current.boot != V2Boot.READY) continue
                 val live = current.tasks.any { it.status.toV2TaskStatus().isActive }
-                if (live) refresh(quiet = true)
+                if (live) refreshTasks(quiet = true)
             }
         }
     }
@@ -610,10 +726,10 @@ class V2AppViewModel(
             Log.i(FLUX_UX_LOG_TAG, "createTask ignored: busy=${_state.value.busyAction}")
             return
         }
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busyAction = "create", error = null, notice = null)
-            try {
-                val task = api().createTask(
+        workspaceAction(
+            key = "create",
+            perform = { service ->
+                service.createTask(
                     text,
                     agentId?.takeIf { it.isNotBlank() },
                     decisionMode,
@@ -626,43 +742,45 @@ class V2AppViewModel(
                     origin = origin,
                     clientRequestId = clientRequestId?.takeIf { it.isNotBlank() },
                 )
-                _state.value = _state.value.copy(busyAction = null)
+            },
+            onSuccess = { task ->
                 refresh(quiet = true)
                 onCreated(task.id)
-            } catch (e: Exception) {
-                val message = readable(e)
+            },
+            onError = { message ->
                 Log.w(
                     FLUX_UX_LOG_TAG,
                     "createTask failed origin=$origin textLen=${text.length} " +
                         "attachments=${attachmentIds.size} error=${message.take(160)}",
                 )
-                _state.value = _state.value.copy(busyAction = null, error = message)
+                _state.value = _state.value.copy(error = message)
                 onFailed(message)
-            }
-        }
+            },
+        )
     }
 
     /**
      * 新建对话草稿区：把选中的文件逐个上传，结果通过回调交给页面的本地状态。
      * 附件状态不进 ViewModel，避免离开页面后还挂着一组没人用的草稿。
      */
-    fun uploadDraftAttachments(
+    internal fun uploadDraftAttachments(
         uris: List<Uri>,
         resolver: ContentResolver,
-        onUploaded: (UploadedAttachment) -> Unit,
-        onError: (String) -> Unit,
-        onFinished: () -> Unit,
+        upload: DraftUpload,
     ) {
         if (uris.isEmpty()) {
-            onFinished()
+            upload.finish()
             return
         }
         viewModelScope.launch {
             val problems = mutableListOf<String>()
             try {
+                if (!upload.active()) return@launch
                 val api = api()
                 uris.forEach { uri ->
+                    if (!upload.active()) return@launch
                     val picked = withContext(Dispatchers.IO) { readPickedAttachment(resolver, uri) }
+                    if (!upload.active()) return@launch
                     if (picked == null) {
                         problems += "无法读取所选文件"
                         return@forEach
@@ -680,14 +798,20 @@ class V2AppViewModel(
                             resolver.openInputStream(uri)
                                 ?: throw FluxApiException("attachment_unreadable", "无法读取「${picked.name}」")
                         }
-                        onUploaded(uploaded)
+                        upload.accept(uploaded)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         problems += readable(e)
                     }
                 }
-                if (problems.isNotEmpty()) onError(problems.take(2).joinToString("；"))
+                if (problems.isNotEmpty()) upload.error(problems.take(2).joinToString("；"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                upload.error(readable(e))
             } finally {
-                onFinished()
+                upload.finish()
             }
         }
     }
@@ -696,66 +820,70 @@ class V2AppViewModel(
      * 设计稿当附件：先按设计稿 id 导出 SVG，再走同一条上传通道，不落地临时文件。
      * 上传结果通过回调交回页面，与 [uploadDraftAttachments] 的状态管理保持一致。
      */
-    fun uploadDraftDesign(
+    internal fun uploadDraftDesign(
         designId: String,
         name: String,
-        onUploaded: (UploadedAttachment) -> Unit,
-        onError: (String) -> Unit,
-        onFinished: () -> Unit,
+        upload: DraftUpload,
     ) {
         viewModelScope.launch {
             try {
+                if (!upload.active()) return@launch
                 val api = api()
                 val svg = api.exportDesignSvg(designId)
+                if (!upload.active()) return@launch
                 val uploaded = api.uploadAttachment(
                     name = "${name.ifBlank { "design" }}.svg",
                     mime = "image/svg+xml",
                     size = svg.size.toLong(),
                 ) { ByteArrayInputStream(svg) }
-                onUploaded(uploaded)
+                upload.accept(uploaded)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onError(readable(e))
+                upload.error(readable(e))
             } finally {
-                onFinished()
+                upload.finish()
             }
         }
     }
 
     /** 创作产物（文档 / 设计稿 / 页面）按固定版本结构化导出为新建对话草稿附件。 */
-    fun uploadDraftCreation(
+    internal fun uploadDraftCreation(
         artifact: Artifact,
         screenId: String? = null,
-        onUploaded: (UploadedAttachment) -> Unit,
-        onError: (String) -> Unit,
-        onFinished: () -> Unit,
+        upload: DraftUpload,
     ) {
         viewModelScope.launch {
             try {
+                if (!upload.active()) return@launch
                 val uploaded = api().uploadArtifactForChat(artifact.id, screenId = screenId)
-                onUploaded(uploaded)
+                upload.accept(uploaded)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onError(readable(e))
+                upload.error(readable(e))
             } finally {
-                onFinished()
+                upload.finish()
             }
         }
     }
 
     /** 转发另一条对话的上下文作为新建对话草稿附件。 */
-    fun uploadDraftForwardedTask(
+    internal fun uploadDraftForwardedTask(
         sourceTaskId: String,
-        onUploaded: (UploadedAttachment) -> Unit,
-        onError: (String) -> Unit,
-        onFinished: () -> Unit,
+        upload: DraftUpload,
     ) {
         viewModelScope.launch {
             try {
+                if (!upload.active()) return@launch
                 val uploaded = api().forwardTaskUpload(sourceTaskId)
-                onUploaded(uploaded)
+                upload.accept(uploaded)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onError(readable(e))
+                upload.error(readable(e))
             } finally {
-                onFinished()
+                upload.finish()
             }
         }
     }
@@ -825,7 +953,7 @@ class V2AppViewModel(
                     keys + saved
                 }
                 _state.value = _state.value.copy(keys = updated, error = null)
-                refresh(quiet = true)
+                invalidateAgentSources()
                 val probe = runCatching { api.probeKey(saved.id) }.getOrNull()
                 onResult("", probeNotice(probe))
             } catch (e: Exception) {
@@ -848,7 +976,7 @@ class V2AppViewModel(
                 api().deleteKey(keyId)
                 val keys = api().listKeys()
                 _state.value = _state.value.copy(keys = keys, error = null)
-                refresh(quiet = true)
+                invalidateAgentSources()
                 onResult("")
             } catch (e: Exception) {
                 onResult(readable(e))
@@ -1035,7 +1163,7 @@ class V2AppViewModel(
 
     private fun refreshSubscriptionSources() {
         loadSubscriptionProfiles()
-        refresh(quiet = true)
+        invalidateAgentSources()
     }
 
     // ------------------------------------------------------------ ChatGPT 账号（Codex 订阅）
@@ -1445,25 +1573,33 @@ class V2AppViewModel(
         chooseDecision(taskId, decisionId, null, reject = true)
 
     private fun chooseDecision(taskId: String, decisionId: String, option: String?, reject: Boolean) =
-        runAction("decision:$decisionId") {
-            api().chooseDecision(
+        runAction("decision:$decisionId") { service ->
+            val snapshot = _state.value.tasks.firstOrNull { it.id == taskId }
+            if (!snapshot.canAnswerDecision(taskId, decisionId)) return@runAction "审批已更新，请核对最新请求"
+            val generation = accountGeneration
+            val result = service.chooseDecision(
                 taskId = taskId,
                 decisionId = decisionId,
                 action = if (reject) "reject" else "choose",
                 option = option,
                 note = null,
             )
+            currentCoroutineContext().ensureActive()
+            if (generation == accountGeneration) {
+                _state.value = _state.value.copy(tasks = _state.value.tasks.map {
+                    if (it.canAnswerDecision(taskId, decisionId)) result else it
+                })
+            }
             if (reject) "已拒绝该决策" else "已提交你的选择"
         }
 
-    fun startTask(taskId: String) = runAction("start:$taskId") {
-        api().startTask(taskId)
+    fun startTask(taskId: String) = runAction("start:$taskId") { service ->
+        service.startTask(taskId)
         "已开始执行"
     }
 
-    fun cancelTask(taskId: String) = runAction("cancel:$taskId") {
-        api().cancelTask(taskId)
-        "任务已取消"
+    fun cancelTask(taskId: String) = runAction("cancel:$taskId") { service ->
+        service.cancelTask(taskId).stopNotice(taskId)
     }
 
     /** 删除一段对话（任务 + 消息 + 运行记录）；失败文案回传给删除面板。 */
@@ -1472,33 +1608,27 @@ class V2AppViewModel(
             onResult("有操作正在进行，稍后再试")
             return
         }
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busyAction = "delete:$taskId", error = null, notice = null)
-            try {
-                api().deleteTask(taskId)
-                // 先本地摘掉再刷新：正在进行的轮询可能带着旧列表晚到，避免对话短暂复活。
+        workspaceAction(
+            key = "delete:$taskId",
+            perform = { it.deleteTask(taskId) },
+            onSuccess = {
                 _state.value = _state.value.copy(
-                    busyAction = null,
                     notice = "对话已删除",
                     tasks = _state.value.tasks.filterNot { it.id == taskId },
                 )
                 refresh(quiet = true)
                 onResult("")
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(busyAction = null)
-                onResult(e.message)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(busyAction = null)
-                onResult(readable(e))
-            }
-        }
+            },
+            onError = onResult,
+        )
     }
 
-    fun interruptTask(taskId: String) = runAction("interrupt:$taskId") {
-        val runId = _state.value.tasks.firstOrNull { it.id == taskId }?.runId
-            ?: throw FluxApiException("no_run", "任务还没有运行记录")
-        api().interruptRun(runId)
-        "已请求停止 Agent"
+    fun interruptTask(taskId: String) {
+        fun current() = RunTarget.running(_state.value.tasks.singleOrNull { it.id == taskId })
+        val reviewed = current() ?: return
+        runAction("interrupt:$taskId") { service ->
+            service.stopReviewedRun(reviewed) { current() == reviewed }.label
+        }
     }
 
     fun dismissFinished() {
@@ -1510,18 +1640,56 @@ class V2AppViewModel(
     }
 
     private fun runAction(key: String, block: suspend (FluxApi) -> String) {
-        if (_state.value.busyAction != null) return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(busyAction = key, error = null, notice = null)
-            try {
-                val note = block(api())
-                _state.value = _state.value.copy(busyAction = null, notice = note)
+        workspaceAction(
+            key, block,
+            onSuccess = { note ->
+                _state.value = _state.value.copy(notice = note)
                 refresh(quiet = true)
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(busyAction = null, error = e.message)
+            },
+            onError = { message ->
+                _state.value = _state.value.copy(error = message)
+                if (key.startsWith("decision:")) refreshTasks(quiet = true)
+            },
+        )
+    }
+
+    // Reserve the action synchronously, before Main can dispatch a second tap.
+    // Responses and cancellation belong only to the workspace that started it.
+    private fun <T> workspaceAction(
+        key: String,
+        perform: suspend (FluxApi) -> T,
+        onSuccess: (T) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (_state.value.busyAction != null) return
+        val generation = accountGeneration
+        fun current() = generation == accountGeneration && _state.value.busyAction == key
+        _state.value = _state.value.copy(busyAction = key, error = null, notice = null)
+        viewModelScope.launch {
+            val result = try {
+                if (!current()) return@launch
+                val service = api()
+                currentCoroutineContext().ensureActive()
+                if (!current()) return@launch
+                val response = perform(service)
+                currentCoroutineContext().ensureActive()
+                response
+            } catch (e: CancellationException) {
+                if (current()) _state.value = _state.value.copy(busyAction = null)
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(busyAction = null, error = readable(e))
+                if (!current()) return@launch
+                _state.value = _state.value.copy(busyAction = null)
+                onError(if (e is FluxApiException) e.message else readable(e))
+                return@launch
             }
+            if (!current()) return@launch
+            // The next read must start after the write. An older snapshot could otherwise
+            // bring back a deleted chat or a decision we have already answered.
+            refreshJob?.cancel()
+            refreshJob = null
+            _state.value = _state.value.copy(busyAction = null, refreshing = false)
+            onSuccess(result)
         }
     }
 
@@ -1529,6 +1697,7 @@ class V2AppViewModel(
         bootJob?.cancel()
         devicesJob?.cancel()
         refreshJob?.cancel()
+        agentsJob?.cancel()
         pollingJob?.cancel()
         workspaceViewModels.viewModelStore.clear()
         super.onCleared()
@@ -1585,7 +1754,13 @@ private val agentTints = listOf(
 
 internal fun List<Agent>.toV2Agents(tasks: List<Task>): List<V2Agent> =
     mapIndexed { index, agent ->
-        val name = agentDisplayName(agent.spec?.name?.takeIf { it.isNotBlank() } ?: agent.id.take(12))
+        val runtime = agent.spec?.runtime.orEmpty()
+        val modes = agent.spec?.permissionModes.orEmpty()
+        val name = when (runtime) {
+            CREW_RUNTIME -> CREW_NAME
+            "kiro" -> "Kiro KAS · 暂不支持"
+            else -> agentDisplayName(agent.spec?.name?.takeIf { it.isNotBlank() } ?: agent.id.take(12))
+        }
         val running = tasks.count {
             it.agentId == agent.id && it.status.toV2TaskStatus() == V2TaskStatus.RUNNING
         }
@@ -1599,8 +1774,13 @@ internal fun List<Agent>.toV2Agents(tasks: List<Task>): List<V2Agent> =
             running = running,
             tint = agentTints[index % agentTints.size],
             nativeStreaming = agent.spec?.nativeStreaming ?: true,
-            runtime = agent.spec?.runtime.orEmpty(),
-            permissionModes = agent.spec?.permissionModes.orEmpty(),
+            runtime = runtime,
+            permissionModes = if (runtime == CREW_RUNTIME) listOf("normal") else modes,
+            sdkReady = when (runtime) {
+                CREW_RUNTIME -> agent.spec?.sdkReady == true && "normal" in modes
+                "kiro" -> false
+                else -> agent.spec?.sdkReady
+            },
         )
     }
 
@@ -1611,11 +1791,31 @@ internal fun Task.toV2Conversation(device: String): V2Conversation = V2Conversat
     device = device,
     source = "desktop",
     updated = relativeTime(createdAt),
-    unread = if (pendingDecision != null) 1 else 0,
+    unread = if (needsUserDecision()) 1 else 0,
     messages = emptyList(),
-    status = status.takeIf { it.isNotBlank() }?.toV2TaskStatus(),
+    status = status.takeIf { it.isNotBlank() }?.toV2TaskStatus()?.takeUnless {
+        it == V2TaskStatus.WAITING && !needsUserDecision()
+    },
     statusNote = resultSummary(),
+    needsDecision = needsUserDecision(),
 )
+
+// A status can tell us to open a task. Only the server's current request can authorize a response.
+internal fun Task.needsUserDecision(): Boolean =
+    currentDecisionId() != null || (pendingDecision == null && status == "waiting_for_user_decision")
+
+internal fun Task.currentDecisionId(): String? {
+    val pending = pendingDecision ?: return null
+    if (isFinished || pending.id.isNullOrBlank() || !pending.chosen.isNullOrBlank() || pending.resolvedAt != null) return null
+    if (pending.status != null && pending.status != "pending") return null
+    val record = decisions.lastOrNull { it.id == pending.id }
+    if (record != null && ((record.status != null && record.status != "pending") ||
+            !record.chosen.isNullOrBlank() || record.resolvedAt != null)) return null
+    return pending.id
+}
+
+internal fun Task?.canAnswerDecision(taskId: String, requestId: String): Boolean =
+    this != null && taskId.isNotBlank() && id == taskId && currentDecisionId() == requestId
 
 internal fun Task.toV2Task(): V2Task {
     val mapped = status.toV2TaskStatus()

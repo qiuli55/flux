@@ -1,5 +1,8 @@
 package top.qiuli55.flux.mobile.ui.devices
 
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import top.qiuli55.flux.mobile.data.LOGOUT_UNCONFIRMED
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +49,7 @@ fun DeviceListScreen(
     onLoggedOut: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
 
     Scaffold(
         containerColor = FluxColors.bg,
@@ -56,7 +60,12 @@ fun DeviceListScreen(
                     IconButton(onClick = { viewModel.load(manual = true) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = FluxColors.text2)
                     }
-                    TextButton(onClick = { viewModel.logout(onLoggedOut) }) {
+                    TextButton(enabled = !state.signingOut, onClick = {
+                        viewModel.logout { confirmed ->
+                            if (!confirmed) Toast.makeText(context, LOGOUT_UNCONFIRMED, Toast.LENGTH_LONG).show()
+                            onLoggedOut()
+                        }
+                    }) {
                         Text("退出", color = FluxColors.text3)
                     }
                 },
@@ -100,10 +109,7 @@ fun DeviceListScreen(
                         FluxCard {
                             SectionTitle("还没有设备")
                             Spacer(Modifier.height(6.dp))
-                            EmptyHint(
-                                "在电脑或服务器上打开 Flux 并登录同一个账号，" +
-                                    "它会自动出现在这里。设备端需要保持在线（不需要公网 IP）。",
-                            )
+                            EmptyHint(DeviceInfo.DESKTOP_SETUP)
                         }
                     }
                 }
@@ -120,7 +126,7 @@ private fun DeviceCard(device: DeviceInfo, onClick: () -> Unit) {
                 Text(device.name, style = MaterialTheme.typography.titleMedium, color = FluxColors.text)
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "${device.platformLabel} · ${if (device.isOnline) "在线" else "离线"}",
+                    "${device.platformLabel} · ${device.connectionHint}",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (device.isOnline) FluxColors.green else FluxColors.text3,
                 )

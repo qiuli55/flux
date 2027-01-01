@@ -15,6 +15,14 @@ object FluxEnv {
     private val _accountExpired = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 1)
     internal val accountExpired = _accountExpired.asSharedFlow()
 
+    // Notify only the affected workspace. No session tokens or grants in the replay buffer.
+    private val _permitRejected = MutableSharedFlow<Triple<String, String, String>>(extraBufferCapacity = 1)
+    internal val permitRejected = _permitRejected.asSharedFlow()
+
+    internal suspend fun notifyPermitRejected(session: AccountSession) {
+        _permitRejected.emit(Triple(session.cloudUrl, session.username, session.deviceId))
+    }
+
     private var accountSessions = AccountSessions(
         mutex = refreshMutex,
         read = { settings.account.first() },
@@ -86,13 +94,16 @@ object FluxEnv {
         }
     }
 
-    suspend fun signOut() = refreshMutex.withLock {
-        settings.clearAccount()
-        synchronized(apiLock) {
-            cachedApi = null
-            cachedConfig = null
-        }
-    }
+    suspend fun signOut(): Boolean = accountSessions.signOut(
+        clearLocal = { current ->
+            check(settings.clearAccount(current))
+            synchronized(apiLock) {
+                cachedApi = null
+                cachedConfig = null
+            }
+        },
+        revoke = { session -> CloudApi(session.cloudUrl).logout(session.refreshToken) },
+    )
 
     suspend fun currentAccount(): AccountSession? = accountSessions.current()
 

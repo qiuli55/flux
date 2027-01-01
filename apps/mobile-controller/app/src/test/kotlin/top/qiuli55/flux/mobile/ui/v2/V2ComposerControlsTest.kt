@@ -491,7 +491,7 @@ class V2ComposerControlsTest {
 
     @Test
     fun `builtin model stays selectable outside normal mode after explicit confirmation`() {
-        val offer = BuiltinOffer("builtin-vision", "na_vision", "v1", "内置多模态模型")
+        val offer = BuiltinOffer("Qwen4-Max", "na_vision", "v1", "内置多模态模型")
         val option = V2ModelOption(
             offer.model, offer.label, keyId = offer.selector,
             sourceLabel = "内置网关", sourceKind = "消耗个人网关额度", builtin = offer,
@@ -523,7 +523,7 @@ class V2ComposerControlsTest {
             )
         }
 
-        val row = V2ComposerTags.MODEL_MENU_ROW_PREFIX + "builtin-vision|flux:newapi"
+        val row = V2ComposerTags.MODEL_MENU_ROW_PREFIX + "Qwen4-Max|flux:newapi"
         rule.onNodeWithTag(V2ComposerTags.MODEL_BUTTON).performClick()
         rule.onNodeWithTag(row).performClick()
         rule.onNodeWithText("切换到正常模式？").assertIsDisplayed()

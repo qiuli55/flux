@@ -15,6 +15,7 @@ import top.qiuli55.flux.mobile.data.FluxEnv
 data class DeviceListUiState(
     val loading: Boolean = true,
     val refreshing: Boolean = false,
+    val signingOut: Boolean = false,
     val devices: List<DeviceInfo> = emptyList(),
     val account: AccountSession? = null,
     val error: String? = null,
@@ -30,6 +31,7 @@ class DeviceListViewModel : ViewModel() {
     }
 
     fun load(manual: Boolean = false) {
+        if (_state.value.signingOut) return
         _state.value = _state.value.copy(
             loading = !manual && _state.value.devices.isEmpty(),
             refreshing = manual,
@@ -40,6 +42,7 @@ class DeviceListViewModel : ViewModel() {
                 val (fresh, devices) = FluxEnv.withAccount { session ->
                     session to CloudApi(session.cloudUrl).devices(session.accessToken)
                 }
+                if (_state.value.signingOut) return@launch
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -50,6 +53,7 @@ class DeviceListViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (_state.value.signingOut) return@launch
                 _state.value = _state.value.copy(
                     loading = false,
                     refreshing = false,
@@ -60,27 +64,37 @@ class DeviceListViewModel : ViewModel() {
     }
 
     fun select(device: DeviceInfo, onSelected: () -> Unit) {
+        if (_state.value.signingOut) return
         if (!device.isOnline) {
-            _state.value = _state.value.copy(error = "设备离线：先在 ${device.name} 上打开 Flux 并登录同一账号")
+            _state.value = _state.value.copy(error = device.connectionHint)
             return
         }
         viewModelScope.launch {
             try {
                 val selected = FluxEnv.connectAccountDevice(device)
+                if (_state.value.signingOut) return@launch
                 _state.value = _state.value.copy(account = selected, error = null)
                 onSelected()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (_state.value.signingOut) return@launch
                 _state.value = _state.value.copy(error = readable(e))
             }
         }
     }
 
-    fun logout(onLoggedOut: () -> Unit) {
+    fun logout(onLoggedOut: (confirmed: Boolean) -> Unit) {
+        if (_state.value.signingOut) return
+        _state.value = DeviceListUiState(signingOut = true)
         viewModelScope.launch {
-            FluxEnv.signOut()
-            onLoggedOut()
+            try {
+                onLoggedOut(FluxEnv.signOut())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.value = DeviceListUiState(loading = false, error = "退出登录失败，请重试")
+            }
         }
     }
 

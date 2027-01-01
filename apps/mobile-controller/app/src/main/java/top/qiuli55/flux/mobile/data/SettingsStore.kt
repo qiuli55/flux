@@ -35,6 +35,25 @@ class SettingsStore(context: Context) {
         appContext.getSharedPreferences("flux_oauth", Context.MODE_PRIVATE)
     }
 
+    private val catalogPrefs by lazy {
+        appContext.getSharedPreferences("flux_builtin_catalog", Context.MODE_PRIVATE)
+    }
+
+    internal val builtinCatalog = BuiltinCatalogCache(
+        load = {
+            catalogPrefs.getString(CATALOG_KEY, null)?.let { raw ->
+                // 拒绝旧明文路径，解码前限制 Base64 长度。AAD 避免目录密文与登录凭据互换。
+                require(raw.length <= MAX_CATALOG_CIPHERTEXT && raw.startsWith(ENCRYPTED_PREFIX))
+                decryptToken(raw.removePrefix(ENCRYPTED_PREFIX), CATALOG_KEY)
+            }
+        },
+        save = { raw ->
+            val editor = catalogPrefs.edit().clear()
+            if (raw != null) editor.putString(CATALOG_KEY, encryptToken(raw, CATALOG_KEY))
+            editor.apply()
+        },
+    )
+
     private object Keys {
         val BASE_URL = stringPreferencesKey("base_url")
         val TOKEN = stringPreferencesKey("token")
@@ -150,6 +169,7 @@ class SettingsStore(context: Context) {
             ).forEach { prefs.remove(it) }
             cleared = true
         }
+        if (cleared) builtinCatalog.clearAll()
         return cleared
     }
 
@@ -191,10 +211,11 @@ class SettingsStore(context: Context) {
         return runCatching { decryptToken(raw.removePrefix(ENCRYPTED_PREFIX)) }.getOrDefault("")
     }
 
-    private fun encryptToken(token: String): String {
+    private fun encryptToken(token: String, purpose: String? = null): String {
         if (token.isBlank()) return ""
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        if (purpose != null) cipher.updateAAD(purpose.toByteArray(StandardCharsets.UTF_8))
         val iv = cipher.iv
         val ciphertext = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
         val packed = ByteArray(1 + iv.size + ciphertext.size)
@@ -204,7 +225,7 @@ class SettingsStore(context: Context) {
         return ENCRYPTED_PREFIX + Base64.encodeToString(packed, Base64.NO_WRAP)
     }
 
-    private fun decryptToken(encoded: String): String {
+    private fun decryptToken(encoded: String, purpose: String? = null): String {
         val packed = Base64.decode(encoded, Base64.NO_WRAP)
         require(packed.isNotEmpty())
         val ivLength = packed[0].toInt() and 0xFF
@@ -217,6 +238,7 @@ class SettingsStore(context: Context) {
             getOrCreateKey(),
             GCMParameterSpec(128, iv),
         )
+        if (purpose != null) cipher.updateAAD(purpose.toByteArray(StandardCharsets.UTF_8))
         return String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
     }
 
@@ -247,6 +269,8 @@ class SettingsStore(context: Context) {
         private const val KEY_ALIAS = "flux.mobile.token"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val ENCRYPTED_PREFIX = "v1:"
+        private const val CATALOG_KEY = "builtin_catalog_v1"
+        private const val MAX_CATALOG_CIPHERTEXT = 128 * 1024 * 4 + 128
         private const val OAUTH_VERIFIER = "pkce_verifier"
     }
 }

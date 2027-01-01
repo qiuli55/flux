@@ -121,7 +121,7 @@ fun V2ProfileScreen(
                     FluxIcons.moon, "外观与偏好", { appearanceOpen = true },
                     subtitle = paperThemeLabel(currentMode),
                 )
-                FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "触感反馈与减少动态")
+                FluxSettingRow(FluxIcons.settings, "交互偏好", onOpenSettings, subtitle = "听写术语、触感与消息偏好")
                 FluxSettingRow(FluxIcons.shield, "诊断与日志", { diagnosticsOpen = true }, subtitle = "仅保留本机最近一次崩溃，不自动上传")
                 FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
                 FluxSettingRow(FluxIcons.globe, "内置浏览器", onOpenBrowser, subtitle = "打开网页或链接")
