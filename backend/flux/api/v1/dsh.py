@@ -27,6 +27,7 @@ from flux.core.agent_runtime.thinking import ensure_thinking_level_supported
 from flux.core.attachment_store import resolve_uploads
 from flux.core.commerce.turns import TurnRequest, TurnService
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.enums import ModelSource, TurnState
 from flux.errors import ConflictError
 from flux.models.task import TaskTurn
@@ -62,6 +63,7 @@ async def start_run(
     if payload.task_id is not None:
         require_assistant_owner(request, container.settings)
         task = await container.task_repo.get(payload.task_id)
+        ensure_task_source_usable(task)
         package, instruction = await container.task_run_service.context_instruction(
             task,
             followup=instruction,

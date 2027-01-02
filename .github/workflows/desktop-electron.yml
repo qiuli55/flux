@@ -61,7 +61,7 @@ jobs:
       - name: Run Linux packaged workbench and PTY smoke
         if: runner.os == 'Linux'
         shell: bash
-        run: FLUX_SMOKE_EXECUTABLE="$PWD/apps/desktop/release/linux-unpacked/flux" xvfb-run -a node apps/desktop/test/embedded-ide-smoke.mjs
+        run: FLUX_SMOKE_EXECUTABLE="$PWD/apps/desktop/release/linux-unpacked/flux-desktop" xvfb-run -a node apps/desktop/test/embedded-ide-smoke.mjs
       - name: Run Windows packaged workbench and PTY smoke
         if: runner.os == 'Windows'
         shell: pwsh
@@ -78,6 +78,7 @@ jobs:
             apps/desktop/release/*.exe
             apps/desktop/release/*.dmg
             apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
       - uses: actions/upload-artifact@v4
         if: failure() && runner.os == 'Windows'
         with:

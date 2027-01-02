@@ -147,6 +147,9 @@ SPEC_TABLES = {
     # 内置模型（实施单 §5.3）：轮次快照与待执行记录 + 逻辑请求与账务状态关联。
     "task_turns",
     "turn_inference_refs",
+    # R1：Flux 到 Bot 的单任务只读授权。只存任务引用、稳定身份绑定和最小快照，
+    # 不复制任务原文、项目路径或凭据；同属迁移 d09f4b7a2c61。
+    "flux_bot_links",
 }
 
 

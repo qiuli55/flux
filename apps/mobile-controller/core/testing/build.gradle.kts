@@ -8,6 +8,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:model"))
     implementation(project(":core:data"))
+    // 假 DispatcherProvider 需要 CoroutineDispatcher。
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)
 }

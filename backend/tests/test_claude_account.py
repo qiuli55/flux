@@ -19,6 +19,7 @@ from flux.container import Container
 from flux.core.agent_runtime.claude_account import (
     ClaudeAccountService,
     claude_account_env,
+    claude_account_env_with_account,
     parse_authorize_url,
     parse_subscription_token,
 )
@@ -322,3 +323,60 @@ def test_setup_token_flow_writes_token_to_isolated_home(
 
     asyncio.run(service.logout())
     assert not service.token_path.exists()
+
+
+# --- 命名订阅档案（显式 home）status / env 隔离 ---
+
+
+def test_explicit_home_status_reads_profile_token_without_global_slot(tmp_path: Path) -> None:
+    """档案有有效令牌、全局无账号槽时 logged_in 必须为 True（旧实现恒 False）。"""
+    settings = _settings(tmp_path)
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "token").write_text(TOKEN + "\n", encoding="utf-8")
+
+    status = ClaudeAccountService(settings, home=profile).status()
+
+    assert status["logged_in"] is True
+    assert status["auth_mode"] == "subscription"
+    assert status["account_id"] is None
+    assert status["created_at"] is not None
+    assert status["home"] == str(profile)
+    assert TOKEN not in json.dumps(status)
+    # 全局账号槽没有被档案令牌污染 / 迁移
+    assert ClaudeAccountService(settings).primary_account_id() is None
+
+
+def test_explicit_home_env_does_not_touch_global_primary(tmp_path: Path) -> None:
+    """显式档案 env 只读档案：不迁移全局、不 touch 全局 primary 的 last_used。"""
+    settings = _settings(tmp_path)
+    _write_token(tmp_path)  # 全局主账号（旧目录，首次读会迁移成槽）
+    global_service = ClaudeAccountService(settings)
+    primary = global_service.primary_account_id()
+    assert primary is not None
+    assert global_service.last_used_at(primary) is None
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    profile_token = "sk-ant-oat01-profile-token-1234567890"
+    (profile / "token").write_text(profile_token + "\n", encoding="utf-8")
+
+    env, account_id = claude_account_env_with_account(settings, home=profile)
+    assert env == {"CLAUDE_CODE_OAUTH_TOKEN": profile_token}
+    assert account_id is None
+    assert claude_account_env(settings, home=profile) == env
+    # 全局 primary 的 last_used 未被档案注入污染
+    assert global_service.last_used_at(primary) is None
+
+
+def test_default_env_returns_snapshot_account_and_touches_it(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    _write_token(tmp_path)
+
+    env, account_id = claude_account_env_with_account(settings)
+
+    assert env == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
+    service = ClaudeAccountService(settings)
+    assert account_id == service.primary_account_id()
+    assert account_id is not None
+    assert service.last_used_at(account_id) is not None

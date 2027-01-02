@@ -1,0 +1,83 @@
+{
+  "id": "021-task-continue-post-success",
+  "spec_id": "021",
+  "spec_section": "6.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+fake-dsh-harness",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/43198e22-732f-4bcc-a8f6-2f9f60f140f7/continue",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "b58de542-7ca7-4487-bf14-c42701ddc7b4"
+    },
+    "query": {},
+    "body": {
+      "content": "取消之后接着补充一点上下文。"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "task": {
+          "id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
+          "description": "空闲任务，稍后开始",
+          "status": "running",
+          "priority": 100,
+          "agent_id": null,
+          "project_id": null,
+          "result": null,
+          "created_at": "2026-12-01T17:38:58.126308",
+          "decision_mode": "auto",
+          "permission_mode": "normal",
+          "thinking_level": "none",
+          "confirmation": null,
+          "decisions": [],
+          "pending_decision": null,
+          "run_id": "407ee7f903454fce9c07292e4ff5177a",
+          "model": null,
+          "api_key_id": null,
+          "pending_agent_id": null,
+          "origin": "chat",
+          "agent_capabilities": {
+            "report_progress": false,
+            "pop_choices": true,
+            "builtin_browser": false,
+            "desktop_control": false,
+            "create_automations": false
+          },
+          "workspace_root": null,
+          "automation_id": null,
+          "bot_name": null,
+          "avatar_shape": "circle",
+          "avatar_color": "violet"
+        },
+        "messages": [
+          {
+            "id": "7e84d7bf-e00e-4aaf-b5da-95d0a912593b",
+            "task_id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
+            "seq": 2,
+            "role": "user",
+            "kind": "text",
+            "content": "取消之后接着补充一点上下文。",
+            "payload": null,
+            "created_at": "2026-12-01T17:38:58.229875"
+          }
+        ]
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "测试库开启 DSH（FLUX_DSH_ENABLED=true），并用与 tests/test_solo_lifecycle_api 相同的 FakeDshHarness 替身；不启动真实 runtime、不调用真实模型。 取消进入终态后再续写，应返回成功并开始新的 Run。"
+}

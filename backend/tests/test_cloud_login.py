@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from flux.api.deps import get_settings_dep
 from flux.api.errors import register_exception_handlers
 from flux.api.v1.cloud import router
+from flux.cloud.owner import CloudOwner, save_owner
 from flux.cloud.session import CloudClient, CloudError, CloudSession, load_session, save_session
 
 
@@ -20,6 +21,7 @@ def cloud_api(settings, tmp_path):
         update={
             "cloud_base_url": "https://cloud.example.test",
             "cloud_session_file": str(tmp_path / "cloud.json"),
+            "cloud_owner_file": str(tmp_path / "cloud-owner.json"),
             "cloud_login_required": True,
         }
     )
@@ -27,7 +29,7 @@ def cloud_api(settings, tmp_path):
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_settings_dep] = lambda: settings
     register_exception_handlers(app)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 41234)) as client:
         yield client, settings
 
 
@@ -141,6 +143,7 @@ def _make_cloud_app(settings):
 
 def test_saved_session_restores_browser_identity_and_refresh_token(cloud_api):
     _, settings = cloud_api
+    save_owner(settings.cloud_owner_path, CloudOwner(user_id="7", username="member"))
     save_session(
         settings.cloud_session_path,
         CloudSession(

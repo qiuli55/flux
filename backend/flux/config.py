@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,6 +12,32 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/flux/config.py -> backend/flux -> backend -> 仓库根
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: 视为"回环"的监听地址。只有 env 不是 server 且监听这些地址时才允许
+#: 未配置 FLUX_AUTH_TOKEN 的 fail-open（见 Settings.auth_required）。
+LOOPBACK_LISTEN_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0:0:0:0:0:0:0:1"})
+
+
+def _normalize_host(value: str) -> str:
+    """去掉 IPv6 方括号与空白，统一小写比较。"""
+    raw = (value or "").strip().lower()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    return raw
+
+
+def _uvicorn_host_from_argv(argv: list[str]) -> str:
+    """从 uvicorn 命令行解析 `--host`（`--host X` / `--host=X`）。"""
+    for index, arg in enumerate(argv):
+        if arg == "--host" and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith("--host="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def is_loopback_listen_host(host: str) -> bool:
+    return _normalize_host(host) in LOOPBACK_LISTEN_HOSTS
 
 
 class Settings(BaseSettings):
@@ -29,8 +56,13 @@ class Settings(BaseSettings):
     env: str = "local"
     log_level: str = "INFO"
     api_v1_prefix: str = "/api/v1"
-    # REST 面单用户令牌（公网暴露前置，见 flux.api.auth）。留空 = 关闭鉴权，
-    # 本地开发与桌面端（同机直连）零配置可用；公网部署必须显式设置。
+    # 进程实际监听的地址（uvicorn --host）。留空时从 sys.argv 的 `--host` 推断；
+    # 两者都拿不到时：env=local/test 按回环处理，其余（尤其 server）按"非回环"处理。
+    # 它决定"没配 FLUX_AUTH_TOKEN 时能不能 fail-open"（见 auth_required）。
+    host: str | None = None
+    # REST 面单用户令牌（公网暴露前置，见 flux.api.auth）。与启动闸门一致：
+    # 只有 env 不是 server 且监听回环地址时才允许留空（本地开发 / 测试 / 桌面同机直连）；
+    # env=server 或监听非回环地址时留空会直接拒绝启动，请求期也不会 fail-open。
     auth_token: str | None = None
     # Electron 桌面端用于“打开文件夹”的一次运行期能力令牌；普通 Web 客户端不能使用。
     desktop_control_token: str | None = None
@@ -203,7 +235,12 @@ class Settings(BaseSettings):
     codex_model_catalog: str = ""
     # ChatGPT 账号（Codex 订阅通道）的登录态目录。codex login 把 auth.json 写在这里，
     # 每次 Run 只把这一个文件复制进隔离的 CODEX_HOME（0600），不动用户的全局 ~/.codex。
+    # 兼容旧单账号布局：新代码优先使用 codex_accounts_root 下的按账号隔离目录；
+    # 该目录仍作为旧登录态的迁移来源，并在只有一个账号时保持旧接口可用。
     codex_account_home: str = "~/.flux/codex-account"
+    # 多订阅账号的根目录：每个账号一个子目录（auth.json 留在各自目录，互不覆盖）。
+    # 留空 = 与旧目录同级推导（~/.flux/codex-account → ~/.flux/codex-accounts）。
+    codex_accounts_root: str = ""
     # 设备码登录与订阅出网的代理地址（如 http://10.99.0.1:7890）；
     # 空 = 不注入，继承 Flux 进程环境（当前由 /usr/local/bin/codex wrapper 自带代理）。
     codex_proxy: str = ""
@@ -216,7 +253,11 @@ class Settings(BaseSettings):
     # Claude Code 订阅（claude.ai）的登录态目录。服务端用官方 `claude setup-token`
     # 拿到一年期 OAuth 令牌，存在这里（0600）；Run 时只以 CLAUDE_CODE_OAUTH_TOKEN
     # 注入子进程环境，不读写用户全局 ~/.claude。
+    # 兼容旧单账号布局：新代码优先使用 claude_accounts_root 下的按账号隔离目录。
     claude_account_home: str = "~/.flux/claude-account"
+    # 多 Claude 订阅账号的根目录：每个账号一个子目录（token 留在各自目录，互不覆盖）。
+    # 留空 = 与旧目录同级推导（~/.flux/claude-account → ~/.flux/claude-accounts）。
+    claude_accounts_root: str = ""
 
     # CLI 实际有权使用的订阅模型 id。留空只展示原生默认，执行前仍核对 ACP 公布的选项。
     acp_native_models: dict[str, list[str]] = Field(default_factory=dict)
@@ -389,6 +430,18 @@ class Settings(BaseSettings):
     # 与账号云共享的 HS256 密钥（FLUX_CLOUD_SECRET_KEY）。留空 = 不认账号云令牌，
     # 登录闭环整体关闭，退回"FLUX_AUTH_TOKEN / 回环直连"的老口径。
     cloud_secret_key: str | None = None
+    # 云 access token 的签发方 / 受众（都留空 = 不校验，兼容现网账号云：
+    # 当前 access token 载荷只有 sub/typ/iat/exp）。若配置了，token 必须带对应声明且匹配；
+    # token 自己带了 iss/aud 但与配置不一致同样拒绝。
+    cloud_issuer: str | None = None
+    cloud_audience: str | None = None
+    # 允许使用本实例的账号云用户 id（对应 access token 的 sub），逗号 / 分号 / 空白分隔。
+    # 公网部署必须配置它；留空时退回"本机绑定主人"机制（见 cloud_owner_file）。
+    cloud_allowed_users: str = ""
+    # 本机绑定的账号云主人（user id + username），0600。留空 = ~/.flux/cloud-owner.json。
+    # 只有通过本机主人鉴权（回环直连或有效 FLUX_AUTH_TOKEN）的请求才能写入，
+    # 避免公网任意登录者把自己的账号绑成机器主人。
+    cloud_owner_file: str | None = None
     assistant_cloud_owner_id: str = ""
     # 是否要求走账号云登录（FLUX_CLOUD_LOGIN_REQUIRED）。桌面端安装包用：它不
     # 携带共享密钥（随包分发就等于泄露签名密钥），但产品上必须要求登录，于是把
@@ -398,6 +451,9 @@ class Settings(BaseSettings):
     cloud_session_file: str | None = None
     # 登录完成后要回到的 Flux 工作台地址；登录页以 ?next=<它> 携带回跳目标。
     cloud_return_url: str | None = None
+    # R1 read-only Flux -> Bot follow links. Disabled until both services are configured.
+    flux_bot_follow_enabled: bool = False
+    flux_bot_link_service_token: str | None = None
     # 运行日志落盘目录（相对路径按仓库根解析）。留空 = 不落盘、也不自动上传。
     # 生产必须配上：Flux 启动时会把「上一轮运行日志」自动上传到账号云。
     log_dir: str | None = None
@@ -414,6 +470,50 @@ class Settings(BaseSettings):
     completion_prefs_file: str | None = None
     # IDE 行内补全埋点（接受率 / 首字延迟）的落盘位置；留空 = ~/.flux/completion-stats.json
     completion_stats_file: str | None = None
+
+    @property
+    def listen_host(self) -> str:
+        """进程实际监听地址（用于判定能否在未配令牌时 fail-open）。
+
+        优先级：FLUX_HOST > sys.argv 的 uvicorn `--host` > 按 env 兜底。
+        兜底只在 local/test 假设回环；server 或未知环境一律按"非回环"处理，
+        绝不把生产默认成"空令牌也安全"。
+        """
+        raw = (self.host or "").strip()
+        if raw:
+            return _normalize_host(raw)
+        from_argv = _uvicorn_host_from_argv(sys.argv)
+        if from_argv:
+            return _normalize_host(from_argv)
+        if (self.env or "").strip().lower() in {"local", "test"}:
+            return "127.0.0.1"
+        return ""
+
+    @property
+    def auth_required(self) -> bool:
+        """是否必须配置 FLUX_AUTH_TOKEN（server 或非回环监听）。
+
+        只有 "env 不是 server 且监听回环" 才允许空令牌 fail-open（本地开发、
+        测试、桌面端同机直连）。其余情况启动期直接失败，请求期也拒绝空令牌。
+        """
+        if (self.env or "").strip().lower() == "server":
+            return True
+        return not is_loopback_listen_host(self.listen_host)
+
+    @property
+    def cloud_allowed_user_ids(self) -> set[str]:
+        """允许使用本实例的账号云用户 id 集合（空 = 走本机绑定主人）。"""
+        raw = self.cloud_allowed_users or ""
+        return {part for part in re.split(r"[,;\s]+", raw.strip()) if part}
+
+    @property
+    def cloud_owner_path(self) -> Path:
+        """本机绑定主人的落盘文件；未配置时为 ~/.flux/cloud-owner.json。"""
+        raw = (self.cloud_owner_file or "").strip()
+        if raw:
+            path = Path(raw).expanduser()
+            return path if path.is_absolute() else (REPO_ROOT / path)
+        return Path.home() / ".flux" / "cloud-owner.json"
 
     @property
     def is_sqlite(self) -> bool:
@@ -508,6 +608,28 @@ class Settings(BaseSettings):
         """微信白名单集合：把逗号 / 分号 / 空白分隔的配置拆成 senderId 集合。"""
         raw = self.supervisor_wechat_allow_from or ""
         return {part for part in re.split(r"[,;\s]+", raw.strip()) if part}
+
+    @property
+    def codex_accounts_root_path(self) -> Path:
+        """多 ChatGPT 账号的根目录；显式配置优先，否则与旧单账号目录同级。"""
+        raw = (self.codex_accounts_root or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        legacy = (self.codex_account_home or "").strip()
+        if legacy:
+            return Path(legacy).expanduser().parent / "codex-accounts"
+        return Path.home() / ".flux" / "codex-accounts"
+
+    @property
+    def claude_accounts_root_path(self) -> Path:
+        """多 Claude 订阅账号的根目录；显式配置优先，否则与旧单账号目录同级。"""
+        raw = (self.claude_accounts_root or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        legacy = (self.claude_account_home or "").strip()
+        if legacy:
+            return Path(legacy).expanduser().parent / "claude-accounts"
+        return Path.home() / ".flux" / "claude-accounts"
 
     @property
     def key_vault_key_path(self) -> Path:

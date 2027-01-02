@@ -1,0 +1,43 @@
+{
+  "id": "063-claude-account-get-success",
+  "spec_id": "063",
+  "spec_section": "11.2",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/claude-account",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "dbd31892-919e-4b44-a9a0-55a8907c2207"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "logged_in": false,
+        "auth_mode": null,
+        "home": "<redacted-path>",
+        "binary": "<redacted-path>",
+        "binary_found": true,
+        "created_at": null,
+        "pending_login": null
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}

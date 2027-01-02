@@ -1,0 +1,18 @@
+[
+  {
+    "device_id": "dev-1",
+    "name": "书房的电脑",
+    "platform": "windows",
+    "version": "1.4.0",
+    "status": "online",
+    "last_seen_at": "2026-12-01T02:10:00Z"
+  },
+  {
+    "device_id": "dev-2",
+    "name": "笔记本",
+    "platform": "linux",
+    "version": null,
+    "status": "offline",
+    "last_seen_at": "2026-11-30T18:00:00Z"
+  }
+]

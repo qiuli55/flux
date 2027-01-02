@@ -133,7 +133,7 @@ def test_unsupported_model_is_disabled() -> None:
     assert capability.reason == "当前模型不支持思考档位"
 
 
-def test_unknown_level_string_is_rejected_not_treated_as_none() -> None:
+def test_unknown_requested_level_is_rejected_not_silently_dropped() -> None:
     """未知档位（turbo / ultra）必须中文拒绝，不能折成「关闭」放行。
 
     这里用完整支持四个档位的 codex：拒绝来自「值本身不认识」，而不是引擎能力不足；
