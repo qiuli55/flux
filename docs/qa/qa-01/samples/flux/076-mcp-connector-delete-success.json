@@ -1,0 +1,38 @@
+{
+  "id": "076-mcp-connector-delete-success",
+  "spec_id": "076",
+  "spec_section": "13.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/mcp-connectors/c260ec2b2e5a44999e272971f47877b4",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "8bce6174-325b-4d7a-9a4c-27088bdcdcc4"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "removed": true,
+        "id": "c260ec2b2e5a44999e272971f47877b4"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}
