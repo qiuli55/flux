@@ -34,7 +34,7 @@ import top.qiuli55.flux.mobile.data.TaskContextUsage
  *
  * 断言：
  *  - 发送 / 加号 / 盾牌三个按钮都完整落在输入卡根容器内，宽度 >= 48dp，可点击；
- *  - Agent 触发器只显示官方图标（名称不进触发器，放在 contentDescription / 下拉菜单里）；
+ *  - Agent 触发器只显示运行时图标（名称不进触发器，放在 contentDescription / 下拉菜单里）；
  *  - 模型名很短（正常路径）时同样成立；
  *  - 空输入时发送按钮禁用（与 V2ChatScreen 现有行为一致）。
  *

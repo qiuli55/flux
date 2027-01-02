@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | Noto Serif CJK SC Regular、Bold | [Noto CJK](https://github.com/notofonts/noto-cjk)，SIL Open Font License 1.1 | [版权与许可全文](apps/mobile-controller/core/designsystem/src/main/assets/licenses/noto-serif-sc-OFL.txt) |
 | OpenCode 图标 | [OpenCode](https://github.com/sst/opencode)，保留上游 MIT 声明。图形取自官方 favicon，去掉背景并转换为 Android 矢量资源 | [上游 MIT 全文](apps/mobile-controller/app/src/main/assets/licenses/opencode-MIT.txt) |
-| Claude Code、Codex 图标 | 分别取自 Claude Code 文档与 OpenAI 官网。未发现随原图提供的独立开源许可，重新分发前请核实所需授权 | [图标来源及转换说明](apps/mobile-controller/app/src/main/assets/AGENT_ICONS_ATTRIBUTION.md) |
-| Avalonia 标识 | [Avalonia](https://github.com/AvaloniaUI/Avalonia) 项目标识，保留原权利人的权利 | [历史桌面项目中的图标](apps/desktop-avalonia/Assets/avalonia-logo.ico) |
 | Gradle Wrapper | [Gradle 8.9](https://github.com/gradle/gradle/tree/v8.9.0)，Apache License 2.0 | [Wrapper](apps/mobile-controller/gradle/wrapper/) 和 [Apache 2.0 全文](apps/mobile-controller/app/src/main/assets/licenses/Apache-2.0.txt) |
+
+Android 中的 Claude Code 和 Codex 使用 [Flux 自绘的运行时标记](apps/mobile-controller/app/src/main/assets/AGENT_ICONS_ATTRIBUTION.md)。这些标记用于区分 Agent，产品名称及商标归相应权利人所有。
 
 ## 构建时引入的软件
 

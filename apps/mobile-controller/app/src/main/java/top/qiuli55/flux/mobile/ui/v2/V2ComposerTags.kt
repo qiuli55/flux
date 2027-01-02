@@ -14,9 +14,9 @@ internal object V2ComposerTags {
     const val TOOLBAR = "v2_composer_toolbar"
     const val ATTACH = "v2_composer_attach"
     const val SWARM_ICON = "v2_composer_swarm_icon"
-    /** Agent 触发器（只有官方运行时图标；名称在 contentDescription 与下拉菜单里）。 */
+    /** Agent 触发器（只有运行时图标；名称在 contentDescription 与下拉菜单里）。 */
     const val AGENT_BUTTON = "v2_composer_agent"
-    /** 触发器里的官方运行时图标。 */
+    /** 触发器里的运行时图标。 */
     const val AGENT_ICON = "v2_composer_agent_icon"
     /** 旧的 Agent·模型 chip 容器名保留，测试与日志仍可用。 */
     const val MODEL_CHIP = "v2_composer_model_chip"

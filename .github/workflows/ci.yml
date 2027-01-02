@@ -74,6 +74,12 @@ jobs:
       - name: 类型检查与构建（tsc -b && vite build）
         run: npm run build
 
+      - name: 校验 Web 构建产物的许可和依赖声明
+        run: |
+          cmp ../../LICENSE dist/LICENSE.txt
+          test -s dist/THIRD_PARTY_NOTICES.txt
+          grep -q '^react@' dist/THIRD_PARTY_NOTICES.txt
+
       - name: 单元测试（vitest run）
         run: npm test
 

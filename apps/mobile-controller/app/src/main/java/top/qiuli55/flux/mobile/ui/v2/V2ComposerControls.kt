@@ -44,13 +44,13 @@ import top.qiuli55.flux.mobile.data.TaskContextUsage
 import java.text.NumberFormat
 
 /**
- * 输入栏右侧的小控件：Agent 官方图标、上下文占用环、模型线框立方体。
+ * 输入栏右侧的小控件：Agent 运行时图标、上下文占用环、模型线框立方体。
  *
  * 这些控件只改变输入栏的排列与入口，不改变对话页的整体信息架构；
  * 深浅色都从 [V2Colors] 取色，图标填充色由 values / values-night 资源切换。
  */
 
-/** runtime → 官方图标资源；未知 runtime 返回 null，由调用方回落中性占位。 */
+/** runtime → 运行时图标资源；未知 runtime 返回 null，由调用方回落中性占位。 */
 @DrawableRes
 internal fun agentRuntimeIconRes(runtime: String): Int? = when (runtime.trim().lowercase()) {
     "claude-code", "claude_code", "claude" -> R.drawable.ic_agent_claude_code
@@ -59,7 +59,7 @@ internal fun agentRuntimeIconRes(runtime: String): Int? = when (runtime.trim().l
     else -> null
 }
 
-/** Agent 官方图标（带圆角底），未知 runtime 用中性机器人图标，不伪造官方标。 */
+/** Agent 运行时图标（带圆角底），未知 runtime 用中性机器人图标，不伪造官方标。 */
 @Composable
 internal fun AgentRuntimeIcon(
     runtime: String,
@@ -92,7 +92,7 @@ internal fun AgentRuntimeIcon(
 }
 
 /**
- * Agent 触发器：只画官方运行时图标，不再显示 Agent 名称。
+ * Agent 触发器：只画运行时图标，不再显示 Agent 名称。
  *
  * 视觉尺寸向旁边的权限盾牌靠拢（外 48dp 触摸目标 / 内 32dp 圆钮）；
  * 名称放在 contentDescription 和点开后的下拉菜单里，避免名字后拖出一长截空尾。

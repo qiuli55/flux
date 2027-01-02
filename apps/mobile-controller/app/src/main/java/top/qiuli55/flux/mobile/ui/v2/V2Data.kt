@@ -18,7 +18,7 @@ data class V2Agent(
     val tint: Color,
     /** 是否原生逐 token 流式；false 时界面标注「非逐字流式」。 */
     val nativeStreaming: Boolean = true,
-    /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配官方图标。 */
+    /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配运行时图标。 */
     val runtime: String = "",
     val permissionModes: List<String> = emptyList(),
     val sdkReady: Boolean? = null,
