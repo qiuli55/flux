@@ -11,6 +11,11 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [folders, setFolders] = useState<Record<string, string[]>>(() => {
+    try { return JSON.parse(window.localStorage.getItem("flux.workspace.project-folders") ?? "{}") as Record<string, string[]>; }
+    catch { return {}; }
+  });
   const workspace = useDesktopWorkspace();
   const queryClient = useQueryClient();
   const projectList = useQuery({ queryKey: ["workspace-projects"], queryFn: api.listProjects, enabled: Boolean(workspace) });
@@ -23,8 +28,7 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
       void queryClient.invalidateQueries({ queryKey: ["workspace-projects"] });
       workspace?.selectProject(project.id);
       setProjectName("");
-      setOpen(false);
-      trigger.current?.focus();
+      setCreating(false);
     },
   });
   const desktop = platform.desktop;
@@ -70,7 +74,15 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
     setError("");
     try {
       const nextRoot = await desktop.chooseWorkspaceRoot();
-      if (nextRoot) setRoot(nextRoot);
+      if (nextRoot) {
+        setRoot(nextRoot);
+        if (workspace?.projectId) {
+          const next = { ...folders, [workspace.projectId]: [...new Set([...(folders[workspace.projectId] ?? []), nextRoot])] };
+          setFolders(next);
+          window.localStorage.setItem("flux.workspace.project-folders", JSON.stringify(next));
+          window.dispatchEvent(new Event("flux:workspace-folders-changed"));
+        }
+      }
       setOpen(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法打开工作目录");
@@ -139,25 +151,37 @@ export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
                     </button>
                   ))}
                 </div>
-                <form className="flux-workspace-register" onSubmit={(event) => {
+                <div className="flux-workspace-project-actions">
+                  <button type="button" className="flux-workspace-open" onClick={() => setCreating((value) => !value)}>
+                    <Icon name="plus" /><span>{creating ? "取消新建项目" : "新建项目"}</span>
+                  </button>
+                  {workspace.projectId ? <button type="button" className="flux-workspace-open" disabled={busy || !desktop} onClick={() => void choose()}>
+                    <Icon name="folderplus" /><span>{busy ? "正在选择文件夹…" : "添加本地文件夹…"}</span>
+                  </button> : null}
+                </div>
+                {creating ? <form className="flux-workspace-register" onSubmit={(event) => {
                   event.preventDefault();
                   if (projectName.trim() && !createProject.isPending) createProject.mutate();
                 }}>
                   <input aria-label="项目名称" placeholder="项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
                   <button type="submit" className="flux-workspace-open" disabled={!projectName.trim() || createProject.isPending}>登记项目</button>
                   {createProject.isError ? <p role="alert">{createProject.error.message}</p> : null}
-                </form>
+                </form> : null}
+                {workspace.projectId && (folders[workspace.projectId] ?? []).length > 0 ? <div className="flux-workspace-folders" aria-label="项目文件夹">
+                  <div className="flux-workspace-menu-label">项目文件夹</div>
+                  {(folders[workspace.projectId] ?? []).map((folder) => <div key={folder} title={folder} className="flux-workspace-folder"><Icon name="folder" /><span>{folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder}</span></div>)}
+                </div> : null}
               </>
             ) : null}
-            <button
+            {!workspace?.projectId ? <button
               type="button"
               className="flux-workspace-open"
               onClick={() => void choose()}
               disabled={busy || !desktop}
             >
               <span>▣</span>
-              {busy ? "正在打开…" : "打开本地文件夹…"}
-            </button>
+              {busy ? "正在打开…" : "选择本地文件夹…"}
+            </button> : null}
             {onOverview ? (
               <button type="button" className="flux-workspace-open" onClick={() => {
                 setOpen(false);

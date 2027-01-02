@@ -1,8 +1,8 @@
 package top.qiuli55.flux.mobile.data
 
 import android.net.Uri
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
@@ -33,15 +33,27 @@ data class FluxResolvedTask(
 data class FluxResolvedChecks(val passed: Int, val total: Int)
 
 object FluxWorkLinkBus {
-    private val references = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val events = references.asSharedFlow()
+    private val pending = MutableStateFlow<String?>(null)
+    val events = pending.asStateFlow()
 
     fun publish(uri: Uri?) {
         if (uri?.scheme != "flux" || uri.host != "work" || uri.path != "/open") return
-        uri.getQueryParameter("ref")?.takeIf { it.isNotBlank() }?.let(references::tryEmit)
+        publishReference(uri.getQueryParameter("ref"))
     }
 
-    fun peek(): String? = references.replayCache.lastOrNull()
+    internal fun publishReference(reference: String?) {
+        val trimmed = reference?.trim().orEmpty()
+        if (trimmed.isEmpty()) return
+        pending.value = trimmed
+    }
+
+    fun peek(): String? = pending.value
+
+    fun consume(reference: String? = null): String? {
+        val current = pending.value ?: return null
+        if (reference != null && current != reference) return null
+        return if (pending.compareAndSet(current, null)) current else null
+    }
 }
 
 private val linkJson = Json { ignoreUnknownKeys = true }

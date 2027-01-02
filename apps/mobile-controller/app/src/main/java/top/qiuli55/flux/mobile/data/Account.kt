@@ -146,6 +146,10 @@ interface CloudAuthApi {
     suspend fun resetPassword(email: String, code: String, newPassword: String): String
 }
 
+interface BuiltinModelsApi {
+    suspend fun builtinModels(accessToken: String): BuiltinModelStatus
+}
+
 internal const val INVALID_WEB_SESSION_URL = "账号云返回的登录链接无效"
 
 private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1")
@@ -208,7 +212,7 @@ internal fun validateWebSessionUrl(raw: String, cloudUrl: String): String {
 }
 
 /** 账号云 REST 客户端：登录 / 换取 / 续期 / 设备列表 / 注册与找回密码。 */
-class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) : CloudAuthApi {
+class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) : CloudAuthApi, BuiltinModelsApi {
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
@@ -314,6 +318,9 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
     suspend fun checkAccess(accessToken: String) {
         getJson("api/auth/me", accessToken)
     }
+
+    override suspend fun builtinModels(accessToken: String): BuiltinModelStatus =
+        parseBuiltinModelStatus(getJson("api/me/builtin-models/status", accessToken))
 
     suspend fun refresh(refreshToken: String): AccountSession =
         toSession(

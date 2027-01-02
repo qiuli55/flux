@@ -31,7 +31,9 @@ import type {
   Task,
   TaskMessage,
   TerminalEvent,
+  DshModels,
 } from "../api/types";
+import { isPermissionMode, type PermissionMode } from "../api/types";
 import { openCommandPalette, setIdeIntentHandler, type IdeIntent } from "../app/commands";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { parseUnifiedDiff } from "../app/diff";
@@ -51,6 +53,11 @@ import { StreamTimeline } from "../components/stream/StreamTimeline";
 import { ensureRunningSnapshot } from "../components/stream/streamModel";
 import { useTaskStream } from "../components/stream/useTaskStream";
 import { buildCompletionMessages, type AiCompletionInput } from "../utils/completion";
+import { ComposerAttachmentMenu, type AttachmentItem } from "../components/solo/ComposerAttachmentMenu";
+import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
+import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
+import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
+import { usePrefs } from "../shell/prefs";
 
 const HumanTerminalPanel = lazy(() => import("../components/terminal/HumanTerminalPanel")
   .then((module) => ({ default: module.HumanTerminalPanel })));
@@ -425,6 +432,15 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   onOpenSettings: () => void;
 }) {
   const desktopWorkspace = useDesktopWorkspace();
+  const prefs = usePrefs();
+  const builtin = useBuiltinModelSelection("dsh");
+  const [agentAttachments, setAgentAttachments] = useState<AttachmentItem[]>([]);
+  const [agentModelChoices, setAgentModelChoices] = useState<DshModels | null>(null);
+  const [agentModel, setAgentModel] = useState(() => window.localStorage.getItem("flux.ide.agent.model") ?? "");
+  const [agentPermission, setAgentPermission] = useState<PermissionMode>(() => {
+    const saved = window.localStorage.getItem("flux.ide.agent.permission");
+    return isPermissionMode(saved) ? saved : prefs.permissionMode;
+  });
   const desktopMode = Boolean(desktopWorkspace);
   const initializeProject = desktopWorkspace?.initializeProject;
   const sharedTaskId = desktopWorkspace?.taskId;
@@ -432,6 +448,10 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   const taskRefreshRef = useRef<(() => void) | null>(null);
   const taskBound = desktopMode && Boolean(sharedTaskId);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectFolders, setProjectFolders] = useState<Record<string, string[]>>(() => {
+    try { return JSON.parse(window.localStorage.getItem("flux.workspace.project-folders") ?? "{}") as Record<string, string[]>; }
+    catch { return {}; }
+  });
   const [localProjectId, setProjectId] = useState<string | null>(null);
   const projectId = desktopWorkspace ? desktopWorkspace.projectId : localProjectId;
   const agentScope = sharedTaskId ? `task:${sharedTaskId}` : projectId;
@@ -1575,6 +1595,36 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
   const boundTask = taskBound && task?.id === sharedTaskId ? task : null;
   const taskAgent = boundTask ? agents.find((candidate) => candidate.id === boundTask.agent_id) : null;
   const agentInputReady = taskBound ? Boolean(boundTask && !taskSending) : dshReady && !agentBusy;
+  const { mode: boundPermission, busy: boundPermissionBusy, change: changeBoundPermission } = useTaskPermissionMode({
+    taskId: boundTask?.id ?? null,
+    taskPermissionMode: boundTask?.permission_mode,
+    defaultMode: prefs.permissionMode,
+    onTaskUpdated: () => { void loadTask(projectId, true); },
+    onError: (reason) => setAgentError(errorMessage(reason)),
+  });
+  const agentModelGroups = useMemo(() => {
+    const groups = new Map<string, { value: string; label: string }[]>();
+    const choices = [
+      ...(agentModelChoices?.models ?? []).map((model) => ({ value: model, label: model, group: "Agent 自有订阅" })),
+      ...(agentModelChoices?.key_models ?? []).map((item) => ({ value: item.key_id + "::" + item.model, label: item.model + " · " + item.provider_title, group: item.key_name })),
+    ];
+    for (const choice of choices) {
+      const bucket = groups.get(choice.group) ?? [];
+      bucket.push({ value: choice.value, label: choice.label });
+      groups.set(choice.group, bucket);
+    }
+    return [...groups.entries()];
+  }, [agentModelChoices]);
+  useEffect(() => {
+    if (!dshReady) return;
+    let alive = true;
+    void api.getDshModels().then((models) => { if (alive) setAgentModelChoices(models); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [dshReady]);
+  const changeAgentPermission = useCallback((next: PermissionMode) => {
+    setAgentPermission(next);
+    window.localStorage.setItem("flux.ide.agent.permission", next);
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem(LS_AGENT_WIDTH, String(agentWidth));
@@ -1588,8 +1638,14 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
 
   /** 已绑定任务继续原会话，未绑定任务时下发增量 DSH 指令。 */
   const sendAgentInstruction = useCallback(async () => {
+    setAgentError(null);
     const text = agentDraft.trim();
     if (!text || !agentInputReady) return;
+    if (agentAttachments.some((item) => !item.id)) {
+      setAgentError("附件仍在上传，请完成后再发送；失败附件可先移除。");
+      return;
+    }
+    const attachmentIds = agentAttachments.filter((item) => item.id).map((item) => item.id);
     if (boundTask) {
       setTaskSending(true);
       setAgentError(null);
@@ -1597,9 +1653,22 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       resetStream();
       try {
         const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
-        await (terminal ? api.continueTask : api.sendTaskMessage)(boundTask.id, text);
+        const authorization = await builtin.authorizeTask(boundTask);
+        const paid = authorization
+          ? {
+            grantId: authorization.grantId,
+            clientMessageId: authorization.clientMessageId,
+            selectionRevision: boundTask.selection_revision ?? 1,
+          }
+          : undefined;
+        if (terminal) {
+          await api.continueTask(boundTask.id, text, undefined, paid, attachmentIds);
+        } else {
+          await api.sendTaskMessage(boundTask.id, text, paid, attachmentIds);
+        }
         if (currentAgentScope.current === agentScope) {
           setAgentDraft((current) => current === agentDraft ? "" : current);
+          setAgentAttachments([]);
           await loadTask(projectId, true);
         }
       } catch (error) {
@@ -1624,16 +1693,29 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
     setAgentError(null);
     setAgentBusy(true);
     try {
+      const paidModel = builtin.selectedOffer;
+      const authorization = paidModel ? await builtin.authorize() : null;
+      const [keyId, model] = agentModel.includes("::") ? agentModel.split("::", 2) : [null, agentModel];
       const run = await api.startDshRun(
         text,
         agentSessionRef.current || undefined,
         undefined,
-        undefined,
-        undefined,
-        undefined,
+        paidModel?.model ?? (model || undefined),
+        paidModel ? null : (keyId || null),
+        agentPermission,
         undefined,
         sharedTaskId,
+        authorization && paidModel ? {
+          grantId: authorization.grantId,
+          clientMessageId: authorization.clientMessageId,
+          model: paidModel.model,
+          offerId: paidModel.offerId,
+          priceVersion: paidModel.priceVersion,
+          selectionRevision: 1,
+        } : undefined,
+        attachmentIds,
       );
+      setAgentAttachments([]);
       window.localStorage.setItem(agentSessionKey(agentScope), run.session_id);
       if (currentAgentScope.current !== agentScope) {
         const turns = readAgentChat(agentScope).map((turn) => (turn.id === replyId ? { ...turn, runId: run.run_id } : turn));
@@ -1654,7 +1736,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setAgentBusy(false);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn)));
     }
-  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
+  }, [agentInputReady, agentDraft, agentAttachments, agentModel, agentPermission, agentScope, boundTask, builtin, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
 
   /** 停止当前 Run（进程树清干净才返回，见后端 interrupt 契约） */
   const stopAgentRun = useCallback(async () => {
@@ -1734,6 +1816,19 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
 
   const tree = useMemo(() => buildTree(entries), [entries]);
   const rootName = treeRoot ? (treeRoot.split("/").filter(Boolean).pop() ?? treeRoot) : "工作区";
+  const activeProjectName = projects.find((project) => project.id === projectId)?.name ?? "未登记项目";
+  const activeProjectFolders = projectFolders[projectId ?? ""] ?? [];
+  const visibleProjectFolders = activeProjectFolders.length > 0
+    ? activeProjectFolders
+    : treeRoot ? [treeRoot] : [];
+  useEffect(() => {
+    const refresh = () => {
+      try { setProjectFolders(JSON.parse(window.localStorage.getItem("flux.workspace.project-folders") ?? "{}") as Record<string, string[]>); }
+      catch { setProjectFolders({}); }
+    };
+    window.addEventListener("flux:workspace-folders-changed", refresh);
+    return () => window.removeEventListener("flux:workspace-folders-changed", refresh);
+  }, []);
 
   useEffect(() => {
     const keyword = search.trim();
@@ -2337,7 +2432,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       </header> : null}
 
       <div className="ide-body">
-        {active && desktopWorkspace?.embeddedEnabled ? (
+        {active && desktopWorkspace?.embeddedEnabled && !filesCollapsed ? (
           <EmbeddedIdeSurface projectId={projectId} taskId={sharedTaskId ?? null} changeId={activeTab === CHANGES_TAB ? focusedChangeId : null} />
         ) : null}
         {desktopMode ? (
@@ -2468,9 +2563,14 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
                     <div className="t-row" tabIndex={0} aria-label="工作区根目录">
                       <span className="t-chev">▾</span>
                       <FileIcon kind="folder-open" />
-                      <span className="t-name">{rootName}</span>
+                      <span className="t-name">{activeProjectName}</span>
                     </div>
-                    <ul>{renderNodes(tree)}</ul>
+                    <ul>
+                      {visibleProjectFolders.map((folder) => <li key={folder} className="open">
+                        <div className="t-row" title={folder}><span className="t-chev">▾</span><FileIcon kind="folder-open" /><span className="t-name">{folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder}</span></div>
+                        {folder.replace(/[\\/]+$/, "") === treeRoot.replace(/[\\/]+$/, "") ? <ul>{renderNodes(tree)}</ul> : null}
+                      </li>)}
+                    </ul>
                   </li>
                 </ul>
               )}
@@ -3060,6 +3160,39 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
               }}
             />
             <div className="ag-compose-foot">
+              <div className="ag-compose-controls s-compose-controls">
+                <ComposerAttachmentMenu
+                attachments={agentAttachments}
+                onChange={setAgentAttachments}
+                onOpenTools={() => document.querySelector<HTMLElement>(".ag-context summary")?.click()}
+                modelSelect={<select
+                  aria-label="模型来源"
+                  className="ap-select"
+                  value={builtin.selectedOffer ? "flux:" + builtin.selectedOffer.model : agentModel}
+                  disabled={agentBusy || taskSending || builtin.loading}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value.startsWith("flux:")) builtin.setSelectedModel(value.slice(5));
+                    else {
+                      builtin.setSelectedModel("");
+                      setAgentModel(value);
+                      if (value) window.localStorage.setItem("flux.ide.agent.model", value);
+                      else window.localStorage.removeItem("flux.ide.agent.model");
+                    }
+                  }}
+                >
+                  <option value="">默认模型</option>
+                  {builtin.offers.map((offer) => <option key={offer.offerId} value={"flux:" + offer.model}>Flux · {offer.displayName}</option>)}
+                  {agentModelGroups.map(([group, choices]) => <optgroup key={group} label={group}>{choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</optgroup>)}
+                </select>}
+              />
+              <PermissionModeSelect
+                value={boundTask ? boundPermission : agentPermission}
+                disabled={!agentInputReady || boundPermissionBusy}
+                onChange={(next) => { if (boundTask) void changeBoundPermission(next); else changeAgentPermission(next); }}
+              />
+            </div>
+
               <span className="ag-compose-hint">
                 {task ? `当前任务 ${task.id.slice(0, 8)}` : "未绑定任务 · DSH 直接在全局工作区改码"}
               </span>
@@ -3072,7 +3205,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
                 disabled={!agentInputReady || !agentDraft.trim()}
                 onClick={() => void sendAgentInstruction()}
               >
-                发送
+                <span aria-hidden="true">↑</span><span className="sr-only">发送</span>
               </button>
             </div>
           </div>

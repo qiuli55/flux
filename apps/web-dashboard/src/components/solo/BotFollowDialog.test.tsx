@@ -34,4 +34,38 @@ describe("Bot 跟进分享", () => {
     expect(await screen.findByText("当前没有已验证的 Bot 连接。请先完成账号和单台设备配对，再回来分享。")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "确认并创建邀请" })).toBeNull();
   });
+
+  it("切换目标 Bot 时重置 client_request_id 并重新确认预览", async () => {
+    vi.mocked(botLinksApi.targets).mockResolvedValue([
+      { id: "bot-1", alias: "个人助理", verified: true },
+      { id: "bot-2", alias: "团队通知", verified: true },
+    ]);
+    vi.mocked(botLinksApi.create)
+      .mockRejectedValueOnce(new Error("temporary error"))
+      .mockResolvedValueOnce({
+        link_ref: "link-2",
+        bot_target: { id: "bot-2", alias: "团队通知", verified: true },
+        fields: ["status", "checks", "locator"],
+        expires_at: "2026-12-28T09:00:00Z",
+        invite: "invite-bot-2",
+      });
+    render(<BotFollowDialog taskId="task-1" onClose={() => undefined} />);
+    const select = await screen.findByLabelText("私聊对象");
+    fireEvent.change(select, { target: { value: "bot-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "预览分享内容" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认并创建邀请" }));
+    await waitFor(() => expect(botLinksApi.create).toHaveBeenCalledTimes(1));
+    const firstRequestId = vi.mocked(botLinksApi.create).mock.calls[0]?.[0]?.client_request_id;
+
+    fireEvent.change(select, { target: { value: "bot-2" } });
+    expect(screen.queryByRole("button", { name: "确认并创建邀请" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "预览分享内容" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认并创建邀请" }));
+    await waitFor(() => expect(botLinksApi.create).toHaveBeenCalledTimes(2));
+    const secondRequestId = vi.mocked(botLinksApi.create).mock.calls[1]?.[0]?.client_request_id;
+
+    expect(firstRequestId).toBeTruthy();
+    expect(secondRequestId).toBeTruthy();
+    expect(secondRequestId).not.toBe(firstRequestId);
+  });
 });

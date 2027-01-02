@@ -17,6 +17,9 @@ export function BotFollowDialog({ taskId, onClose }: { taskId: string; onClose: 
   const [link, setLink] = useState<BotLink | null>(null);
   const [previewed, setPreviewed] = useState(false);
   const requestId = useRef(crypto.randomUUID());
+  useEffect(() => {
+    requestId.current = crypto.randomUUID();
+  }, [taskId, targetId]);
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -63,7 +66,15 @@ export function BotFollowDialog({ taskId, onClose }: { taskId: string; onClose: 
           {loading ? <p role="status">正在核对已配对的 Bot…</p> : targets.length ? (
             <>
               <label htmlFor="bot-follow-target">私聊对象</label>
-              <select id="bot-follow-target" value={targetId} onChange={(event) => setTargetId(event.target.value)}>
+              <select
+                id="bot-follow-target"
+                value={targetId}
+                onChange={(event) => {
+                  setTargetId(event.target.value);
+                  setPreviewed(false);
+                  setError("");
+                }}
+              >
                 <option value="">选择已配对的 Bot</option>
                 {targets.map((target) => <option key={target.id} value={target.id}>{target.alias}</option>)}
               </select>

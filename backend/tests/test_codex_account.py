@@ -5,15 +5,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from flux.config import Settings
+from flux.core.agent_runtime import codex_account as codex_module
 from flux.core.agent_runtime.codex_account import (
     CodexAccountService,
     codex_proxy_env,
@@ -21,6 +24,7 @@ from flux.core.agent_runtime.codex_account import (
     parse_device_auth_output,
     sync_account_auth,
 )
+from flux.core.agent_runtime.runtimes import codex_server
 from flux.core.agent_runtime.runtimes.base import RUNTIME_CODEX
 from flux.core.agent_runtime.runtimes.cli import CliRuntime, _codex_config, _codex_provider_lines
 from flux.errors import ConfigurationError
@@ -133,8 +137,12 @@ def test_status_reports_account_but_never_leaks_tokens(tmp_path: Path) -> None:
     assert status["auth_mode"] == "chatgpt"
     assert status["email"] == "user@example.com"
     assert status["plan"] == "plus"
-    assert status["account_id"] == "acc-123"
+    # 槽 id 是 UUID；服务方账号 id 只作为元数据字段返回。
+    assert str(uuid.UUID(status["account_id"])) == status["account_id"]
+    assert status["provider_account_id"] == "acc-123"
     assert status["expires_at"] == "2030-01-01T00:00:00+00:00"
+    assert status["auth_expired"] is False
+    assert "expired" not in status
 
     dumped = json.dumps(status)
     assert "secret-access-token" not in dumped
@@ -352,3 +360,127 @@ def test_api_login_poll_never_return_tokens(client, monkeypatch: pytest.MonkeyPa
     assert state.status_code == 200
     assert state.json()["data"]["status"] == "pending"
     assert "secret" not in state.text
+
+
+def test_available_models_uses_primary_slot_for_implicit_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_auth(tmp_path)
+    settings = _settings(tmp_path)
+    service = CodexAccountService(settings)
+    primary_home = codex_module.primary_codex_account_home(settings)
+    assert primary_home != service.home
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["CODEX_HOME"] == str(primary_home)
+    assert captured["cwd"] == primary_home
+
+
+def test_available_models_keeps_explicit_profile_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    service = CodexAccountService(_settings(tmp_path), home=profile)
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["CODEX_HOME"] == str(profile)
+    assert captured["cwd"] == profile
+
+
+def test_available_models_preserves_configured_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    proxy = "http://10.99.0.1:7890"
+    service = CodexAccountService(_settings(tmp_path, codex_proxy=proxy), home=profile)
+    captured = {}
+
+    class Process:
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 0
+
+    def popen(*args: object, **kwargs: object) -> Process:
+        captured.update(kwargs)
+        return Process()
+
+    async def list_models(self: object) -> list[str]:
+        return ["gpt-test"]
+
+    monkeypatch.setattr(codex_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(codex_server.CodexAppServerSession, "list_models", list_models)
+
+    assert asyncio.run(service.available_models()) == ["gpt-test"]
+    assert captured["env"]["HTTP_PROXY"] == proxy
+    assert captured["env"]["https_proxy"] == proxy
+
+
+def test_explicit_profile_auth_path_and_refresh_writeback_stay_in_profile(
+    tmp_path: Path,
+) -> None:
+    settings = _settings(tmp_path)
+    _write_auth(tmp_path)
+    global_service = CodexAccountService(settings)
+    global_service.primary_account_id()
+    global_home = codex_module.primary_codex_account_home(settings)
+    global_before = (global_home / "auth.json").read_bytes()
+    profile = tmp_path / "profile"
+    profile_auth = global_home / "auth.json"
+    profile.mkdir()
+    profile_auth = profile / "auth.json"
+    profile_auth.write_bytes(global_before)
+    revision = profile_auth.stat().st_mtime_ns
+    run_home = tmp_path / "run"
+    run_home.mkdir()
+    refreshed = json.loads(global_before)
+    refreshed["tokens"]["refresh_token"] = "profile-refreshed-token"
+    (run_home / "auth.json").write_text(json.dumps(refreshed), encoding="utf-8")
+
+    profile_service = CodexAccountService(settings, home=profile)
+    assert profile_service.auth_path == profile_auth
+    codex_module.save_refreshed_account_auth(str(run_home), profile_service.home, revision)
+
+    assert json.loads(profile_auth.read_text())["tokens"]["refresh_token"] == (
+        "profile-refreshed-token"
+    )
+    assert (global_home / "auth.json").read_bytes() == global_before

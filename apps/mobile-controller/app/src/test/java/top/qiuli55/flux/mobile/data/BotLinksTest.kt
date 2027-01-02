@@ -13,4 +13,15 @@ class BotLinksTest {
         assertEquals(12L, task.sourceRevision)
         assertEquals(2, task.checks?.passed)
     }
+
+    @Test
+    fun replaysWorkLinkReferenceAcrossColdStartUntilConsumed() {
+        FluxWorkLinkBus.consume()
+        FluxWorkLinkBus.publishReference("open-ref-cold-start")
+        assertEquals("open-ref-cold-start", FluxWorkLinkBus.peek())
+        assertEquals("open-ref-cold-start", FluxWorkLinkBus.events.value)
+        assertEquals("open-ref-cold-start", FluxWorkLinkBus.consume("open-ref-cold-start"))
+        assertEquals(null, FluxWorkLinkBus.peek())
+        assertEquals(null, FluxWorkLinkBus.consume())
+    }
 }

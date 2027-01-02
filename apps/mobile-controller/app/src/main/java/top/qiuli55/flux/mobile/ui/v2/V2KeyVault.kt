@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.data.FluxEnv
-import top.qiuli55.flux.mobile.data.CloudApi
 import top.qiuli55.flux.mobile.data.ModelProfile
 import top.qiuli55.flux.mobile.data.ModelInfo
 import androidx.compose.foundation.text.KeyboardOptions
@@ -695,45 +694,11 @@ private fun KeyPill(text: String, tint: Color) {
 
 @Composable
 private fun PersonalGatewayCard() {
-    val scope = rememberCoroutineScope()
-    val uri = androidx.compose.ui.platform.LocalUriHandler.current
-    var owner by remember { mutableStateOf("") }
-    var bound by remember { mutableStateOf<Boolean?>(null) }
-    var editing by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
-    var secret by remember { mutableStateOf("") }
-    var issue by remember { mutableStateOf("") }
-    var pending by remember { mutableStateOf(false) }
-    fun update(token: String? = null) {
-        if (pending) return
-        pending = true
-        issue = ""
-        scope.launch {
-            try {
-                val session = FluxEnv.currentAccount() ?: return@launch
-                val identity = session.cloudUrl + "/" + session.username
-                check(owner.isEmpty() || owner == identity)
-                owner = identity
-                bound = CloudApi(session.cloudUrl).personalBinding(session, token)
-                editing = false
-                confirm = false
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                issue = "未能确认绑定，请检查令牌或刷新状态"
-            } finally {
-                secret = ""
-                pending = false
-            }
-        }
-    }
-    LaunchedEffect(Unit) { update() }
-    if (owner.isEmpty()) return
     WhiteCard(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
-                    "Flux 内置 · New API",
+                    "Flux 内置模型",
                     15.5f,
                     V2Colors.ink,
                     FontWeight.SemiBold,
@@ -741,62 +706,15 @@ private fun PersonalGatewayCard() {
                     maxLines = 1,
                 )
                 Spacer(Modifier.width(8.dp))
-                KeyPill(
-                    when (bound) {
-                        true -> "已绑定"
-                        false -> "未绑定"
-                        null -> "读取中"
-                    },
-                    if (bound == true) V2Colors.emerald else V2Colors.ink(.55f),
-                )
+                KeyPill("自动配置", V2Colors.emerald)
             }
             Spacer(Modifier.height(5.dp))
-            Label(when (bound) {
-                true -> "在支持的 Agent 中选择内置模型，使用个人网关额度"
-                false -> "绑定自己的模型令牌，额度由 New API 管理"
-                null -> "正在获取绑定状态"
-            }, 12f, V2Colors.ink(.62f), maxLines = 2)
-            Spacer(Modifier.height(12.dp))
-            if (editing) {
-                KeyField("New API 令牌 · 加密保存在账号云", secret, { secret = it }, "sk-…",
-                    password = true, secret = true, enabled = !pending)
-                Spacer(Modifier.height(8.dp))
-            }
-            if (issue.isNotEmpty()) {
-                Label(issue, 12f, V2Colors.accent)
-                Spacer(Modifier.height(8.dp))
-            }
-            if (confirm) {
-                Label("解绑后，使用该令牌的任务将无法继续调用模型。", 12f, V2Colors.accent)
-                Spacer(Modifier.height(8.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (editing || confirm) {
-                    SmallPill("取消", enabled = !pending) { secret = ""; editing = false; confirm = false }
-                    SmallPill(if (confirm) "确认解绑" else "验证并保存", primary = true,
-                        enabled = !pending && (confirm || secret.isNotBlank())) { update(if (confirm) "" else secret.trim()) }
-                } else {
-                    SmallPill(if (bound == true) "更换" else "绑定", primary = true, enabled = !pending) { editing = true }
-                    if (bound == true) SmallPill("解绑", enabled = !pending) { confirm = true }
-                    SmallPill("刷新", enabled = !pending) { update() }
-                }
-            }
-            if (bound == true && !editing && !confirm) {
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Label(
-                        "充值前请确认浏览器登录的是令牌所属账号，入账以网关为准。",
-                        11f,
-                        V2Colors.ink(.50f),
-                        modifier = Modifier.weight(1f),
-                        maxLines = 3,
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    SmallPill("New API 充值") {
-                        runCatching { uri.openUri("https://api.qiuli55.top/wallet") }.onFailure { issue = "无法打开浏览器" }
-                    }
-                }
-            }
+            Label(
+                "登录 Flux 账号后自动配置，可直接在支持的 Agent 中选择内置模型。",
+                12f,
+                V2Colors.ink(.62f),
+                maxLines = 2,
+            )
         }
     }
     Spacer(Modifier.height(14.dp))

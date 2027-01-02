@@ -26,6 +26,10 @@ import { PermissionModeSelect } from "../permission/PermissionModeSelect";
 import { ThinkingLevelSelect } from "../thinking/ThinkingLevelSelect";
 import { usePrefs } from "../../shell/prefs";
 import { StructuredMessageCard } from "../solo/MessageCards";
+import { agentDisplayName } from "../../utils/agentDisplayName";
+import { ComposerAttachmentMenu } from "../solo/ComposerAttachmentMenu";
+import type { AttachmentItem } from "../solo/ComposerAttachmentMenu";
+import { useBuiltinModelSelection } from "../solo/useBuiltinModelSelection";
 
 /** 对话里的一条：用户指令，或 Agent 的回执 */
 export interface AgentTurn {
@@ -160,8 +164,10 @@ export function AgentChatPanel({
   composeTop,
 }: Props) {
   const prefs = usePrefs();
+  const builtin = useBuiltinModelSelection("dsh");
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [draft, setDraft] = useState("");
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [busy, setBusy] = useState(false);
   // 本面板每一轮 DSH Run 的权限模式；默认取设置的默认值，按会话记住上次选择。
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
@@ -202,7 +208,7 @@ export function AgentChatPanel({
             value: model,
             label: model,
             keyId: null,
-            group: "内置模型",
+            group: "Agent 自有订阅",
           })),
           ...data.key_models.map((item) => ({
             value: `${item.key_id}::${item.model}`,
@@ -236,9 +242,6 @@ export function AgentChatPanel({
   }, [modelChoices, selectedModel, storageKey]);
 
   const selectedLabel = modelChoices.find((choice) => choice.value === selectedModel)?.label;
-  const selectedFromVault = Boolean(
-    modelChoices.find((choice) => choice.value === selectedModel)?.keyId,
-  );
   /** 模型下拉按「内置模型 / 密钥库账号」分栏（optgroup），不做连通状态标记。 */
   const modelGroups = useMemo(() => {
     const groups = new Map<string, ModelChoice[]>();
@@ -279,8 +282,13 @@ export function AgentChatPanel({
 
   /** 下发一条指令：起一次 DSH Run */
   const send = useCallback(async () => {
+    setError(null);
     const text = draft.trim();
     if (!text || busy) return;
+    if (attachments.some((item) => !item.id)) {
+      setError("附件仍在上传，请完成后再发送；失败附件可先移除。");
+      return;
+    }
     if (!dshReady) {
       setError("DSH 运行时未启用，无法下发指令");
       return;
@@ -297,6 +305,8 @@ export function AgentChatPanel({
     setBusy(true);
     onRunStartRef.current?.();
     try {
+      const paidModel = builtin.selectedOffer;
+      const authorization = paidModel ? await builtin.authorize() : null;
       const [keyId, model] = selectedModel.includes("::")
         ? selectedModel.split("::", 2)
         : [null, selectedModel];
@@ -304,13 +314,24 @@ export function AgentChatPanel({
         text,
         sessionRef.current || undefined,
         agentId,
-        model || undefined,
+        paidModel?.model ?? (model || undefined),
         keyId || null,
         permissionMode,
         // 单 Agent 对话固定走内置 DSH，档位能力恒为不支持，因此不会发送思考档位。
         CHAT_THINKING_CAPABILITY.supported ? thinkingLevel : undefined,
+        undefined,
+        authorization && paidModel ? {
+          grantId: authorization.grantId,
+          clientMessageId: authorization.clientMessageId,
+          model: paidModel.model,
+          offerId: paidModel.offerId,
+          priceVersion: paidModel.priceVersion,
+          selectionRevision: 1,
+        } : undefined,
+        attachments.filter((item) => item.id).map((item) => item.id),
       );
       sessionRef.current = run.session_id;
+      setAttachments([]);
       window.localStorage.setItem(`${storageKey}.session`, run.session_id);
       setRunId(run.run_id);
       setTurns((prev) =>
@@ -432,43 +453,12 @@ export function AgentChatPanel({
             <option value="">内置 DSH（默认）</option>
             {agents.map((agent) => (
               <option key={agent.id} value={agent.id}>
-                {agent.spec.name}
+                {agentDisplayName(agent.spec.name)}
                 {agent.spec.runtime && agent.spec.runtime !== "dsh" ? ` · ${agent.spec.runtime}` : ""}
               </option>
             ))}
           </select>
           <span className="ap-model">{dsh?.enabled ? `${dsh.provider}/${dsh.model}` : "DSH 未启用"}</span>
-        </div>
-      ) : null}
-
-      {dshReady && modelChoices.length > 0 ? (
-        <div className="agent-pick">
-          <span className="ap-label">模型</span>
-          <select
-            className="ap-select"
-            value={selectedModel}
-            disabled={busy}
-            onChange={(event) => {
-              const value = event.target.value;
-              setSelectedModel(value);
-              if (value) window.localStorage.setItem(`${storageKey}.model`, value);
-              else window.localStorage.removeItem(`${storageKey}.model`);
-            }}
-          >
-            <option value="">
-              默认（{dsh?.enabled ? `${dsh.provider}/${dsh.model}` : "运行时默认"}）
-            </option>
-            {modelGroups.map(([group, choices]) => (
-              <optgroup key={group} label={group}>
-                {choices.map((choice) => (
-                  <option key={choice.value} value={choice.value}>
-                    {choice.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <span className="ap-model">{selectedFromVault ? "来自密钥库" : "原生模型"}</span>
         </div>
       ) : null}
 
@@ -515,19 +505,6 @@ export function AgentChatPanel({
 
       <div className="ag-compose">
         {composeTop}
-        <div className="ag-compose-tools">
-          <ThinkingLevelSelect
-            value={thinkingLevel}
-            capability={CHAT_THINKING_CAPABILITY}
-            onChange={changeThinkingLevel}
-            disabled={busy}
-          />
-          <PermissionModeSelect
-            value={permissionMode}
-            onChange={changePermission}
-            disabled={busy}
-          />
-        </div>
         <textarea
           aria-label="Agent 指令"
           className="ag-input"
@@ -543,6 +520,36 @@ export function AgentChatPanel({
           }}
         />
         <div className="ag-compose-foot">
+        <div className="ag-compose-controls">
+          <ComposerAttachmentMenu attachments={attachments} onChange={setAttachments} onOpenTools={() => document.querySelector<HTMLButtonElement>('[data-tools-open]')?.click()} modelSelect={<select aria-label="模型来源" className="ap-select" value={builtin.selectedOffer ? `flux:${builtin.selectedOffer.model}` : selectedModel} disabled={busy || builtin.loading} onChange={(event) => {
+            const value = event.target.value;
+            if (value.startsWith("flux:")) builtin.setSelectedModel(value.slice(5));
+            else {
+              builtin.setSelectedModel("");
+              setSelectedModel(value);
+              if (value) window.localStorage.setItem(`${storageKey}.model`, value);
+              else window.localStorage.removeItem(`${storageKey}.model`);
+            }
+          }}>
+            <option value="">默认模型</option>
+            {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+            {modelGroups.map(([group, choices]) => <optgroup key={group} label={group}>{choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</optgroup>)}
+          </select>} />
+          <div className="ag-compose-tools">
+          <ThinkingLevelSelect
+            value={thinkingLevel}
+            capability={CHAT_THINKING_CAPABILITY}
+            onChange={changeThinkingLevel}
+            disabled={busy}
+          />
+          <PermissionModeSelect
+            value={permissionMode}
+            onChange={changePermission}
+            disabled={busy}
+          />
+          </div>
+        </div>
+
           <span className="ag-compose-hint">{composeHint}</span>
           {busy && runId ? (
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => void stop()}>
@@ -555,7 +562,7 @@ export function AgentChatPanel({
             disabled={!dshReady || busy || !draft.trim()}
             onClick={() => void send()}
           >
-            发送
+            <span aria-hidden="true">↑</span><span className="sr-only">发送</span>
           </button>
         </div>
       </div>

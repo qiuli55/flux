@@ -32,6 +32,7 @@ from flux.core.context.redact import redact
 from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.permissions.modes import normalize_mode
 from flux.core.task_engine.assistant import validate_confirmation_items
+from flux.core.task_engine.source_guard import ensure_task_source_usable
 from flux.enums import AgentInstallStatus, MemoryLayer, ModelSource, TaskStatus
 from flux.errors import AIOSError, BadRequestError, ConflictError, NotFoundError
 from flux.logging import get_logger
@@ -79,6 +80,8 @@ class TaskRunService:
             raise BadRequestError("请在助理创建的独立任务中开始执行")
         container = self._container
         task_uuid = task.id
+        # 来源已移除：绝不静默改用默认模型或其它密钥，必须在起 Run 前统一 422 拒绝。
+        ensure_task_source_usable(task)
 
         if confirmation_request is not None:
             items = validate_confirmation_items(

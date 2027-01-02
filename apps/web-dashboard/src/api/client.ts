@@ -87,8 +87,9 @@ function formatValidationDetails(details: unknown): string | null {
 }
 
 async function send(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
+  const blob = rawBody ?? (body instanceof Blob ? body : undefined);
   const headers: Record<string, string> = {};
-  if (rawBody !== undefined) headers["Content-Type"] = rawBody.type || "application/octet-stream";
+  if (blob !== undefined) headers["Content-Type"] = blob.type || "application/octet-stream";
   else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (
     typeof window !== "undefined" &&
@@ -102,7 +103,7 @@ async function send(method: string, path: string, body?: unknown, rawBody?: Blob
     return await fetch(`${API_BASE}${path}`, {
       method,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      body: rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined),
+      body: blob ?? (body !== undefined ? JSON.stringify(body) : undefined),
     });
   } catch {
     throw new ApiError("无法连接后端服务，请确认 Flux 后端已启动", "network_error", 0);
@@ -143,6 +144,7 @@ function query(params: Record<string, string | undefined>): string {
 }
 
 export type SubscriptionProfile = { id: string; name: string; logged_in: boolean; models: string[] };
+export type PaidMessageAuth = { grantId: string; clientMessageId: string; selectionRevision: number };
 const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
 
 export const api = {
@@ -151,6 +153,15 @@ export const api = {
     getData<BotLink>("POST", "/bot-links", body),
   deleteBotLink: (linkRef: string) => getData<{ revoked: boolean }>("DELETE", `/bot-links/${encodeURIComponent(linkRef)}`),
   resolveBotLink: (openRef: string) => getData<FluxResolvedTask>("POST", "/bot-links/resolve", { ref: openRef }),
+  uploadAttachment: (file: Blob, name?: string) => {
+    const fileName = name || ("name" in file && typeof (file as File).name === "string" ? (file as File).name : "") || "file";
+    return getData<UploadedAttachment>(
+      "POST",
+      `/uploads${query({ name: fileName, mime: file.type || undefined })}`,
+      undefined,
+      file,
+    );
+  },
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */
@@ -235,6 +246,8 @@ export const api = {
     permissionMode?: PermissionMode,
     thinkingLevel?: ThinkingLevel,
     taskId?: string | null,
+    paid?: { grantId: string; clientMessageId: string; model: string; offerId: string; priceVersion: string; selectionRevision: number },
+    attachmentIds: string[] = [],
   ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
@@ -245,8 +258,12 @@ export const api = {
       ...(permissionMode ? { permission_mode: permissionMode } : {}),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(taskId ? { task_id: taskId } : {}),
+      ...(paid ? { model_source: "flux", model: paid.model, offer_id: paid.offerId, price_version: paid.priceVersion, grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+      attachment_ids: attachmentIds,
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
+  getCommerceCatalog: (runtime: string) => getData<unknown>("GET", `/commerce/catalog${query({ runtime, mode: "normal" })}`),
+  getCommerceCapabilities: () => getData<unknown>("GET", "/commerce/capabilities"),
   /** 思考档位能力（后端是唯一权威：是否支持、可用档位、不支持的中文原因）。 */
   getThinkingCapability: (runtime: string, model = "") =>
     getData<ThinkingCapability>(
@@ -284,6 +301,13 @@ export const api = {
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
     model?: string | null;
+    model_source?: "native" | "byok" | "flux";
+    offer_id?: string;
+    price_version?: string;
+    selection_revision?: number;
+    client_message_id?: string;
+    grant_id?: string;
+    attachment_ids?: string[];
     key_id?: string | null;
     source_ref?: string;
     attachment_ids?: string[];
@@ -417,17 +441,52 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  uploadAttachment: (file: Blob, name: string) =>
-    getData<UploadedAttachment>(
-      "POST",
-      `/uploads${query({ name: name || "file", mime: file.type || undefined })}`,
-      undefined,
-      file,
-    ),
-  sendTaskMessage: (taskId: string, content: string, attachmentIds: string[] = [], clientMessageId?: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content, attachment_ids: attachmentIds, client_message_id: clientMessageId }),
-  continueTask: (taskId: string, content: string, failedChangeId?: string, attachmentIds: string[] = [], clientMessageId?: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId, attachment_ids: attachmentIds, client_message_id: clientMessageId }),
+  sendTaskMessage: (
+    taskId: string,
+    content: string,
+    paidOrAttachments?: PaidMessageAuth | string[],
+    attachmentsOrClientId?: string[] | string,
+    clientMessageId?: string,
+  ) => {
+    const isAttachmentArg = Array.isArray(paidOrAttachments);
+    const paid = isAttachmentArg ? undefined : paidOrAttachments;
+    const attachmentIds = isAttachmentArg
+      ? paidOrAttachments
+      : (Array.isArray(attachmentsOrClientId) ? attachmentsOrClientId : []);
+    const resolvedClientMessageId = isAttachmentArg
+      ? (typeof attachmentsOrClientId === "string" ? attachmentsOrClientId : undefined)
+      : (paid?.clientMessageId ?? clientMessageId);
+    return getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
+      content,
+      attachment_ids: attachmentIds,
+      ...(resolvedClientMessageId ? { client_message_id: resolvedClientMessageId } : {}),
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, selection_revision: paid.selectionRevision } : {}),
+    });
+  },
+  continueTask: (
+    taskId: string,
+    content: string,
+    failedChangeId?: string,
+    paidOrAttachments?: PaidMessageAuth | string[],
+    attachmentsOrClientId?: string[] | string,
+    clientMessageId?: string,
+  ) => {
+    const isAttachmentArg = Array.isArray(paidOrAttachments);
+    const paid = isAttachmentArg ? undefined : paidOrAttachments;
+    const attachmentIds = isAttachmentArg
+      ? paidOrAttachments
+      : (Array.isArray(attachmentsOrClientId) ? attachmentsOrClientId : []);
+    const resolvedClientMessageId = isAttachmentArg
+      ? (typeof attachmentsOrClientId === "string" ? attachmentsOrClientId : undefined)
+      : (paid?.clientMessageId ?? clientMessageId);
+    return getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
+      content,
+      failed_change_id: failedChangeId,
+      attachment_ids: attachmentIds,
+      ...(resolvedClientMessageId ? { client_message_id: resolvedClientMessageId } : {}),
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, selection_revision: paid.selectionRevision } : {}),
+    });
+  },
   getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
   updateAssistantSettings: (preferences: AssistantPreferences) =>
     getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
@@ -448,11 +507,11 @@ export const api = {
     getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
-  startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>
+  startTask: (taskId: string, confirmation?: ConfirmationItem[], paid?: { grantId: string; clientMessageId: string }) =>
     getData<TaskStartOutcome>(
       "POST",
       `/tasks/${taskId}/start`,
-      confirmation ? { confirmation } : {},
+      { ...(confirmation ? { confirmation } : {}), ...(paid ? { grant_id: paid.grantId, client_message_id: paid.clientMessageId } : {}) },
     ),
   setDecisionMode: (taskId: string, mode: DecisionMode) =>
     getData<Task>("POST", `/tasks/${taskId}/decision-mode`, { mode }),

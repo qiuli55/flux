@@ -735,6 +735,12 @@ class ClaudeLoginCodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
 
 
+class SubscriptionAccountLoginRequest(BaseModel):
+    """多订阅账号登录：`account_id` 留空 = 新建一个账号槽，非空 = 重新登录该账号。"""
+
+    account_id: str | None = Field(default=None, max_length=64)
+
+
 class SubscriptionProfileCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     models: list[str] = Field(default_factory=list, max_length=64)

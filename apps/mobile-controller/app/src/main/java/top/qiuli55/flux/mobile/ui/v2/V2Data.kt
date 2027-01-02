@@ -30,6 +30,8 @@ data class V2ModelOption(
     val sourceLabel: String = "默认通道",
     val sourceKind: String = "",
     val builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
+    /** A visible entitlement entry that requires Flux sign-in before it can be selected. */
+    val loginRequired: Boolean = false,
 )
 
 data class V2DeviceAgent(val agentId: String, val models: List<V2ModelOption>)
@@ -292,6 +294,18 @@ object V2Registry {
     var agentModels: Map<String, List<V2ModelOption>> by mutableStateOf(emptyMap())
 }
 
+/** 只收敛界面名称；Agent 的 UUID、注册表 ID 和 runtime ID 始终保留原值。 */
+internal fun agentDisplayName(rawName: String): String {
+    val name = rawName.trim()
+    return when {
+        name.equals("flux-builtin", ignoreCase = true) -> "flux"
+        name.equals("flux agent", ignoreCase = true) -> "flux"
+        name.endsWith("-agent", ignoreCase = true) && name.length > "-agent".length ->
+            name.dropLast("-agent".length).lowercase()
+        else -> name
+    }
+}
+
 private val unknownAgent = V2Agent("unknown", "Flux Agent", "未配置", 0, 0, V2Colors.accent)
 
 /** 后端没有配置任何 Agent 时的兜底：任务仍然可以创建，由服务端选择默认 Agent。 */
@@ -299,7 +313,7 @@ private val fallbackAgent = V2Agent("", "Flux 默认 Agent", "尚未配置 Agent
 
 fun demoAgent(id: String): V2Agent =
     V2Registry.agents.firstOrNull { it.id == id }
-        ?: if (id.isBlank()) fallbackAgent else unknownAgent.copy(id = id, name = id.take(12))
+        ?: if (id.isBlank()) fallbackAgent else unknownAgent.copy(id = id, name = agentDisplayName(id.take(12)))
 
 private fun globalModelOptions(): List<V2ModelOption> = V2Registry.models.map { V2ModelOption(it, it) }
 

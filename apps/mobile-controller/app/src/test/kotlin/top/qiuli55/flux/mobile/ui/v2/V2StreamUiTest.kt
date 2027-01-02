@@ -853,10 +853,13 @@ class V2StreamUiTest {
             stream = finished.copy(revision = 6)
         }
         command.assertDoesNotExist()
-        // 收尾后阶段正文继续可见，用户可以切换到详细模式回看原始顺序。
+        // 收尾后仍可展开聚合阶段回看思考和命令，不再提供密度切换。
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
         progressNode.assertIsDisplayed()
-        rule.onNodeWithText("详细").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("聚合").assertDoesNotExist()
+        rule.onNodeWithText("详细").assertDoesNotExist()
+        rule.onNodeWithText("极简").assertDoesNotExist()
+        phase.performSemanticsAction(SemanticsActions.OnClick)
         // 展开后内容变高，先滚回列表底部，让最终答复回到改动卡片上方。
         rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performTouchInput { swipeUp() }
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()

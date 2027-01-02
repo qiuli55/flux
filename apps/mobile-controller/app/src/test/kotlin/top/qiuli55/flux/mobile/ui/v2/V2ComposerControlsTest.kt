@@ -409,6 +409,32 @@ class V2ComposerControlsTest {
     }
 
     @Test
+    fun `builtin model card has no token binding recharge or refresh controls`() {
+        rule.setContent {
+            KeyVaultSheet(
+                keys = emptyList(),
+                loading = false,
+                onRefresh = {},
+                onSave = { _, _ -> },
+                onToggle = { _, _, _ -> },
+                onDelete = { _, _ -> },
+                onDismiss = {},
+            )
+        }
+
+        rule.onNodeWithText("Flux 内置模型").assertIsDisplayed()
+        rule.onNodeWithText("自动配置").assertIsDisplayed()
+        rule.onNodeWithText("New API", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("绑定", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("更换", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("解绑", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("充值", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("刷新账号").assertDoesNotExist()
+        rule.onNodeWithText("刷新绑定").assertDoesNotExist()
+        rule.onNodeWithText("添加密钥").assertIsDisplayed()
+    }
+
+    @Test
     fun `model sheet spans chat and filters same-model options without stretching the composer`() {
         val vault = V2ModelOption(
             "shared-model", "共享模型", keyId = "k1", sourceLabel = "个人密钥池", sourceKind = "密钥库",

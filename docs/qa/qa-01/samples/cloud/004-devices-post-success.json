@@ -1,0 +1,44 @@
+{
+  "id": "004-devices-post-success",
+  "spec_id": "004",
+  "spec_section": "3.4",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient-tmp-copy",
+  "baseline": "fae0571e73a57c810a9450fb7883bba107603581",
+  "recorded_at": "2026-12-02T01:30:01+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/devices",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "35c461fb-75b4-47e4-839f-a20a47b77cc8",
+      "Content-Type": "application/json",
+      "Authorization": "<redacted>"
+    },
+    "query": {},
+    "body": {
+      "name": "示例设备",
+      "platform": "linux",
+      "version": "0.9.19"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "device_id": "dev_c89203597312",
+      "name": "示例设备",
+      "platform": "linux",
+      "version": "0.9.19",
+      "status": "offline",
+      "last_seen_at": null,
+      "created_at": "2026-12-01T17:30:03+00:00Z",
+      "device_token": "<redacted>"
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "在 /tmp 临时拷贝 + 临时 SQLite 上用 TestClient 录制，SMTP 为假实现，未连接线上账号云，也未改动 /workspace/b-account-service。旧接口保持原响应形状（不是五段式信封）。 device_token 只回这一次，样例已脱敏。此接口是旧的设备登记，不是新的 /api/app/*。"
+}

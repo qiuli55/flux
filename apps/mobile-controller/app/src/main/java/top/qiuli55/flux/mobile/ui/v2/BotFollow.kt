@@ -17,6 +17,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.UUID
@@ -41,14 +43,17 @@ private val followStatusLabels = mapOf(
 @Composable
 fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var loading by remember { mutableStateOf(true) }
     var targets by remember { mutableStateOf<List<PairedBotTarget>>(emptyList()) }
     var selected by remember { mutableStateOf<PairedBotTarget?>(null) }
     var previewed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var revoking by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var link by remember { mutableStateOf<BotLink?>(null) }
-    val requestId = remember(taskId) { UUID.randomUUID().toString() }
+    val requestId = remember(taskId, selected?.id) { UUID.randomUUID().toString() }
 
     fun load() {
         scope.launch {
@@ -74,8 +79,17 @@ fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
                 Label("只分享状态、验收计数和定位引用。Bot 不能批准、停止或开始执行。", 12f, V2Colors.ink(.6f))
                 when {
                     link != null -> {
-                        Label("邀请已创建，请在 ${link!!.botTarget.alias} 的「连接 Flux 任务」专用界面使用。", 12f)
-                        link!!.invite?.let { Label(it, 12f, V2Colors.cyan700) }
+                        val created = link!!
+                        Label("邀请已创建，请在 ${created.botTarget.alias} 的「连接 Flux 任务」专用界面使用。", 12f)
+                        created.invite?.let { invite ->
+                            Label(invite, 12f, V2Colors.cyan700)
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(invite))
+                                copied = true
+                            }) {
+                                Label(if (copied) "已复制邀请" else "复制邀请", 12f)
+                            }
+                        }
                     }
                     loading -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator()
@@ -84,7 +98,13 @@ fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
                     targets.isEmpty() -> Label("当前没有已验证的 Bot 连接。请先完成账号和单台设备配对，再回来分享。", 12f, V2Colors.ink(.6f))
                     else -> targets.forEach { target ->
                         Row(
-                            Modifier.fillMaxWidth().clickable { selected = target; previewed = false }.padding(8.dp),
+                            Modifier.fillMaxWidth().clickable {
+                                if (selected?.id != target.id) {
+                                    selected = target
+                                    previewed = false
+                                    error = ""
+                                }
+                            }.padding(8.dp),
                         ) {
                             Label(if (selected?.id == target.id) "● ${target.alias}" else "○ ${target.alias}", 13f)
                         }
@@ -100,7 +120,7 @@ fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
         },
         confirmButton = {
             when {
-                link != null -> TextButton(onClick = onDismiss) { Label("完成", 12f) }
+                link != null -> TextButton(onClick = onDismiss, enabled = !revoking) { Label("完成", 12f) }
                 targets.isEmpty() -> TextButton(onClick = ::load, enabled = !loading) { Label("重新核对", 12f) }
                 !previewed -> TextButton(onClick = { previewed = true }, enabled = selected != null) { Label("预览分享内容", 12f) }
                 else -> TextButton(onClick = {
@@ -108,6 +128,7 @@ fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
                     scope.launch {
                         busy = true
                         error = ""
+                        copied = false
                         try {
                             link = FluxEnv.api(FluxEnv.configWithFreshToken()).createBotLink(taskId, target.id, requestId)
                         } catch (cause: Exception) {
@@ -119,7 +140,30 @@ fun BotFollowDialog(taskId: String, onDismiss: () -> Unit) {
                 }, enabled = !busy) { Label(if (busy) "正在创建…" else "确认并创建邀请", 12f) }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Label("取消", 12f) } },
+        dismissButton = {
+            val created = link
+            if (created != null) {
+                TextButton(
+                    enabled = !revoking,
+                    onClick = {
+                        scope.launch {
+                            revoking = true
+                            error = ""
+                            try {
+                                FluxEnv.api(FluxEnv.configWithFreshToken()).deleteBotLink(created.linkRef)
+                                onDismiss()
+                            } catch (cause: Exception) {
+                                error = cause.message ?: "撤销分享失败，请重试"
+                            } finally {
+                                revoking = false
+                            }
+                        }
+                    },
+                ) { Label(if (revoking) "正在撤销…" else "撤销这次分享", 12f, V2Colors.rose) }
+            } else {
+                TextButton(onClick = onDismiss) { Label("取消", 12f) }
+            }
+        },
     )
 }
 

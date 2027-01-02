@@ -55,8 +55,8 @@ try {
   await draft.fill("保留的 Solo 草稿");
   const modes = flux.getByRole("navigation", { name: "工作模式" });
   await modes.getByRole("button", { name: "IDE", exact: true }).click();
-  await flux.getByRole("button", { name: "外部开发工具", exact: true }).click();
-  await flux.getByRole("menuitem", { name: /同窗 IDE/ }).click();
+  await flux.getByRole("button", { name: "打开工作台导航", exact: true }).click();
+  await flux.getByRole("menuitem", { name: "打开同窗 IDE", exact: true }).click();
 
   let workbench;
   for (let attempt = 0; !workbench && attempt < 100; attempt++) {
@@ -101,11 +101,12 @@ try {
   await modes.getByRole("button", { name: "Solo", exact: true }).click();
   assert.equal(await draft.inputValue(), "保留的 Solo 草稿");
   await modes.getByRole("button", { name: "IDE", exact: true }).click();
-  await flux.getByRole("button", { name: "Flux 审核界面", exact: true }).waitFor();
+  await flux.getByRole("button", { name: "打开工作台导航", exact: true }).click();
+  await flux.getByRole("menuitem", { name: "Flux 审核界面", exact: true }).waitFor();
   assert.equal(workbench.isClosed(), false);
   assert.equal(await workbench.locator(".tab").filter({ hasText: "sample.txt" }).count(), 1);
 
-  await flux.getByRole("button", { name: "Flux 审核界面", exact: true }).click();
+  await flux.getByRole("menuitem", { name: "Flux 审核界面", exact: true }).click();
   await flux.getByRole("button", { name: "终端", exact: true }).click();
   await flux.locator(".ht-statusbar .is-connected").waitFor();
   const rows = flux.locator(".ht-pane.is-focused .xterm-rows");

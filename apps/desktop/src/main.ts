@@ -37,6 +37,7 @@ import { DesktopHostClient, type DesktopCommand } from "./host.js";
 import { unusedPort, WorkbenchServer } from "./server.js";
 import { chromeTheme, menuRequest, windowChrome } from "./chrome.js";
 import { launchNativeIde, nativeIdeRequest } from "./nativeIde.js";
+import { builtinDeviceId } from "./builtinDevice.js";
 import { EmbeddedIde, embeddedBounds, findEmbeddedRuntime } from "./embeddedIde.js";
 import type { NativeIdeRequest } from "./contracts.js";
 
@@ -45,6 +46,7 @@ const repoRoot = join(here, "../../..");
 const dataDir = dataDirectory();
 const desktopDir = join(dataDir, "desktop");
 const prefsFile = join(desktopDir, "preferences.json");
+const deviceCredentialsFile = join(dataDir, "device-credentials");
 app.setName("Flux");
 app.setAppUserModelId("top.qiuli55.flux");
 app.setPath("userData", desktopDir);
@@ -871,12 +873,14 @@ async function chooseWorkspace(): Promise<string | null> {
   return prefs.workspaceRoot;
 }
 
-async function beginLogin(): Promise<void> {
+async function beginLogin(provider?: "github" | "google"): Promise<void> {
   if (!server || state.phase !== "ready") throw new Error("本地服务尚未就绪");
   const response = await fetch(`${backendOrigin}/api/v1/cloud/session`, { signal: AbortSignal.timeout(20_000) });
   const payload = await response.json() as { data?: { login_url?: string } };
   if (!response.ok || !payload.data?.login_url) throw new Error("无法取得登录地址");
-  const login = new URL(payload.data.login_url);
+  const login = provider
+    ? new URL(`${process.env.FLUX_CLOUD_BASE_URL ?? "https://flux.qiuli55.top"}/api/auth/oauth/${provider}/start`)
+    : new URL(payload.data.login_url);
   login.searchParams.set("next", server.loginCallback());
   if (login.protocol !== "https:") throw new Error("账号云登录地址必须使用 HTTPS");
   await shell.openExternal(login.toString());
@@ -909,7 +913,21 @@ function installIpc(): void {
     if (typeof target !== "string" || !target.trim() || !isAbsolute(target)) throw new Error("路径无效");
     shell.showItemInFolder(target);
   });
-  ipcMain.handle("desktop:login", async (event) => { trusted(event); await beginLogin(); });
+  ipcMain.handle("desktop:login", async (event, provider: unknown) => {
+    trusted(event);
+    if (provider !== undefined && provider !== "github" && provider !== "google") throw new Error("不支持的登录方式");
+    await beginLogin(provider);
+  });
+  ipcMain.handle("desktop:builtin-device", async (event) => {
+    trusted(event);
+    const deviceId = await builtinDeviceId({
+      cloud: process.env.FLUX_CLOUD_BASE_URL ?? "https://flux.qiuli55.top",
+      sessionFile: join(dataDir, "cloud.json"),
+      credentialsFile: deviceCredentialsFile,
+      platform: process.platform,
+    });
+    return { deviceId };
+  });
   ipcMain.handle("desktop:embedded-ide-available", async (event) => {
     trusted(event);
     return Boolean(await findEmbeddedRuntime(process.resourcesPath, repoRoot));
@@ -1190,6 +1208,10 @@ async function restartBackend(): Promise<void> {
     const command = app.isPackaged ? executable : await findPython(repoRoot);
     if (app.isPackaged) await access(command);
     await mkdir(join(dataDir, "workspace"), { recursive: true });
+    await mkdir(join(dataDir, "dsh"), { recursive: true });
+    await mkdir(join(dataDir, "dsh-workspace"), { recursive: true });
+    const packagedDshBin = join(process.resourcesPath, "dsh-runtime", process.platform === "win32" ? "dsh.exe" : "dsh");
+    const dshBin = process.env.DSH_BIN ?? (app.isPackaged && await access(packagedDshBin).then(() => true, () => false) ? packagedDshBin : undefined);
     const env = {
       ...process.env,
       PATH: process.env.FLUX_GIT_PATH ? `${dirname(process.env.FLUX_GIT_PATH)}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? process.env.Path ?? ""}` : (process.env.PATH ?? process.env.Path),
@@ -1200,11 +1222,18 @@ async function restartBackend(): Promise<void> {
       FLUX_WORKSPACE_ROOT: prefs.workspaceRoot || process.env.FLUX_WORKSPACE_ROOT || join(dataDir, "workspace"),
       FLUX_BACKUP_ROOT: join(dataDir, "backups"),
       FLUX_LOG_DIR: join(dataDir, "logs"), FLUX_CLOUD_SESSION_FILE: join(dataDir, "cloud.json"),
+      FLUX_DEVICE_CREDENTIALS_FILE: deviceCredentialsFile,
+      FLUX_COMMERCE_ENABLED: process.env.FLUX_COMMERCE_ENABLED ?? "1",
+      FLUX_COMMERCE_PERSONAL_GATEWAY: process.env.FLUX_COMMERCE_PERSONAL_GATEWAY ?? "1",
+      FLUX_COMMERCE_CATALOG_ENABLED: process.env.FLUX_COMMERCE_CATALOG_ENABLED ?? "1",
+      FLUX_COMMERCE_CLOUD_MOCK: process.env.FLUX_COMMERCE_CLOUD_MOCK ?? "0",
       FLUX_KEY_VAULT_KEY_FILE: join(dataDir, "key-vault.key"),
       FLUX_MEMORY_PREFS_FILE: join(dataDir, "memory-prefs.json"),
       FLUX_COMPLETION_PREFS_FILE: join(dataDir, "completion-prefs.json"),
       FLUX_COMPLETION_STATS_FILE: join(dataDir, "completion-stats.json"),
       FLUX_DSH_HOME: join(dataDir, "dsh"), FLUX_DSH_WORKSPACE: join(dataDir, "dsh-workspace"),
+      FLUX_DSH_ENABLED: process.env.FLUX_DSH_ENABLED ?? "1",
+      ...(dshBin ? { DSH_BIN: dshBin } : {}),
       FLUX_UPLOADS_DIR: join(dataDir, "uploads"), FLUX_DELIVERIES_DIR: join(dataDir, "deliveries"),
       FLUX_CODEX_ACCOUNT_HOME: join(dataDir, "codex-account"), FLUX_CLAUDE_ACCOUNT_HOME: join(dataDir, "claude-account"),
       FLUX_GITHUB_ACCOUNT_FILE: join(dataDir, "github/account.json"),

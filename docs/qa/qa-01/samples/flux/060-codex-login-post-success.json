@@ -1,0 +1,42 @@
+{
+  "id": "060-codex-login-post-success",
+  "spec_id": "060",
+  "spec_section": "11.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+service-stub",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/codex-account/login",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "1ef5dd4f-c6c1-4480-972b-a8d93b45b9dd"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "login_id": "codex-login-example",
+        "status": "pending",
+        "url": "https://auth.openai.com/codex/device",
+        "code": "ABCD-EFGH",
+        "message": "",
+        "expires_in": 900
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未访问 OpenAI；start_login 使用与 backend/tests/test_codex_account.py 相同形状的桩。"
+}

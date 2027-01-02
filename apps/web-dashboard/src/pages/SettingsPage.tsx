@@ -9,6 +9,7 @@ import type { AssistantPreferences, RunningMessageStrategy } from "../api/types"
 import { toast } from "../app/toast";
 import { ExecAgentSettings } from "../components/agent/ExecAgentSettings";
 import { KeyVaultPanel } from "../components/KeyVaultPanel";
+import { BuiltinAccountPanel } from "../components/account/BuiltinAccountPanel";
 import { TeamSettingsPanel } from "../components/team/TeamSettingsPanel";
 import { PERMISSION_MODE_OPTIONS } from "../components/permission/PermissionModeSelect";
 import { Icon } from "../shell/Icon";
@@ -24,10 +25,11 @@ import {
 } from "../shell/ui";
 import { Modal } from "../shell/Overlay";
 
-type Tab = "appearance" | "agent" | "team" | "workspace" | "keys" | "about";
+type Tab = "appearance" | "account" | "agent" | "team" | "workspace" | "keys" | "about";
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "appearance", label: "外观", icon: "eye" },
+  { id: "account", label: "订阅与账号", icon: "user" },
   { id: "agent", label: "执行 Agent", icon: "cpu" },
   { id: "team", label: "团队模式", icon: "users" },
   { id: "workspace", label: "工作区", icon: "folder" },
@@ -68,7 +70,7 @@ function Kv({ k, v }: { k: string; v: string }) {
 
 export function SettingsPage() {
   const [tab, setTab] = useSection<Tab>(
-    ["appearance", "agent", "team", "workspace", "keys", "about"],
+    ["appearance", "account", "agent", "team", "workspace", "keys", "about"],
     "appearance",
   );
   const [root, setRoot] = useState<string>("—");
@@ -192,6 +194,8 @@ export function SettingsPage() {
               </Row>
             </Card>
           ) : null}
+
+          {tab === "account" ? <BuiltinAccountPanel /> : null}
 
           {tab === "agent" ? (
             <>

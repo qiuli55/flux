@@ -13,7 +13,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { ApiError } from "../api/client";
-import { getAuth } from "../api/auth";
+import { buildLoginUrl, getAuth } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -39,8 +39,6 @@ import { setSoloIntentHandler } from "../app/soloIntent";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
-import { BotAvatar } from "../components/group/BotAvatar";
-import { CreateBotDialog } from "../components/group/CreateBotDialog";
 import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
@@ -57,6 +55,9 @@ import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BotFollowDialog } from "../components/solo/BotFollowDialog";
 import { composerAction } from "../components/solo/composerState";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
+import { agentDisplayName } from "../utils/agentDisplayName";
+import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
+import { ComposerAttachmentMenu } from "../components/solo/ComposerAttachmentMenu";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -133,7 +134,7 @@ function taskTitle(description: string): string {
   return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
-/** 对话即 bot：有自定义名称时优先用它，否则退回需求首行 */
+/** Solo 是普通对话；bot_name 等字段只属于 Flux Bot 项目。 */
 function botTitle(task: Task): string {
   return (task.bot_name ?? "").trim() || taskTitle(task.description);
 }
@@ -163,7 +164,7 @@ function readDraft(taskId: string | null, projectId: string | null = null): Save
       text: typeof value?.text === "string" ? value.text : "",
       attachments: Array.isArray(value?.attachments) ? value.attachments.filter((item) =>
         item && typeof item.id === "string" && typeof item.name === "string"
-        && typeof item.size === "number" && typeof item.mime === "string") : [],
+        && typeof item.size === "number") : [],
     };
   } catch {
     return { text: "", attachments: [] };
@@ -487,10 +488,10 @@ function AgentRoster({
           {agents.map((agent, index) => (
             <div className="card m-agent" key={agent.id}>
               <span className={`tm-ava a${(index % 4) + 1}`}>
-                {agent.spec.name.slice(0, 2).toUpperCase()}
+                {agentDisplayName(agent.spec.name).slice(0, 2).toUpperCase()}
               </span>
               <div className="m-agent-main">
-                <b>{agent.spec.name}</b>
+                <b>{agentDisplayName(agent.spec.name)}</b>
                 <i>
                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role} ·{" "}
                   {RUNTIME_LABELS[agent.spec.runtime ?? "dsh"] ?? agent.spec.runtime ?? "dsh"} · 已执行{" "}
@@ -542,16 +543,13 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
-  const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
+  const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
   const [botFollowTaskId, setBotFollowTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
-  /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
-  const [createBotOpen, setCreateBotOpen] = useState(false);
-  const [createBotSeed, setCreateBotSeed] = useState("");
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [msgLoading, setMsgLoading] = useState(false);
@@ -565,8 +563,24 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [changes, setChanges] = useState<Change[]>([]);
   const [assembling, setAssembling] = useState(false);
 
-  const [draft, setDraft] = useState(() => readDraft(deepTaskId).text);
+  const [draft, setDraft] = useState(() => {
+    const saved = readDraft(deepTaskId).text;
+    if (saved) return saved;
+    try { return window.sessionStorage.getItem("flux.solo.login-draft") ?? ""; }
+    catch { return ""; }
+  });
   const [attachments, setAttachments] = useState<UploadedAttachment[]>(() => readDraft(deepTaskId).attachments);
+  useEffect(() => {
+    try {
+      if (getAuth()) window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Memory is enough. */ }
+  }, []);
+  useEffect(() => {
+    try {
+      if (draft) window.sessionStorage.setItem("flux.solo.login-draft", draft);
+      else window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Storage may be unavailable. */ }
+  }, [draft]);
   const [uploading, setUploading] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -590,6 +604,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [queueBusy, setQueueBusy] = useState<number | null>(null);
   const activeSendOperationsRef = useRef(0);
   const sendPromiseRef = useRef<Promise<void> | null>(null);
+  const sendOperationsRef = useRef(new Set<Promise<void>>());
   const cancelRequestedRef = useRef(false);
   const draftRevisionRef = useRef(0);
   const draftScopeRef = useRef<string | null>(null);
@@ -711,6 +726,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     return picked?.spec.runtime ?? "dsh";
   }, [task?.agent_id, taskAgentId, agents]);
   const thinkingModel = task?.model ?? "";
+  const builtin = useBuiltinModelSelection(thinkingRuntime);
+  const selectedBuiltin = task?.model_source === "flux"
+    ? builtin.offers.find((offer) => offer.model === task.model) ?? null
+    : builtin.selectedOffer;
   const taskChanges = useMemo(() => taskId ? changes.filter((change) => change.task_id === taskId) : [], [changes, taskId]);
   const latestTaskChanges = useMemo(() => [...new Map(taskChanges.map((change) => [change.file_path, change])).values()], [taskChanges]);
   const latestTaskChangeIds = useMemo(() => new Set(latestTaskChanges.map((change) => change.id)), [latestTaskChanges]);
@@ -737,7 +756,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     const picked = agents.find((agent) => agent.id === agentId);
     if (!picked) return "内置 DSH（默认）";
     const runtime = picked.spec.runtime ?? "dsh";
-    return `${picked.spec.name} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
+    return `${agentDisplayName(picked.spec.name)} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
   }, [taskAgentId, agents, desktopMode, task]);
   /** CLI runtime 是否已接入（内置 DSH 恒可用；未接入的选了也会在起 Run 时被拒） */
   const runtimeReady = (runtime: string) =>
@@ -1098,7 +1117,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const streamLive = stream.live;
   const effectiveRunning = sending || taskRunning;
   const hasDraft = draft.trim().length > 0 || attachments.length > 0;
-  const canQueue = queue.supported && effectiveRunning && pendingDecision === null;
+  const canQueue = queue.supported && effectiveRunning && pendingDecision === null && task?.model_source !== "flux";
   const sendEnabled = hasDraft && !stopBusy && !uploading && !creatingTask && (!effectiveRunning || canQueue);
   const currentComposerAction = composerAction({
     hasContent: hasDraft,
@@ -1115,6 +1134,9 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setStopBusy(true);
     stopStream();
     try {
+      // A late send response may start a run. Wait for it before cancelling the
+      // authoritative task so the stop action also covers that newly started run.
+      await Promise.allSettled([...sendOperationsRef.current]);
       const updated = await api.cancelTask(taskId);
       setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       toast("已停止本轮执行");
@@ -1143,6 +1165,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setConfirmDraft(items ? items.map((item) => ({ ...item })) : null);
   }, [task?.id, task?.confirmation?.updated_at]);
 
+
   // 任务在跑或等人决策时轮询状态：进入终态/挂起后刷新消息与改动列表
   const activeStatus = task?.status;
   useEffect(() => {
@@ -1170,8 +1193,22 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   // --- 操作 ---
 
+  /** 进入某个任务详情（传 null 表示新建任务） */
+  const openTaskScreen = useCallback((selected: Task) => {
+    requestedTaskId.current = null;
+    if (selectTask) selectTask(selected);
+    else setTaskId(selected.id);
+    setQuote(null);
+    setMScreen("task");
+  }, [selectTask]);
+  openTaskScreenRef.current = openTaskScreen;
+
   const send = useCallback(async () => {
     const content = draft.trim();
+    if (attachments.some((item) => !item.id)) {
+      toast("附件仍在上传，请完成后再发送；失败附件可先移除。", "error");
+      return;
+    }
     const sentAttachments = attachments;
     const attachmentIds = sentAttachments.map((attachment) => attachment.id);
     if ((!content && attachmentIds.length === 0) || stopBusy || uploading || creatingTask) return;
@@ -1220,19 +1257,35 @@ ${content}` : content;
       setDraft("");
       setAttachments([]);
       resetStream();
-      const operation = (async () => {
+      const handleConversationCreated = async () => {
         let created: Task;
         try {
+          const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
+          const supportedThinkingLevel =
+            thinkingCapability?.supported &&
+            (thinkingCapability.levels.length === 0 ||
+              thinkingCapability.levels.some((opt) => opt.value === thinkingLevel && opt.available))
+              ? thinkingLevel
+              : undefined;
           created = await api.createTask({
             description: content || `附件：${sentAttachments.map((attachment) => attachment.name).join("、")}`,
             project_id: projectId,
             decision_mode: strategy,
             permission_mode: permissionMode,
-            thinking_level: thinkingCapability?.supported ? thinkingLevel : undefined,
+            thinking_level: supportedThinkingLevel,
             agent_id: taskAgentId,
+            ...(builtin.selectedOffer ? {
+              model: builtin.selectedOffer.model,
+              model_source: "flux",
+              offer_id: builtin.selectedOffer.offerId,
+              price_version: builtin.selectedOffer.priceVersion,
+              grant_id: authorization?.grantId,
+              client_message_id: authorization?.clientMessageId ?? request.id,
+            } : {
+              client_message_id: request.id,
+            }),
             attachment_ids: attachmentIds,
             client_request_id: request.id,
-            client_message_id: request.id,
             start: true,
           });
         } catch (error) {
@@ -1247,7 +1300,8 @@ ${content}` : content;
         setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
         openTaskScreenRef.current(created);
         setQuote(null);
-      })();
+      };
+      const operation = handleConversationCreated();
       sendPromiseRef.current = operation;
       try {
         await operation;
@@ -1260,6 +1314,7 @@ ${content}` : content;
     }
 
     if (canQueue) {
+      cancelRequestedRef.current = false;
       const mode = prefs.runningMessageStrategy;
       const retry = queueRetryRef.current;
       const request = retry?.target === target && retry.content === payload && retry.mode === mode
@@ -1293,12 +1348,13 @@ ${content}` : content;
           finishOperation();
         }
       })();
+      sendOperationsRef.current.add(operation);
+      void operation.finally(() => sendOperationsRef.current.delete(operation));
       await operation;
       return;
     }
 
-    if (effectiveRunning) return;
-    if (sendPromiseRef.current) return;
+    if (effectiveRunning || sendPromiseRef.current) return;
     cancelRequestedRef.current = false;
     activeSendOperationsRef.current += 1;
     setSending(true);
@@ -1315,9 +1371,18 @@ ${content}` : content;
     messageRetryRef.current = request;
     const operation = (async () => {
       try {
+        if (builtin.selectedOffer && task?.model_source !== "flux") throw new Error("请先创建使用内置模型的对话，再发送这条消息");
+        const authorization = task?.model_source === "flux" ? await builtin.authorizeTask(task) : null;
+        const paid = authorization && task?.model_source === "flux"
+          ? { ...authorization, selectionRevision: task.selection_revision ?? 1 }
+          : null;
         const outcome = request.continuation
-          ? await api.continueTask(target, payload, undefined, attachmentIds, request.id)
-          : await api.sendTaskMessage(target, payload, attachmentIds, request.id);
+          ? (paid
+            ? await api.continueTask(target, payload, undefined, paid, attachmentIds)
+            : await api.continueTask(target, payload, undefined, attachmentIds, request.id))
+          : (paid
+            ? await api.sendTaskMessage(target, payload, paid, attachmentIds)
+            : await api.sendTaskMessage(target, payload, attachmentIds, request.id));
         if (messageRetryRef.current?.id === request.id) messageRetryRef.current = null;
         if (cancelRequestedRef.current) return;
         if (activeTaskIdRef.current === target) {
@@ -1338,6 +1403,8 @@ ${content}` : content;
         finishOperation();
       }
     })();
+    sendOperationsRef.current.add(operation);
+    void operation.finally(() => sendOperationsRef.current.delete(operation));
     sendPromiseRef.current = operation;
     try {
       await operation;
@@ -1346,7 +1413,7 @@ ${content}` : content;
     }
   }, [draft, attachments, quote, stopBusy, uploading, creatingTask, taskId, canQueue, effectiveRunning,
     prefs.runningMessageStrategy, desktopMode, taskFinal, resetStream, reloadQueue, projectId, strategy,
-    permissionMode, thinkingCapability, thinkingLevel, taskAgentId]);
+    permissionMode, thinkingCapability, thinkingLevel, taskAgentId, builtin, task]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || sendPromiseRef.current || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1759,7 +1826,8 @@ ${content}` : content;
     // 新一轮执行：清掉上一轮的过程行，时间线从这次 Run 重新开始
     resetStream();
     try {
-      const outcome = await api.startTask(task.id, confirmDraft ?? undefined);
+      const authorization = await builtin.authorizeTask(task);
+      const outcome = await api.startTask(task.id, confirmDraft ?? undefined, authorization ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
       toast(`已开始执行（Run ${outcome.run.run_id.slice(0, 8)}）`);
       await reloadMessages();
@@ -1938,19 +2006,9 @@ ${content}` : content;
     ];
   }, [flow]);
 
-  /** 进入某个任务详情（传 null 表示新建任务） */
-  const openTaskScreen = useCallback((selected: Task) => {
-    requestedTaskId.current = null;
-    if (selectTask) selectTask(selected);
-    else setTaskId(selected.id);
-    setQuote(null);
-    setMScreen("task");
-  }, [selectTask]);
-  openTaskScreenRef.current = openTaskScreen;
-
   const startNewTask = useCallback(() => {
     requestedTaskId.current = null;
-    if (clearTask) clearTask();
+    if (desktopWorkspace) desktopWorkspace.startNewConversation();
     else setTaskId(null);
     if (deepTaskId) {
       const next = new URLSearchParams(searchParams);
@@ -1963,7 +2021,7 @@ ${content}` : content;
     setQueue({ supported: false, items: [] });
     setMScreen("task");
     window.setTimeout(() => inputRef.current?.focus(), 120);
-  }, [clearTask, deepTaskId, searchParams, setSearchParams]);
+  }, [desktopWorkspace, deepTaskId, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!active) return;
@@ -1986,19 +2044,6 @@ ${content}` : content;
     });
     return () => setSoloIntentHandler(null);
   }, [active, desktopMode, selectTask, startNewTask]);
-
-  const openBotFactory = () => {
-    setCreateBotSeed("");
-    setCreateBotOpen(true);
-  };
-
-  /** 管理入口明确创建的长期 Bot，不从普通消息草稿隐式触发。 */
-  const handleBotCreated = useCallback(async (created: Task) => {
-    setQuote(null);
-    setTasks((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
-    openTaskScreen(created);
-    window.setTimeout(() => inputRef.current?.focus(), 120);
-  }, [openTaskScreen]);
 
   const addAttachments = useCallback(async (files: File[]) => {
     if (uploading || files.length === 0) return;
@@ -2457,6 +2502,7 @@ ${content}` : content;
 
       <div
         className={`s-body${isMobile && mScreen !== "task" ? " is-hidden" : ""}`}
+        data-side-open={toolsOpen ? "true" : "false"}
         style={sideWidth === null ? undefined : ({ "--side-w": `${sideWidth}px` } as CSSProperties)}
       >
         <nav className="s-nav">
@@ -2492,12 +2538,6 @@ ${content}` : content;
                     title={botTitle(item)}
                     style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
                   >
-                    <BotAvatar
-                      shape={item.avatar_shape}
-                      color={item.avatar_color}
-                      size={26}
-                      name={botTitle(item)}
-                    />
                     <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
                       <span className="s-task-title">{botTitle(item)}</span>
                       <span className="s-task-meta">
@@ -2529,6 +2569,18 @@ ${content}` : content;
               </div>
             )}
             <div className="solo-crumb-actions">
+              {desktopMode ? (
+                <button
+                  type="button"
+                  className="icon-btn solo-side-toggle"
+                  aria-label={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  title={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  aria-expanded={toolsOpen}
+                  onClick={() => setToolsOpen((open) => !open)}
+                >
+                  <Icon name="panel" />
+                </button>
+              ) : null}
               {desktopMode && pendingChanges.length > 0 ? (
                 <button
                   type="button"
@@ -2597,14 +2649,6 @@ ${content}` : content;
 
           {!isMobile && !desktopMode ? (
             <section className="s-head card">
-              {task ? (
-                <BotAvatar
-                  shape={task.avatar_shape}
-                  color={task.avatar_color}
-                  size={26}
-                  name={botTitle(task)}
-                />
-              ) : null}
               <h1>{task ? botTitle(task) : "新建对话"}</h1>
               <span className="chip chip-dim">
                 {projects.find((project) => project.id === (task?.project_id ?? projectId))?.name ??
@@ -2887,6 +2931,7 @@ ${content}` : content;
               </div>
               <SoloChat
                 taskId={taskId}
+                agentName={agentDisplayName(agents.find((agent) => agent.id === task?.agent_id)?.spec.name ?? "flux")}
                 messages={messages}
                 hasMore={hasMore}
                 loading={msgLoading}
@@ -2987,7 +3032,64 @@ ${content}` : content;
                 }
               }}
             />
-            <div className="s-compose-bar">
+            {desktopMode ? <div className="s-compose-bottom">
+              <div className="s-compose-controls">
+                <ComposerAttachmentMenu attachments={attachments} onChange={setAttachments} onOpenTools={() => setToolsOpen(true)} />
+                <select
+                  aria-label="执行 Agent"
+                  className="strat-pill solo-agent-select"
+                  title={task ? "切换当前任务的 Agent；执行中在下一轮生效" : "选择新对话的执行 Agent"}
+                  value={task?.pending_agent_id ?? (task ? task.agent_id : taskAgentId) ?? ""}
+                  disabled={switchingAgent || sending}
+                  onChange={(event) => {
+                    const agentId = event.target.value || null;
+                    if (task) {
+                      if (agentId) void switchEngine(agentId);
+                    } else pickEngine(agentId);
+                  }}
+                >
+                  {!task ? <option value="">内置 DSH（默认）</option> : null}
+                  {agents.map((agent) => {
+                    const runtime = agent.spec.runtime ?? "dsh";
+                    const ready = runtimeReady(runtime);
+                    return <option key={agent.id} value={agent.id} disabled={!ready} title={ready ? ROLE_LABELS[agent.spec.role] ?? agent.spec.role : RUNTIME_LABELS[runtime] + " 尚未接入"}>{agentDisplayName(agent.spec.name)}{runtime === "dsh" ? "" : ` · ${RUNTIME_LABELS[runtime] ?? runtime}`}{ready ? "" : "（未接入）"}</option>;
+                  })}
+                </select>
+                <select
+                  aria-label="模型来源"
+                  className="strat-pill"
+                  value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                  disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                  onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                >
+                  <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                  {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                  {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                </select>
+                <PermissionModeSelect value={permissionMode} onChange={(next) => void changePermissionMode(next)} disabled={permissionBusy} />
+                {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                  <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                    <option value="">选择执行设备</option>
+                    {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                  </select>
+                ) : null}
+              </div>
+              <div className="compose-actions s-compose-send">
+              <button
+                type="button"
+                className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
+                disabled={composerAction === "disabled" || composerAction === "stopping"}
+                aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                onClick={() => {
+                  if (composerAction === "stop") void stopStreamRun();
+                  else if (composerAction === "send") void send();
+                }}
+              >
+                {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
+              </button>
+              </div>
+            </div> : null}
+            {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
                 <button
                   type="button"
@@ -3016,7 +3118,7 @@ ${content}` : content;
                       }}
                     >
                       <Icon name="bot" />
-                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent"}` : ""}</span>
+                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agentDisplayName(agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent")}` : ""}</span>
                       <i className="sp-caret">⌄</i>
                     </button>
                     <div
@@ -3054,7 +3156,7 @@ ${content}` : content;
                             >
                               <span className="st-ic">{active ? "◉" : "◯"}</span>
                               <div>
-                                <b>{agent.spec.name}</b>
+                                <b>{agentDisplayName(agent.spec.name)}</b>
                                 <i>
                                   {RUNTIME_LABELS[runtime] ?? runtime} ·{" "}
                                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role}
@@ -3127,6 +3229,34 @@ ${content}` : content;
                     </div>
                   </div>
                 </div>
+                {!desktopMode ? <div className="strat-wrap">
+                  <select
+                    aria-label="模型来源"
+                    className="strat-pill"
+                    value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                    disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                    onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                  >
+                    <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                    {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                    {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                  </select>
+                  {builtin.loginRequired ? (
+                    <button type="button" className="strat-pill" onClick={() => {
+                      try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
+                      toast("登录后请重新确认发送，当前文字已保留");
+                      window.location.assign(buildLoginUrl(window.location.href));
+                    }}>登录 Flux 使用内置模型</button>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                    <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                      <option value="">选择执行设备</option>
+                      {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                    </select>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.status?.balance_minor === 0 ? <span className="fx-d" role="alert">内置模型余额不足，请先充值</span> : null}
+                  {builtin.error ? <span className="fx-d" title={builtin.error}>内置模型暂不可用</span> : null}
+                </div> : null}
                 {desktopMode ? (
                   <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>
                     <Icon name="layers" /> 工具与上下文
@@ -3148,13 +3278,13 @@ ${content}` : content;
                     <Icon name="users" /> 团队{task.team_mode ? "已开" : "关闭"}
                   </button>
                 ) : null}
-                <PermissionModeSelect
+                {!desktopMode ? <PermissionModeSelect
                   value={permissionMode}
                   onChange={(next) => void changePermissionMode(next)}
                   disabled={permissionBusy}
-                />
+                /> : null}
               </div>
-              <div className="compose-actions">
+              <div className="compose-actions s-compose-send">
                 <button
                   type="button"
                   className={`btn btn-primary btn-send${currentComposerAction === "stop" || currentComposerAction === "stopping" ? " is-stop" : ""}`}
@@ -3168,7 +3298,7 @@ ${content}` : content;
                   {["stopping", "uploading", "creating"].includes(currentComposerAction) ? <Spinner /> : currentComposerAction === "stop" ? "■" : "↑"}
                 </button>
               </div>
-            </div>
+            </div> : null}
           </div>
             </>
           )}
@@ -3180,7 +3310,7 @@ ${content}` : content;
           onMouseDown={onSideResizeDown}
         />
 
-        <aside className="s-side">
+        {toolsOpen ? <aside className="s-side">
           <SoloSidePanel
             state={sideState}
             installations={installations}
@@ -3190,15 +3320,15 @@ ${content}` : content;
             onRemove={(name) => void removeInstallation(name)}
             onCreateAgent={(runtime) => void createAgentForRuntime(runtime)}
           />
-        </aside>
+        </aside> : null}
       </div>
 
       {/* 移动端底部 Tab（任务详情屏不显示，与设计稿一致） */}
-      <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
+      {!desktopMode ? <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
         <SoloSidePanel state={sideState} installations={installations} installBusy={installBusy}
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
-      </Drawer>
+      </Drawer> : null}
       {active && task && handoffTaskId === task.id ? (
         <HandoffDialog
           task={task}
@@ -3336,12 +3466,6 @@ ${content}` : content;
                         setTaskListOpen(false);
                       }}
                     >
-                      <BotAvatar
-                        shape={item.avatar_shape}
-                        color={item.avatar_color}
-                        size={28}
-                        name={botTitle(item)}
-                      />
                       <div className="tk-main">
                         <b>{botTitle(item)}</b>
                         <i>
@@ -3360,10 +3484,10 @@ ${content}` : content;
                 className="btn btn-ghost"
                 onClick={() => {
                   setTaskListOpen(false);
-                  openBotFactory();
+                  startNewTask();
                 }}
               >
-                新建 Bot
+                新建对话
               </button>
             </div>
         </Modal>
@@ -3406,19 +3530,6 @@ ${content}` : content;
         </Modal>
       ) : null}
 
-      <CreateBotDialog
-        open={active && createBotOpen}
-        initialName={createBotSeed}
-        projectId={projectId}
-        decisionMode={strategy}
-        permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
-        thinkingLevel={thinkingCapability?.supported ? thinkingLevel : undefined}
-        agentId={taskAgentId}
-        onClose={() => {
-          setCreateBotOpen(false);
-        }}
-        onCreated={(task) => void handleBotCreated(task)}
-      />
       {botFollowTaskId ? <BotFollowDialog taskId={botFollowTaskId} onClose={() => setBotFollowTaskId(null)} /> : null}
     </div>
   );

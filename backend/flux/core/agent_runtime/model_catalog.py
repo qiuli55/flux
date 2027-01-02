@@ -105,6 +105,8 @@ class KeyEntry:
     models: tuple[str, ...]
     key_hint: str
     enabled: bool
+    #: 最近一次连通性探测结果（None = 从未检查 / 修改后已作废）
+    last_probe: dict[str, Any] | None = None
     anthropic_base_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +121,7 @@ class KeyEntry:
             "models": list(self.models),
             "key_hint": self.key_hint,
             "enabled": self.enabled,
+            "last_probe": dict(self.last_probe) if self.last_probe else None,
         }
 
 
