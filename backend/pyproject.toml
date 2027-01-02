@@ -3,6 +3,8 @@ name = "flux"
 version = "0.1.0"
 description = "Flux 后端（Agent Runtime / Task Engine / Model Gateway / Connector）"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "fastapi>=0.142",
     "uvicorn[standard]>=0.54",
@@ -60,7 +62,7 @@ sdk-all = [
 flux = "flux.cli.main:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

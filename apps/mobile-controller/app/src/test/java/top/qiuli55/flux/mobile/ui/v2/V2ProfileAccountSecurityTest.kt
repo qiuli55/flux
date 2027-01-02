@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -49,6 +50,32 @@ class V2ProfileAccountSecurityTest {
                 onCheckUpdate = {},
             )
         }
+    }
+
+    @Test
+    fun `profile opens packaged third party notices and returns to more settings`() {
+        render()
+        rule.onNodeWithText("更多设置").performClick()
+        rule.onNodeWithText("开源许可").performScrollTo().performClick()
+        val documents = mapOf(
+            "Android 依赖清单" to "androidx.datastore:datastore-preferences-external-protobuf:",
+            "Android 依赖 · Apache 2.0" to "END OF TERMS AND CONDITIONS",
+            "Protobuf · BSD 三条款" to "Copyright 2008 Google Inc.",
+            "Noto Serif CJK SC · OFL 1.1" to "SIL OPEN FONT LICENSE",
+            "Agent 图标来源" to "ic_agent_codex.xml",
+            "OpenCode · MIT" to "Copyright (c) 2025 opencode",
+        )
+        documents.forEach { (title, fragment) ->
+            rule.onNodeWithText(title).performScrollTo().performClick()
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText(fragment, substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("返回").performClick()
+        }
+        rule.onNodeWithText("关闭").performClick()
+        rule.onNodeWithText("检查更新").performScrollTo().assertIsDisplayed()
+        assertEquals(0, securityCount)
+        assertEquals(0, settingsCount)
     }
 
     @Test

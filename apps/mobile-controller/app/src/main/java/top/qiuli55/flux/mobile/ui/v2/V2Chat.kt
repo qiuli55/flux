@@ -1220,7 +1220,7 @@ internal fun V2ChatScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            // 底部工具条，从左到右：+、权限盾牌、（空档）、Agent 官方图标、
+            // 底部工具条，从左到右：+、权限盾牌、（空档）、Agent 运行时图标、
             // 模型线框立方体、上下文环、发送。
             // 固定尺寸图标不用文字撑宽，窄屏 + 大字号下盾牌与发送仍然完整可见。
             Row(
@@ -1303,7 +1303,7 @@ internal fun V2ChatScreen(
                 }
                 Spacer(Modifier.weight(1f))
                 if (!chat.isAssistant) {
-                    // Agent 触发器只画官方运行时图标：当前 Agent 名称放进 contentDescription
+                    // Agent 触发器只画运行时图标：当前 Agent 名称放进 contentDescription
                     // 与下拉菜单，不再用 weight / fillMaxWidth 拉满，避免名字后拖出一长截空尾。
                     Box(Modifier.testTag(V2ComposerTags.MODEL_CHIP)) {
                         AgentPill(

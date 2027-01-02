@@ -64,6 +64,7 @@ fun V2ProfileScreen(
     val currentMode by preferences.themeMode.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
     val scope = rememberCoroutineScope()
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
+    var licensesOpen by rememberSaveable { mutableStateOf(false) }
     var diagnosticsOpen by remember { mutableStateOf(false) }
     var teamOpen by rememberSaveable { mutableStateOf(false) }
     var moreSettingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -125,6 +126,7 @@ fun V2ProfileScreen(
                 FluxSettingRow(FluxIcons.shield, "诊断与日志", { diagnosticsOpen = true }, subtitle = "仅保留本机最近一次崩溃，不自动上传")
                 FluxSettingRow(FluxIcons.shield, "账号与安全", onOpenAccountSecurity, subtitle = "查看登录与安全设定")
                 FluxSettingRow(FluxIcons.globe, "内置浏览器", onOpenBrowser, subtitle = "打开网页或链接")
+                FluxSettingRow(FluxIcons.doc, "开源许可", { licensesOpen = true }, subtitle = "Flux 与第三方组件的许可说明")
                 FluxSettingRow(
                     FluxIcons.download, "检查更新", onCheckUpdate,
                     subtitle = "从 GitHub 获取新版本", valueText = "v$version", isLast = true,
@@ -133,6 +135,7 @@ fun V2ProfileScreen(
         }
     }
 
+    if (licensesOpen) OpenSourceDialog { licensesOpen = false }
     if (diagnosticsOpen) LocalDiagnosticsDialog { diagnosticsOpen = false }
     if (teamOpen) {
         TeamSettingsSheet(onDismiss = { teamOpen = false })
@@ -212,5 +215,5 @@ internal val PROFILE_SETTINGS_TITLES = listOf(
 
 internal val PROFILE_MORE_SETTINGS_TITLES = listOf(
     "团队模式", "设备与连接", "外观与偏好", "交互偏好", "诊断与日志",
-    "账号与安全", "内置浏览器", "检查更新",
+    "账号与安全", "内置浏览器", "开源许可", "检查更新",
 )

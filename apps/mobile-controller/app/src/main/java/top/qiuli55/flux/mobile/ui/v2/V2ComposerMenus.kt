@@ -326,7 +326,7 @@ internal fun FluxMenuRow(
 
 // ------------------------------------------------------------------ Agent 小窗
 
-/** Agent 胶囊点开的小窗：官方运行时图标 + 名称 + 会实际使用的模型副行。 */
+/** Agent 胶囊点开的小窗：运行时图标 + 名称 + 会实际使用的模型副行。 */
 @Composable
 internal fun FluxAgentMenu(
     expanded: Boolean,

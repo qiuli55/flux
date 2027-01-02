@@ -36,7 +36,7 @@ import top.qiuli55.flux.mobile.data.TaskContextUsage
  * 输入栏新控件与权限模式视觉的回归测试。
  *
  * 覆盖：
- *  - runtime → 官方图标的匹配（claude-code / codex / opencode，未知回落占位）；
+ *  - runtime → 运行时图标的匹配（claude-code / codex / opencode，未知回落占位）；
  *  - 切换 Agent 后模型清单跟着换（不会沿用旧 Agent 的模型）；
  *  - 上下文占用改到输入栏环形指示：点开仍有具体数字，顶部不再有整行进度条；
  *  - 四个权限模式仍有各自的图标与标题色，完全访问不与免审核撞红。
@@ -79,7 +79,7 @@ class V2ComposerControlsTest {
     )
 
     @Test
-    fun `known runtimes resolve to distinct official icons and unknown falls back`() {
+    fun `known runtimes resolve to distinct runtime icons and unknown falls back`() {
         val claude = agentRuntimeIconRes("claude-code")
         val codex = agentRuntimeIconRes("codex")
         val opencode = agentRuntimeIconRes("opencode")

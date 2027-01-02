@@ -1,5 +1,7 @@
 # Flux
 
+[MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [参与贡献](CONTRIBUTING.md)
+
 Flux 集成多种 AI Agent，在桌面与手机端管理对话、任务、上下文和审核。内置 DSH 通过官方 SDK 执行。外部 Agent 的 SDK 候选按节点启用，当前支持范围见 [官方 SDK 接入](docs/AGENT_SDK.md)。
 
 工作区变更通过提案、Diff、审核和应用流程落地。项目可设置验证命令，失败记录和回滚证据会进入原任务。
@@ -135,6 +137,14 @@ make demo     # http://127.0.0.1:5188（自带 mock 数据，无需后端）
 | [docs/interface-coverage.md](docs/interface-coverage.md) | 桌面端界面交互验收记录 |
 
 ---
+
+## 开源许可
+
+Flux 的自有代码和随附文档采用 [MIT 许可证](LICENSE)。你可以商用、修改、再分发，也可以把它集成到闭源产品中。分发软件副本或其实质性部分时，请保留版权声明和许可声明。
+
+第三方组件、字体和图标适用各自的授权条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。源码许可不提供托管服务、模型订阅、API 密钥或调用额度。
+
+Android 可在登录页底部或「我的 → 更多设置 → 开源许可」离线查看许可。
 
 ## 工程约定
 

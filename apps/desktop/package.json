@@ -8,7 +8,7 @@
   "author": {
     "name": "Flux contributors"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "main": "dist/main.js",
   "engines": {

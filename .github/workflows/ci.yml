@@ -29,6 +29,9 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
+      - name: 检查开源许可与模块声明
+        run: python scripts/check_licenses.py
+
       # Makefile 与 scripts/export_openapi.py 都按「仓库根 .venv」约定，故这里建在仓库根
       - name: 创建虚拟环境并安装依赖
         run: |
@@ -70,6 +73,13 @@ jobs:
 
       - name: 类型检查与构建（tsc -b && vite build）
         run: npm run build
+
+      - name: 校验 Web 构建产物的许可和依赖声明
+        run: |
+          node --test ../../scripts/collect_node_licenses.test.mjs
+          cmp ../../LICENSE dist/LICENSE.txt
+          test -s dist/THIRD_PARTY_NOTICES.txt
+          grep -q '^react@' dist/THIRD_PARTY_NOTICES.txt
 
       - name: 单元测试（vitest run）
         run: npm test

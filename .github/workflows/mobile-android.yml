@@ -83,7 +83,7 @@ jobs:
       - name: Run JVM tests
         env:
           ROBOLECTRIC_REPOSITORY: https://repo.maven.apache.org/maven2
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: ./gradlew :app:verifyRuntimeLicenses testDebugUnitTest --no-daemon
 
       # FE-20 / BAN-LOCATION：合并后的 Manifest 不得含位置权限。
       - name: Check merged manifest permissions
@@ -114,6 +114,12 @@ jobs:
           FLUX_KEYSTORE_PASSWORD: ${{ secrets.FLUX_KEYSTORE_PASSWORD }}
           FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
+
+      - name: Check licenses in the assembled APK
+        run: |
+          variant=debug
+          if [[ -n "$RELEASE_TAG" ]]; then variant=release; fi
+          python3 ../../scripts/check_licenses.py --apk "app/build/outputs/apk/$variant/app-$variant.apk"
 
       # FE-20：发布产物在上传前校验证书指纹与体积（超限退出非 0）。
       - name: Verify release APK signature

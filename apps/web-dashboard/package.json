@@ -2,6 +2,7 @@
   "name": "flux-web-dashboard",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "description": "Flux · 最小 IDE 前端（React + Vite + Tailwind）",
   "keywords": [
@@ -15,6 +16,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "postbuild": "node ../../scripts/collect_node_licenses.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },
