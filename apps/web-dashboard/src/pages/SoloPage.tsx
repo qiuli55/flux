@@ -13,7 +13,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { ApiError } from "../api/client";
-import { buildLoginUrl, getAuth } from "../api/auth";
+import { buildLoginUrl, getAuth, sameAccount } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -2065,12 +2065,16 @@ ${content}` : content;
       return;
     }
     if (files.length > remaining) toast(`最多再添加 ${remaining} 个附件`, "error");
+    const owner = getAuth();
+    if (draftStorageKey(taskId, projectId) !== draftScope) return;
     setUploadScopes((current) => new Set(current).add(draftScope));
     let added = 0;
     try {
       for (const file of accepted) {
+        // Switching conversations can finish this batch. Switching accounts cannot.
+        if (!sameAccount(owner, getAuth())) break;
         const uploaded = await api.uploadAttachment(file, file.name);
-        if (draftScopeRef.current === draftScope) {
+        if (draftScopeRef.current === draftScope && sameAccount(owner, getAuth())) {
           setAttachments((current) => [...current, uploaded]);
         } else {
           const saved = readDraft(draftScope);
@@ -2087,7 +2091,7 @@ ${content}` : content;
         return next;
       });
     }
-  }, [attachments.length, uploading, draftScope]);
+  }, [attachments.length, uploading, draftScope, taskId, projectId]);
 
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });

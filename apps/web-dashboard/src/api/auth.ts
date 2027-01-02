@@ -38,7 +38,14 @@ function storedAuth(data: unknown): CloudAuth | null {
 
 let memoryAuth: CloudAuth | null = null;
 let bootstrapInFlight: Promise<AuthBootstrap> | null = null;
-let refreshInFlight: Promise<CloudAuth | null> | null = null;
+let refreshInFlight: { token: string; promise: Promise<CloudAuth | null> } | null = null;
+
+/** A token rotation may keep the owner. Without a stable ID, require the same session. */
+export function sameAccount(first: CloudAuth | null, second: CloudAuth | null): boolean {
+  if (!first || !second) return first === second;
+  if (first.user?.id || second.user?.id) return first.user?.id === second.user?.id;
+  return first.refreshToken === second.refreshToken;
+}
 
 export function getAuth(): CloudAuth | null {
   if (typeof window === "undefined") return null;
@@ -98,9 +105,13 @@ async function cloudRequest(path: string, body?: unknown): Promise<unknown> {
     throw new CloudRequestError("暂时无法连接 Flux 登录服务，请检查连接后重试", 0);
   } finally { clearTimeout(timer); }
 }
-async function postCloud(path: string, body: unknown): Promise<CloudAuth> {
+async function requestAuth(path: string, body: unknown): Promise<CloudAuth> {
   const auth = toAuth(await cloudRequest(path, body));
   if (!auth) throw new CloudRequestError("账号云返回的令牌无法解析，请重新登录", 502);
+  return auth;
+}
+async function postCloud(path: string, body: unknown): Promise<CloudAuth> {
+  const auth = await requestAuth(path, body);
   setAuth(auth);
   return auth;
 }
@@ -116,19 +127,36 @@ export async function loginWithPassword(identifier: string, password: string): P
   bootstrapInFlight = Promise.resolve("authenticated");
   return auth;
 }
-/** Coalesce refreshes; temporary connection failures must not erase a good refresh token. */
-export function refreshAuth(): Promise<CloudAuth | null> {
-  if (refreshInFlight) return refreshInFlight;
+/** A delayed 401 must never refresh another account or restore a signed-out session. */
+export function refreshAuth(expected: CloudAuth | null = getAuth()): Promise<CloudAuth | null> {
   const current = getAuth();
-  if (!current) return Promise.resolve(null);
-  refreshInFlight = (async () => {
-    try { return await postCloud("/cloud/refresh", { refresh_token: current.refreshToken }); }
-    catch (error) {
+  if (!expected || !current || !sameAccount(expected, current)) return Promise.resolve(null);
+  // A concurrent request may already have rotated these credentials.
+  if (current.refreshToken !== expected.refreshToken) {
+    return Promise.resolve(isAuthValid(current) ? current : null);
+  }
+  const token = current.refreshToken;
+  if (refreshInFlight?.token === token) return refreshInFlight.promise;
+  const stillCurrent = () => {
+    const active = getAuth();
+    return active?.refreshToken === token && sameAccount(current, active);
+  };
+  const promise = (async () => {
+    try {
+      const renewed = await requestAuth("/cloud/refresh", { refresh_token: token });
+      if (!stillCurrent() || (current.user?.id && !sameAccount(current, renewed))) return null;
+      setAuth(renewed);
+      return renewed;
+    } catch (error) {
+      if (!stillCurrent()) return null;
       if (error instanceof CloudRequestError && [401, 403].includes(error.status)) { clearAuth(); return null; }
       throw error;
-    } finally { refreshInFlight = null; }
+    } finally {
+      if (refreshInFlight?.token === token) refreshInFlight = null;
+    }
   })();
-  return refreshInFlight;
+  refreshInFlight = { token, promise };
+  return promise;
 }
 
 async function runBootstrap(): Promise<AuthBootstrap> {

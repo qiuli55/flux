@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
+import { getAuth, sameAccount } from "../../api/auth";
 import { streamTaskEvents } from "../../api/taskEvents";
 import { TaskStreamStore, type StreamSnapshot } from "./streamModel";
 
@@ -38,11 +39,14 @@ export function useTaskStream(
   useEffect(() => {
     if (!taskId) return;
     const controller = new AbortController();
+    const owner = getAuth();
+    const canReconnect = () => !controller.signal.aborted && sameAccount(owner, getAuth());
     let reconnect: number | undefined;
     // 断线退避：2s → 4s → 8s → 15s 封顶；收到任何一帧就回到 2s。
     // 账号云中转承载不了 SSE 时不会因此每 4 秒打一次后端。
     let attempt = 0;
     const connect = () => {
+      if (!canReconnect()) return;
       void streamTaskEvents(taskId, controller.signal, (type, event) => {
         attempt = 0;
         if (event) store.apply(event);
@@ -50,7 +54,7 @@ export function useTaskStream(
       }, store.lastEventSeq)
         .catch(() => undefined)
         .finally(() => {
-          if (controller.signal.aborted) return;
+          if (!canReconnect()) return;
           const delay = Math.min(15_000, 2_000 * 2 ** Math.min(attempt, 3));
           attempt += 1;
           reconnect = window.setTimeout(connect, delay);

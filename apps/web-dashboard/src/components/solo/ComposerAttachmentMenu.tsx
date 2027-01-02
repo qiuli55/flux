@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { getAuth, sameAccount } from "../../api/auth";
 import { api } from "../../api/client";
 import { toast } from "../../app/toast";
 
@@ -44,14 +45,16 @@ export function ComposerAttachmentMenu({ attachments, onChange, onOpenTools, mod
         const files = [...(event.target.files ?? [])];
         event.target.value = "";
         if (!files.length) return;
+        const owner = getAuth();
         setBusy(true);
         try {
           const uploaded: AttachmentItem[] = [];
           for (const file of files.slice(0, Math.max(0, 5 - attachments.length))) {
+            if (!sameAccount(owner, getAuth())) return;
             const result = await api.uploadAttachment(file);
             uploaded.push({ id: result.id, name: result.name, size: result.size, path: result.path, mime: result.mime ?? file.type });
           }
-          onChange([...attachments, ...uploaded]);
+          if (sameAccount(owner, getAuth())) onChange([...attachments, ...uploaded]);
         } catch (error) {
           toast(error instanceof Error ? error.message : "附件上传失败", "error");
         } finally { setBusy(false); }

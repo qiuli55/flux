@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { clearAuth, setAuth } from "./auth";
 import { streamTaskEvents, type TaskStreamEvent } from "./taskEvents";
 
 afterEach(() => {
@@ -106,4 +107,29 @@ describe("streamTaskEvents", () => {
     expect(received[0]?.[0]).toBe("run_event");
     expect(received[0]?.[1]?.data).toEqual({ kind: "text", text: "hi" });
   });
+});
+
+it.each([401, 404, 200])("does not reconnect or forward a frame under a new account after SSE returns %i", async (status) => {
+  const signIn = (id: string) => setAuth({
+    accessToken: id, refreshToken: "session-" + id, user: { id, username: id }, expiresAt: Date.now() + 60_000,
+  });
+  const controller = new AbortController();
+  signIn("original");
+  const send = vi.fn(async () => {
+    signIn("other");
+    return new Response('data: {"type":"assistant_delta","seq":1,"data":{}}\n\n', {
+      status, headers: { "content-type": "text/event-stream" },
+    });
+  });
+  vi.stubGlobal("fetch", send);
+  const onEvent = vi.fn();
+  const timeout = setTimeout(() => controller.abort(), 1000);
+  try {
+    await streamTaskEvents("original-task", controller.signal, onEvent);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(timeout);
+    clearAuth();
+  }
 });

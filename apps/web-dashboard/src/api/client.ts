@@ -86,7 +86,7 @@ function formatValidationDetails(details: unknown): string | null {
   return lines.length > 0 ? lines.join("；") : null;
 }
 
-async function send(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, rawBody?: Blob, token = getAccessToken()): Promise<Response> {
   const blob = rawBody ?? (body instanceof Blob ? body : undefined);
   const headers: Record<string, string> = {};
   if (blob !== undefined) headers["Content-Type"] = blob.type || "application/octet-stream";
@@ -97,7 +97,6 @@ async function send(method: string, path: string, body?: unknown, rawBody?: Blob
   ) {
     headers["X-Flux-Desktop"] = "1";
   }
-  const token = getAccessToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
   try {
     return await fetch(`${API_BASE}${path}`, {
@@ -111,12 +110,12 @@ async function send(method: string, path: string, body?: unknown, rawBody?: Blob
 }
 
 async function sendWithRefresh(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
-  let response = await send(method, path, body, rawBody);
-  // access token 到期（默认 30 分钟）：续期一次再重放。
-  if (response.status === 401 && getAuth() && await refreshAuth()) {
-    response = await send(method, path, body, rawBody);
-  }
-  return response;
+  const auth = getAuth();
+  const response = await send(method, path, body, rawBody, auth?.accessToken ?? null);
+  if (response.status !== 401 || !auth) return response;
+  const renewed = await refreshAuth(auth);
+  if (!renewed || getAuth()?.refreshToken !== renewed.refreshToken) return response;
+  return send(method, path, body, rawBody, renewed.accessToken);
 }
 
 async function request<T>(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Envelope<T>> {

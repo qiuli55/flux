@@ -124,3 +124,13 @@ it("requires login before any account-cloud request", async () => {
   await expect(fetchBuiltinModelStatus()).rejects.toMatchObject({ status: 401 });
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it.each([200, 401])("rejects the previous account’s status response (%i) after switching accounts", async (status) => {
+  const send = vi.fn(async () => {
+    setAuth({ accessToken: "other", refreshToken: "new", expiresAt: Date.now() + 600_000, user: { id: "8", username: "second" } });
+    return Response.json(status === 200 ? fixture() : { detail: "expired" }, { status });
+  });
+  vi.stubGlobal("fetch", send);
+  await expect(fetchBuiltinModelStatus()).rejects.toMatchObject({ status: 401 });
+  expect(send).toHaveBeenCalledTimes(1);
+});

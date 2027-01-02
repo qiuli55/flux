@@ -509,7 +509,7 @@ it("keeps late attachments with the old account when the active profile changes"
   const { rerender } = renderPage("/solo?task=profile");
   await screen.findByRole("heading", { name: linked.description });
   compose("原账号文字");
-  fireEvent.change(screen.getByLabelText("选择附件"), { target: { files: [new File(["a"], "profile.txt")] } });
+  fireEvent.change(screen.getByLabelText("选择附件"), { target: { files: [new File(["a"], "profile.txt"), new File(["b"], "second.txt")] } });
   await screen.findByRole("button", { name: "附件上传中" });
   auth("other");
   rerender(<MemoryRouter initialEntries={["/solo?task=profile"]}>
@@ -520,6 +520,7 @@ it("keeps late attachments with the old account when the active profile changes"
   upload.resolve({ id: "profile-up", name: "profile.txt", size: 1, mime: "text/plain" });
   const stored = (id: string) => window.localStorage.getItem("flux.solo.draft.v1." + id + ".task.profile");
   await waitFor(() => expect(stored("original")).toContain("profile-up"));
+  expect(api.uploadAttachment).toHaveBeenCalledTimes(1);
   expect(stored("original")).toContain("原账号文字");
   expect(stored("other")).toContain("其他账号文字");
   expect(stored("other")).not.toContain("profile-up");
