@@ -436,7 +436,7 @@ class CommerceService:
             for item in items
             if isinstance(item, dict)
             and item.get("availability") == "available"
-            and (runtime != "dsh" or is_domestic_model(item.get("model_id")))
+            and (runtime != "dsh" or self._client.mock or is_domestic_model(item.get("model_id")))
             and item.get("wire_api") == self.wire_api_for(runtime)
             and item.get("model_id")
             and item.get("offer_id")

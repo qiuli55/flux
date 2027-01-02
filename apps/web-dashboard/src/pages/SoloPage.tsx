@@ -1115,22 +1115,44 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   // --- 操作 ---
 
+  /** 进入某个任务详情（传 null 表示新建任务） */
+  const openTaskScreen = useCallback((selected: Task) => {
+    requestedTaskId.current = null;
+    if (selectTask) selectTask(selected);
+    else setTaskId(selected.id);
+    setQuote(null);
+    setMScreen("task");
+  }, [selectTask]);
+
   const send = useCallback(async () => {
     const content = draft.trim();
     if (!content || stopBusy) return;
+    if (attachments.some((item) => !item.id)) {
+      toast("附件仍在上传，请完成后再发送；失败附件可先移除。", "error");
+      return;
+    }
+    const attachmentIds = attachments.filter((item) => item.id).map((item) => item.id);
     const target = taskId ?? "";
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」
 
 ${content}` : content;
     const handleConversationCreated = async () => {
       // 首条需求直接创建普通对话，不经过 Flux Bot 的名称和头像流程。
-      pendingSendRef.current = { content, payload, attachments: attachments.map((item) => item.id) };
+      pendingSendRef.current = { content, payload, attachments: attachmentIds };
       setSending(true);
       try {
         const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
+        const supportedThinkingLevel =
+          thinkingCapability?.supported &&
+          (thinkingCapability.levels.length === 0 ||
+            thinkingCapability.levels.some((opt) => opt.value === thinkingLevel && opt.available))
+            ? thinkingLevel
+            : undefined;
         const created = await api.createTask({
           description: content,
           project_id: projectId,
+          ...(taskAgentId ? { agent_id: taskAgentId } : {}),
+          ...(supportedThinkingLevel ? { thinking_level: supportedThinkingLevel } : {}),
           ...(builtin.selectedOffer ? {
             model: builtin.selectedOffer.model,
             model_source: "flux",
@@ -1141,7 +1163,7 @@ ${content}` : content;
           } : {}),
           decision_mode: strategy,
           permission_mode: permissionMode,
-          attachment_ids: attachments.map((item) => item.id),
+          attachment_ids: attachmentIds,
         });
         setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
         setAttachments([]);
@@ -1157,7 +1179,14 @@ ${content}` : content;
       }
     };
     if (!target) {
-      await handleConversationCreated();
+      if (sending || sendPromiseRef.current) return;
+      const operation = handleConversationCreated();
+      sendPromiseRef.current = operation;
+      try {
+        await operation;
+      } finally {
+        if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
+      }
       return;
     }
 
@@ -1209,7 +1238,7 @@ ${content}` : content;
       return;
     }
 
-    if (effectiveRunning) return;
+    if (effectiveRunning || sendPromiseRef.current) return;
     cancelRequestedRef.current = false;
     activeSendOperationsRef.current += 1;
     setSending(true);
@@ -1223,9 +1252,10 @@ ${content}` : content;
           ? { ...authorization, selectionRevision: task.selection_revision ?? 1 }
           : null;
         const outcome = desktopMode && taskFinal
-          ? await api.continueTask(target, payload, undefined, paid ?? undefined)
-          : await api.sendTaskMessage(target, payload, paid ?? undefined);
+          ? await api.continueTask(target, payload, undefined, paid ?? undefined, attachmentIds)
+          : await api.sendTaskMessage(target, payload, paid ?? undefined, attachmentIds);
         if (cancelRequestedRef.current) return;
+        setAttachments([]);
         setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
         setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
         setQuote(null);
@@ -1247,7 +1277,9 @@ ${content}` : content;
     } finally {
       if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
-  }, [draft, quote, stopBusy, taskId, canQueue, effectiveRunning, prefs.runningMessageStrategy,
+  }, [draft, quote, stopBusy, attachments, taskId, sending, projectId, taskAgentId,
+    thinkingCapability, thinkingLevel, strategy, permissionMode, openTaskScreen,
+    loadTasks, reloadMessages, canQueue, effectiveRunning, prefs.runningMessageStrategy,
     desktopMode, taskFinal, resetStream, reloadQueue, builtin, task]);
 
   const retryProposal = async (change: Change) => {
@@ -1820,15 +1852,6 @@ ${content}` : content;
       group("完成", [6]),
     ];
   }, [flow]);
-
-  /** 进入某个任务详情（传 null 表示新建任务） */
-  const openTaskScreen = (selected: Task) => {
-    requestedTaskId.current = null;
-    if (selectTask) selectTask(selected);
-    else setTaskId(selected.id);
-    setQuote(null);
-    setMScreen("task");
-  };
 
   const startNewTask = useCallback(() => {
     pendingSendRef.current = null;

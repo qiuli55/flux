@@ -1,9 +1,9 @@
 """账号云接入 API（Flux 本体 ↔ B 机 `flux.qiuli55.top` 账号系统）。
 
-这里的端点都**不**受 `require_rest_auth` 保护（见 flux.main 的挂载方式）：
+登录入口与令牌换取端点不挂在全局 `require_rest_auth` 路由组下（见 flux.main 的挂载方式）：
 浏览器在未登录时也要能读到登录入口，并用一次性 code 换取本机会话——
-这正是"先有鸡还是先有蛋"的那一步。真正的写操作仍然落在 `/api/v1` 的其它面上，
-由 `require_rest_auth` 用同一份云令牌把关。
+这正是"先有鸡还是先有蛋"的那一步。但 `/session` 只向本机可信回环请求返回令牌凭据，
+且代理本机会话的 `/builtin-models/status` 与 `/newapi/permit` 明确受 `require_rest_auth` 保护。
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ import time
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from flux.api.auth import is_trusted_local, require_rest_auth
 from flux.api.deps import get_settings_dep
 from flux.api.response import ok
 from flux.cloud.session import (
@@ -31,7 +32,11 @@ from flux.errors import AIOSError, AuthenticationError
 router = APIRouter(prefix="/cloud", tags=["cloud"])
 
 
-@router.get("/builtin-models/status", summary="通过本机会话读取内置模型状态")
+@router.get(
+    "/builtin-models/status",
+    summary="通过本机会话读取内置模型状态",
+    dependencies=[Depends(require_rest_auth)],
+)
 async def builtin_models_status(
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, object]:
@@ -80,7 +85,11 @@ class BuiltinPermitIn(BaseModel):
     client_message_id: str = Field(min_length=1, max_length=64)
 
 
-@router.post("/newapi/permit", summary="通过本机会话受理一条内置模型消息")
+@router.post(
+    "/newapi/permit",
+    summary="通过本机会话受理一条内置模型消息",
+    dependencies=[Depends(require_rest_auth)],
+)
 async def builtin_permit(
     payload: BuiltinPermitIn, settings: Settings = Depends(get_settings_dep)
 ) -> dict[str, object]:
@@ -182,12 +191,18 @@ def _token_payload(session: CloudSession) -> dict[str, object]:
 
 
 @router.get("/session", summary="查询本机账号云登录状态与登录入口")
-async def cloud_session(settings: Settings = Depends(get_settings_dep)) -> dict[str, object]:
-    await _refresh_if_expired(settings)
+async def cloud_session(
+    request: Request,
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
+    local = is_trusted_local(request)
+    if local:
+        await _refresh_if_expired(settings)
     payload = _user_payload(settings)
-    session = load_session(settings.cloud_session_path)
-    if session is not None and not session.expired:
-        payload.update(_token_payload(session))
+    if local:
+        session = load_session(settings.cloud_session_path)
+        if session is not None and not session.expired:
+            payload.update(_token_payload(session))
     secret_ok = bool((settings.cloud_secret_key or "").strip())
     payload["configured"] = secret_ok or settings.cloud_login_required
     payload["login_url"] = _login_url(settings)

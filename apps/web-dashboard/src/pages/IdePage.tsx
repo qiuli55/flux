@@ -1645,6 +1645,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setAgentError("附件仍在上传，请完成后再发送；失败附件可先移除。");
       return;
     }
+    const attachmentIds = agentAttachments.filter((item) => item.id).map((item) => item.id);
     if (boundTask) {
       setTaskSending(true);
       setAgentError(null);
@@ -1653,10 +1654,17 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       try {
         const terminal = ["completed", "failed", "cancelled"].includes(boundTask.status);
         const authorization = await builtin.authorizeTask(boundTask);
+        const paid = authorization
+          ? {
+            grantId: authorization.grantId,
+            clientMessageId: authorization.clientMessageId,
+            selectionRevision: boundTask.selection_revision ?? 1,
+          }
+          : undefined;
         if (terminal) {
-          await api.continueTask(boundTask.id, text, undefined, authorization ? { grantId: authorization.grantId, clientMessageId: authorization.clientMessageId, selectionRevision: 1 } : undefined);
+          await api.continueTask(boundTask.id, text, undefined, paid, attachmentIds);
         } else {
-          await api.sendTaskMessage(boundTask.id, text, authorization ? { grantId: authorization.grantId, clientMessageId: authorization.clientMessageId, selectionRevision: 1 } : undefined, agentAttachments.filter((item) => item.id).map((item) => item.id));
+          await api.sendTaskMessage(boundTask.id, text, paid, attachmentIds);
         }
         if (currentAgentScope.current === agentScope) {
           setAgentDraft((current) => current === agentDraft ? "" : current);
@@ -1693,7 +1701,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
         agentSessionRef.current || undefined,
         undefined,
         paidModel?.model ?? (model || undefined),
-        keyId || null,
+        paidModel ? null : (keyId || null),
         agentPermission,
         undefined,
         sharedTaskId,
@@ -1705,7 +1713,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
           priceVersion: paidModel.priceVersion,
           selectionRevision: 1,
         } : undefined,
-        agentAttachments.filter((item) => item.id).map((item) => item.id),
+        attachmentIds,
       );
       setAgentAttachments([]);
       window.localStorage.setItem(agentSessionKey(agentScope), run.session_id);
@@ -1728,7 +1736,7 @@ export function IdePage({ active = true, onBackToSolo, onOpenSettings }: {
       setAgentBusy(false);
       setAgentTurns((prev) => prev.map((turn) => (turn.id === replyId ? { ...turn, text: message, status: "failed" } : turn)));
     }
-  }, [agentInputReady, agentDraft, agentScope, boundTask, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
+  }, [agentInputReady, agentDraft, agentAttachments, agentModel, agentPermission, agentScope, boundTask, builtin, dshReady, sharedTaskId, loadTask, projectId, resetStream]);
 
   /** 停止当前 Run（进程树清干净才返回，见后端 interrupt 契约） */
   const stopAgentRun = useCallback(async () => {
