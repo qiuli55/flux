@@ -369,6 +369,7 @@ def test_cloud_identity_is_used_without_configured_owner(
             "flux_bot_follow_enabled": True,
             "flux_bot_link_service_token": SERVICE_TOKEN,
             "cloud_secret_key": "link-test-secret",
+            "cloud_allowed_users": OWNER,
         }
     )
     app = create_app(tuned)

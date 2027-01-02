@@ -27,7 +27,7 @@ def cloud_api(settings, tmp_path):
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_settings_dep] = lambda: settings
     register_exception_handlers(app)
-    with TestClient(app) as client:
+    with TestClient(app, client=("127.0.0.1", 41234)) as client:
         yield client, settings
 
 
