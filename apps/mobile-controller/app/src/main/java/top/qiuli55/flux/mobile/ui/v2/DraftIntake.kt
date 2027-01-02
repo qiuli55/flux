@@ -236,10 +236,28 @@ private fun String.comparisonText() = trimEnd('。', '！', '!').replaceFirst(po
 private val latinPart = Regex("""[a-zA-Zａ-ｚＡ-Ｚ][a-zA-Zａ-ｚＡ-Ｚ0-9０-９_#+./-]*""")
 private fun String.latinParts() = latinPart.findAll(this).map { it.value.trimEnd('.') }.toList()
 
+// In English, comparing every word would interrupt ordinary speech. Look for
+// initials, identifiers and names capitalized beyond the start of a sentence.
+private fun List<String>.nameHints(): List<String> = filterIndexed { index, word ->
+    if (word.length == 1) {
+        // Spelled-out initials such as "R P C", but not the pronoun "I".
+        word[0].isUpperCase() && (getOrNull(index - 1)?.singleOrNull()?.isUpperCase() == true ||
+            getOrNull(index + 1)?.singleOrNull()?.isUpperCase() == true)
+    } else {
+        (index > 0 && word.first().isUpperCase()) || word.drop(1).any { !it.isLowerCase() }
+    }
+}
+
 private fun differentNames(first: String, other: String): Boolean {
     val mixed = first.any { it in '\u4e00'..'\u9fff' } || other.any { it in '\u4e00'..'\u9fff' }
-    if (!mixed && !(latinPart.matches(first) && latinPart.matches(other))) return false
-    return first.latinParts() != other.latinParts()
+    val left = first.latinParts()
+    val right = other.latinParts()
+    if (left == right) return false
+    if (mixed || (latinPart.matches(first) && latinPart.matches(other))) return true
+    // Use the same hints for both options. A name may move to the front when
+    // the recognizer drops a lead-in. Keep order and repeated names significant.
+    val names = (left.nameHints() + right.nameHints()).toHashSet()
+    return names.isNotEmpty() && left.filter { it in names } != right.filter { it in names }
 }
 
 private fun needsChoice(first: String, other: String): Boolean {

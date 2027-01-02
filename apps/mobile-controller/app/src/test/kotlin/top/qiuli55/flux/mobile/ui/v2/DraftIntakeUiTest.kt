@@ -355,6 +355,23 @@ class DraftIntakeUiTest {
         assertTrue(sent.isEmpty())
     }
 
+    @Test fun aHighConfidenceEnglishNameCanBeCorrectedAndUndoneWithoutSending() {
+        render()
+        val field = rule.onNodeWithTag(V2ComposerTags.INPUT)
+        dictate()
+        respond(Activity.RESULT_OK, "Check Superbase", "Check Supabase", scores = floatArrayOf(.99f, .02f))
+        field.assertTextEquals("原草稿")
+        assertTrue(edits.isEmpty())
+        rule.onNodeWithText("Check Superbase").assertIsDisplayed()
+        rule.onNodeWithText("Check Supabase").performClick()
+        field.assertTextEquals("原草稿\nCheck Supabase")
+        rule.onNodeWithTag(V2ComposerTags.ATTACH).performClick()
+        rule.onNodeWithText("撤销上次听写").performClick()
+        field.assertTextEquals("原草稿")
+        assertEquals(listOf("原草稿\nCheck Supabase", "原草稿"), edits)
+        assertTrue(sent.isEmpty())
+    }
+
     @Test fun changedTimeHighlightsTheDifferenceAndInsertsOnlyTheChosenText() {
         render()
         dictate()
