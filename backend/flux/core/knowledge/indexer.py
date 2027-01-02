@@ -127,11 +127,15 @@ class KnowledgeIndexer:
         return changed
 
     async def _conversation_stats(self) -> list[tuple[uuid.UUID, int, int]]:
-        statement = select(
-            TaskMessage.task_id,
-            func.count(TaskMessage.id),
-            func.max(TaskMessage.seq),
-        ).group_by(TaskMessage.task_id)
+        statement = (
+            select(
+                TaskMessage.task_id,
+                func.count(TaskMessage.id),
+                func.max(TaskMessage.seq),
+            )
+            .where(~TaskMessage.kind.in_(("summary", "handoff")))
+            .group_by(TaskMessage.task_id)
+        )
         async with self._session_factory() as session:
             rows = (await session.execute(statement)).all()
         return [(row[0], int(row[1] or 0), int(row[2] or 0)) for row in rows]
@@ -144,7 +148,10 @@ class KnowledgeIndexer:
             messages = list(
                 await session.scalars(
                     select(TaskMessage)
-                    .where(TaskMessage.task_id == task_id)
+                    .where(
+                        TaskMessage.task_id == task_id,
+                        ~TaskMessage.kind.in_(("summary", "handoff")),
+                    )
                     .order_by(TaskMessage.seq.desc())
                     .limit(self._max_messages)
                 )
@@ -330,7 +337,11 @@ class KnowledgeIndexer:
         seen: set[str] = set()
         changed = 0
         for project in projects:
-            entries = await self._brain.entries(project.id)
+            entries = [
+                entry
+                for entry in await self._brain.entries(project.id)
+                if (entry.meta or {}).get("source") not in {"task_settle", "apply", "supervisor"}
+            ]
             if not entries:
                 continue
             key = str(project.id)

@@ -16,6 +16,7 @@ WORK="$ROOT/build/flux-ide-$RID"
 STAGE="$WORK/flux-ide"
 RELEASE="$EXT/release"
 VSIX="$EXT/flux-vscode-0.1.0.vsix"
+VSCODIUM_TAG=1.143.17232
 
 case "$RID" in
   linux-x64|linux-arm64) ASSET="$RID"; ARCHIVE="tar.gz" ;;
@@ -33,24 +34,21 @@ echo "== 2/5 准备 VSCodium 底座 =="
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 SRC="${VSCODIUM_ARCHIVE:-${VSCODIUM_TARBALL:-}}"
-if [ -n "$SRC" ]; then
-  echo "使用本地底座包: $SRC"
-  if [ "$ARCHIVE" = "zip" ]; then
-    unzip -q "$SRC" -d "$STAGE"
-  else
-    tar -xzf "$SRC" -C "$STAGE" --strip-components=1
-  fi
-elif [ "$ARCHIVE" = "zip" ]; then
-  TAG="$(curl -fsSL https://api.github.com/repos/VSCodium/vscodium/releases/latest \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
-  URL="https://github.com/VSCodium/vscodium/releases/download/$TAG/VSCodium-$ASSET-$TAG.zip"
+if [ -z "$SRC" ]; then
+  NAME="VSCodium-$ASSET-$VSCODIUM_TAG.$ARCHIVE"
+  URL="https://github.com/VSCodium/vscodium/releases/download/$VSCODIUM_TAG/$NAME"
   echo "下载 $URL"
-  curl -fL "$URL" -o "$WORK/vscodium-$RID.zip"
-  unzip -q "$WORK/vscodium-$RID.zip" -d "$STAGE"
+  curl -fsSL --retry 2 "$URL" -o "$WORK/$NAME"
+  curl -fsSL --retry 2 "$URL.sha256" -o "$WORK/$NAME.sha256"
+  (cd "$WORK" && sha256sum -c "$NAME.sha256")
+  SRC="$WORK/$NAME"
 else
-  URL="https://github.com/VSCodium/vscodium/releases/latest/download/VSCodium-$ASSET.tar.gz"
-  echo "下载 $URL"
-  curl -fL "$URL" | tar -xz -C "$STAGE" --strip-components=1
+  echo "使用本地底座包: $SRC"
+fi
+if [ "$ARCHIVE" = "zip" ]; then
+  unzip -q "$SRC" -d "$STAGE"
+else
+  tar -xzf "$SRC" -C "$STAGE" --strip-components=1
 fi
 
 echo "== 3/5 预装扩展 =="
@@ -74,6 +72,12 @@ else
 fi
 
 echo "== 4/5 品牌化 =="
+for icon in out/media/vscode-icon.svg out/media/code-icon.svg out/vs/workbench/browser/media/code-icon.svg; do
+  path="$STAGE/resources/app/$icon"
+  if [ -f "$path" ]; then
+    cp "$ROOT/apps/web-dashboard/public/brand/flux-mark.svg" "$path"
+  fi
+done
 PRODUCT="$STAGE/product.json"
 if [ ! -f "$PRODUCT" ]; then
   PRODUCT="$STAGE/resources/app/product.json"
@@ -128,6 +132,9 @@ with open(path, "w") as fh:
 print("product.json 已改为 Flux IDE")
 PY
 if [ "$ARCHIVE" = "zip" ]; then
+  BRAND="$ROOT/apps/desktop/resources/icons"
+  cp "$BRAND/flux.ico" "$STAGE/resources/app/resources/win32/code.ico"
+  node "$ROOT/scripts/brand-windows-ide.mjs" "$STAGE/VSCodium.exe" "$BRAND/flux.ico"
   cat > "$STAGE/bin/flux-ide.cmd" <<'CMD'
 @echo off
 setlocal
@@ -136,6 +143,7 @@ set VSCODE_DEV=
 endlocal
 CMD
 else
+  cp "$ROOT/apps/desktop/resources/icons/flux.png" "$STAGE/resources/app/resources/linux/code.png"
   ln -sf ../codium "$STAGE/bin/flux-ide"
 fi
 

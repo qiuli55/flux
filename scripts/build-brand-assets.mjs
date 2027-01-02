@@ -66,4 +66,7 @@ icnsHeader.writeUInt32BE(8 + icnsEntries.reduce((total, entry) => total + entry.
 await writeFile(join(output, "flux.icns"), Buffer.concat([icnsHeader, ...icnsEntries]));
 await writeFile(join(root, "apps/desktop-avalonia/Assets/flux.ico"), ico);
 await writeFile(join(root, "apps/desktop-avalonia/Assets/flux.png"), images.get(128));
+await writeFile(join(root, "apps/vscode-extension/media/flux.svg"), svg);
+// Code - OSS tints the activity bar's SVG as an alpha mask.
+await writeFile(join(root, "apps/vscode-extension/media/flux-activity.svg"), svg.replace(/^  <rect\b[^\n]*\n/m, ""));
 console.log("Generated Flux PNG / multi-resolution ICO / ICNS from brand/flux-mark.svg");

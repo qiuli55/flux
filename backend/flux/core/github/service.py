@@ -198,6 +198,10 @@ class GitHubService:
             )
         return str(account.get("secret") or "")
 
+    def require_token(self) -> str:
+        """供服务端内部（如 git clone）取用令牌；永远不出现在 API 响应里。"""
+        return self._token()
+
     # --- 状态 ---
 
     def status(self) -> dict[str, Any]:

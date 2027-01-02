@@ -1,0 +1,71 @@
+{
+  "id": "016-tasks-post-success",
+  "spec_id": "016",
+  "spec_section": "6.3",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "005fcb37-0aa7-439c-b9c7-395203994e41"
+    },
+    "query": {},
+    "body": {
+      "description": "示例对话：整理一周待办",
+      "start": false,
+      "thinking_level": "none"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "id": "6bf1d33d-86e3-44b9-b7b9-60195a429813",
+        "description": "示例对话：整理一周待办",
+        "status": "pending",
+        "priority": 100,
+        "agent_id": null,
+        "project_id": null,
+        "result": null,
+        "created_at": "2026-12-01T17:38:56.718216",
+        "decision_mode": "auto",
+        "permission_mode": "normal",
+        "thinking_level": "none",
+        "confirmation": null,
+        "decisions": [],
+        "pending_decision": null,
+        "run_id": null,
+        "model": null,
+        "api_key_id": null,
+        "pending_agent_id": null,
+        "origin": "chat",
+        "agent_capabilities": {
+          "report_progress": false,
+          "pop_choices": true,
+          "builtin_browser": false,
+          "desktop_control": false,
+          "create_automations": false
+        },
+        "workspace_root": null,
+        "automation_id": null,
+        "bot_name": null,
+        "avatar_shape": "circle",
+        "avatar_color": "violet"
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "显式 start=false，避免录制时拉起真实 Agent 运行时。"
+}

@@ -1,5 +1,7 @@
 # Flux Personal MVP 50 任务基准 · 收口报告
 
+> **历史文档**　本文保留历史剧本，外部 Agent CLI 专项验收步骤已废弃。 [当前 SDK 接入](AGENT_SDK.md)
+
 > 生成时间：2026-10-04（数据快照：2026-10-04 02:01，补跑收尾时刻）
 > 判定依据：`docs/PERSONAL_MVP_TASK_BENCHMARK.md`（commit `db92620`）与 `docs/PERSONAL_MVP_ACCEPTANCE_METRICS.md`（commit `f7f9702`）
 > 记录来源：`/opt/flux/e2e/bench/records/task-01..50.json` 与 `/opt/flux/e2e/bench/summary.md`（本报告数字均可按这两处复核）

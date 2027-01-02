@@ -1,7 +1,7 @@
-"""群聊编排器行为测试：群主发言权、`[PASS]` 沉默、per-bot 模型与分层记忆。
+"""群聊编排器行为测试：群主发言权、`[PASS]` 沉默、per-bot 模型与确定性交接。
 
 口径：编排器只依赖仓储与模型通道，测试用内存里的假路由器返回固定脚本，
-不触网、不跑真实 Agent；记忆压缩在未注入 summarizer 时走确定性摘录。
+不触网、不跑真实 Agent。
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import pytest
 
 from flux.container import Container
 from flux.core.group.orchestrator import (
-    MEMORY_TRIGGER_CHARS,
     GroupOrchestrator,
     _parse_decision,
 )
@@ -29,12 +28,14 @@ class _FakeRouter:
         self._script = script
         self.called: list[str] = []
         self.kwargs: list[dict[str, Any]] = []
+        self.prompts: list[str] = []
 
     async def chat(self, messages: list[ChatMessage], **kwargs: Any) -> ChatResult:
         system = messages[0].content
         name = system.split("你是「", 1)[1].split("」", 1)[0]
         self.called.append(name)
         self.kwargs.append(kwargs)
+        self.prompts.append("\n".join(message.content for message in messages))
         return ChatResult(
             content=self._script.get(name, "[PASS]"),
             provider=ModelProvider.LOCAL,
@@ -103,7 +104,7 @@ async def test_admin_wave_hands_off_by_mention(container: Container) -> None:
             "发布": '{"speak": true, "reply": "今天发布了两条，流量涨了 20%"}',
         }
     )
-    orchestrator = GroupOrchestrator(container.group_repo, container.task_repo, router)  # type: ignore[arg-type]
+    orchestrator = GroupOrchestrator(container.group_repo, router)  # type: ignore[arg-type]
     await orchestrator.run_epoch(group_id, epoch_id)
 
     assert router.called == ["群主", "发布"]
@@ -129,7 +130,7 @@ async def test_pass_ends_wave_without_messages(container: Container) -> None:
     epoch_id = await _start_epoch(container, group_id, "随便聊聊")
 
     router = _FakeRouter({"群主": "[PASS]"})
-    orchestrator = GroupOrchestrator(container.group_repo, container.task_repo, router)  # type: ignore[arg-type]
+    orchestrator = GroupOrchestrator(container.group_repo, router)  # type: ignore[arg-type]
     await orchestrator.run_epoch(group_id, epoch_id)
 
     assert router.called == ["群主"]
@@ -148,7 +149,7 @@ async def test_member_without_admin_keeps_legacy_rounds(container: Container) ->
     epoch_id = await _start_epoch(container, group_id, "大家看一下")
 
     router = _FakeRouter({"统计": "我统计完了", "校对": "[PASS]"})
-    orchestrator = GroupOrchestrator(container.group_repo, container.task_repo, router)  # type: ignore[arg-type]
+    orchestrator = GroupOrchestrator(container.group_repo, router)  # type: ignore[arg-type]
     await orchestrator.run_epoch(group_id, epoch_id)
 
     messages, _ = await container.group_repo.list_messages(group_id)
@@ -160,41 +161,57 @@ async def test_member_without_admin_keeps_legacy_rounds(container: Container) ->
     assert epoch is not None and epoch.status == "done" and epoch.rounds == 2
 
 
-async def test_epoch_end_compresses_group_and_team_memory(container: Container) -> None:
-    """未压缩消息够长时，epoch 结束写成群记忆并沉淀一条团队记忆。"""
+async def test_handoff_uses_only_addressed_members_context(container: Container) -> None:
     admin = await _make_bot(container, "群主")
-    group_id = await _make_group(container, "运营群", [admin], admin=admin, max_rounds=1)
-    text = "今天的发布与流量数据：" + "x" * (MEMORY_TRIGGER_CHARS // 5)
-    await container.group_repo.add_messages(
-        group_id,
-        [GroupMessageDraft(role="user", content=text, author_name="我") for _ in range(5)],
+    helper = await _make_bot(container, "接手")
+    group_id = await _make_group(container, "运营群", [admin, helper], admin=admin)
+    await container.group_repo.upsert_memory(None, scope="team", content="不可读旧团队摘要")
+    await container.group_repo.upsert_memory(group_id, scope="group", content="不可读旧群摘要")
+    epoch_id = await _start_epoch(container, group_id, "可见群证据 TEST_PRIVATE_EXAMPLE")
+    router = _FakeRouter({"群主": "@接手 请继续", "接手": "[PASS]"})
+    recipients: list[uuid.UUID] = []
+
+    async def handoff_context(task) -> str:
+        recipients.append(task.id)
+        return "只在接手成员上下文可见的失败断言"
+
+    orchestrator = GroupOrchestrator(
+        container.group_repo,
+        router,  # type: ignore[arg-type]
+        handoff_context=handoff_context,
+        redaction_literals=("TEST_PRIVATE_EXAMPLE",),
     )
-    epoch = await container.group_repo.create_epoch(group_id, trigger="user", max_rounds=1)
-
-    router = _FakeRouter({"群主": "[PASS]"})
-    orchestrator = GroupOrchestrator(container.group_repo, container.task_repo, router)  # type: ignore[arg-type]
-    await orchestrator.run_epoch(group_id, epoch.id)
-
-    memory = await container.group_repo.get_memory(group_id, scope="group")
-    assert memory is not None
-    assert memory.content.strip()
-    assert memory.up_to_seq == 5
-
-    team = await container.group_repo.get_memory(None, scope="team")
-    assert team is not None
-    assert "运营群" in team.content
-
-
-async def test_memory_skipped_below_threshold(container: Container) -> None:
-    """消息太短时不做压缩，避免为几句话付一次模型调用。"""
-    admin = await _make_bot(container, "群主")
-    group_id = await _make_group(container, "短群", [admin], admin=admin, max_rounds=1)
-    epoch_id = await _start_epoch(container, group_id, "只有一句话")
-
-    router = _FakeRouter({"群主": "[PASS]"})
-    orchestrator = GroupOrchestrator(container.group_repo, container.task_repo, router)  # type: ignore[arg-type]
     await orchestrator.run_epoch(group_id, epoch_id)
 
+    assert router.called == ["群主", "接手"]
+    assert recipients == [helper]
+    assert "失败断言" not in router.prompts[0]
+    assert "失败断言" in router.prompts[1]
+    assert all("不可读旧" not in text for text in router.prompts)
+    assert all("TEST_PRIVATE_EXAMPLE" not in text for text in router.prompts)
+    assert "可见群证据" in router.prompts[1]
+    assert "请继续" in router.prompts[1]
+    assert (await container.group_repo.get_memory(group_id, scope="group")).up_to_seq == 0
+    assert await container.group_repo.get_member_state(group_id, admin) is None
+
+
+async def test_epoch_without_handoff_uses_no_extra_calls(container: Container) -> None:
+    admin = await _make_bot(container, "群主")
+    group_id = await _make_group(container, "历史群", [admin], admin=admin, max_rounds=1)
+    epoch_id = await _start_epoch(container, group_id, "足够长的历史 " * 1200)
+    router = _FakeRouter({"群主": "[PASS]"})
+
+    async def unexpected_handoff(task) -> str:
+        pytest.fail(f"no handoff was requested for {task.id}")
+
+    orchestrator = GroupOrchestrator(
+        container.group_repo,
+        router,  # type: ignore[arg-type]
+        handoff_context=unexpected_handoff,
+    )
+    await orchestrator.run_epoch(group_id, epoch_id)
+
+    assert router.called == ["群主"]
     assert await container.group_repo.get_memory(group_id, scope="group") is None
 
 

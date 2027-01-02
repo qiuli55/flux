@@ -187,7 +187,12 @@
               "dsh",
               "codex",
               "opencode",
-              "claude-code"
+              "claude-code",
+              "cursor",
+              "antigravity",
+              "kiro",
+              "copilot",
+              "gemini"
             ],
             "title": "Runtime",
             "type": "string"
@@ -262,6 +267,12 @@
       "ApiKeyCreateRequest": {
         "description": "在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。",
         "properties": {
+          "anthropic_base_url": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Anthropic Base Url",
+            "type": "string"
+          },
           "api_key": {
             "maxLength": 4096,
             "minLength": 1,
@@ -292,12 +303,21 @@
             "title": "Name",
             "type": "string"
           },
+          "profiles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Profile"
+            },
+            "maxProperties": 128,
+            "title": "Profiles",
+            "type": "object"
+          },
           "provider": {
             "enum": [
               "deepseek",
               "openai",
               "openai_compatible",
-              "anthropic"
+              "anthropic",
+              "gemini"
             ],
             "title": "Provider",
             "type": "string"
@@ -320,6 +340,18 @@
       "ApiKeyUpdateRequest": {
         "description": "修改密钥库条目；未出现的字段保持不变，api_key 留空也表示不改。",
         "properties": {
+          "anthropic_base_url": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anthropic Base Url"
+          },
           "api_key": {
             "anyOf": [
               {
@@ -381,6 +413,20 @@
             ],
             "title": "Name"
           },
+          "profiles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Profile"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profiles"
+          },
           "provider": {
             "anyOf": [
               {
@@ -388,7 +434,8 @@
                   "deepseek",
                   "openai",
                   "openai_compatible",
-                  "anthropic"
+                  "anthropic",
+                  "gemini"
                 ],
                 "type": "string"
               },
@@ -412,6 +459,54 @@
           }
         },
         "title": "ApiKeyUpdateRequest",
+        "type": "object"
+      },
+      "AssistantPreferences": {
+        "properties": {
+          "model": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Model",
+            "type": "string"
+          },
+          "source": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Source",
+            "type": "string"
+          },
+          "task_agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Agent Id"
+          },
+          "task_key_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Key Id"
+          },
+          "task_model": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Task Model",
+            "type": "string"
+          }
+        },
+        "title": "AssistantPreferences",
         "type": "object"
       },
       "AutomationCreateRequest": {
@@ -666,6 +761,189 @@
         "title": "AutomationUpdateRequest",
         "type": "object"
       },
+      "BotLinkClaimRequest": {
+        "properties": {
+          "bot_user_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Bot User Id",
+            "type": "string"
+          },
+          "claim_request_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Claim Request Id",
+            "type": "string"
+          },
+          "invite_token": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Invite Token",
+            "type": "string"
+          },
+          "link_ref": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Link Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_ref",
+          "invite_token",
+          "claim_request_id",
+          "bot_user_id"
+        ],
+        "title": "BotLinkClaimRequest",
+        "type": "object"
+      },
+      "BotLinkCreateRequest": {
+        "properties": {
+          "client_request_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Client Request Id",
+            "type": "string"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "maximum": 604800.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
+          },
+          "expires_in_seconds": {
+            "anyOf": [
+              {
+                "maximum": 604800.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Seconds"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "target_chat_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Chat Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_node_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Node Id"
+          },
+          "target_user_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target User Id"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 240,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "task_id",
+          "fields",
+          "client_request_id"
+        ],
+        "title": "BotLinkCreateRequest",
+        "type": "object"
+      },
+      "BotLinkResolveRequest": {
+        "properties": {
+          "ref": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "BotLinkResolveRequest",
+        "type": "object"
+      },
       "BrainSection": {
         "description": "Project Brain 的记忆分区（主规格 §5.6；实施计划 ⑪）。\n\n`overview` / `tech_stack` / `architecture` / `coding_rules` / `progress` 是\n\"项目现状\"型分区，每区只保留一份最新内容（重新写入即覆盖）；\n`decisions` / `agent_notes` 是\"累积\"型分区，每次写入都新增一条，历史不可被覆盖。",
         "enum": [
@@ -691,7 +969,8 @@
           "deploy",
           "secret.access",
           "device.command",
-          "plan.write"
+          "plan.write",
+          "team.spawn"
         ],
         "title": "Capability",
         "type": "string"
@@ -946,16 +1225,20 @@
       "CloudRefreshIn": {
         "properties": {
           "refresh_token": {
-            "description": "账号云下发的 refresh token",
-            "maxLength": 2048,
-            "minLength": 8,
-            "title": "Refresh Token",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "账号云下发的 refresh token；不传则从 HttpOnly cookie 读取",
+            "title": "Refresh Token"
           }
         },
-        "required": [
-          "refresh_token"
-        ],
         "title": "CloudRefreshIn",
         "type": "object"
       },
@@ -1246,6 +1529,267 @@
         "title": "ConnectorExecuteRequest",
         "type": "object"
       },
+      "ContextBudget": {
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "omitted": {
+            "title": "Omitted",
+            "type": "integer"
+          },
+          "required": {
+            "title": "Required",
+            "type": "integer"
+          },
+          "unit": {
+            "const": "characters",
+            "title": "Unit",
+            "type": "string"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unit",
+          "limit",
+          "used",
+          "required",
+          "omitted"
+        ],
+        "title": "ContextBudget",
+        "type": "object"
+      },
+      "ContextExperienceRequest": {
+        "properties": {
+          "content": {
+            "maxLength": 1800,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Refs",
+            "type": "array"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces"
+          }
+        },
+        "required": [
+          "content",
+          "refs"
+        ],
+        "title": "ContextExperienceRequest",
+        "type": "object"
+      },
+      "ContextHandoff": {
+        "properties": {
+          "package": {
+            "$ref": "#/components/schemas/ContextPackage"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_ref": {
+            "title": "Source Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "source_ref",
+          "package",
+          "preview"
+        ],
+        "title": "ContextHandoff",
+        "type": "object"
+      },
+      "ContextHandoffResponse": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ContextHandoff"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "code",
+          "message",
+          "data",
+          "metadata"
+        ],
+        "title": "ContextHandoffResponse",
+        "type": "object"
+      },
+      "ContextPackage": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/ContextBudget"
+          },
+          "confirmed_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Confirmed Decisions",
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "open_questions": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Open Questions",
+            "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Refs",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_revision": {
+            "title": "Source Revision",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "unverified_claims": {
+            "items": {
+              "$ref": "#/components/schemas/ContextRecord"
+            },
+            "title": "Unverified Claims",
+            "type": "array"
+          }
+        },
+        "required": [
+          "schema_version",
+          "project_id",
+          "task_id",
+          "purpose",
+          "source_revision",
+          "confirmed_decisions",
+          "evidence",
+          "unverified_claims",
+          "open_questions",
+          "refs",
+          "budget"
+        ],
+        "title": "ContextPackage",
+        "type": "object"
+      },
+      "ContextRecord": {
+        "properties": {
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ContextSource"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "source",
+          "ref",
+          "value"
+        ],
+        "title": "ContextRecord",
+        "type": "object"
+      },
+      "ContextSource": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "version"
+        ],
+        "title": "ContextSource",
+        "type": "object"
+      },
       "DecisionChooseRequest": {
         "description": "用户对挂起的决策点做选择：choose 需要给出 option，reject 表示全部候选都不接受。",
         "properties": {
@@ -1470,6 +2014,18 @@
             ],
             "title": "Session Id"
           },
+          "task_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
           "thinking_level": {
             "default": "none",
             "enum": [
@@ -1682,12 +2238,52 @@
         "title": "FimRequest",
         "type": "object"
       },
+      "GitBranchDeleteRequest": {
+        "description": "删除本地分支（当前分支与 main/master 会被拒绝）。",
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "GitBranchDeleteRequest",
+        "type": "object"
+      },
       "GitCheckoutRequest": {
         "properties": {
           "create": {
             "default": false,
             "title": "Create",
             "type": "boolean"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
           },
           "target": {
             "maxLength": 255,
@@ -1700,6 +2296,41 @@
           "target"
         ],
         "title": "GitCheckoutRequest",
+        "type": "object"
+      },
+      "GitCloneRequest": {
+        "description": "把已绑定 GitHub 账号下的仓库克隆到工作区并登记为项目。",
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "owner": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "repo": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "repo"
+        ],
+        "title": "GitCloneRequest",
         "type": "object"
       },
       "GitCommitRequest": {
@@ -1724,6 +2355,18 @@
             },
             "title": "Paths",
             "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
           }
         },
         "required": [
@@ -1741,6 +2384,18 @@
             },
             "title": "Paths",
             "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
           },
           "staged": {
             "default": false,
@@ -1897,12 +2552,142 @@
             "minItems": 1,
             "title": "Paths",
             "type": "array"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
           }
         },
         "required": [
           "paths"
         ],
         "title": "GitPathsRequest",
+        "type": "object"
+      },
+      "GitPushRequest": {
+        "description": "推送当前分支：必须显式 confirm=true；force 一律拒绝。",
+        "properties": {
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "title": "GitPushRequest",
+        "type": "object"
+      },
+      "GitRemoteRequest": {
+        "description": "fetch / pull 的可选请求体（也可完全不带请求体）。",
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          }
+        },
+        "title": "GitRemoteRequest",
+        "type": "object"
+      },
+      "GitReviewCommitRequest": {
+        "description": "按审阅记录提交（G4/G5）：request_id 幂等，重复点击返回同一回执。",
+        "properties": {
+          "message": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "request_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "review_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Review Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_id",
+          "request_id",
+          "message"
+        ],
+        "title": "GitReviewCommitRequest",
+        "type": "object"
+      },
+      "GitReviewPreviewRequest": {
+        "description": "按审阅记录提交（G2）：为任务冻结一次不可变审阅。",
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "task_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "title": "GitReviewPreviewRequest",
         "type": "object"
       },
       "GroupRequest": {
@@ -1989,9 +2774,49 @@
         "title": "InstallationConnectRequest",
         "type": "object"
       },
-      "McpConnectorCreateRequest": {
-        "description": "新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。",
+      "McpConnectorAuth": {
+        "description": "自定义连接器的认证方式（04 第 13.2 节）。\n\n`secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。\n`type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。",
         "properties": {
+          "secret": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bearer 认证密钥；仅请求字段，响应不回显。",
+            "title": "Secret"
+          },
+          "type": {
+            "default": "none",
+            "enum": [
+              "none",
+              "bearer"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "title": "McpConnectorAuth",
+        "type": "object"
+      },
+      "McpConnectorCreateRequest": {
+        "description": "新增自定义 MCP 连接器：名称 + Streamable HTTP 端点（可选认证）。",
+        "properties": {
+          "auth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpConnectorAuth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。"
+          },
           "name": {
             "maxLength": 64,
             "minLength": 1,
@@ -2010,6 +2835,59 @@
           "url"
         ],
         "title": "McpConnectorCreateRequest",
+        "type": "object"
+      },
+      "McpConnectorUpdateRequest": {
+        "description": "修改自定义连接器（04 第 13.4 节）。\n\n`expected_version` 必填：与当前 `version` 不一致时返回 409，避免覆盖别人的修改。\n其余字段可选；未出现的字段沿用旧值。`auth` 缺省表示保留旧认证，\n`{\"type\": \"none\"}` 表示清除已保存的认证密钥。",
+        "properties": {
+          "auth": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpConnectorAuth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。"
+          },
+          "expected_version": {
+            "description": "客户端看到的连接器版本；不一致返回 409。",
+            "minimum": 1.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "title": "McpConnectorUpdateRequest",
         "type": "object"
       },
       "MemoryLayer": {
@@ -2057,6 +2935,108 @@
         "title": "ModelProvider",
         "type": "string"
       },
+      "PendingRequest": {
+        "properties": {
+          "attachment_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "client_message_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Client Message Id",
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "maxLength": 8000,
+            "title": "Content",
+            "type": "string"
+          },
+          "failed_change_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Change Id"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
+          "mode": {
+            "enum": [
+              "queue",
+              "soft_priority"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
+          }
+        },
+        "required": [
+          "client_message_id",
+          "mode"
+        ],
+        "title": "PendingRequest",
+        "type": "object"
+      },
       "PermissionMode": {
         "description": "对话级权限模式（2026-10-25 三模式定案 + 2026-10-26 免审核）。\n\n- PLAN：只读 + 只写计划文档，不执行 shell、不改代码、不分享设计稿；\n- NORMAL（默认）：正常执行，低风险命令自动放行，高风险命令逐次等用户允许；\n- FULL：跳过逐步审批（可直写工作区、跑 git 提交推送），但受保护对象仍需逐次申请；\n- UNATTENDED：免审核（无人值守），高风险命令与受保护对象都不再打断用户。\n  仅用于用户明确离开设备、希望任务自行跑完的场景；风险与后果由用户承担。",
         "enum": [
@@ -2079,6 +3059,90 @@
           "mode"
         ],
         "title": "PermissionModeRequest",
+        "type": "object"
+      },
+      "Policy": {
+        "properties": {
+          "analyze_events": {
+            "default": false,
+            "title": "Analyze Events",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_signal": {
+            "default": false,
+            "title": "File Signal",
+            "type": "boolean"
+          },
+          "rotate": {
+            "default": false,
+            "title": "Rotate",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "Policy",
+        "type": "object"
+      },
+      "Profile": {
+        "properties": {
+          "context_tokens": {
+            "anyOf": [
+              {
+                "maximum": 100000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Tokens"
+          },
+          "inputs": {
+            "items": {
+              "enum": [
+                "text",
+                "image",
+                "audio",
+                "video",
+                "file"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Inputs",
+            "type": "array"
+          },
+          "thinking": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Thinking",
+            "type": "string"
+          },
+          "tokenizer": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "o200k_base",
+              "cl100k_base"
+            ],
+            "title": "Tokenizer",
+            "type": "string"
+          }
+        },
+        "title": "Profile",
         "type": "object"
       },
       "ProjectCreateRequest": {
@@ -2223,6 +3287,48 @@
           "session_key"
         ],
         "title": "ShareRequest",
+        "type": "object"
+      },
+      "SubscriptionAccountLoginRequest": {
+        "description": "多订阅账号登录：`account_id` 留空 = 新建一个账号槽，非空 = 重新登录该账号。",
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          }
+        },
+        "title": "SubscriptionAccountLoginRequest",
+        "type": "object"
+      },
+      "SubscriptionProfileCreateRequest": {
+        "properties": {
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SubscriptionProfileCreateRequest",
         "type": "object"
       },
       "SupervisorActionRequest": {
@@ -2489,6 +3595,30 @@
             ],
             "title": "Bot Name"
           },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
+          "client_request_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Request Id"
+          },
           "decision_mode": {
             "$ref": "#/components/schemas/DecisionMode",
             "default": "auto"
@@ -2497,6 +3627,18 @@
             "minLength": 1,
             "title": "Description",
             "type": "string"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
           },
           "key_id": {
             "anyOf": [
@@ -2522,6 +3664,34 @@
             ],
             "title": "Model"
           },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
           "origin": {
             "$ref": "#/components/schemas/TaskOrigin",
             "default": "chat"
@@ -2529,6 +3699,18 @@
           "permission_mode": {
             "$ref": "#/components/schemas/PermissionMode",
             "default": "normal"
+          },
+          "price_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Version"
           },
           "priority": {
             "default": 100,
@@ -2546,6 +3728,30 @@
             ],
             "title": "Project Id"
           },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
           "start": {
             "default": true,
             "title": "Start",
@@ -2561,6 +3767,7 @@
                 "type": "null"
               }
             ],
+            "deprecated": true,
             "title": "Summary"
           },
           "summary_from": {
@@ -2573,6 +3780,7 @@
                 "type": "null"
               }
             ],
+            "deprecated": true,
             "title": "Summary From"
           },
           "thinking_level": {
@@ -2604,19 +3812,119 @@
             "title": "Attachment Ids",
             "type": "array"
           },
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
           "content": {
             "default": "",
             "maxLength": 8000,
             "title": "Content",
             "type": "string"
+          },
+          "failed_change_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Change Id"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Revision"
           }
         },
         "title": "TaskMessageCreateRequest",
         "type": "object"
       },
       "TaskModelRequest": {
-        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；留空 = 原生模型。",
+        "description": "切换任务的执行模型：必须是该 Agent runtime 支持的模型。\n\n`key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。\n`model_source` 显式声明来源（native / byok / flux）；缺省时按原契约解释。\n内置来源必须带商品与报价，且禁止携带 `key_id` 与授权字段。",
         "properties": {
+          "expected_selection_revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Revision"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
           "key_id": {
             "anyOf": [
               {
@@ -2631,9 +3939,48 @@
           },
           "model": {
             "maxLength": 128,
-            "minLength": 1,
             "title": "Model",
             "type": "string"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "native",
+                  "byok",
+                  "flux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
+          },
+          "offer_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          },
+          "price_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Version"
           }
         },
         "required": [
@@ -2643,7 +3990,7 @@
         "type": "object"
       },
       "TaskOrigin": {
-        "description": "对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。\n\n助理对话同样是一条真实任务（能跑 Agent、选模型），只是不进首页对话列表，\n避免助理的工作会话把用户自己的对话挤下去。读取全部对话时默认也会排除它。",
+        "description": "对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。\n\n助理对话使用平台侧模型回复。受托执行由独立的普通任务承载。",
         "enum": [
           "chat",
           "assistant",
@@ -2655,6 +4002,18 @@
       "TaskStartRequest": {
         "description": "开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。",
         "properties": {
+          "client_message_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Message Id"
+          },
           "confirmation": {
             "anyOf": [
               {
@@ -2668,9 +4027,105 @@
               }
             ],
             "title": "Confirmation"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
           }
         },
         "title": "TaskStartRequest",
+        "type": "object"
+      },
+      "TeamMemberPayload": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_id": {
+            "default": "",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "title": "TeamMemberPayload",
+        "type": "object"
+      },
+      "TeamModePayload": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "TeamModePayload",
+        "type": "object"
+      },
+      "TeamSettingsPayload": {
+        "properties": {
+          "max_parallel": {
+            "default": 5,
+            "maximum": 15.0,
+            "minimum": 1.0,
+            "title": "Max Parallel",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/TeamMemberPayload"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "title": "TeamSettingsPayload",
+        "type": "object"
+      },
+      "TeamSteerPayload": {
+        "properties": {
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "target": {
+            "default": "all",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instruction"
+        ],
+        "title": "TeamSteerPayload",
         "type": "object"
       },
       "TerminalCommandRequest": {
@@ -3860,6 +5315,7 @@
     },
     "/api/v1/artifacts": {
       "get": {
+        "description": "产物列表（设计稿投影 + 本地 page / doc）。\n\n- 列表项：``type=page`` 额外带 ``thumbnail_url``；``doc`` / ``design`` 省略该字段。\n- 信封 ``metadata`` 始终带 ``design_available``：设计工作室可达为 true，\n  请求失败 / HTTP >= 400 / 响应不是合法 JSON 为 false；工作室不可达时仍返回本地产物。",
         "operationId": "list_artifacts_api_v1_artifacts_get",
         "parameters": [
           {
@@ -3925,12 +5381,79 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "thumbnail_url": {
+                            "description": "仅 type=page 且本机有 Chromium 时出现；doc / design / 无 Chromium 时省略字段",
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "page",
+                              "doc",
+                              "design"
+                            ],
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "integer"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "properties": {
+                        "count": {
+                          "type": "integer"
+                        },
+                        "design_available": {
+                          "description": "设计工作室可达为 true；失败 / 非 JSON 为 false",
+                          "type": "boolean"
+                        },
+                        "next_page_token": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "design_available"
+                      ],
+                      "type": "object"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
                   "title": "Response List Artifacts Api V1 Artifacts Get",
                   "type": "object"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "产物列表；page 项带 thumbnail_url，信封 metadata 带 design_available"
           },
           "422": {
             "content": {
@@ -4419,6 +5942,282 @@
         ]
       }
     },
+    "/api/v1/artifacts/{artifact_id}/chat-upload": {
+      "post": {
+        "description": "把创作作品（文档 / 设计稿 / 页面）按固定版本整理为聊天附件，供 Agent 准确读取。",
+        "operationId": "upload_artifact_for_chat_api_v1_artifacts__artifact_id__chat_upload_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Artifact For Chat Api V1 Artifacts  Artifact Id  Chat Upload Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Artifact For Chat",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/editable": {
+      "get": {
+        "description": "读取页面里声明的可编辑项；没有声明时 ``fields`` 为空数组（不是错误）。\n\n每个字段带 ``key`` / ``label`` / ``type`` / ``value``；text 另有 ``max_length``，\ncolor 另有 ``options``。``version`` 是当前产物版本，PUT 时作 ``base_version``。\n页面存在嵌套声明时只返回最外层字段，并用 ``nested_ignored`` /\n``nested_ignored_keys`` 明确告诉客户端内层被忽略。",
+        "operationId": "get_artifact_editable_api_v1_artifacts__artifact_id__editable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "properties": {
+                        "fields": {
+                          "items": {
+                            "properties": {
+                              "key": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "max_length": {
+                                "description": "text 字段的最大字符数",
+                                "type": "integer"
+                              },
+                              "options": {
+                                "description": "color 字段的可选色板",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "type": {
+                                "enum": [
+                                  "text",
+                                  "color",
+                                  "image"
+                                ],
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "key",
+                              "label",
+                              "type",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "nested_ignored": {
+                          "description": "页面存在嵌套声明时为 true；内层字段不进 fields",
+                          "type": "boolean"
+                        },
+                        "nested_ignored_keys": {
+                          "description": "被忽略的内层 key（文档顺序、去重）",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "version": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "fields",
+                        "nested_ignored",
+                        "nested_ignored_keys"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "metadata": {
+                      "type": "object"
+                    },
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "code",
+                    "message",
+                    "data"
+                  ],
+                  "title": "Response Get Artifact Editable Api V1 Artifacts  Artifact Id  Editable Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "页面声明的可编辑项；未声明时 fields 为空数组"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Artifact Editable",
+        "tags": [
+          "artifacts"
+        ]
+      },
+      "put": {
+        "description": "按 key 改写页面里的声明节点，返回完整创作对象（含 content，version +1）。\n\n请求体：``{\"base_version\": 整数, \"values\": {key: 字符串}, \"force\": 布尔}``。\n允许只提交部分 key；``values: {}`` 合法，只校验版本、不写库不升版本。\n未知 key / 类型不匹配 400，超长 / 非法颜色 / 非法图片地址 / 嵌套声明 422；\n版本冲突原样返回 409 ``artifact_conflict``（``data.current`` 为当前最新版本）。\n保存复用 ``ArtifactRepository.update``，不复制冲突逻辑。",
+        "operationId": "update_artifact_editable_api_v1_artifacts__artifact_id__editable_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "base_version": {
+                    "description": "客户端读到的当前版本",
+                    "type": "integer"
+                  },
+                  "force": {
+                    "default": false,
+                    "description": "版本不一致时仍覆盖（同 PUT /artifacts）",
+                    "type": "boolean"
+                  },
+                  "values": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "已声明的 key → 新值；允许只提交部分 key。空对象合法，表示不写入只校验版本",
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "base_version",
+                  "values"
+                ],
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Artifact Editable Api V1 Artifacts  Artifact Id  Editable Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "保存成功；返回完整创作对象（含 content），version +1。values 为空对象时不写库、不升版本，原样返回当前对象"
+          },
+          "409": {
+            "description": "版本冲突 artifact_conflict；data.current 为最新完整对象"
+          },
+          "422": {
+            "description": "值级校验失败（validation_error），或页面存在嵌套声明（data.reason=nested_editable）"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Artifact Editable",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
     "/api/v1/artifacts/{artifact_id}/pin": {
       "post": {
         "operationId": "pin_artifact_api_v1_artifacts__artifact_id__pin_post",
@@ -4463,6 +6262,65 @@
           }
         ],
         "summary": "Pin Artifact",
+        "tags": [
+          "artifacts"
+        ]
+      }
+    },
+    "/api/v1/artifacts/{artifact_id}/thumbnail.png": {
+      "get": {
+        "description": "渲染页面首屏 PNG；列表接口只给 URL，真正截图与缓存都在这里。",
+        "operationId": "get_artifact_thumbnail_api_v1_artifacts__artifact_id__thumbnail_png_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "忽略缓存重新截图",
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "忽略缓存重新截图",
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "image/png": {}
+            },
+            "description": "页面首屏缩略图 PNG"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Artifact Thumbnail",
         "tags": [
           "artifacts"
         ]
@@ -5240,6 +7098,367 @@
         ]
       }
     },
+    "/api/v1/bot-links": {
+      "post": {
+        "operationId": "create_link_api_v1_bot_links_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Link Api V1 Bot Links Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/claim": {
+      "post": {
+        "operationId": "claim_link_api_v1_bot_links_claim_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "x-flux-bot-service-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Bot-Service-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Claim Link Api V1 Bot Links Claim Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Claim Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/resolve": {
+      "post": {
+        "operationId": "resolve_link_reference_api_v1_bot_links_resolve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotLinkResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resolve Link Reference Api V1 Bot Links Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Link Reference",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/targets": {
+      "get": {
+        "operationId": "list_targets_api_v1_bot_links_targets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Targets Api V1 Bot Links Targets Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Targets",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/{link_ref}": {
+      "delete": {
+        "operationId": "revoke_link_api_v1_bot_links__link_ref__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Link Api V1 Bot Links  Link Ref  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Link",
+        "tags": [
+          "bot-links"
+        ]
+      },
+      "get": {
+        "operationId": "get_link_snapshot_api_v1_bot_links__link_ref__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_revision",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "After Revision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-flux-bot-service-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Flux-Bot-Service-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Link Snapshot Api V1 Bot Links  Link Ref  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Link Snapshot",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
+    "/api/v1/bot-links/{link_ref}/resolve": {
+      "post": {
+        "operationId": "resolve_link_api_v1_bot_links__link_ref__resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_ref",
+            "required": true,
+            "schema": {
+              "title": "Link Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Resolve Link Api V1 Bot Links  Link Ref  Resolve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Link",
+        "tags": [
+          "bot-links"
+        ]
+      }
+    },
     "/api/v1/capabilities": {
       "get": {
         "description": "已导入能力的注册表（同一 kind+name 只有一条）。",
@@ -5381,6 +7600,25 @@
       "get": {
         "description": "当前 Claude Code 订阅的登录态（不含任何令牌）。",
         "operationId": "account_status_api_v1_claude_account_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5393,6 +7631,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5410,6 +7658,25 @@
       "post": {
         "description": "发起官方 setup-token 登录；返回可在手机打开的授权链接。",
         "operationId": "start_login_api_v1_claude_account_login_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5422,6 +7689,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5447,6 +7724,23 @@
             "schema": {
               "title": "Login Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
             }
           }
         ],
@@ -5498,6 +7792,23 @@
               "title": "Login Id",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
           }
         ],
         "requestBody": {
@@ -5547,8 +7858,27 @@
     },
     "/api/v1/claude-account/logout": {
       "post": {
-        "description": "退出 Claude Code 订阅：删除 Flux 隔离目录里的订阅令牌。",
+        "description": "退出 Claude Code 订阅：删除 Flux 隔离目录里的订阅令牌。\n\n多账号时该旧接口作用于「主账号」：只有一个账号时即该账号；有多个账号时取\n最近登录（token 文件最新）的那个，避免旧客户端 404。",
         "operationId": "logout_api_v1_claude_account_logout_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5561,6 +7891,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5569,6 +7909,425 @@
           }
         ],
         "summary": "Logout",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-account/profiles": {
+      "get": {
+        "operationId": "list_profiles_api_v1_claude_account_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Profiles Api V1 Claude Account Profiles Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Profiles",
+        "tags": [
+          "claude-account"
+        ]
+      },
+      "post": {
+        "operationId": "create_profile_api_v1_claude_account_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionProfileCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Profile Api V1 Claude Account Profiles Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Profile",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts": {
+      "get": {
+        "description": "列出全部 Claude 订阅账号槽；`primary` 标记旧接口当前作用的账号。",
+        "operationId": "list_accounts_api_v1_claude_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Accounts Api V1 Claude Accounts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Accounts",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/login": {
+      "post": {
+        "description": "新开一个账号槽并开始 setup-token 登录；传 `account_id` 则重新登录已有账号。",
+        "operationId": "start_account_login_api_v1_claude_accounts_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SubscriptionAccountLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Account Login Api V1 Claude Accounts Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Account Login",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/logins/{login_id}": {
+      "get": {
+        "description": "轮询多账号登录会话：starting / pending / success / failed。",
+        "operationId": "account_login_state_api_v1_claude_accounts_logins__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Login State Api V1 Claude Accounts Logins  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Login State",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/logins/{login_id}/code": {
+      "post": {
+        "description": "把浏览器授权页给出的 `code#state` 粘回对应账号的登录进程。",
+        "operationId": "account_submit_code_api_v1_claude_accounts_logins__login_id__code_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaudeLoginCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Submit Code Api V1 Claude Accounts Logins  Login Id  Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Submit Code",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}": {
+      "get": {
+        "description": "某个 Claude 订阅账号槽的登录态（不含任何令牌）。",
+        "operationId": "get_account_status_api_v1_claude_accounts__account_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Account Status Api V1 Claude Accounts  Account Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Account Status",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}/logout": {
+      "post": {
+        "description": "退出指定 Claude 订阅账号：删除该账号目录及其订阅令牌。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
+        "operationId": "logout_account_api_v1_claude_accounts__account_id__logout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Account Api V1 Claude Accounts  Account Id  Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Account",
+        "tags": [
+          "claude-account"
+        ]
+      }
+    },
+    "/api/v1/claude-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_claude_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Claude Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
         "tags": [
           "claude-account"
         ]
@@ -5662,6 +8421,7 @@
     },
     "/api/v1/cloud/logout": {
       "post": {
+        "description": "只清**这个浏览器 / 客户端**的登录 cookie。\n\n即使用户是同机直连的本机主人，也不在这里清服务器单例或解绑主人——那会影响\n其它设备与后台同步。解除本机绑定是独立且需要显式确认的操作（`POST /cloud/unbind`）。\n本机主人退出时额外持久化退出标记，阻止无凭据查询自动恢复登录；公网未鉴权退出\n只清自己的 cookie，不写此标记。",
         "operationId": "cloud_logout_api_v1_cloud_logout_post",
         "responses": {
           "200": {
@@ -5677,7 +8437,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "清除本机保存的账号云会话",
+        "summary": "退出当前客户端（只清本客户端 cookie，不解绑本机）",
         "tags": [
           "cloud"
         ]
@@ -5690,11 +8450,18 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CloudRefreshIn"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudRefreshIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -5720,7 +8487,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "用 refresh token 续期本机账号云会话",
+        "summary": "用 refresh token 续期当前客户端的账号云会话",
         "tags": [
           "cloud"
         ]
@@ -5728,6 +8495,7 @@
     },
     "/api/v1/cloud/session": {
       "get": {
+        "description": "只反映**发起请求的这个客户端**的登录态，绝不改写本机主人绑定。\n\n公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。\n唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的\n单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期（只刷新会话文件，\n不改写主人绑定）。\n本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到本机主人主动重新登录\n（login / exchange）或解绑；显式 access / refresh 凭据的校验和续期不受此标记影响。\n客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的\nrefresh cookie 续一次——续期结果仍只回给该客户端；若该账号属于已绑定主人且请求通过\n本机主人鉴权，可顺带刷新会话文件，但绝不在 GET 路由里新建或覆盖主人绑定。",
         "operationId": "cloud_session_api_v1_cloud_session_get",
         "responses": {
           "200": {
@@ -5743,7 +8511,31 @@
             "description": "Successful Response"
           }
         },
-        "summary": "查询本机账号云登录状态与登录入口",
+        "summary": "查询当前客户端的账号云登录状态与登录入口",
+        "tags": [
+          "cloud"
+        ]
+      }
+    },
+    "/api/v1/cloud/unbind": {
+      "post": {
+        "description": "清除服务器单例会话并解绑本机主人。\n\n这是会波及其它设备与后台同步的高影响操作，因此仍由本机主人鉴权把关：\n回环直连（无转发头）或有效 `FLUX_AUTH_TOKEN`。未鉴权的公网请求不能解绑。",
+        "operationId": "cloud_unbind_api_v1_cloud_unbind_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cloud Unbind Api V1 Cloud Unbind Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "解除本机账号云绑定（清除服务器会话，需本机主人鉴权）",
         "tags": [
           "cloud"
         ]
@@ -5753,6 +8545,25 @@
       "get": {
         "description": "当前 ChatGPT 账号的登录态（不含任何令牌）。",
         "operationId": "account_status_api_v1_codex_account_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5765,6 +8576,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5782,6 +8603,25 @@
       "post": {
         "description": "发起设备码登录；返回授权链接与设备码，前端据此引导用户授权。",
         "operationId": "start_login_api_v1_codex_account_login_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5794,6 +8634,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5819,6 +8669,23 @@
             "schema": {
               "title": "Login Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
             }
           }
         ],
@@ -5859,8 +8726,27 @@
     },
     "/api/v1/codex-account/logout": {
       "post": {
-        "description": "退出 ChatGPT 账号：删除 Flux 账号目录里的 auth.json。",
+        "description": "退出 ChatGPT 账号：删除 Flux 账号目录里的 auth.json。\n\n多账号时该旧接口作用于「主账号」：只有一个账号时即该账号；有多个账号时取\n最近登录（auth.json 最新）的那个，避免旧客户端 404。",
         "operationId": "logout_api_v1_codex_account_logout_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5873,6 +8759,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -5883,6 +8779,450 @@
         "summary": "Logout",
         "tags": [
           "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-account/profiles": {
+      "get": {
+        "operationId": "list_profiles_api_v1_codex_account_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Profiles Api V1 Codex Account Profiles Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Profiles",
+        "tags": [
+          "codex-account"
+        ]
+      },
+      "post": {
+        "operationId": "create_profile_api_v1_codex_account_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionProfileCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Profile Api V1 Codex Account Profiles Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Profile",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts": {
+      "get": {
+        "description": "列出全部 ChatGPT 账号槽；`primary` 标记旧接口当前作用的账号。",
+        "operationId": "list_accounts_api_v1_codex_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Accounts Api V1 Codex Accounts Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Accounts",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/login": {
+      "post": {
+        "description": "新开一个账号槽并开始设备码登录；传 `account_id` 则重新登录已有账号。",
+        "operationId": "start_account_login_api_v1_codex_accounts_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SubscriptionAccountLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Account Login Api V1 Codex Accounts Login Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Account Login",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/logins/{login_id}": {
+      "get": {
+        "description": "轮询多账号登录会话：starting / pending / success / failed。",
+        "operationId": "account_login_state_api_v1_codex_accounts_logins__login_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "login_id",
+            "required": true,
+            "schema": {
+              "title": "Login Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Account Login State Api V1 Codex Accounts Logins  Login Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Login State",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}": {
+      "get": {
+        "description": "某个 ChatGPT 账号槽的登录态（不含任何令牌）。",
+        "operationId": "get_account_status_api_v1_codex_accounts__account_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Account Status Api V1 Codex Accounts  Account Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Account Status",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}/logout": {
+      "post": {
+        "description": "退出指定 ChatGPT 账号：删除该账号目录及其登录态。\n\n若退出的是主账号，响应里带 `primary_changed` 提示（已把最近使用的剩余账号\n提为主账号；没有剩余账号则清除标记）。",
+        "operationId": "logout_account_api_v1_codex_accounts__account_id__logout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Logout Account Api V1 Codex Accounts  Account Id  Logout Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Account",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/codex-accounts/{account_id}/primary": {
+      "post": {
+        "description": "把指定账号设为显式主账号；账号不存在 404，未完成登录 422。",
+        "operationId": "set_primary_account_api_v1_codex_accounts__account_id__primary_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Primary Account Api V1 Codex Accounts  Account Id  Primary Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Primary Account",
+        "tags": [
+          "codex-account"
+        ]
+      }
+    },
+    "/api/v1/commerce/capabilities": {
+      "get": {
+        "description": "本机任务契约能力；字段与主文档 §7.1 一致。",
+        "operationId": "capabilities_api_v1_commerce_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Capabilities Api V1 Commerce Capabilities Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Capabilities",
+        "tags": [
+          "commerce"
+        ]
+      }
+    },
+    "/api/v1/commerce/catalog": {
+      "get": {
+        "description": "仅返回当前节点、执行器与权限组合可用的目录。",
+        "operationId": "catalog_api_v1_commerce_catalog_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "runtime",
+            "required": true,
+            "schema": {
+              "title": "Runtime",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "normal",
+              "title": "Mode",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Catalog",
+        "tags": [
+          "commerce"
         ]
       }
     },
@@ -7579,6 +10919,63 @@
         ]
       }
     },
+    "/api/v1/execution/catalog": {
+      "get": {
+        "description": "返回执行设置浮层的聚合目录；`agent` 可限定单个执行 Agent。\n\n`agent` 取产品的 `claude` / `codex` / `opencode` / `cursor` / `antigravity`，\n服务端启用 DSH 时还可取 `dsh`；非法值返回 400（中文）。每个 Agent 下只包含\n自己的来源与模型，不混入其他 Agent。",
+        "operationId": "get_execution_catalog_api_v1_execution_catalog_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Execution Catalog Api V1 Execution Catalog Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Execution Catalog",
+        "tags": [
+          "execution"
+        ]
+      }
+    },
     "/api/v1/file-library": {
       "get": {
         "description": "按最近见到时间倒序列出索引；支持类型 / 来源 / Agent / 关键字 / 时间筛选。",
@@ -7824,9 +11221,94 @@
         ]
       }
     },
+    "/api/v1/git/branch/delete": {
+      "post": {
+        "description": "删除本地分支；当前分支与 main/master 受保护，拒绝删除。",
+        "operationId": "git_delete_branch_api_v1_git_branch_delete_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitBranchDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Delete Branch Api V1 Git Branch Delete Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Delete Branch",
+        "tags": [
+          "git"
+        ]
+      }
+    },
     "/api/v1/git/branches": {
       "get": {
         "operationId": "git_branches_api_v1_git_branches_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -7839,6 +11321,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -7855,6 +11347,24 @@
     "/api/v1/git/checkout": {
       "post": {
         "operationId": "git_checkout_api_v1_git_checkout_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7903,6 +11413,24 @@
     "/api/v1/git/commit": {
       "post": {
         "operationId": "git_commit_api_v1_git_commit_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7951,6 +11479,24 @@
     "/api/v1/git/diff": {
       "post": {
         "operationId": "git_diff_api_v1_git_diff_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7996,9 +11542,635 @@
         ]
       }
     },
+    "/api/v1/git/fetch": {
+      "post": {
+        "description": "只拉取远端引用（更新 remote-tracking refs），不改工作区与本地分支。",
+        "operationId": "git_fetch_api_v1_git_fetch_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitRemoteRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Fetch Api V1 Git Fetch Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Fetch",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/log": {
+      "get": {
+        "description": "最近提交列表（sha / 作者 / 时间 / 标题），可按工作区相对路径过滤。",
+        "operationId": "git_log_api_v1_git_log_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Log Api V1 Git Log Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Log",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/pull": {
+      "post": {
+        "description": "快进拉取当前分支上游；有未提交改动时拒绝且不自动 stash。",
+        "operationId": "git_pull_api_v1_git_pull_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitRemoteRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Pull Api V1 Git Pull Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Pull",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/push": {
+      "post": {
+        "description": "推送当前分支：必须显式 confirm=true，禁止 force，无上游拒绝。",
+        "operationId": "git_push_api_v1_git_push_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitPushRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Push Api V1 Git Push Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Push",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/repos": {
+      "get": {
+        "description": "可操作的仓库列表：本地已登记项目 + 已绑定 GitHub 账号下的仓库。",
+        "operationId": "git_repos_api_v1_git_repos_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Repos Api V1 Git Repos Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Repos",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/repos/clone": {
+      "post": {
+        "description": "用已绑定 GitHub 凭据克隆仓库到工作区，并登记为 Project。",
+        "operationId": "git_clone_repo_api_v1_git_repos_clone_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitCloneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Clone Repo Api V1 Git Repos Clone Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Clone Repo",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/review/commit": {
+      "post": {
+        "description": "按审阅记录提交（G4/G5）：request_id / review_id 幂等。",
+        "operationId": "git_review_commit_api_v1_git_review_commit_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitReviewCommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Review Commit Api V1 Git Review Commit Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Review Commit",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/review/preview": {
+      "post": {
+        "description": "为任务已落盘的改动冻结一份不可变审阅记录（G1/G2）。",
+        "operationId": "git_review_preview_api_v1_git_review_preview_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitReviewPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Review Preview Api V1 Git Review Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Review Preview",
+        "tags": [
+          "git"
+        ]
+      }
+    },
+    "/api/v1/git/review/receipt": {
+      "get": {
+        "description": "按 review_id 或 request_id 查询提交回执；尚未提交返回 null。",
+        "operationId": "git_review_receipt_api_v1_git_review_receipt_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "review_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Review Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Request Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Git Review Receipt Api V1 Git Review Receipt Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Review Receipt",
+        "tags": [
+          "git"
+        ]
+      }
+    },
     "/api/v1/git/stage": {
       "post": {
         "operationId": "git_stage_api_v1_git_stage_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -8047,6 +12219,24 @@
     "/api/v1/git/status": {
       "get": {
         "operationId": "git_status_api_v1_git_status_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -8059,6 +12249,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -8075,6 +12275,24 @@
     "/api/v1/git/unstage": {
       "post": {
         "operationId": "git_unstage_api_v1_git_unstage_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -9577,7 +13795,7 @@
     },
     "/api/v1/keys/{key_id}": {
       "delete": {
-        "description": "删除密钥库条目；引用它的任务会回到 Agent 默认模型（fail-safe）。",
+        "description": "删除密钥库条目；引用它的任务标记为「来源已移除」，保留模型 id 供界面提示。",
         "operationId": "delete_key_api_v1_keys__key_id__delete",
         "parameters": [
           {
@@ -9683,9 +13901,54 @@
         ]
       }
     },
+    "/api/v1/keys/{key_id}/catalog": {
+      "post": {
+        "operationId": "refresh_catalog_api_v1_keys__key_id__catalog_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Refresh Catalog",
+        "tags": [
+          "keys"
+        ]
+      }
+    },
     "/api/v1/keys/{key_id}/probe": {
       "post": {
-        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。",
+        "description": "用该 key 登记的模型与端点真实发起一次最小请求，校验是否可用。\n\n保存动作本身不触网；由调用方在保存后显式触发，结果只回状态与耗时，不回密钥。\n非 skipped 的探测结果会持久化到 `api_keys.last_probe`，`GET /keys` 与目录据此显示\n「检查通过 / 检查失败 / 未检查」；停用密钥的 skipped 结果不改动旧结论。\n探测开始前记下配置版本：探测过程中若配置被改（版本递增），结果直接丢弃并在响应里\n标记 `discarded=true`，不会覆盖新配置的「未检查」状态。",
         "operationId": "probe_key_api_v1_keys__key_id__probe_post",
         "parameters": [
           {
@@ -9787,6 +14050,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "同名连接器"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -9854,6 +14120,70 @@
           }
         ],
         "summary": "Delete Connector",
+        "tags": [
+          "mcp-connectors"
+        ]
+      },
+      "patch": {
+        "description": "修改自定义连接器：用新配置重新探测，通过后原位替换并让 version 加 1。",
+        "operationId": "update_connector_api_v1_mcp_connectors__connector_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connector_id",
+            "required": true,
+            "schema": {
+              "title": "Connector Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConnectorUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Connector Api V1 Mcp Connectors  Connector Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "连接器不存在"
+          },
+          "409": {
+            "description": "版本已变更或同名冲突"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Connector",
         "tags": [
           "mcp-connectors"
         ]
@@ -12928,6 +17258,7 @@
         ]
       },
       "post": {
+        "description": "新建任务；`start=true` 时同一事务里受理首条消息（内置模型实施单 §7.2）。\n\n受理器（`TurnService`）负责：版本与状态条件检查 → 创建或取回任务 → 保存唯一用户消息\n→ 关联附件 → 写轮次快照与待执行记录。提交之后才发事件、唤醒执行。",
         "operationId": "create_task_api_v1_tasks_post",
         "requestBody": {
           "content": {
@@ -12969,6 +17300,80 @@
           }
         ],
         "summary": "Create Task",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/assistant-settings": {
+      "get": {
+        "operationId": "get_assistant_settings_api_v1_tasks_assistant_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Assistant Settings Api V1 Tasks Assistant Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Assistant Settings",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "put": {
+        "operationId": "update_assistant_settings_api_v1_tasks_assistant_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Assistant Settings Api V1 Tasks Assistant Settings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Assistant Settings",
         "tags": [
           "tasks"
         ]
@@ -13162,6 +17567,7 @@
     },
     "/api/v1/tasks/{task_id}/cancel": {
       "post": {
+        "description": "取消任务；内置来源按轮次处理授权与停止意图（§7.3）。\n\n- 未出站轮次：取消并撤销未用授权；\n- 已出站：只传停止意图，云端结算由 B 机继续；\n- 重复取消幂等：终态任务再次取消直接返回当前状态。",
         "operationId": "cancel_task_api_v1_tasks__task_id__cancel_post",
         "parameters": [
           {
@@ -13271,7 +17677,7 @@
     },
     "/api/v1/tasks/{task_id}/context": {
       "get": {
-        "description": "对话上下文占用（「上下文快满」提醒的唯一口径）。\n\n度量的不是模型标称窗口，而是执行 Agent 下一轮实际会收到的内容：\n与 `TaskRunService.start()` 同源装配的执行指令（约束 / 任务 / 工作记忆 /\n压缩后的对话轨迹 / 计划）。历史已压缩在指令里，这里不再把原始消息重复计入，\n否则对话一长就永远停在 100%。条数只作为解释信息返回。",
+        "description": "Inspect the same package rendered for the next execution.",
         "operationId": "get_task_context_api_v1_tasks__task_id__context_get",
         "parameters": [
           {
@@ -13319,9 +17725,171 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/context/compact": {
+      "post": {
+        "operationId": "compact_task_context_api_v1_tasks__task_id__context_compact_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Compact Task Context",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/context/evidence": {
+      "get": {
+        "operationId": "get_task_context_evidence_api_v1_tasks__task_id__context_evidence_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "title": "Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Task Context Evidence Api V1 Tasks  Task Id  Context Evidence Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Task Context Evidence",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/context/experience": {
+      "post": {
+        "operationId": "confirm_experience_api_v1_tasks__task_id__context_experience_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextExperienceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Confirm Experience Api V1 Tasks  Task Id  Context Experience Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Confirm Experience",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
     "/api/v1/tasks/{task_id}/continue": {
       "post": {
-        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。",
+        "description": "同一对话续跑：终态对话收到新消息时，重开任务并起一轮新 Run。\n\n与 `/messages` 的区别：那个只让助手回话；续跑把新消息当作本轮 Agent 指令，\n让同一个对话接着执行（历史消息、项目关联与标题都保留）。\n\n内置模型（§7.2）：`request_id` 就是本地消息幂等键，必须等于授权里的\n`client_message_id`；同号同参取回原结果，异参 409，不重复落库、不重复起 Run。",
         "operationId": "continue_task_api_v1_tasks__task_id__continue_post",
         "parameters": [
           {
@@ -13619,10 +18187,10 @@
         ]
       }
     },
-    "/api/v1/tasks/{task_id}/handoff": {
+    "/api/v1/tasks/{task_id}/forward-upload": {
       "post": {
-        "description": "把一段对话压成前情摘要，供客户端带进新对话。\n\n只生成摘要、不建任务：新对话由客户端在用户发出第一条消息时创建\n（`POST /tasks` 的 summary / summary_from 字段），避免留下一段\n没有用户意图的孤儿对话。",
-        "operationId": "create_task_handoff_api_v1_tasks__task_id__handoff_post",
+        "description": "把指定对话的上下文整理为脱敏 Markdown 附件，供当前对话转发给 Agent 阅读。",
+        "operationId": "forward_task_upload_api_v1_tasks__task_id__forward_upload_post",
         "parameters": [
           {
             "in": "path",
@@ -13640,8 +18208,56 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Create Task Handoff Api V1 Tasks  Task Id  Handoff Post",
+                  "title": "Response Forward Task Upload Api V1 Tasks  Task Id  Forward Upload Post",
                   "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forward Task Upload",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/handoff": {
+      "post": {
+        "description": "Create an opaque source reference. Rebuild and authorize at the point of use.",
+        "operationId": "create_task_handoff_api_v1_tasks__task_id__handoff_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextHandoffResponse"
                 }
               }
             },
@@ -13805,7 +18421,7 @@
     },
     "/api/v1/tasks/{task_id}/model": {
       "post": {
-        "description": "切换任务的执行模型（移动端对话页 Agent 名称旁的下拉）。\n\n只接受该 Agent runtime 的模型目录里的 id；正在执行时不允许切换。\n切换 Agent 时会清掉本覆盖，回到新 Agent 的默认模型。\n终态对话同样允许切换，理由与切换 Agent 一致：只影响下一次续聊的模型。",
+        "description": "切换任务的执行模型（移动端对话页 Agent 名称旁的下拉）。\n\n内置模型（§7.1 / §7.4）：三来源互斥，`expected_selection_revision` 做条件更新；\n两个写请求同时到达时只有一个成功，另一个 409 `selection_changed` 并拿到当前版本。\n运行中拒绝切换。切换本身不授权、不推理、不冻结。",
         "operationId": "switch_task_model_api_v1_tasks__task_id__model_post",
         "parameters": [
           {
@@ -13858,6 +18474,203 @@
           }
         ],
         "summary": "Switch Task Model",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/pending": {
+      "get": {
+        "operationId": "pending_list_api_v1_tasks__task_id__pending_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Pending List",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "post": {
+        "operationId": "pending_create_api_v1_tasks__task_id__pending_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PendingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Pending Create",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/pending/resume": {
+      "post": {
+        "operationId": "pending_resume_api_v1_tasks__task_id__pending_resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Pending Resume",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/pending/{seq}": {
+      "delete": {
+        "operationId": "pending_withdraw_api_v1_tasks__task_id__pending__seq__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "seq",
+            "required": true,
+            "schema": {
+              "title": "Seq",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Pending Withdraw",
         "tags": [
           "tasks"
         ]
@@ -14294,6 +19107,433 @@
         ]
       }
     },
+    "/api/v1/tasks/{task_id}/wake": {
+      "get": {
+        "operationId": "get_wake_api_v1_tasks__task_id__wake_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Wake",
+        "tags": [
+          "tasks"
+        ]
+      },
+      "post": {
+        "operationId": "set_wake_api_v1_tasks__task_id__wake_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Policy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Wake",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{tid}/wake/events": {
+      "post": {
+        "operationId": "receive_api_v1_tasks__tid__wake_events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tid",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Tid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Receive"
+      }
+    },
+    "/api/v1/team/jobs/{job_id}/messages": {
+      "get": {
+        "description": "Swarm 消息板：协调者与用户发给 worker 的广播/定向指令。",
+        "operationId": "list_board_messages_api_v1_team_jobs__job_id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Board Messages Api V1 Team Jobs  Job Id  Messages Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Board Messages",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/api/v1/team/jobs/{job_id}/steer": {
+      "post": {
+        "operationId": "steer_job_api_v1_team_jobs__job_id__steer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamSteerPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Steer Job Api V1 Team Jobs  Job Id  Steer Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Steer Job",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/api/v1/team/settings": {
+      "get": {
+        "operationId": "get_team_settings_api_v1_team_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Team Settings Api V1 Team Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Team Settings",
+        "tags": [
+          "team"
+        ]
+      },
+      "put": {
+        "operationId": "update_team_settings_api_v1_team_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamSettingsPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Team Settings Api V1 Team Settings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Team Settings",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/api/v1/team/tasks/{task_id}/jobs": {
+      "get": {
+        "operationId": "list_team_jobs_api_v1_team_tasks__task_id__jobs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Team Jobs Api V1 Team Tasks  Task Id  Jobs Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Team Jobs",
+        "tags": [
+          "team"
+        ]
+      }
+    },
+    "/api/v1/team/tasks/{task_id}/team-mode": {
+      "post": {
+        "operationId": "set_team_mode_api_v1_team_tasks__task_id__team_mode_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TeamModePayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Team Mode Api V1 Team Tasks  Task Id  Team Mode Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Team Mode",
+        "tags": [
+          "team"
+        ]
+      }
+    },
     "/api/v1/terminal/pty/sessions": {
       "get": {
         "description": "List only Human Terminal sessions; Agent Terminal sessions are never exposed here.",
@@ -14323,7 +19563,7 @@
         ]
       },
       "post": {
-        "description": "Create an interactive user shell backed by a real Unix PTY.",
+        "description": "Create an interactive user shell on a real OS pseudo-terminal (pty / ConPTY).",
         "operationId": "create_human_session_api_v1_terminal_pty_sessions_post",
         "responses": {
           "200": {

@@ -6,7 +6,7 @@ import asyncio
 import os
 import shlex
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
@@ -90,13 +90,26 @@ def settings(tmp_path) -> Settings:
         # 采集器与账号指纹不能读开发机的真实凭据：否则账本账号随机器漂移
         opencode_config_file="",
         codex_account_home=str(tmp_path / "codex-account"),
+        codex_accounts_root=str(tmp_path / "codex-accounts"),
         claude_account_home=str(tmp_path / "claude-account"),
+        claude_accounts_root=str(tmp_path / "claude-accounts"),
         mcp_connectors_file=str(tmp_path / "mcp-connectors.json"),
+        # GitHub 登录态同理：不能读开发机 ~/.flux/github/account.json 的真实账号
+        github_account_file=str(tmp_path / "github-account.json"),
         # 附件默认落到临时目录：测试绝不能往真实 /opt/flux/uploads 写文件
         uploads_dir=str(tmp_path / "uploads"),
         deliveries_dir=str(tmp_path / "deliveries"),
+        host=None,
         cloud_secret_key=None,
+        cloud_issuer=None,
+        cloud_audience=None,
+        cloud_allowed_users="",
         cloud_login_required=False,
+        # 账号云会话与"本机绑定主人"都必须落临时目录：测试绝不能读写开发机的
+        # ~/.flux/cloud.json 与 ~/.flux/cloud-owner.json（否则用例互相污染，
+        # 还可能把开发机真实账号绑成测试主人）。
+        cloud_session_file=str(tmp_path / "cloud.json"),
+        cloud_owner_file=str(tmp_path / "cloud-owner.json"),
     )
 
 
@@ -135,28 +148,29 @@ def db_schema(settings: Settings) -> Iterator[None]:
 
 
 @pytest.fixture()
-def container(settings: Settings, db_schema: None) -> Iterator[Container]:
-    """函数级容器；teardown 显式 dispose，避免 aiosqlite 连接线程活过事件循环。
+async def container(settings: Settings, db_schema: None) -> AsyncIterator[Container]:
+    """函数级容器；teardown 在**同一事件循环**里 dispose。
 
-    不 dispose 时连接会留在池里，最终在某个已关闭的事件循环上被 GC 回收，
-    aiosqlite 的工作线程就会 `call_soon_threadsafe` 到关闭的 loop，冒
-    `PytestUnhandledThreadExceptionWarning: Event loop is closed`。
+    异步夹具由 pytest-asyncio 用该用例的 loop 驱动，收尾（取消后台任务、关闭
+    aiosqlite 连接池）也在同一 loop 上完成。若像以前那样用 ``asyncio.run(...)``，
+    loop 已经关闭，后台任务与连接会被丢给已关闭的 loop，aiosqlite 工作线程再
+    ``call_soon_threadsafe`` 就冒 ``Event loop is closed``。
     """
     instance = Container(settings)
     try:
         yield instance
     finally:
-        asyncio.run(instance.dispose())
+        await instance.dispose()
 
 
 @pytest.fixture()
-def apply_container(apply_settings: Settings, db_schema: None) -> Iterator[Container]:
+async def apply_container(apply_settings: Settings, db_schema: None) -> AsyncIterator[Container]:
     """配好工作区根目录的容器，供真正会落盘的 Apply 用例使用。"""
     instance = Container(apply_settings)
     try:
         yield instance
     finally:
-        asyncio.run(instance.dispose())
+        await instance.dispose()
 
 
 @pytest.fixture()

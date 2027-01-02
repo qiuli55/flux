@@ -1,11 +1,9 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,67 +14,87 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
+import top.qiuli55.flux.mobile.ui.aui.AuiDecodedText
+import top.qiuli55.flux.mobile.ui.aui.AuiNumberTicker
+import top.qiuli55.flux.mobile.ui.aui.AuiShimmerText
+import top.qiuli55.flux.mobile.ui.aui.AuiSkeleton
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingLoader
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingSize
+import top.qiuli55.flux.mobile.ui.aui.AuiThinkingVariant
+import top.qiuli55.flux.mobile.ui.aui.AuiToolCallCard
+import top.qiuli55.flux.mobile.ui.aui.AuiToolCallGroup
+import top.qiuli55.flux.mobile.ui.aui.AuiToolStatus
 
 /** 实时流日志 tag：抓 logcat 时按 FluxStream 过滤连接/重连/去重事件。 */
 internal const val FLUX_STREAM_LOG_TAG = "FluxStream"
 
 /** 流式交互的测试 tag（Compose 测试与后续回归都靠它定位）。 */
 internal object V2StreamTags {
-    const val STAGES = "v2_stream_stages"
     const val STATUS_FOOTER = "v2_stream_status_footer"
     const val REASONING = "v2_stream_reasoning"
     const val REASONING_BODY = "v2_stream_reasoning_body"
+    const val REASONING_FULL = "v2_stream_reasoning_full"
     const val STATUS = "v2_stream_status"
     const val RETRY = "v2_stream_retry"
     const val ERROR = "v2_stream_error"
     const val JUMP_TO_BOTTOM = "v2_stream_jump_bottom"
 
+    /** 输入框上方的 Codex 式状态行：Working… + 耗时 + 停止。 */
+    const val WORKING_BAR = "v2_stream_working_bar"
+    const val WORKING_LABEL = "v2_stream_working_label"
+    const val WORKING_ELAPSED = "v2_stream_working_elapsed"
+    const val WORKING_STOP = "v2_stream_working_stop"
+
+    fun activity(id: String): String = "v2_stream_activity_$id"
     fun text(id: String): String = "v2_stream_text_$id"
+    fun row(id: String): String = "v2_stream_row_$id"
+    const val TIMELINE = "v2_stream_timeline"
+    const val TIMELINE_SPINE = "v2_stream_timeline_spine"
+    const val TIMELINE_SKELETON = "v2_stream_timeline_skeleton"
+
     fun group(id: String): String = "v2_stream_group_$id"
     fun groupToggle(id: String): String = "v2_stream_group_toggle_$id"
     fun tool(id: String): String = "v2_stream_tool_$id"
     fun toolBody(id: String): String = "v2_stream_tool_body_$id"
     fun toolStatus(id: String): String = "v2_stream_tool_status_$id"
+    fun toolOutputTail(id: String): String = "v2_stream_tool_tail_$id"
 }
 
 /**
@@ -110,450 +128,747 @@ internal fun streamAnswerMatchesPersisted(streamText: String, persistedText: Str
     return live.length >= STREAM_TEXT_LIMIT && persisted.endsWith(live)
 }
 
-/**
- * 一条助手消息里的多阶段时间线：思考 / 正文小结 / 命令组 / 工具组按发生顺序穿插。
- *
- * 这是**统一前端合同**的消费端：阶段完全由 `run_event` 的 kind（thinking / text / tool）
- * 与 `category` 推导，不按 Agent 名或 runtime 名分支。新 Agent 只要产出同一套事件，
- * 就自动得到同样的展示。
- *
- * @param omitTrailingAnswer 终态时把最后一段正文交给落库消息渲染：时间线只画过程
- *   （思考 / 中途正文 / 命令组 / 工具组），最终答复紧接在它们之后，避免重复。
- * @param showFooter 是否在时间线底部画状态 / 用时；调用方需要把「共用时」放到
- *   文件审核卡之后时，可以自己单独渲染 [StreamRunFooter]。
- */
-@Composable
-internal fun StreamStagesColumn(
-    stream: StreamUiSnapshot,
-    modifier: Modifier = Modifier,
-    onOpenUrl: (String) -> Unit = {},
-    onSend: (String) -> Unit = {},
-    omitTrailingAnswer: Boolean = false,
-    showFooter: Boolean = true,
+internal data class StreamTurnOutput(
+    val process: StreamUiSnapshot,
+    val answer: StreamTextStage?,
 ) {
-    if (!stream.hasActivity) return
-    // 只省略「最后一段正文」；它是本轮最终答复，由落库消息在原位之后补上。
-    val stages = if (omitTrailingAnswer && stream.stages.lastOrNull() is StreamTextStage) {
-        stream.stages.dropLast(1)
-    } else {
-        stream.stages
-    }
-    // 光标只挂在「时间线最后一段且仍是正文」上；切到命令/工具后旧小结不再闪。
-    val streamingTextId = (stages.lastOrNull() as? StreamTextStage)?.id
-    Column(
-        modifier
-            .fillMaxWidth()
-            .testTag(V2StreamTags.STAGES),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        stages.forEach { stage ->
-            when (stage) {
-                is StreamThoughtStage -> ThoughtBlock(stage)
-                is StreamTextStage -> TextStageBubble(
-                    stage = stage,
-                    streaming = stream.liveActive && stage.id == streamingTextId,
-                    onOpenUrl = onOpenUrl,
-                    onSend = onSend,
-                )
-
-                is StreamToolGroupStage -> ToolGroupBlock(stage, onOpenUrl)
-            }
+    fun persistedReply(messages: List<V2Message>): V2Message? {
+        if (!process.hasActivity && answer == null) return null
+        val replies = messages.asReversed()
+            .takeWhile { it.role != V2MessageRole.USER }
+            .filter { it.role == V2MessageRole.AGENT && (it.kind == "text" || it.kind == "run_finished") }
+        if (process.resultMessageId.isNotBlank()) {
+            return replies.firstOrNull { it.id == process.resultMessageId }
         }
-        stream.errorLines.forEach { line -> StreamErrorRow(line) }
-        if (showFooter) StreamRunFooter(stream)
+        if (process.runId.isNotBlank()) {
+            return replies.firstOrNull { it.runId == process.runId }
+        }
+        if (process.liveActive || answer == null) return null
+        return replies.firstOrNull()?.takeIf {
+            streamAnswerMatchesPersisted(answer.text, it.text) || legacyAnswer(it.text) != it.text
+        }
+    }
+
+    /** 旧服务端把过程和答复一起落库，并会裁掉增量边界的空白。 */
+    fun legacyAnswer(persisted: String): String {
+        if (answer?.phase != StreamTextPhase.UNSPECIFIED) return persisted
+        val progress = process.textStages.joinToString("") { stage -> stage.text.filterNot(Char::isWhitespace) }
+        if (progress.isEmpty()) return persisted
+        var end = 0
+        for (character in progress) {
+            while (end < persisted.length && persisted[end].isWhitespace()) end++
+            if (persisted.getOrNull(end++) != character) return persisted
+        }
+        val rest = persisted.substring(end).trim()
+        val saved = rest.filterNot(Char::isWhitespace)
+        val streamed = answer.text.filterNot(Char::isWhitespace)
+        val matches = saved == streamed || (answer.text.length >= STREAM_TEXT_LIMIT && saved.endsWith(streamed))
+        return if (matches) rest else persisted
     }
 }
 
-/**
- * 进行中状态文案：思考中 / 正在运行命令 / 正在调用工具 / 工作中。
- * 纯函数，JVM 单测可直接断言；UI 与 reducer 都不需要知道是哪个 Agent。
- */
-internal fun streamActivityLabel(stream: StreamUiSnapshot): String? {
-    if (!stream.liveActive) return null
-    return when (val last = stream.stages.lastOrNull()) {
-        is StreamThoughtStage -> if (last.active) "思考中" else "工作中"
-        is StreamToolGroupStage ->
-            if (last.active) {
-                if (last.command) "正在运行命令" else "正在调用工具"
-            } else {
-                "工作中"
-            }
+internal fun StreamUiSnapshot.turnOutput(): StreamTurnOutput {
+    val text = textStages.filter { it.text.isNotBlank() }
+    val answer = text.lastOrNull { it.phase == StreamTextPhase.FINAL_ANSWER }
+        ?: text.lastOrNull { it.phase == StreamTextPhase.PARTIAL_ANSWER }
+        ?: text.lastOrNull()?.takeIf {
+            it.phase == StreamTextPhase.UNSPECIFIED &&
+                !liveActive && (it == stages.lastOrNull() || resultMessageId.isNotBlank())
+        }
+    return StreamTurnOutput(copy(stages = stages.filter { it.id != answer?.id }), answer)
+}
 
-        is StreamTextStage -> "工作中"
-        null -> stream.liveLabel?.removeSuffix("…") ?: "工作中"
+/** 时间线里的一行：就是一个阶段（思考 / 正文 / 命令组 / 工具组），按到达顺序排成连续工作流。 */
+internal data class StreamTimelineRow(val stage: StreamStage) {
+    val id: String get() = stage.id
+}
+
+/** 每个阶段一行：思考、正文、命令组不再被折叠成「执行过程」消息块。 */
+internal fun List<StreamStage>.timelineRows(): List<StreamTimelineRow> =
+    filterNot { it is StreamTextStage && it.text.isBlank() }
+        .map { StreamTimelineRow(it) }
+
+/** 行序错峰入场：约 35ms/行，封顶 240ms。纯函数，JVM 单测直接覆盖。 */
+internal fun streamRowEnterDelayMs(index: Int): Int =
+    (index.coerceAtLeast(0) * STREAM_ROW_STAGGER_MS).coerceAtMost(STREAM_ROW_STAGGER_CAP_MS)
+
+private const val STREAM_ROW_STAGGER_MS = 35
+private const val STREAM_ROW_STAGGER_CAP_MS = 240
+private const val STREAM_ROW_ENTER_MS = 260
+private const val STREAM_SPINE_DRAW_MS = 800
+
+private val TimelineGutter = 18.dp
+private val TimelineSpineX = 8.dp
+
+/**
+ * 本轮工作流：思考 / 正文 / 命令全部在同一条时间线里，行间距很小，
+ * 视觉上是一个连续过程而不是若干消息块。
+ *
+ * 左侧虚线脊柱随内容自上而下绘制（约 800ms 线性），行内状态点/环压在脊柱上；
+ * 每行首次出现带 translateY(6px) + opacity 从 0→1 的错峰入场，只动 transform / opacity。
+ */
+@Composable
+internal fun StreamTimeline(
+    rows: List<StreamTimelineRow>,
+    errorLines: List<StreamErrorLine>,
+    currentStageId: String?,
+    modifier: Modifier = Modifier,
+    onOpenUrl: (String) -> Unit = {},
+    onSend: (String) -> Unit = {},
+    onInspect: () -> Unit = {},
+    loading: Boolean = true,
+    /** 本轮是否还在执行：结束后过程行自动折叠成摘要（TRAE 式节点自动折叠）。 */
+    live: Boolean = true,
+    foldCompleted: Boolean = true,
+) {
+    val reduceMotion = FluxTheme.reduceMotion
+    val spineColor = FluxTheme.colors.edge.copy(alpha = .42f)
+    val spine = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(rows.isNotEmpty(), reduceMotion) {
+        if (reduceMotion) {
+            spine.snapTo(1f)
+        } else if (rows.isNotEmpty() && spine.value < 1f) {
+            spine.animateTo(1f, tween(STREAM_SPINE_DRAW_MS, easing = LinearEasing))
+        }
+    }
+    var manualOpen by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(live) { if (live) manualOpen = null }
+    val collapsible = foldCompleted && !live && rows.size > 2
+    val folded = collapsible && manualOpen != true
+    Column(
+        modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (collapsible) {
+            StreamFoldSummary(steps = rows.size, open = !folded, onToggle = { manualOpen = folded })
+        }
+        if (folded) {
+            // 折叠态只留摘要行，过程行不再渲染；错误行始终可见。
+        } else if (rows.isNotEmpty()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag(V2StreamTags.TIMELINE),
+            ) {
+                Canvas(
+                    Modifier
+                        .matchParentSize()
+                        .testTag(V2StreamTags.TIMELINE_SPINE),
+                ) {
+                    val progress = if (reduceMotion) 1f else spine.value
+                    if (progress <= 0f) return@Canvas
+                    val endY = size.height * progress
+                    if (endY <= .5f) return@Canvas
+                    val x = TimelineSpineX.toPx()
+                    drawLine(
+                        color = spineColor,
+                        start = Offset(x, 0f),
+                        end = Offset(x, endY),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(
+                            intervals = floatArrayOf(3.dp.toPx(), 4.dp.toPx()),
+                        ),
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    rows.forEachIndexed { index, row ->
+                        key(row.id) {
+                            StreamTimelineRowItem(
+                                row = row,
+                                index = index,
+                                streaming = row.id == currentStageId,
+                                onOpenUrl = onOpenUrl,
+                                onSend = onSend,
+                                onInspect = onInspect,
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (loading && errorLines.isEmpty()) {
+            StreamTimelineSkeleton()
+        }
+        errorLines.forEach { line -> StreamErrorRow(line) }
+    }
+}
+
+/** 本轮结束后的过程摘要：✓ 执行过程 · N 步，点击展开/收起。 */
+@Composable
+private fun StreamFoldSummary(steps: Int, open: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label("✓", 12f, V2Colors.ink(.50f))
+        Spacer(Modifier.width(6.dp))
+        Label("执行过程 · $steps 步", 12f, V2Colors.ink(.55f))
+        Spacer(Modifier.weight(1f))
+        Label(if (open) "收起 ⌃" else "展开 ⌄", 11f, V2Colors.ink(.45f))
+    }
+}
+
+@Composable
+private fun StreamTimelineRowItem(
+    row: StreamTimelineRow,
+    index: Int,
+    streaming: Boolean,
+    onOpenUrl: (String) -> Unit,
+    onSend: (String) -> Unit,
+    onInspect: () -> Unit,
+) {
+    val reduceMotion = FluxTheme.reduceMotion
+    val enterEasing = FluxTheme.motion.easeEnter
+    val enter = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            enter.snapTo(1f)
+        } else if (enter.value < 1f) {
+            val delayMs = streamRowEnterDelayMs(index)
+            if (delayMs > 0) delay(delayMs.toLong())
+            enter.animateTo(1f, tween(STREAM_ROW_ENTER_MS, easing = enterEasing))
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.row(row.id))
+            .graphicsLayer {
+                alpha = enter.value
+                translationY = (1f - enter.value) * 6.dp.toPx()
+            },
+    ) {
+        Box(
+            Modifier
+                .width(TimelineGutter)
+                .padding(top = 3.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            TimelineNode(row.stage, streaming)
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .padding(start = 2.dp),
+        ) {
+            StreamStageContent(
+                row.stage,
+                streaming = streaming,
+                onOpenUrl = onOpenUrl,
+                onSend = onSend,
+                onInspect = onInspect,
+            )
+        }
+    }
+}
+
+/** 行内状态点/环：压在脊柱上，尺寸固定 12dp，状态切换只换颜色不跳大小。 */
+@Composable
+private fun TimelineNode(stage: StreamStage, streaming: Boolean) {
+    val colors = FluxTheme.colors
+    val active = when (stage) {
+        is StreamThoughtStage -> stage.active
+        is StreamToolGroupStage -> stage.running
+        is StreamTextStage -> streaming
+    }
+    val failed = stage is StreamToolGroupStage &&
+        stage.steps.any { it.status == StreamToolStatus.FAILED }
+    val color = when {
+        failed -> colors.error
+        active -> colors.accent
+        else -> colors.muted
+    }
+    Canvas(Modifier.size(12.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        when (stage) {
+            is StreamTextStage -> drawCircle(
+                color = color,
+                radius = 2.dp.toPx(),
+                center = center,
+            )
+            is StreamThoughtStage -> {
+                drawCircle(color = colors.canvas, radius = 4.dp.toPx(), center = center)
+                drawCircle(
+                    color = color,
+                    radius = 3.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.4.dp.toPx()),
+                )
+            }
+            is StreamToolGroupStage -> {
+                drawCircle(color = colors.canvas, radius = 5.dp.toPx(), center = center)
+                drawCircle(
+                    color = color,
+                    radius = 4.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+                if (active) {
+                    drawCircle(color = color, radius = 1.7.dp.toPx(), center = center)
+                }
+            }
+        }
+    }
+}
+
+/** 空时间线等待首个阶段时的加载占位：只扫光，不挤动后续内容。 */
+@Composable
+private fun StreamTimelineSkeleton() {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.TIMELINE_SKELETON)
+            .padding(start = TimelineGutter),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.fillMaxWidth(.72f)) { AuiSkeleton(height = 11.dp) }
+        Box(Modifier.fillMaxWidth(.54f)) { AuiSkeleton(height = 11.dp) }
+        Box(Modifier.fillMaxWidth(.64f)) { AuiSkeleton(height = 11.dp) }
+    }
+}
+
+@Composable
+internal fun StreamStageContent(
+    stage: StreamStage,
+    streaming: Boolean = false,
+    onOpenUrl: (String) -> Unit = {},
+    onSend: (String) -> Unit = {},
+    onInspect: () -> Unit = {},
+) {
+    when (stage) {
+        is StreamThoughtStage -> ThoughtBlock(stage, onInspect)
+        is StreamToolGroupStage -> ToolGroupBlock(stage, onInspect)
+        is StreamTextStage -> ProcessTextStage(stage, streaming, onOpenUrl, onSend)
+    }
+}
+
+private fun StreamToolGroupStage.runningLabel(): String {
+    val running = steps.lastOrNull { it.status == StreamToolStatus.RUNNING }
+    return when {
+        command -> "正在运行命令"
+        running?.category == "read" -> "正在读取文件"
+        running?.category == "write" -> "正在修改文件"
+        else -> "正在调用工具"
     }
 }
 
 /** 组标题：进行中「正在运行命令 · 3秒」；结束后「运行了 3 条命令」。 */
 internal fun toolGroupTitle(group: StreamToolGroupStage, nowMs: Long): String {
-    val runningLabel = if (group.command) "正在运行命令" else "正在调用工具"
+    val runningLabel = group.runningLabel()
     val doneLabel = if (group.command) {
         "运行了 ${group.steps.size} 条命令"
     } else {
         "调用了 ${group.steps.size} 个工具"
     }
-    if (!group.active) return doneLabel
+    if (!group.running) return doneLabel
     val seconds = formatStreamElapsed(group.elapsedMs(nowMs))
     return "$runningLabel · $seconds"
 }
 
-/** 思考块：进行中展开 + 灯泡扫光；结束后自动收起成「思考过程」。 */
+/**
+ * 思考：单行斜体弱色文字，无边框、无展开按钮。
+ *
+ * 进行中由 ThinkingLoader 的细射线标出「正在想」，结束后射线收成对勾、整段变灰淡化，
+ * 只保留一行摘要；点一下才展开全文——和 codex 的 reasoning 行一致。
+ */
 @Composable
-private fun ThoughtBlock(stage: StreamThoughtStage) {
-    var manual by remember(stage.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(stage.id, stage.active) {
-        if (!stage.active && manual == null) manual = false
+private fun ThoughtBlock(stage: StreamThoughtStage, onInspect: () -> Unit) {
+    var expanded by rememberSaveable(stage.id) { mutableStateOf(false) }
+    val text = stage.text.trim()
+    val summary = remember(text, stage.active) {
+        if (stage.active) text.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty()
+        else firstThoughtLine(text)
     }
-    val expanded = manual ?: stage.active
-    val nowMs = rememberTicker(stage.active)
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .testTag(V2StreamTags.REASONING)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable { manual = !expanded }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Outlined.Lightbulb,
-                contentDescription = null,
-                tint = V2Colors.ink(.34f),
-                modifier = Modifier.size(12.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            if (stage.active) {
-                ShimmerLabel("思考中…", 9.5f)
-            } else {
-                Label("思考过程", 9.5f, V2Colors.ink(.44f), mono = true)
-                if (stage.elapsedMs(nowMs) >= 1000L) {
-                    Spacer(Modifier.width(6.dp))
-                    Label(formatStreamElapsed(stage.elapsedMs(nowMs)), 8.5f, V2Colors.ink(.30f), mono = true)
+    if (summary.isBlank() && !stage.active) return
+    val line = if (summary.isNotBlank()) summary else "正在思考…"
+    val labelStyle = FluxTheme.type.caption.copy(
+        fontSize = 12.5.sp,
+        lineHeight = 19.sp,
+        fontStyle = FontStyle.Italic,
+    )
+    val labelColor = V2Colors.ink(if (stage.active) .58f else .34f)
+    // 同一段思考只在首次出现/收尾切换摘要时解码一次，后续流式token直接显示。
+    val decodeKey = "${stage.id}:${stage.active}:${summary.isNotBlank()}"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.REASONING),
+    ) {
+        AuiThinkingLoader(
+            phases = listOf(line),
+            phaseIndex = 0,
+            done = !stage.active,
+            startedAtMs = stage.startedAtMs,
+            doneLabel = { summary },
+            size = AuiThinkingSize.SM,
+            variant = AuiThinkingVariant.PLAIN,
+            textStyle = labelStyle,
+            color = labelColor,
+            labelModifier = Modifier
+                .testTag(V2StreamTags.REASONING_BODY)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(
+                    enabled = !stage.active && text.isNotBlank(),
+                    role = Role.Button,
+                ) {
+                    if (!expanded) onInspect()
+                    expanded = !expanded
                 }
-            }
-            Spacer(Modifier.weight(1f))
-            Label(if (expanded) "收起" else "展开", 8.5f, V2Colors.cyan700)
-        }
-        if (expanded && stage.text.isNotBlank()) {
-            Spacer(Modifier.height(3.dp))
-            Label(
-                stage.text,
-                10f,
-                V2Colors.ink(.50f),
-                maxLines = 200,
+                .padding(vertical = 2.dp),
+            labelContent = { labelText ->
+                AuiDecodedText(
+                    text = labelText,
+                    style = labelStyle,
+                    color = labelColor,
+                    decodeKey = decodeKey,
+                    maxLines = 1,
+                )
+            },
+        )
+        if (expanded && text.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = text,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp)
-                    .testTag(V2StreamTags.REASONING_BODY),
+                    .padding(start = 2.dp, end = 4.dp, bottom = 2.dp)
+                    .testTag(V2StreamTags.REASONING_FULL),
+                color = V2Colors.ink(.40f),
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
+                fontStyle = FontStyle.Italic,
             )
         }
     }
 }
 
-/** 正文小结：沿用助手气泡样式与流式 Markdown 渲染（标题 / 列表 / 代码块 + 光标）。 */
+/** 思考摘要：取第一行非空文字，太长时截断由 Text 的 ellipsis 负责。 */
+internal fun firstThoughtLine(text: String): String =
+    text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+
 @Composable
-private fun TextStageBubble(
+private fun ProcessTextStage(
     stage: StreamTextStage,
     streaming: Boolean,
     onOpenUrl: (String) -> Unit,
     onSend: (String) -> Unit,
 ) {
     if (stage.text.isBlank()) return
-    val shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 344.dp)
-                .testTag(V2StreamTags.text(stage.id))
-                .clip(shape)
-                .background(V2Colors.surface(.75f))
-                .innerGlow(shape)
-                .border(1.dp, V2Colors.ink(.08f), shape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-        ) {
-            RichMessageBody(stage.text, streaming = streaming, onOpenUrl = onOpenUrl, onAction = onSend)
-        }
-    }
-}
-
-/**
- * 命令组 / 工具组：一个可折叠父级，组内每条也是可展开行。
- *
- * 进行中默认展开，标题显示已用时；全部结束后自动收起并改成「运行了 N 条命令」。
- * 用户手动展开/收起后不再被自动状态覆盖（换一组才重新开始）。
- */
-@Composable
-private fun ToolGroupBlock(group: StreamToolGroupStage, onOpenUrl: (String) -> Unit) {
-    var manual by remember(group.id) { mutableStateOf<Boolean?>(null) }
-    val active = group.active
-    LaunchedEffect(group.id, active) {
-        if (!active && manual == null) manual = false
-    }
-    val expanded = manual ?: active
-    val nowMs = rememberTicker(active)
-    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier
             .fillMaxWidth()
-            .testTag(V2StreamTags.group(group.id))
-            .clip(shape)
-            .background(V2Colors.surface(.58f))
-            .border(1.dp, V2Colors.ink(.08f), shape)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .testTag(V2StreamTags.text(stage.id))
+            .padding(vertical = 2.dp),
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .testTag(V2StreamTags.groupToggle(group.id))
-                .clickable { manual = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (group.command) Icons.Outlined.Terminal else Icons.Outlined.Build,
-                contentDescription = null,
-                tint = if (active) V2Colors.blue else V2Colors.ink(.46f),
-                modifier = Modifier.size(13.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Label(
-                toolGroupTitle(group, nowMs),
-                10f,
-                if (active) V2Colors.ink(.66f) else V2Colors.ink(.60f),
-                weight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            if (active) {
-                PulseDot(color = V2Colors.blue, size = 6.dp)
-                Spacer(Modifier.width(6.dp))
-            }
-            Icon(
-                if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起执行过程" else "展开执行过程",
-                tint = V2Colors.ink(.34f),
-                modifier = Modifier.size(15.dp),
-            )
-        }
-        if (expanded) {
-            Spacer(Modifier.height(4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                group.steps.forEach { step -> ToolStepRow(step, onOpenUrl) }
-            }
-        }
+        RichMessageBody(
+            stage.text,
+            streaming = streaming,
+            onOpenUrl = onOpenUrl,
+            onAction = onSend,
+            progress = true,
+        )
     }
 }
 
 /**
- * 单条命令/工具：默认一行（运行/调用 + 名称 + 状态），点开才看参数与输出。
- * 输出放在深色等宽块里并限高滚动，不把一屏铺满。
+ * 一组连续命令 / 工具：父级只有一行（`• 正在运行命令` / `运行了 3 条命令`），
+ * 点开才展开组内每条；进行中默认展开，让 stdout 实时跟进。
  */
 @Composable
-private fun ToolStepRow(step: StreamToolStep, onOpenUrl: (String) -> Unit) {
-    var open by remember(step.id) { mutableStateOf(false) }
-    val command = step.category == "command"
-    val title = when {
-        command -> step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
-            .ifBlank { step.name }
-
-        step.name.isNotBlank() -> step.name
-        else -> step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
-    }.ifBlank { "tool" }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag(V2StreamTags.tool(step.id))
-            .clip(RoundedCornerShape(9.dp))
-            .clickable { open = !open }
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun ToolGroupBlock(group: StreamToolGroupStage, onInspect: () -> Unit) {
+    var manual by rememberSaveable(group.id) { mutableStateOf<Boolean?>(null) }
+    val expanded = manual ?: group.active
+    val nowMs = rememberTicker(group.running)
+    AuiToolCallGroup(
+        title = toolGroupTitle(group, nowMs),
+        expanded = expanded,
+        onExpandedChange = { next ->
+            if (next) onInspect()
+            manual = next
+        },
+        running = group.running,
+        failedCount = group.steps.count { it.status == StreamToolStatus.FAILED },
+        modifier = Modifier.testTag(V2StreamTags.group(group.id)),
+        headerModifier = Modifier.testTag(V2StreamTags.groupToggle(group.id)),
     ) {
-        Label(if (command) "运行" else "调用", 8.5f, V2Colors.ink(.38f), mono = true)
-        Spacer(Modifier.width(5.dp))
-        Label(
-            title,
-            9.5f,
-            V2Colors.ink(.76f),
-            weight = FontWeight.Medium,
-            mono = true,
-            maxLines = 1,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Spacer(Modifier.width(6.dp))
-        Row(
-            Modifier.testTag(V2StreamTags.toolStatus(step.id)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            when (step.status) {
-                StreamToolStatus.RUNNING -> PulseDot(color = V2Colors.blue, size = 7.dp)
-                StreamToolStatus.DONE -> Icon(
-                    Icons.Outlined.Check,
-                    contentDescription = "完成",
-                    tint = V2Colors.emerald,
-                    modifier = Modifier.size(12.dp),
-                )
-
-                StreamToolStatus.FAILED -> Icon(
-                    Icons.Outlined.Close,
-                    contentDescription = "失败",
-                    tint = V2Colors.rose,
-                    modifier = Modifier.size(12.dp),
-                )
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        Icon(
-            if (open) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-            contentDescription = if (open) "收起命令输出" else "展开命令输出",
-            tint = V2Colors.ink(.30f),
-            modifier = Modifier.size(13.dp),
-        )
-    }
-    if (open) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .testTag(V2StreamTags.toolBody(step.id))
-                .padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(start = 9.dp)
+                .timelineRail()
+                .padding(start = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (step.detail.isNotBlank() && step.detail.trim() != title) {
-                Label("参数", 8f, V2Colors.ink(.34f), mono = true)
-                Text(
-                    text = step.detail,
-                    color = V2Colors.ink(.60f),
-                    fontSize = 9.5.sp,
-                    lineHeight = 13.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-            if (step.paths.isNotEmpty()) {
-                Label("文件 · ${step.paths.take(3).joinToString(", ")}", 8f, V2Colors.ink(.38f), mono = true)
-            }
-            if (step.output.isNotBlank()) {
-                Label("输出", 8f, V2Colors.ink(.34f), mono = true)
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(OutputBackground)
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = step.output,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        color = OutputForeground,
-                        fontSize = 9.5.sp,
-                        lineHeight = 13.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
+            group.steps.forEach { step ->
+                key(step.id) { ToolStepRow(step, onInspect) }
             }
         }
     }
 }
 
+private fun Modifier.timelineRail(): Modifier = drawBehind {
+    val width = 1.dp.toPx()
+    drawLine(V2Colors.line, Offset(width / 2, 0f), Offset(width / 2, size.height), width)
+}
+
 /**
- * 底部状态：进行中显示当前动作，结束后只留一行短 meta（总用时）。
- *
- * [onOpenTrace] 非空时这一行同时是「执行详情」入口：顶部耗时胶囊在插入式时间线里
- * 会让同一轮出现两个对不上的用时，因此由这里统一提供入口。
+ * 单条命令/工具：affectUI ToolCallCard 一行式头部 + 状态计时；
+ * stdout 按 output 增量逐行跟进：运行中显示最后几行，结束后只留最后一行；
+ * 点开才看参数与完整输出。
  */
+@Composable
+internal fun ToolStepRow(step: StreamToolStep, onInspect: () -> Unit) {
+    var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    val command = step.category == "command"
+    val title = toolStepTitle(step)
+    val subtitle = toolStepSubtitle(step, title)
+    val tail = when {
+        step.output.isBlank() -> emptyList()
+        step.status == StreamToolStatus.RUNNING -> step.outputTail(OUTPUT_LIVE_LINES)
+        else -> listOfNotNull(step.lastOutputLine.takeIf { it.isNotBlank() })
+    }
+    AuiToolCallCard(
+        title = title,
+        summary = subtitle,
+        status = step.status.toAuiStatus(),
+        command = command,
+        args = toolStepArgs(step, title),
+        result = step.output.takeIf { it.isNotBlank() },
+        open = open,
+        onOpenChange = { next ->
+            if (next) onInspect()
+            open = next
+        },
+        previewLines = tail,
+        previewOverflow = if (step.status == StreamToolStatus.RUNNING && step.outputLineCount > OUTPUT_LIVE_LINES) {
+            "… 共 ${step.outputLineCount} 行"
+        } else {
+            null
+        },
+        headerModifier = Modifier.testTag(V2StreamTags.tool(step.id)),
+        bodyModifier = Modifier.testTag(V2StreamTags.toolBody(step.id)),
+        previewModifier = Modifier.testTag(V2StreamTags.toolOutputTail(step.id)),
+    )
+}
+
+private fun StreamToolStatus.toAuiStatus(): AuiToolStatus = when (this) {
+    StreamToolStatus.RUNNING -> AuiToolStatus.RUNNING
+    StreamToolStatus.DONE -> AuiToolStatus.SUCCESS
+    StreamToolStatus.FAILED -> AuiToolStatus.ERROR
+    StreamToolStatus.STOPPED -> AuiToolStatus.STOPPED
+}
+
+/** 展开后「参数」区：原始 detail + 涉及文件；与标题相同时不重复。 */
+private fun toolStepArgs(step: StreamToolStep, title: String): String? {
+    val lines = buildList {
+        val detail = step.detail.trim()
+        if (detail.isNotBlank() && detail != title) add(detail)
+        if (step.paths.isNotEmpty()) {
+            add("文件 · ${step.paths.take(3).joinToString(", ")}")
+        }
+    }
+    return lines.joinToString("\n").ifBlank { null }
+}
+
+/** 命令行标题：命令用 detail 首行，工具用 name（都没有时退回 detail）。 */
+internal fun toolStepTitle(step: StreamToolStep): String {
+    val firstDetail = step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
+    return when {
+        step.category == "command" -> firstDetail.ifBlank { step.name }
+        step.name.isNotBlank() && step.name != "tool" -> step.name
+        else -> firstDetail
+    }.ifBlank { "tool" }
+}
+
+/** 标题后面的弱色补充：命令取参数首行，工具取 detail 首行；与标题相同时不重复。 */
+internal fun toolStepSubtitle(step: StreamToolStep, title: String): String {
+    val firstDetail = step.detail.lineSequence().firstOrNull()?.trim().orEmpty()
+    val subtitle = when {
+        step.category == "command" -> firstDetail.takeIf { it != title }.orEmpty()
+        step.name.isNotBlank() && step.name != "tool" -> firstDetail
+        else -> ""
+    }
+    return subtitle.takeIf { it.isNotBlank() && it != title }.orEmpty()
+}
+
+/** 运行中跟进的输出行数。 */
+private const val OUTPUT_LIVE_LINES = 3
+
+/** 本轮结束后的结算行：总用时 + 复制正文 / 执行详情。进行中的状态在 Working 行。 */
 @Composable
 internal fun StreamRunFooter(
     stream: StreamUiSnapshot,
     modifier: Modifier = Modifier,
+    durationMs: Long? = null,
     onOpenTrace: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
 ) {
-    val label = streamActivityLabel(stream)
     val nowMs = rememberTicker(stream.liveActive)
     val elapsed = stream.elapsedMs(nowMs)
-    if (label != null) {
-        Row(
-            modifier
-                .fillMaxWidth()
-                .testTag(V2StreamTags.STATUS_FOOTER)
-                .padding(start = 4.dp, top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PulseDot(color = V2Colors.blue, size = 6.dp)
-            Spacer(Modifier.width(7.dp))
-            Label("$label…", 9.5f, V2Colors.ink(.46f), mono = true)
-            if (elapsed > 0L) {
-                Spacer(Modifier.width(8.dp))
-                Label(formatStreamElapsed(elapsed), 9f, V2Colors.ink(.30f), mono = true)
-            }
+    val measured = durationMs ?: elapsed.takeIf {
+        stream.runStartedAtMs > 0L && stream.runEndedAtMs != null
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.STATUS_FOOTER),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (measured != null) {
+            Label(
+                "共用时 ${formatRunDuration(measured)}",
+                11f,
+                V2Colors.ink(.60f),
+                modifier = Modifier.weight(1f, fill = false),
+            )
         }
-    } else if (stream.runEndedAtMs != null && stream.runStartedAtMs > 0L) {
-        val done = "共用时 ${formatRunDuration(elapsed)}"
-        val text = if (onOpenTrace != null) "$done · 执行详情" else done
-        val clickable = if (onOpenTrace != null) {
-            Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onOpenTrace)
-        } else {
-            Modifier
-        }
-        Label(
-            text,
-            9f,
-            V2Colors.ink(.30f),
-            mono = true,
-            modifier = modifier
-                .testTag(V2StreamTags.STATUS_FOOTER)
-                .then(clickable)
-                .padding(start = 4.dp, top = 2.dp),
-        )
+        if (onCopy != null) FooterAction("复制正文", onCopy)
+        if (onOpenTrace != null) FooterAction("执行详情", onOpenTrace)
     }
 }
 
-/** 组内/状态行的蓝色脉冲圆点：进行中语义，完成后由绿色对勾替换。 */
 @Composable
-private fun PulseDot(color: Color, size: androidx.compose.ui.unit.Dp) {
-    val transition = rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = .25f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse-alpha",
+private fun FooterAction(text: String, onClick: () -> Unit) {
+    Label(
+        text,
+        11f,
+        V2Colors.ink(.72f),
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 10.dp),
+        maxLines = 1,
     )
-    Box(Modifier.size(size).background(color.copy(alpha = alpha), CircleShape))
 }
 
-/** 「思考中」的扫光文字：只在进行中出现，结束后立即换成普通静态文字。 */
+/**
+ * 输入框上方的 Codex 式状态行：`◌ Working… 12秒 [停止]`。
+ *
+ * 文字用约 2s 一遍的扫光，耗时/Token 数字走 AuiNumberTicker；运行结束立即消失（扫光停止）。
+ * 不属于消息列表，所以不会挤动时间线。
+ * [running] 与 [stream] 任一处于活动态就显示，保证发送后到首个事件之间也有反馈。
+ * 助理对话没有可停止的任务时传 [showStop] = false，只保留过程反馈。
+ */
 @Composable
-private fun ShimmerLabel(text: String, size: Float) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
-        label = "shimmer-progress",
-    )
-    val brush = Brush.linearGradient(
-        colors = listOf(V2Colors.ink(.42f), V2Colors.ink(.95f), V2Colors.ink(.42f)),
-        start = Offset(progress * 900f - 300f, 0f),
-        end = Offset(progress * 900f, 0f),
-    )
-    Text(
-        text = text,
-        style = TextStyle(
-            brush = brush,
-            fontSize = size.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = FontFamily.Monospace,
-        ),
+internal fun StreamWorkingBar(
+    stream: StreamUiSnapshot,
+    running: Boolean,
+    stopping: Boolean,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    showStop: Boolean = true,
+    tokens: Long? = null,
+    /** 首轮响应还没任何过程行时，在 Working 行下方轮播轻量提示（TRAE 对话响应轮播内容）。 */
+    waiting: Boolean = false,
+) {
+    val active = running || stream.liveActive
+    if (!active || stream.cancelled || stream.terminalError != null) return
+    val nowMs = rememberTicker(true)
+    val elapsed = stream.elapsedMs(nowMs)
+    Column(modifier.fillMaxWidth()) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .testTag(V2StreamTags.WORKING_BAR)
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .background(FluxTheme.colors.accent, CircleShape),
+        )
+        Spacer(Modifier.width(7.dp))
+        AuiShimmerText(
+            text = "Working…",
+            active = true,
+            style = FluxTheme.type.caption.copy(fontWeight = FontWeight.Medium),
+            color = FluxTheme.colors.secondary,
+            durationMs = 2_000,
+            maxLines = 1,
+            modifier = Modifier.testTag(V2StreamTags.WORKING_LABEL),
+        )
+        if (elapsed >= 1_000L) {
+            Spacer(Modifier.width(7.dp))
+            AuiNumberTicker(
+                value = elapsed / 1_000L,
+                format = { formatRunDuration(it * 1_000L) },
+                durationMs = 320,
+                textStyle = FluxTheme.type.micro.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = V2Colors.ink(.40f),
+                modifier = Modifier.testTag(V2StreamTags.WORKING_ELAPSED),
+            )
+        }
+        if (tokens != null) {
+            Spacer(Modifier.width(7.dp))
+            AuiNumberTicker(
+                value = tokens,
+                format = { if (it == 1L) "1 token" else "$it tokens" },
+                durationMs = 320,
+                textStyle = FluxTheme.type.micro.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = V2Colors.ink(.40f),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        when {
+            !showStop -> Unit
+            stopping -> Label("正在停止…", 10.5f, V2Colors.ink(.42f))
+            else -> Row(
+                Modifier
+                    .testTag(V2StreamTags.WORKING_STOP)
+                    .clip(RoundedCornerShape(999.dp))
+                    .border(1.dp, V2Colors.ink(.16f), RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClick = onStop)
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).background(V2Colors.ink(.62f), RoundedCornerShape(1.dp)))
+                Spacer(Modifier.width(5.dp))
+                Label("停止", 10.5f, V2Colors.ink(.62f), maxLines = 1)
+            }
+        }
+    }
+    if (waiting) StreamWaitingTips()
+    }
+}
+
+/** 等待首轮响应时的轮播提示：每 4s 换一条，出现过程行后由调用方撤下。 */
+private val STREAM_WAITING_TIPS = listOf(
+    "点停止可随时中断本轮执行",
+    "命令输出会逐行实时更新，不用等结束",
+    "「更多 → 团队模式」可以让多个子 Agent 协同",
+    "长按气泡可以复制或引用消息",
+)
+
+@Composable
+private fun StreamWaitingTips() {
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4_000)
+            index = (index + 1) % STREAM_WAITING_TIPS.size
+        }
+    }
+    Label(
+        STREAM_WAITING_TIPS[index],
+        10.5f,
+        V2Colors.ink(.38f),
+        maxLines = 1,
+        modifier = Modifier.padding(start = 34.dp, top = 2.dp),
     )
 }
 
@@ -562,7 +877,7 @@ private fun ShimmerLabel(text: String, size: Float) {
  * 不用无限动画，避免测试时钟一直有待处理帧。
  */
 @Composable
-private fun rememberTicker(active: Boolean): Long {
+internal fun rememberTicker(active: Boolean): Long {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(active) {
         if (active) {
@@ -576,7 +891,7 @@ private fun rememberTicker(active: Boolean): Long {
 }
 
 @Composable
-private fun StreamErrorRow(line: StreamErrorLine) {
+internal fun StreamErrorRow(line: StreamErrorLine) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -618,7 +933,7 @@ internal fun StreamStatusRow(
         val text = when {
             error != null -> "生成中断：$error"
             reconnecting -> "连接中断，正在重连…"
-            failed -> "实时连接已断开"
+            failed -> stream.connectionError ?: "实时连接已断开，正在运行的任务可继续"
             else -> "已停止生成"
         }
         val color = if (error != null || failed) {
@@ -627,7 +942,7 @@ internal fun StreamStatusRow(
             V2Colors.ink(.42f)
         }
         Label(text, 10f, color, mono = error == null && !stream.cancelled, maxLines = 2)
-        if (error != null || failed) {
+        if (failed) {
             Spacer(Modifier.width(8.dp))
             Label(
                 "重试",
@@ -697,6 +1012,3 @@ internal fun formatStreamElapsed(elapsedMs: Long): String {
     return "${seconds}秒"
 }
 
-/** 工具输出块：深浅主题都用深色底，和参考页的等宽输出一致。 */
-private val OutputBackground = Color(0xFF0A0A0B)
-private val OutputForeground = Color(0xFFF4F4F5)

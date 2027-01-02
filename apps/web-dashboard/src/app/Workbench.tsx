@@ -2,7 +2,8 @@ import { CommandPalette } from "./commands";
 import { useView } from "./router";
 import { ToastHost } from "./toast";
 import { readWindowMode } from "./windowMode";
-import { HumanTerminalPanel } from "../components/terminal/HumanTerminalPanel";
+import { DesktopWorkspaceProvider } from "./DesktopWorkspace";
+import { platform } from "./platform";
 import { TerminalWindow } from "../components/terminal/TerminalWindow";
 import { ExplorerContextMenu } from "../components/explorer/ExplorerContextMenu";
 import { Shell } from "../shell/Shell";
@@ -13,12 +14,12 @@ export default function Workbench() {
   if (readWindowMode() === "terminal") {
     return <><TerminalWindow standalone /><ToastHost /></>;
   }
-  return <>
+  const content = <>
     <Shell view={view} navigate={navigate} />
     {view === "ide" ? <ExplorerContextMenu /> : null}
     <CommandPalette view={view} navigate={navigate} />
     <TerminalWindow />
-    {view === "ide" ? <HumanTerminalPanel /> : null}
     <ToastHost />
   </>;
+  return platform.isDesktop ? <DesktopWorkspaceProvider>{content}</DesktopWorkspaceProvider> : content;
 }

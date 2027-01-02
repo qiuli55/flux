@@ -40,6 +40,13 @@ SPEC_ENDPOINTS: dict[str, set[str]] = {
 }
 
 
+#: BE-07 创作接口扩展新增的路径（不改动上面的主规格清单）。
+BE07_ENDPOINTS: dict[str, set[str]] = {
+    "/api/v1/artifacts/{artifact_id}/editable": {"get", "put"},
+    "/api/v1/artifacts/{artifact_id}/thumbnail.png": {"get"},
+}
+
+
 def _schema(client: TestClient) -> dict:
     response = client.get("/openapi.json")
     assert response.status_code == 200
@@ -50,6 +57,13 @@ def test_all_spec_endpoints_are_exposed(client: TestClient) -> None:
     paths = _schema(client)["paths"]
     for path, methods in SPEC_ENDPOINTS.items():
         assert path in paths, f"缺少主规格定义的路径 {path}"
+        assert methods <= set(paths[path]), f"{path} 缺少方法 {methods - set(paths[path])}"
+
+
+def test_be07_artifact_endpoints_are_exposed(client: TestClient) -> None:
+    paths = _schema(client)["paths"]
+    for path, methods in BE07_ENDPOINTS.items():
+        assert path in paths, f"缺少 BE-07 定义的路径 {path}"
         assert methods <= set(paths[path]), f"{path} 缺少方法 {methods - set(paths[path])}"
 
 

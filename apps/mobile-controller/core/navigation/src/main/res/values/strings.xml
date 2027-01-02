@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部导航文案只在本模块定义一次（docs/ENGINEERING.md 5.5.1、5.8）。 -->
+<resources>
+    <string name="navigation_tab_chat">对话</string>
+    <string name="navigation_tab_create">创作</string>
+    <string name="navigation_tab_me">我的</string>
+
+    <string name="navigation_content_missing_title">内容不存在或已被删除</string>
+    <string name="navigation_back">返回</string>
+</resources>

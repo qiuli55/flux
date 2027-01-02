@@ -19,6 +19,7 @@ from flux.api.deps import get_container
 from flux.api.response import ok
 from flux.container import Container
 from flux.core.project_files.explorer import DEFAULT_TREE_DEPTH, MAX_SEARCH_RESULTS, MAX_TREE_DEPTH
+from flux.errors import BadRequestError
 from flux.schemas.api import (
     MemoryWriteRequest,
     ProjectCreateRequest,
@@ -75,6 +76,8 @@ async def write_memory(
     container: Container = Depends(get_container),
 ) -> dict[str, object]:
     """写记忆：现状型分区覆盖当前内容，累积型分区新增一条。"""
+    if (payload.metadata or {}).get("source") == "context_v2":
+        raise BadRequestError("请使用任务经验入口附上可核查的来源")
     project = await container.brain.get_project(project_id)
     entry = await container.brain.write(
         project.id, section=payload.section, content=payload.content, meta=payload.metadata or None

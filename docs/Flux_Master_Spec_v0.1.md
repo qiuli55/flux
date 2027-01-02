@@ -1,5 +1,7 @@
 # Flux 主技术规格（Master Specification）
 
+> **历史文档**　本文保留早期规格，外部 Agent CLI 执行章节已废弃。 [当前 SDK 接入](AGENT_SDK.md)
+
 **版本：v0.1（合并版）　生成日期：2026-09-30**
 
 ---

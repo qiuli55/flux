@@ -1,0 +1,96 @@
+{
+  "id": "022-task-start-post-success",
+  "spec_id": "022",
+  "spec_section": "6.5",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient+fake-dsh-harness",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/tasks/43198e22-732f-4bcc-a8f6-2f9f60f140f7/start",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "dd0b43ca-6fbf-4f69-8a56-de11e1a07c3f"
+    },
+    "query": {},
+    "body": {
+      "confirmation": null
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "task": {
+          "id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
+          "description": "空闲任务，稍后开始",
+          "status": "running",
+          "priority": 100,
+          "agent_id": null,
+          "project_id": null,
+          "result": null,
+          "created_at": "2026-12-01T17:38:58.126308",
+          "decision_mode": "auto",
+          "permission_mode": "normal",
+          "thinking_level": "none",
+          "confirmation": null,
+          "decisions": [],
+          "pending_decision": null,
+          "run_id": "d841e8b66f644781a4334b136a79333f",
+          "model": null,
+          "api_key_id": null,
+          "pending_agent_id": null,
+          "origin": "chat",
+          "agent_capabilities": {
+            "report_progress": false,
+            "pop_choices": true,
+            "builtin_browser": false,
+            "desktop_control": false,
+            "create_automations": false
+          },
+          "workspace_root": null,
+          "automation_id": null,
+          "bot_name": null,
+          "avatar_shape": "circle",
+          "avatar_color": "violet"
+        },
+        "run": {
+          "run_id": "d841e8b66f644781a4334b136a79333f",
+          "session_id": "flux-task-43198e22-732f-4bcc-a8f6-2f9f60f140f7-d841e8b66f644781a4334b136a79333f",
+          "instruction": "## 执行约束\n- 只能通过 Flux MCP 读取项目上下文并把改动提交为提案；不要尝试直接写文件、执行 shell 或读取密钥。\n- 改动一律进入人工审核队列，落盘由人审通过后经 Apply Engine 执行，并在落盘时跑项目测试。\n- proposal.preview 只是预演，不产生提案、也不会进人审队列；预演通过后必须再调用 proposal.create 提交同一份 payload，才算交卷。\n- 高风险命令（删除、git commit/push、安装依赖、联网、改系统服务）会先请求用户允许；低风险只读命令自动执行，不要试图绕过审批。\n\n空闲任务，稍后开始\n\n## 记录用户长期记忆\n如果本轮对话里用户明确表达了稳定的偏好、习惯或禁忌（换项目、换设备仍然成立），调用 memory.remember 记下来：每轮最多 3 条，每条不超过 60 字。不要记项目细节、文件路径、一次性任务和密钥；已经记过的不要重复写。\n\n## 平台身份（调用 Flux MCP 时带上）\n- task_id：43198e22-732f-4bcc-a8f6-2f9f60f140f7\n- project_id：未关联\n- 开工先调 `context.boot` 并带上 task_id：一次拿回运行时身份/能力、项目 Brain（项目结构、技术栈、入口文件）与近期提案、以及跨会话长期记忆；不确定文件路径时以它为准，再用 workspace.read 核对内容。需要刷新某一份时再单独调 flux_context / context.get / memory.recall。\n- 探索优先用 workspace.tree 看地图、workspace.search 定位、workspace.read_many 一次读多个文件；确定行号后再用 workspace.read 精读，减少往返。",
+          "status": "pending",
+          "final_response": "",
+          "finish_reason": null,
+          "error": null,
+          "events": [],
+          "started_at": "2026-12-01T17:38:58.163032+00:00",
+          "finished_at": null,
+          "duration_seconds": null,
+          "cancel_requested": false,
+          "pid": null,
+          "pgid": null,
+          "timeout_kind": null,
+          "agent_id": "6beba8b0-ed77-4d15-a6b9-dba3c4068aad",
+          "task_id": "43198e22-732f-4bcc-a8f6-2f9f60f140f7",
+          "permission_mode": "normal",
+          "thinking_level": "none",
+          "model": null,
+          "model_key_id": null,
+          "last_state_change_at": null
+        },
+        "message": null
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "测试库开启 DSH（FLUX_DSH_ENABLED=true），并用与 tests/test_solo_lifecycle_api 相同的 FakeDshHarness 替身；不启动真实 runtime、不调用真实模型。"
+}

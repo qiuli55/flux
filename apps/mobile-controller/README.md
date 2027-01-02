@@ -8,15 +8,12 @@
 
 ## 下载与安装
 
-分发节点：[`flux-mobile/latest.json`](https://flux.app.qiuli55.top/flux-mobile/latest.json)（每次发版由 `deploy/release-mobile.sh` 原子更新，含 APK 地址、SHA256 与更新说明；App 内「检查更新」读的也是这一份）。
+从 [Flux GitHub Releases](https://github.com/qiuli55/flux/releases) 下载最新版的
+`flux-mobile-<version>-vc<versionCode>.apk`。已安装支持 GitHub 更新的版本后，可从「我的 → 检查更新」查看版本和更新说明，直接下载并交给 Android 安装器覆盖安装。
 
-```bash
-# 任选一种方式推到设备
-adb install -r flux-mobile-0.9.0-vc57.apk
-# 或者把 APK 复制到手机文件管理器里点开安装
-```
+首次从旧版切换时，从 GitHub 下载新版并覆盖安装。最低支持 Android 8.0（API 26），目标 API 34。
 
-应用版本 `0.9.6`（versionCode 63），最低 Android 8.0（API 26），target API 34。
+发版时提交递增的 `versionCode` 和 `versionName`，运行 `deploy/release-mobile.sh` 推送版本标签。GitHub Actions 验证正式签名后将 APK 附到对应 Release。
 
 ## 首次配置
 

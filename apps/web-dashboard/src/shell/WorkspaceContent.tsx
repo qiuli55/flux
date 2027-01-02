@@ -1,5 +1,6 @@
-import { Component, lazy, Suspense, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { View } from "../app/router";
+import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { OverviewPage } from "../pages/OverviewPage";
 import { Button } from "./ui";
 
@@ -66,26 +67,33 @@ export function WorkspaceContent({
   view: View;
   navigate: (v: View) => void;
 }) {
+  const desktop = Boolean(useDesktopWorkspace());
+  const [visitedSolo, setVisitedSolo] = useState(view === "solo");
+  const [visitedIde, setVisitedIde] = useState(view === "ide");
+  useEffect(() => {
+    if (!desktop) return;
+    if (view === "solo") setVisitedSolo(true);
+    if (view === "ide") setVisitedIde(true);
+  }, [desktop, view]);
+
+  const renderMode = (mode: "solo" | "ide") => (
+    <WorkspacePage key={mode} embedded hidden={view !== mode}>
+      {mode === "solo" ? (
+        <SoloPage active={view === mode} navigate={navigate} onOpenWorkspace={() => navigate("ide")} />
+      ) : (
+        <IdePage active={view === mode} onOpenSettings={() => navigate("settings")} onBackToSolo={() => navigate("solo")} />
+      )}
+    </WorkspacePage>
+  );
+  const embedded = view === "solo" || view === "ide";
   return (
-    <PageBoundary key={view}>
-      <Suspense
-        fallback={
-          <div className="flx-load-state" role="status" aria-label="Flux" aria-busy="true">
-            <span className="flx-loading-mark" />
-          </div>
-        }
-      >
-        <div
-          className={`fx-view-enter ${view === "solo" || view === "ide" ? "fx-embed" : ""}`}
-        >
+    <>
+      {(view === "solo" || (desktop && visitedSolo)) && renderMode("solo")}
+      {(view === "ide" || (desktop && visitedIde)) && renderMode("ide")}
+      {!embedded && (
+        <WorkspacePage key={view}>
           {view === "overview" ? <OverviewPage navigate={navigate} /> : null}
           {view === "tasks" ? <TasksPage navigate={navigate} /> : null}
-          {view === "solo" ? (
-            <SoloPage onOpenWorkspace={() => navigate("ide")} />
-          ) : null}
-          {view === "ide" ? (
-            <IdePage onBackToSolo={() => navigate("solo")} />
-          ) : null}
           {view === "assistant" ? <AssistantPage /> : null}
           {view === "artifacts" ? <ArtifactsPage /> : null}
           {view === "automations" ? <AutomationsPage /> : null}
@@ -94,8 +102,33 @@ export function WorkspaceContent({
           {view === "billing" ? <BillingPage /> : null}
           {view === "diagnostics" ? <DiagnosticsPage /> : null}
           {view === "settings" ? <SettingsPage /> : null}
+        </WorkspacePage>
+      )}
+    </>
+  );
+}
+
+function WorkspacePage({ embedded = false, hidden = false, children }: {
+  embedded?: boolean;
+  hidden?: boolean;
+  children: ReactNode;
+}) {
+  const page = (
+    <PageBoundary>
+      <Suspense
+        fallback={
+          <div className="flx-load-state" role="status" aria-label="Flux" aria-busy="true">
+            <span className="flx-loading-mark" />
+          </div>
+        }
+      >
+        <div
+          className={`fx-view-enter ${embedded ? "fx-embed" : ""}`}
+        >
+          {children}
         </div>
       </Suspense>
     </PageBoundary>
   );
+  return embedded ? <div className="fx-mode-page" hidden={hidden}>{page}</div> : page;
 }

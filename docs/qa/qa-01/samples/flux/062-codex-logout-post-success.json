@@ -1,0 +1,49 @@
+{
+  "id": "062-codex-logout-post-success",
+  "spec_id": "062",
+  "spec_section": "11.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/codex-account/logout",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "8ec69742-3abe-4552-baa9-9267ac8295cb"
+    },
+    "query": {},
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": {
+        "removed": false,
+        "status": {
+          "logged_in": false,
+          "auth_mode": null,
+          "email": null,
+          "plan": null,
+          "account_id": null,
+          "expires_at": null,
+          "home": "<redacted-path>",
+          "binary": "<redacted-path>",
+          "binary_found": false,
+          "pending_login": null
+        }
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "未登录时断开，记录当前服务端行为。"
+}

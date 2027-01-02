@@ -67,10 +67,38 @@ def test_hub_keeps_sequences_independent_per_task() -> None:
     assert asyncio.run(scenario()) == (1, 1)
 
 
+def test_relay_sends_workspace_changes_only_to_the_linked_task() -> None:
+    async def scenario() -> None:
+        hub = TaskStreamHub()
+        bus = EventBus()
+        TaskStreamRelay(hub).attach(bus)
+        for status in ("pending", "applied"):
+            await bus.publish(
+                Events.WORKSPACE_CHANGED,
+                {
+                    "task_id": "t1",
+                    "change_id": "c1",
+                    "file_path": "example.txt",
+                    "to": status,
+                },
+            )
+        await bus.publish(
+            Events.WORKSPACE_CHANGED, {"task_id": None, "change_id": "c2", "to": "pending"}
+        )
+
+        assert [(event.type, event.data) for event in hub.poll("t1")] == [
+            ("workspace_changed", {"change_id": "c1", "status": "pending"}),
+            ("workspace_changed", {"change_id": "c1", "status": "applied"}),
+        ]
+        assert hub.poll("t2") == []
+
+    asyncio.run(scenario())
+
+
 def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
     """运行事件按 run → 对话映射转发；Run 终态后解除绑定。"""
 
-    async def scenario() -> tuple[str, str, str | None]:
+    async def scenario() -> tuple[str, str, str, str | None]:
         hub = TaskStreamHub()
         hub.bind_run("r1", "t1")
         relay = TaskStreamRelay(hub)
@@ -79,7 +107,12 @@ def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
 
         await bus.publish(
             Events.DSH_EVENT,
-            {"run_id": "r1", "event_type": "assistant/message", "text": "正在改文件"},
+            {
+                "run_id": "r1",
+                "event_type": "assistant/message",
+                "text": "\n正在改文件 ",
+                "phase": "commentary",
+            },
         )
         stream = hub.stream("t1")
         forwarded = await anext(stream)
@@ -88,11 +121,17 @@ def test_relay_forwards_runtime_text_and_unbinds_on_terminal() -> None:
         finished = await anext(stream)
         await stream.aclose()
         assert forwarded is not None and finished is not None
-        return forwarded.type, forwarded.data["text"], hub.task_for_run("r1")
+        return (
+            forwarded.type,
+            forwarded.data["text"],
+            forwarded.data["phase"],
+            hub.task_for_run("r1"),
+        )
 
-    event_type, text, mapping = asyncio.run(scenario())
+    event_type, text, phase, mapping = asyncio.run(scenario())
     assert event_type == "run_event"
-    assert text == "正在改文件"
+    assert text == "\n正在改文件 "
+    assert phase == "commentary"
     assert mapping is None
 
 
@@ -532,3 +571,12 @@ def test_openai_compatible_stream_reports_upstream_error() -> None:
         assert "429" in str(exc)
     else:  # pragma: no cover - 没有抛出就是行为变了
         raise AssertionError("上游 429 必须抛出 ProviderError")
+
+
+def test_native_tool_failure_is_not_a_success():
+    from flux.core.task_engine.stream import _event_payload
+
+    payload = _event_payload(
+        {"is_error": True, "call_id": "id", "name": "commandExecution"}, "tool_result"
+    )
+    assert payload["status"] == "failed"

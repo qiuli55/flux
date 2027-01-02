@@ -14,6 +14,7 @@ from flux.core.agent_runtime.adapters import (
     OpenCodeAdapter,
     build_default_adapters,
 )
+from flux.core.agent_runtime.adapters.acp import ACP_COMMANDS, AcpAdapter
 from flux.core.agent_runtime.protocol import RUNTIME_BOOTSTRAP
 from flux.enums import AgentInstallStatus
 
@@ -249,5 +250,10 @@ def test_start_then_stop_cleans_process_group() -> None:
 
 
 def test_default_registry_has_all_builtin_adapters() -> None:
-    names = {adapter.name for adapter in build_default_adapters()}
-    assert names == {"opencode", "codex", "claude-code"}
+    adapters = build_default_adapters()
+    names = {adapter.name for adapter in adapters}
+    assert names == {"opencode", "codex", "claude-code", *ACP_COMMANDS}
+    assert len(names) == len(adapters)
+    assert {adapter.name for adapter in adapters if isinstance(adapter, AcpAdapter)} == set(
+        ACP_COMMANDS
+    )

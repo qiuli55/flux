@@ -28,3 +28,12 @@ tasks.register("checkModuleGraph") {
             .map { "${it.path}:checkModuleGraph" }
     )
 }
+
+
+// Robolectric resolves its instrumented SDK separately from Gradle dependencies.
+val robolectricRepository = providers.environmentVariable("ROBOLECTRIC_REPOSITORY")
+subprojects {
+    tasks.withType<Test>().configureEach {
+        robolectricRepository.orNull?.let { systemProperty("robolectric.dependency.repo.url", it) }
+    }
+}

@@ -55,7 +55,11 @@ class KnowledgeRepository:
             )
 
     async def list_documents(self, source_type: str | None = None) -> list[KnowledgeDocument]:
-        statement = select(KnowledgeDocument).order_by(KnowledgeDocument.source_type)
+        statement = (
+            select(KnowledgeDocument)
+            .where(KnowledgeDocument.source_type.not_in(("legacy_conversation", "legacy_brain")))
+            .order_by(KnowledgeDocument.source_type)
+        )
         if source_type is not None:
             statement = statement.where(KnowledgeDocument.source_type == source_type)
         async with self._session_factory() as session:
@@ -216,7 +220,10 @@ class KnowledgeRepository:
             return []
         conditions = [KnowledgeChunk.content.ilike(f"%{term}%") for term in terms]
         conditions.extend(KnowledgeChunk.title.ilike(f"%{term}%") for term in terms)
-        statement = select(KnowledgeChunk).where(or_(*conditions))
+        statement = select(KnowledgeChunk).where(
+            or_(*conditions),
+            KnowledgeChunk.source_type.not_in(("legacy_conversation", "legacy_brain")),
+        )
         if source_type is not None:
             statement = statement.where(KnowledgeChunk.source_type == source_type)
         if project_id is not None:

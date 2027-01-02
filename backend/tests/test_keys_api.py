@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import threading
 from collections.abc import Callable
 
 import httpx
@@ -99,7 +101,9 @@ def test_partial_update_keeps_the_key_when_blank(client: TestClient) -> None:
     assert updated["key_hint"] == created["key_hint"]
 
 
-def test_task_model_can_reference_a_key_and_delete_clears_it(client: TestClient) -> None:
+def test_task_model_can_reference_a_key_and_delete_marks_source_removed(
+    client: TestClient,
+) -> None:
     key = _create_key(client)
     created = client.post(
         f"{PREFIX}/tasks",
@@ -113,12 +117,32 @@ def test_task_model_can_reference_a_key_and_delete_clears_it(client: TestClient)
     task = created.json()["data"]
     assert task["model"] == "deepseek-v4-pro"
     assert task["api_key_id"] == key["id"]
+    assert task["source_removed"] is False
 
     deleted = client.delete(f"{PREFIX}/keys/{key['id']}")
     assert deleted.status_code == 200, deleted.text
     reloaded = client.get(f"{PREFIX}/tasks/{task['id']}").json()["data"]
-    assert reloaded["model"] is None
+    # 不静默回落默认模型：保留原模型 id，只标记来源已移除、清空外键。
+    assert reloaded["model"] == "deepseek-v4-pro"
     assert reloaded["api_key_id"] is None
+    assert reloaded["source_removed"] is True
+    assert reloaded["removed_source_id"] == f"key:{key['id']}"
+
+    # 没有重新选择来源就启动 Run：统一 422 source_removed，绝不改用默认模型或其它密钥。
+    started = client.post(f"{PREFIX}/tasks/{task['id']}/start", json={})
+    assert started.status_code == 422, started.text
+    assert started.json()["code"] == "source_removed"
+    assert started.json()["data"]["source_id"] == f"key:{key['id']}"
+    assert "来源已被移除" in started.json()["message"]
+
+    # 重新选择模型后清除「来源已移除」，可以再次启动。
+    reselected = client.post(
+        f"{PREFIX}/tasks/{task['id']}/model",
+        json={"model": "deepseek-v4-flash"},
+    )
+    assert reselected.status_code == 200, reselected.text
+    assert reselected.json()["data"]["source_removed"] is False
+    assert reselected.json()["data"]["removed_source_id"] is None
 
 
 def test_key_models_are_exposed_per_runtime(client: TestClient) -> None:
@@ -145,11 +169,26 @@ def test_key_models_are_exposed_per_runtime(client: TestClient) -> None:
     agents = {a["spec"]["name"]: a for a in client.get(f"{PREFIX}/agents").json()["data"]}
     builtin_models = {(m["key_id"], m["model"]) for m in agents["dsh-agent"]["spec"]["key_models"]}
     codex_models = {(m["key_id"], m["model"]) for m in agents["codex-agent"]["spec"]["key_models"]}
-    # dsh 只吃 DeepSeek 协议；codex 同时能看到 DeepSeek 与 OpenAI
+    # 87621c57 起 dsh 的模型通道走 OpenAI 兼容协议（DEEPSEEK_BASE_URL / base_url + api_key），
+    # 所以 OpenAI 官方 key 也对该 Agent 可见；协议层仍不兼容的（如 Anthropic）不出现。
     assert (deepseek["id"], "deepseek-v4-pro") in builtin_models
-    assert (openai["id"], "gpt-5.5") not in builtin_models
+    assert (openai["id"], "gpt-5.5") in builtin_models
     assert (deepseek["id"], "deepseek-v4-pro") in codex_models
     assert (openai["id"], "gpt-5.5") in codex_models
+    # AC-only 的 Anthropic key 两个 runtime 都不能用
+    anthropic = _create_key(
+        client,
+        name="Anthropic 官方",
+        provider="anthropic",
+        base_url="",
+        anthropic_base_url="https://api.anthropic.com",
+        api_key="sk-ant-abcdef12",
+        models=["claude-sonnet-4-5"],
+    )
+    agents = {a["spec"]["name"]: a for a in client.get(f"{PREFIX}/agents").json()["data"]}
+    for name in ("dsh-agent", "codex-agent"):
+        models = {(m["key_id"], m["model"]) for m in agents[name]["spec"]["key_models"]}
+        assert (anthropic["id"], "claude-sonnet-4-5") not in models, name
 
 
 # --- 连通性探测（保存后校验端点/模型是否可用）---
@@ -229,6 +268,69 @@ def test_probe_endpoint_uses_vault_key(client: TestClient, monkeypatch: pytest.M
     assert calls["key_id"] == created["id"]
 
 
+def test_probe_persists_last_probe_and_edit_invalidates_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        return {
+            "ok": True,
+            "skipped": False,
+            "model": "deepseek-v4-pro",
+            "latency_ms": 1180,
+            "error_code": "",
+        }
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+
+    response = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+    assert response.status_code == 200, response.text
+
+    # 服务端持久化：同一进程内再次读取仍在（不是只放在本机内存）。
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    probe = listed["last_probe"]
+    assert probe["ok"] is True
+    assert probe["error_code"] is None
+    assert probe["latency_ms"] == 1180
+    assert probe["model"] == "deepseek-v4-pro"
+    assert probe["checked_at"]
+
+    # 修改会影响连通性的字段 → 旧结论作废、配置版本递增，目录显示「未检查」。
+    updated = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"models": ["deepseek-v4-pro", "deepseek-chat"]},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["last_probe"] is None
+    assert updated.json()["data"]["probe_generation"] == 1
+    assert client.get(f"{PREFIX}/keys").json()["data"][0]["last_probe"] is None
+
+
+def test_disabled_key_probe_does_not_overwrite_last_probe(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    state = {"disabled": False}
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        if state["disabled"]:
+            return {"ok": False, "skipped": True, "error_code": "key_disabled"}
+        return {"ok": True, "skipped": False, "model": "deepseek-v4-pro", "latency_ms": 1}
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+    assert client.post(f"{PREFIX}/keys/{created['id']}/probe").status_code == 200
+
+    # 停用后探测返回 skipped：不把 skipped 写成通过，也不清除已有结论。
+    client.patch(f"{PREFIX}/keys/{created['id']}", json={"enabled": False})
+    state["disabled"] = True
+    skipped = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+    assert skipped.status_code == 200
+    assert skipped.json()["data"]["skipped"] is True
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    assert listed["last_probe"]["ok"] is True
+
+
 def test_probe_disabled_key_is_skipped(client: TestClient) -> None:
     created = _create_key(client, enabled=False)
 
@@ -284,3 +386,222 @@ def test_switch_agent_and_model_on_a_finished_task(client: TestClient) -> None:
     moved = client.post(f"{PREFIX}/tasks/{task['id']}/agent", json={"agent_id": agent_id})
     assert moved.status_code == 200, moved.text
     assert moved.json()["data"]["agent_id"] == agent_id
+
+
+# --- 探测配置版本（B）：竞态丢弃 / name、enabled 不递增 ---
+
+
+def test_name_and_enabled_do_not_bump_probe_generation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    assert created["probe_generation"] == 0
+
+    renamed = client.patch(f"{PREFIX}/keys/{created['id']}", json={"name": "改名"})
+    assert renamed.status_code == 200
+    assert renamed.json()["data"]["probe_generation"] == 0
+
+    disabled = client.patch(f"{PREFIX}/keys/{created['id']}", json={"enabled": False})
+    assert disabled.status_code == 200
+    assert disabled.json()["data"]["probe_generation"] == 0
+
+    # 影响连通性的字段才递增版本。
+    changed = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"api_key": "sk-another-9999"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["data"]["probe_generation"] == 1
+
+
+def test_probe_result_is_discarded_when_config_changes_while_probing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = _create_key(client)
+    probe_started = threading.Event()
+    release_probe = threading.Event()
+
+    async def fake_probe(vault: object, key_id: str) -> dict[str, object]:
+        probe_started.set()
+        # 让出事件循环，等待测试线程并发 PATCH 修改 models。
+        await asyncio.to_thread(release_probe.wait, 10)
+        return {"ok": True, "skipped": False, "model": "deepseek-v4-pro", "latency_ms": 5}
+
+    monkeypatch.setattr("flux.api.v1.keys.probe_vault_key", fake_probe)
+
+    box: dict[str, object] = {}
+
+    def run_probe() -> None:
+        box["response"] = client.post(f"{PREFIX}/keys/{created['id']}/probe")
+
+    worker = threading.Thread(target=run_probe)
+    worker.start()
+    assert probe_started.wait(10), "探测没有开始"
+    patched = client.patch(
+        f"{PREFIX}/keys/{created['id']}",
+        json={"models": ["deepseek-v4-pro", "deepseek-chat"]},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"]["probe_generation"] == 1
+    release_probe.set()
+    worker.join(20)
+    assert not worker.is_alive()
+
+    response = box["response"]
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["discarded"] is True
+    listed = client.get(f"{PREFIX}/keys").json()["data"][0]
+    assert listed["last_probe"] is None
+
+
+def test_probe_after_key_deleted_does_not_write_or_raise(client: TestClient) -> None:
+    created = _create_key(client)
+    vault = client.app.state.container.key_vault  # type: ignore[attr-defined]
+    assert client.delete(f"{PREFIX}/keys/{created['id']}").status_code == 200
+
+    async def run() -> object:
+        return await vault.record_probe(
+            created["id"],
+            {"ok": True, "skipped": False, "model": "m", "latency_ms": 1},
+            expected_generation=0,
+        )
+
+    assert asyncio.run(run()) is False
+
+
+def test_dual_endpoints_at_least_one_and_runtime_routing(client: TestClient) -> None:
+    """兼容端点支持 OpenAI 格式与 AC 格式：不必都填，但至少填一个；按 Agent 协议自动路由。"""
+    from flux.core.agent_runtime.model_catalog import (
+        KeyEntry,
+        supports_key,
+        vault_models_for_runtime,
+    )
+
+    # 1) 两个都不填 → 拒绝
+    empty_resp = client.post(
+        f"{PREFIX}/keys",
+        json={
+            "name": "空端点兼容",
+            "provider": "openai_compatible",
+            "base_url": "",
+            "anthropic_base_url": "",
+            "api_key": "sk-dual-11112222",
+            "models": ["claude-sonnet-4-5"],
+        },
+    )
+    assert empty_resp.status_code == 400
+    assert "至少填写一个" in empty_resp.text
+
+    # 2) 只填 AC 格式端点 → 允许；Claude Code / OpenCode 可用，Codex 不可用
+    ac_only = _create_key(
+        client,
+        name="仅 AC 中转",
+        provider="openai_compatible",
+        base_url="",
+        anthropic_base_url="https://ac.example.com",
+        models=["claude-sonnet-4-5"],
+    )
+    assert ac_only["base_url"] == ""
+    assert ac_only["anthropic_base_url"] == "https://ac.example.com"
+    assert supports_key(
+        "claude-code", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+    assert supports_key(
+        "opencode", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+    assert not supports_key(
+        "codex", "openai_compatible", base_url="", anthropic_base_url="https://ac.example.com"
+    )
+
+    # 3) 同时填 OpenAI 与 AC 端点 → Codex 与 Claude Code 都可用
+    dual = _create_key(
+        client,
+        name="双协议中转",
+        provider="openai_compatible",
+        base_url="https://openai.example.com/v1",
+        anthropic_base_url="https://ac.example.com",
+        models=["claude-sonnet-4-5", "gpt-5"],
+    )
+    assert dual["base_url"] == "https://openai.example.com/v1"
+    assert dual["anthropic_base_url"] == "https://ac.example.com"
+    entry = KeyEntry(
+        id=dual["id"],
+        name=dual["name"],
+        provider=dual["provider"],
+        base_url=dual["base_url"],
+        anthropic_base_url=dual["anthropic_base_url"],
+        wire_api="",
+        models=tuple(dual["models"]),
+        key_hint=dual["key_hint"],
+        enabled=True,
+    )
+    assert len(vault_models_for_runtime([entry], "codex")) == 2
+    assert len(vault_models_for_runtime([entry], "claude-code")) == 2
+
+
+def test_acp_model_catalog_and_switch_back_to_native(client: TestClient) -> None:
+    google = _create_key(
+        client, name="AI Studio", provider="gemini", base_url="", models=["gemini-example"]
+    )
+    openai = _create_key(
+        client, name="API gateway", provider="openai", base_url="", models=["gpt-example"]
+    )
+    agent_ids = {
+        name: client.post(
+            f"{PREFIX}/agents",
+            json={"name": name, "role": "developer", "runtime": name},
+        ).json()["data"]["id"]
+        for name in ("antigravity", "copilot", "cursor", "kiro", "gemini", "opencode")
+    }
+    agents = {a["spec"]["name"]: a["spec"] for a in client.get(f"{PREFIX}/agents").json()["data"]}
+    choices = {
+        name: {item["key_id"] for item in agent["key_models"]} for name, agent in agents.items()
+    }
+    assert choices["antigravity"] == {google["id"]}
+    assert choices["copilot"] == {openai["id"]}
+    assert choices["cursor"] == {openai["id"]}
+    assert choices["gemini"] == {google["id"]}
+    assert not choices["kiro"]
+    assert google["id"] not in choices["opencode"]
+
+    task = client.post(
+        f"{PREFIX}/tasks",
+        json={
+            "description": "Review the sample",
+            "agent_id": agent_ids["antigravity"],
+            "permission_mode": "plan",
+        },
+    )
+    assert task.status_code == 200, task.text
+    task_id = task.json()["data"]["id"]
+    path = f"{PREFIX}/tasks/{task_id}/model"
+    wrong = client.post(path, json={"model": "gpt-example", "key_id": openai["id"]})
+    assert wrong.status_code == 400
+    chosen = client.post(path, json={"model": "gemini-example", "key_id": google["id"]})
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["data"]["api_key_id"] == google["id"]
+    reset = client.post(path, json={"model": ""})
+    assert reset.status_code == 200, reset.text
+    assert reset.json()["data"]["model"] is None
+    assert reset.json()["data"]["api_key_id"] is None
+
+
+async def test_gemini_connectivity_probe_uses_native_api_and_header() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/models/gemini-test:generateContent"
+        assert request.headers["x-goog-api-key"] == "sk-test-12345678"
+        assert not request.url.query
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "可用"}]}}]},
+        )
+
+    channel = ModelChannel(
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com",
+        api_key="sk-test-12345678",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        result = await probe_channel(channel, "models/gemini-test", client=client)
+    assert result["ok"] is True
+    assert result["reply"] == "可用"

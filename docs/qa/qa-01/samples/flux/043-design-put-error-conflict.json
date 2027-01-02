@@ -1,0 +1,42 @@
+{
+  "id": "043-design-put-error-conflict",
+  "spec_id": "043",
+  "spec_section": "8.8",
+  "outcome": "error-conflict",
+  "recording_mode": "fastapi-testclient+mocked-design-studio",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "PUT",
+    "path": "/api/v1/designs/conflict-one",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "04ee6681-4fd1-46ca-96e5-9b1328c66137"
+    },
+    "query": {},
+    "body": {
+      "base_version": 3,
+      "design": {
+        "screens": []
+      }
+    }
+  },
+  "response": {
+    "status": 409,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "design_conflict",
+      "message": "设计稿已在别处更新，请刷新后再改",
+      "data": {
+        "version": 7
+      },
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": ""
+}
