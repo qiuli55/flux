@@ -155,11 +155,14 @@ object UpdateCenter {
             checker.fetch()
                 .onSuccess { manifest -> handleManifest(manifest, auto) }
                 .onFailure { error ->
-                    Log.w(TAG, "检查更新失败: ${error.message}")
+                    Log.w(TAG, "检查更新失败: " + error.javaClass.simpleName)
+                    val hint = checkFailureHint(error)
                     _state.update {
                         it.copy(
                             checking = false,
-                            hint = if (it.kind == UpdateKind.STATUS) "检查失败，请稍后重试" else "",
+                            manifest = null,
+                            error = hint.takeIf { _ -> it.kind == UpdateKind.STATUS },
+                            hint = if (it.kind == UpdateKind.STATUS) hint else "",
                         )
                     }
                 }

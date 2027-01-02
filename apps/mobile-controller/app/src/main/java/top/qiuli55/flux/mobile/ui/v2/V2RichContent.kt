@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material3.Icon
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -82,7 +84,7 @@ internal sealed interface RichBlock {
 
 internal data class BulletItem(val text: String, val marker: String = "•")
 
-/** 生成式卡片的动作按钮：点一下等于把 [prompt] 当作用户消息发出去。 */
+/** 生成式卡片的动作按钮：点按先预览 [prompt]，用户确认后才可加入草稿。 */
 internal data class RichCardAction(
     val label: String,
     val prompt: String,
@@ -129,10 +131,51 @@ internal object RichContentParser {
     /** 这些围栏语言按结构化卡片解析，解析失败再退回普通代码卡。 */
     private val generativeLangs = setOf("ui", "a2ui", "ag-ui", "agui", "openui", "ui-card")
 
-    fun parse(raw: String): List<RichBlock> {
-        val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    internal fun isCardLanguage(lang: String): Boolean = lang.lowercase() in generativeLangs
+
+    private fun normalized(raw: String): String =
+        if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
+
+    fun parse(raw: String): List<RichBlock> = parseTail(normalized(raw))
+
+    // One reader per visible streaming reply. No global cache, persistence or sharing
+    // across chats. Use the same parser as the final render, even after an SSE resync.
+    class Stream {
+        private var last = ""
+        private var offset = 0
+        private var paragraphChars = 0
+        private var stable = emptyList<RichBlock>()
+
+        fun parse(raw: String): List<RichBlock> {
+            val text = normalized(raw)
+            // A replay can replace the very line which ended a list or table, or
+            // turn the prior paragraph into a table header. The checkpoint is only
+            // valid for append-only updates, even when the prefix still matches.
+            if (!text.startsWith(last)) {
+                offset = 0
+                paragraphChars = 0
+                stable = emptyList()
+            }
+            val cursor = Cursor()
+            val tail = parseTail(text.substring(offset), text.substring(offset - paragraphChars, offset), cursor)
+            val rendered = if (stable.isEmpty()) tail else stable + tail
+            if (cursor.chars > 0) {
+                if (cursor.blocks > 0) stable = rendered.take(stable.size + cursor.blocks)
+                offset += cursor.chars
+                paragraphChars = cursor.openParagraph
+            }
+            last = text
+            return rendered
+        }
+    }
+
+    private class Cursor(var chars: Int = 0, var blocks: Int = 0, var openParagraph: Int = 0)
+
+    private fun parseTail(text: String, carry: String = "", cursor: Cursor? = null): List<RichBlock> {
+        val lines = text.split('\n')
+        var stableLines = 0
         val blocks = mutableListOf<RichBlock>()
-        val paragraph = StringBuilder()
+        val paragraph = StringBuilder(carry)
 
         fun flushParagraph() {
             val text = paragraph.toString().trim()
@@ -142,6 +185,13 @@ internal object RichContentParser {
 
         var index = 0
         while (index < lines.size) {
+            // Keep the final line and its predecessor mutable: a pipe row can still
+            // become a table header. Never checkpoint inside a list, table or fence.
+            if (cursor != null && index > 0 && index < lines.lastIndex) {
+                stableLines = index
+                cursor.blocks = blocks.size
+                cursor.openParagraph = paragraph.length
+            }
             val line = lines[index]
             val trimmed = line.trimStart()
 
@@ -157,7 +207,7 @@ internal object RichContentParser {
                 }
                 if (index < lines.size) index++ // 闭合围栏（未闭合说明还在流式生成）
                 val body = code.toString().trimEnd()
-                val card = if (lang.lowercase() in generativeLangs) parseGenerative(body) else null
+                val card = if (isCardLanguage(lang)) parseGenerative(body) else null
                 blocks += if (card != null) RichBlock.Generative(card) else RichBlock.Code(lang, body)
                 continue
             }
@@ -211,6 +261,7 @@ internal object RichContentParser {
             index++
         }
         flushParagraph()
+        if (cursor != null) cursor.chars = (0 until stableLines).sumOf { lines[it].length + 1 }
         return blocks
     }
 
@@ -230,7 +281,7 @@ internal object RichContentParser {
      */
     private fun parseGenerative(raw: String): RichCard? {
         val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        fun text(key: String): String = obj[key]?.jsonPrimitive?.contentOrNull.orEmpty()
+        fun text(key: String): String = obj.string(key)
         val items = obj.array("items").mapNotNull { element ->
             val item = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
             val label = item.string("label").ifBlank { item.string("text") }
@@ -248,7 +299,7 @@ internal object RichContentParser {
             RichMetric(
                 label = label,
                 value = metric.string("value").ifBlank { metric.string("text") },
-                percent = metric["percent"]?.jsonPrimitive?.intOrNull,
+                percent = (metric["percent"] as? JsonPrimitive)?.intOrNull,
             )
         }
         val actions = obj.array("actions").mapNotNull { element ->
@@ -269,7 +320,7 @@ internal object RichContentParser {
             title = text("title"),
             subtitle = text("subtitle"),
             body = text("body").ifBlank { text("text") },
-            progress = obj["progress"]?.jsonPrimitive?.intOrNull,
+            progress = (obj["progress"] as? JsonPrimitive)?.intOrNull,
             items = items,
             metrics = metrics,
             actions = actions,
@@ -307,7 +358,7 @@ internal object RichContentParser {
  * 助手正文的统一渲染入口：标题 + 段落 + 列表 + 代码卡 + 表格卡 + 链接卡 + 生成式卡片。
  *
  * [onOpenUrl] 非空时链接交给 App 内嵌浏览器打开（对话里的网址一律不走外部浏览器）。
- * [onAction] 生成式卡片的动作按钮被点中时，把按钮预置的 prompt 当用户消息发出去。
+ * [onAction] 仅将建议交给当前对话预览，禁止用卡片直接提交消息。
  */
 @Composable
 internal fun RichMessageBody(
@@ -317,7 +368,8 @@ internal fun RichMessageBody(
     onAction: (String) -> Unit = {},
     progress: Boolean = false,
 ) {
-    val blocks = remember(text) { RichContentParser.parse(text) }
+    val reader = remember(streaming) { if (streaming) RichContentParser.Stream() else null }
+    val blocks = remember(text, reader) { reader?.parse(text) ?: RichContentParser.parse(text) }
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             blocks.forEachIndexed { index, block ->
@@ -340,7 +392,7 @@ internal fun RichMessageBody(
                     is RichBlock.Code -> CodeCard(block.lang, block.code, cursor)
                     is RichBlock.Table -> TableCard(block.header, block.rows)
                     is RichBlock.Link -> DisableSelection { LinkCard(block.url, onOpenUrl) }
-                    is RichBlock.Generative -> DisableSelection { GenerativeCard(block.card, onAction) }
+                    is RichBlock.Generative -> DisableSelection { GenerativeCard(block.card, streaming, onAction) }
                 }
             }
             if (streaming && blocks.isNotEmpty() && blocks.last() !is RichBlock.Paragraph &&
@@ -432,7 +484,7 @@ private fun BulletsBlock(items: List<BulletItem>, progress: Boolean) {
  * 动作按钮不联网、不猜意图，直接把预置 prompt 回发给 Agent，交互链路最短。
  */
 @Composable
-private fun GenerativeCard(card: RichCard, onAction: (String) -> Unit) {
+private fun GenerativeCard(card: RichCard, streaming: Boolean, onAction: (String) -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Column(
         Modifier
@@ -555,7 +607,7 @@ private fun GenerativeCard(card: RichCard, onAction: (String) -> Unit) {
             }
         }
 
-        if (card.actions.isNotEmpty()) {
+        if (!streaming && card.actions.isNotEmpty()) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -574,7 +626,7 @@ private fun GenerativeCard(card: RichCard, onAction: (String) -> Unit) {
                                 if (action.primary) V2Colors.cyan500.copy(alpha = .42f) else V2Colors.ink(.14f),
                                 RoundedCornerShape(999.dp),
                             )
-                            .clickable { onAction(action.prompt) }
+                            .clickable(onClickLabel = "预览建议") { onAction(action.prompt) }
                             .padding(horizontal = 13.dp, vertical = 7.dp),
                     ) {
                         Label(
@@ -637,6 +689,9 @@ private fun inlineStyled(text: String): AnnotatedString = buildAnnotatedString {
 @Composable
 private fun CodeCard(lang: String, code: String, streaming: Boolean) {
     val clipboard = LocalClipboardManager.current
+    // Keep the reading mode while a code block grows during streaming.
+    var wrapped by remember(lang) { mutableStateOf(false) }
+    val horizontal = rememberScrollState()
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -658,16 +713,34 @@ private fun CodeCard(lang: String, code: String, streaming: Boolean) {
             Label(
                 (lang.ifBlank { "code" }).uppercase(),
                 9.5f,
-                Color.White.copy(alpha = .55f),
+                Color.White.copy(alpha = .7f),
                 mono = true,
                 maxLines = 1,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (wrapped) Color.White.copy(alpha = .11f) else Color.Transparent)
+                    .clickable { wrapped = !wrapped }
+                    .padding(horizontal = 7.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.WrapText,
+                    contentDescription = if (wrapped) "关闭自动换行" else "开启自动换行",
+                    tint = Color.White.copy(alpha = .82f),
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+                Label(if (wrapped) "横滑" else "换行", 10.5f, Color.White.copy(alpha = .82f))
+            }
+            Spacer(Modifier.width(4.dp))
             Row(
                 Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { clipboard.setText(AnnotatedString(code)); copied = true }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 7.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -692,13 +765,13 @@ private fun CodeCard(lang: String, code: String, streaming: Boolean) {
             inlineContent = if (streaming) streamingCaretContent else emptyMap(),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .then(if (wrapped) Modifier else Modifier.horizontalScroll(horizontal))
                 .padding(horizontal = 11.dp, vertical = 8.dp),
             color = Color.White.copy(alpha = .88f),
             fontSize = 12.sp,
             lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
-            softWrap = false,
+            softWrap = wrapped,
         )
     }
 }

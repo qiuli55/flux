@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -78,6 +79,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import top.qiuli55.flux.mobile.data.BuiltinPolicy
 import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.DraftScope
@@ -106,10 +108,17 @@ import top.qiuli55.flux.mobile.ui.terminal.TerminalViewModel
 
 /** 同一 taskId 共享同一个 ViewModel：详情 / 对话 / 确认 / 变更之间切页不会重复拉取。 */
 @Composable
-private fun taskViewModel(taskId: String): TaskDetailViewModel = viewModel(
-    key = "v2-task-$taskId",
-    factory = viewModelFactory { initializer { TaskDetailViewModel(taskId) } },
-)
+private fun taskViewModel(taskId: String, chat: Boolean = false): TaskDetailViewModel {
+    val vm: TaskDetailViewModel = viewModel(
+        key = "v2-task-$taskId",
+        factory = viewModelFactory { initializer { TaskDetailViewModel(taskId) } },
+    )
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm, chat) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.observePage(chat) }
+    }
+    return vm
+}
 
 @Composable
 private fun changeViewModel(changeId: String): ChangeViewModel = viewModel(
@@ -328,16 +337,6 @@ fun V2TaskDetailScreen(
     val task = state.task
     var expanded by remember(taskId) { mutableStateOf(false) }
 
-    LaunchedEffect(taskId) { vm.refresh(quiet = true) }
-    val detailLifecycle = LocalLifecycleOwner.current
-    DisposableEffect(detailLifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
-        }
-        detailLifecycle.lifecycle.addObserver(observer)
-        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
-    }
-
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
             title = "任务详情",
@@ -391,7 +390,7 @@ fun V2TaskDetailScreen(
                     task = task,
                     busy = state.busyAction,
                     onStart = { vm.start() },
-                    onStop = { vm.interruptRun() },
+                    onStop = { vm.interruptRun(task.runId) },
                     onCancel = { vm.cancel() },
                 )
             }
@@ -576,11 +575,9 @@ fun V2TaskChatScreen(
     onOpenConversationSource: (String) -> Unit = {},
     draftAccountKey: String = "local",
     draftNodeKey: String = "default",
-    builtinStatus: top.qiuli55.flux.mobile.data.BuiltinModelStatus? = null,
-    builtinStatusError: String? = null,
-    onRefreshBuiltin: () -> Unit = {},
+    builtinViewModel: V2AppViewModel? = null,
 ) {
-    val vm = taskViewModel(taskId)
+    val vm = taskViewModel(taskId, chat = true)
     val state by vm.state.collectAsState()
     val task = state.task
     val context = LocalContext.current
@@ -596,22 +593,6 @@ fun V2TaskChatScreen(
     LaunchedEffect(taskId) {
         // 「已开始执行」之类的提示只属于任务详情页，进入对话页不该再看到。
         vm.dismissNotice()
-        vm.refresh(quiet = true)
-    }
-
-    val chatLifecycle = LocalLifecycleOwner.current
-    DisposableEffect(chatLifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
-        }
-        chatLifecycle.lifecycle.addObserver(observer)
-        onDispose { chatLifecycle.lifecycle.removeObserver(observer) }
-    }
-
-    // 只在对话页保持实时流：页面退出即断开，避免任务多了以后连接常驻。
-    DisposableEffect(taskId) {
-        vm.startStream()
-        onDispose { vm.stopStream() }
     }
 
     val device = V2Registry.devices.firstOrNull()?.name ?: "本机"
@@ -627,7 +608,7 @@ fun V2TaskChatScreen(
     val selectedModel = task?.model?.takeIf { it.isNotBlank() }?.let { modelId ->
         models.firstOrNull { it.model == modelId && it.keyId == currentKeyId }
             ?: V2ModelOption(modelId, modelId, currentKeyId)
-    } ?: models.firstOrNull()
+    } ?: models.nativeDefault()
     val chat = V2ChatState(
         conversationId = taskId,
         title = task?.firstLine(40) ?: "任务对话",
@@ -639,7 +620,8 @@ fun V2TaskChatScreen(
         permissionModes = option?.agent?.permissionModes.orEmpty(),
         isAssistant = task?.origin == "assistant",
     )
-    val messages = remember(state.messages, task?.id, task?.decisions) {
+    val activeRequest = task?.takeIf { it.id == taskId }?.currentDecisionId()
+    val messages = remember(state.messages, task?.id, task?.decisions, activeRequest) {
         // 审批记录的唯一真源是 task.decisions：对话里的 decision 消息只保留发起时的文案，
         // 状态与最终选择每轮刷新都会覆盖，避免卡片一直停在「待处理」。
         val decisionStates = linkedMapOf<String, Pair<String, String?>>()
@@ -652,9 +634,11 @@ fun V2TaskChatScreen(
             message.toV2Message()?.copy(id = message.id)
         }.map { message ->
             val card = message.approvalCard
-            if (message.kind == "decision" && card != null && decisionStates.containsKey(card.id)) {
-                val (status, chosen) = decisionStates.getValue(card.id)
-                message.copy(approvalCard = card.copy(status = status, chosen = chosen))
+            if (message.kind == "decision" && card != null) {
+                val (status, chosen) = decisionStates[card.id] ?: (card.status to card.chosen)
+                // A historical message may still say pending after another device answered.
+                val current = if (status == "pending" && card.id != activeRequest) "stale" else status
+                message.copy(approvalCard = card.copy(status = current, chosen = chosen))
             } else {
                 message
             }
@@ -710,11 +694,48 @@ fun V2TaskChatScreen(
         state.busyAction == null && !state.sending
     // 已排队的切换目标：标题栏显示「A → B · 本轮结束后切换」，下拉里也标出来源
     val pendingAgentId = task?.pendingAgentId
+    val personal = personalModelChoices(builtinViewModel, option?.agent,
+        !chat.isAssistant && pendingAgentId == null && (canSwitchModel || task?.modelSource == "flux"))
+    val directoryState = if (option == null && task?.modelSource == "flux" && !chat.isAssistant) {
+        builtinViewModel?.state?.collectAsState()?.value
+    } else null
+    val directoryHint = when {
+        directoryState?.agentsLoading == true -> "正在读取 Agent 列表…"
+        directoryState?.agentsError != null -> "Agent 列表读取失败，点模型按钮重试"
+        else -> null
+    }
+    val modelOptions = if (directoryHint != null) {
+        listOf(V2ModelOption("flux-builtin", "Flux 内置模型", "flux:builtin", "Flux 内置模型",
+            if (directoryState?.agentsLoading == true) directoryHint else "点击重新读取 Agent 列表"))
+    } else personal.models.filterNot { it.loginRequired } + modelsForAgent(agentOptionsForChat, effectiveAgentId)
+    val modelIssue = when {
+        task == null || chat.isAssistant -> null
+        task.modelSource == "flux" && !BuiltinPolicy.allows(task.model) -> BuiltinPolicy.RESELECT
+        directoryHint != null -> directoryHint
+        demoAgent(agentId).runtime == "kiro" -> "此设备暂不支持 Kiro KAS，请切换 Agent"
+        option?.agent?.runtime == CREW_RUNTIME &&
+            (chat.permissionMode != "normal" || state.pendingAttachments.isNotEmpty()) -> "$CREW_NAME 仅支持正常模式文字对话"
+        option?.agent?.runtime == CREW_RUNTIME && task.modelSource != "flux" &&
+            (task.apiKeyId.isNullOrBlank() || models.none { it.keyId == task.apiKeyId && it.model == task.model }) ->
+            "请选择密钥库或内置网关模型"
+        task.modelSource == "flux" &&
+            (chat.permissionMode != "normal" || state.pendingAttachments.isNotEmpty()) -> "内置网关仅支持正常模式文字对话"
+        task.modelSource == "flux" && personal.models.none {
+            it.builtin != null && it.model == task.model && it.builtin.offer == task.offerId &&
+                it.builtin.version == task.priceVersion
+        } -> personal.models.firstOrNull { it.keyId == "flux:builtin" }?.sourceKind ?: "当前内置模型不可用，请重新选择"
+        else -> null
+    }
     val pendingAgentLabel = pendingAgentId?.let { id ->
         agentsForDevice(chat.device).firstOrNull { it.agent.id == id }?.agent?.name
     }
     // run_id → 该轮的耗时与概览：答案气泡上方的「任务耗时」入口按它渲染
     val runSummaries = remember(state.runs) { state.runs.associateBy { it.runId } }
+    val work = remember(task, messages, forwardTaskOptions, state.runs, state.queue, state.queuePreviews) {
+        task?.takeIf { it.id == taskId }?.let {
+            conversationWork(it, messages, forwardTaskOptions.orEmpty(), state.runs, state.queue, state.queuePreviews)
+        }
+    }
     // 上下文占用：同一等级点过「继续聊」就不再打扰，涨到 full 会再提醒一次。
     val usage = state.contextUsage.takeUnless { chat.isAssistant }
     val contextPromptVisible = shouldPromptContext(usage, state.contextDismissedLevel)
@@ -731,7 +752,8 @@ fun V2TaskChatScreen(
             onBack = onBack,
             onDelete = onRequestDelete,
             onOpenAgentPicker = {},
-            onSend = { text ->
+            onSend = send@{ text ->
+                if (modelIssue != null) return@send
                 Log.i(FLUX_UX_LOG_TAG, "detail chat send invoked textLen=${text.length}")
                 vm.onDraftChange(text)
                 vm.send()
@@ -762,9 +784,19 @@ fun V2TaskChatScreen(
             onPickForwardTask = { vm.attachForwardedTask(it.id) },
             queue = state.queue,
             onEnqueue = vm::enqueue,
-            onChangeQueue = vm::changeQueue,
+            onChangeQueue = { seq -> work?.let { vm.changeQueue(seq, it.queue, it.task.runId) } },
+            work = work,
+            workBusy = state.busyAction != null || state.stoppingRunId != null || state.sending,
+            stoppingRunId = state.stoppingRunId,
+            onRefreshWork = {
+                vm.refresh(quiet = true)
+                if (chat.isAssistant) builtinViewModel?.refreshTasks(quiet = true)
+            },
+            onStopRun = { target ->
+                vm.stopReviewed(target) { builtinViewModel?.refreshTasks() }
+            },
             sending = state.sending,
-            sendBlocked = state.busyAction != null,
+            sendBlocked = state.busyAction != null || modelIssue != null,
             stream = state.stream,
             onRetryStream = { vm.retryStream() },
             runSummaries = runSummaries,
@@ -776,7 +808,12 @@ fun V2TaskChatScreen(
             canSwitchModel = canSwitchModel,
             pendingAgentId = pendingAgentId,
             pendingAgentLabel = pendingAgentLabel,
-            notice = state.sendError ?: state.error ?: state.notice,
+            notice = when {
+                locked && state.loading -> null
+                locked -> state.error ?: "暂时无法读取对话，请检查设备连接"
+                else -> state.sendError ?: state.error ?: modelIssue ?: state.notice
+            },
+            onRetryLoad = if (locked && !state.loading) ({ vm.refresh() }) else null,
             sendError = state.sendError,
             // X 关掉会话提示（已切换模型 / 已排队切换 Agent 等）：清掉 error/notice，
             // 后续轮询只更新任务数据，不会把同一条提示写回来。
@@ -787,13 +824,18 @@ fun V2TaskChatScreen(
             agentOptions = if (canSwitchAgent) agentOptionsForChat else emptyList(),
             onSwitchAgent = { vm.switchAgent(it) },
             // 当前 Agent 支持的模型下拉（原生模型 + 密钥库模型），跟随待切换 Agent。
-            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId,
-                task?.pendingAgentId == null, draftAccountKey, draftNodeKey, builtinStatus, builtinStatusError) +
-                modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
-            onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
-            onRefreshModels = onRefreshBuiltin,
+            modelOptions = if (canSwitchModel) modelOptions else emptyList(),
+            onSwitchModel = {
+                if (it in modelOptions && it.keyId != "flux:builtin") {
+                    vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin)
+                }
+            },
+            onRefreshModels = {
+                if (directoryHint != null) builtinViewModel?.refreshAgents() else personal.refresh(true)
+            },
+            onOpenModels = { personal.refresh(false) },
             onSwitchBuiltinModel = {
-                vm.switchModel(it.model, null, it.builtin, useNormalMode = true)
+                if (it in personal.models && it.builtin != null) vm.switchModel(it.model, null, it.builtin, useNormalMode = true)
             },
             contextUsage = usage,
             contextPromptVisible = contextPromptVisible,
@@ -810,12 +852,16 @@ fun V2TaskChatScreen(
             onPermissionModeChange = { vm.setPermissionMode(it) },
             onAllowApproval = { decisionId -> vm.chooseDecision(decisionId, "允许", reject = false) },
             onDenyApproval = { decisionId -> vm.chooseDecision(decisionId, null, reject = true) },
+            pendingChoice = task.currentChoice(taskId)?.takeUnless { request ->
+                messages.any { it.approvalCard?.id == request.id }
+            },
+            onChoose = vm::submitChoice,
             // 执行中不再显示输入区上方的状态条；停止动作已并入输入区主按钮
             taskRunning = task?.status?.toV2TaskStatus() == V2TaskStatus.RUNNING || state.stream.liveActive,
-            stopping = state.busyAction == "cancel",
+            stopping = state.busyAction == "cancel" || state.busyAction == "interrupt",
             onStopTask = { vm.cancel() },
-            // 审批卡固定在输入框上方，提交期间禁用按钮
-            approvalBusy = state.busyAction == "decision",
+            // 同一提交锁覆盖权限审批和普通选择题。
+            approvalBusy = state.busyAction != null || state.sending,
             // 安全输入卡片：密钥只走密钥库接口，不经过对话框
             onSubmitSecureInput = { messageId, value -> vm.submitSecureInput(messageId, value) },
             secureInputBusy = state.busyAction == "secure-input",
@@ -1095,7 +1141,7 @@ private fun parseAttachmentFiles(payload: JsonElement?): List<V2MessageFile> {
     }
 }
 
-private fun clockLabel(raw: String?): String {
+internal fun clockLabel(raw: String?): String {
     val epoch = parseEpochSeconds(raw) ?: return "--:--"
     return java.time.Instant.ofEpochSecond(epoch)
         .atZone(java.time.ZoneId.systemDefault())
@@ -1114,16 +1160,6 @@ fun V2ConfirmationScreen(
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
     val task = state.task
-
-    LaunchedEffect(taskId) { vm.refresh(quiet = true) }
-    val detailLifecycle = LocalLifecycleOwner.current
-    DisposableEffect(detailLifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
-        }
-        detailLifecycle.lifecycle.addObserver(observer)
-        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
-    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
@@ -1182,7 +1218,7 @@ fun V2ConfirmationScreen(
                 }
             }
 
-            val pending = task.pendingDecision
+            val pending = task.pendingDecision?.takeIf { task.currentDecisionId() != null }
             if (pending != null) {
                 item { PendingDecisionCard(pending) }
             } else {
@@ -1307,7 +1343,6 @@ fun V2ChangesScreen(
     LaunchedEffect(taskId) {
         // 任务详情页留下的提示不带进变更页；本页操作产生的提示会在下方正常展示。
         vm.dismissNotice()
-        vm.refresh(quiet = true)
     }
 
     val pending = state.changes.count { it.status == "pending" }
@@ -1781,16 +1816,6 @@ fun V2RunScreen(
     val state by vm.state.collectAsState()
     val run = state.run
 
-    LaunchedEffect(taskId) { vm.refresh(quiet = true) }
-    val detailLifecycle = LocalLifecycleOwner.current
-    DisposableEffect(detailLifecycle, vm) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
-        }
-        detailLifecycle.lifecycle.addObserver(observer)
-        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
-    }
-
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
             title = "Run 记录",
@@ -1851,7 +1876,7 @@ fun V2RunScreen(
                 item {
                     GhostButton(
                         text = "停止 Agent",
-                        onClick = { vm.interruptRun() },
+                        onClick = { vm.interruptRun(run.runId) },
                         modifier = Modifier.fillMaxWidth(),
                         contentColor = V2Colors.amber700,
                         icon = Icons.Outlined.Stop,

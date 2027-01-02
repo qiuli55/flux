@@ -19,6 +19,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudAuthApi
+import top.qiuli55.flux.mobile.data.MailStatus
 
 /**
  * 登录页注册 / 找回密码的状态机（JVM / Robolectric）。
@@ -68,6 +69,7 @@ class LoginAccessViewModelTest {
     private class FakeCloudAuth(
         var mailEnabled: Boolean = true,
         var mailFails: Boolean = false,
+        var registrationEnabled: Boolean = true,
     ) : CloudAuthApi {
         val session = AccountSession(
             accessToken = "access",
@@ -111,15 +113,15 @@ class LoginAccessViewModelTest {
 
         override suspend fun exchange(code: String, codeVerifier: String): AccountSession = session
 
-        override suspend fun mailStatus(): Boolean {
+        override suspend fun mailStatus(): MailStatus {
             val probe = if (mailProbes.isNotEmpty()) mailProbes.removeAt(0) else null
             if (probe != null) {
                 probe.gate?.await()
                 probe.failure?.let { throw it }
-                return probe.enabled
+                return MailStatus(probe.enabled, registrationEnabled)
             }
             if (mailFails) throw IOException("mail status probe failed")
-            return mailEnabled
+            return MailStatus(mailEnabled, registrationEnabled)
         }
 
         override suspend fun sendRegisterCode(email: String) {
@@ -161,6 +163,33 @@ class LoginAccessViewModelTest {
             lastResetCode = code
             return """{"message":"ok"}"""
         }
+    }
+
+    @Test
+    fun closedRegistrationKeepsPasswordRecoveryAndRejectsStaleActions() {
+        val cloud = FakeCloudAuth()
+        val vm = LoginViewModel(cloud) { error("unexpected sign-in") }
+        shadowOf(Looper.getMainLooper()).idle()
+        vm.openRegister()
+        vm.onRegisterEmailChange("new@example.com")
+        vm.onRegisterUsernameChange("newuser")
+        vm.onRegisterPasswordChange("password123")
+        vm.onRegisterCodeChange("123456")
+        cloud.registrationEnabled = false
+        vm.retryMailStatus()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(vm.state.value.mailEnabled)
+        assertFalse(vm.state.value.registrationEnabled)
+        assertNull(vm.state.value.sheet)
+        vm.openRegister()
+        vm.sendRegisterCode()
+        vm.submitRegister { error("unexpected sign-in") }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(vm.state.value.sheet)
+        assertEquals(0, cloud.registerCalls)
+        assertTrue(cloud.sentCodes.isEmpty())
+        vm.openForgot()
+        assertEquals(AccountAccessSheet.FORGOT, vm.state.value.sheet)
     }
 
     @Test

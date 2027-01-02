@@ -9,6 +9,13 @@
     <!-- 交互触感：轻点 / 成功 / 驳回 / 失败四级反馈，受设置开关控制 -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- 只查询系统朗读服务，听写仍交给系统识别器。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".FluxApp"
         android:allowBackup="false"
@@ -34,6 +41,13 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Text only. Adding text to a draft always requires confirmation. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
             <!-- Flux 云账号 OAuth 回跳：flux://auth?code=... -->
             <intent-filter>

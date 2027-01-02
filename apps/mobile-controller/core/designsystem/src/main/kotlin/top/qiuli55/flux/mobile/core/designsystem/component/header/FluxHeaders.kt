@@ -38,21 +38,37 @@ fun FluxRootHeader(
     actionDescription: String,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = 20.dp,
+    compact: Boolean = false,
 ) {
     val colors = FluxTheme.colors
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = horizontalPadding)) {
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(if (compact) 8.dp else 16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             FluxRecognitionMark(size = 22.dp)
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Flux", style = FluxTheme.type.label, color = colors.ink)
-            Spacer(modifier = Modifier.weight(1f))
+            if (compact) {
+                Text(
+                    text = title,
+                    style = FluxTheme.type.serifHeadlineS,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+            } else {
+                Text(text = "Flux", style = FluxTheme.type.label, color = colors.ink)
+                Spacer(modifier = Modifier.weight(1f))
+            }
             FluxIconButton(
                 icon = actionIcon,
                 contentDescription = actionDescription,
                 onClick = onAction,
                 variant = FluxIconButtonVariant.Accent,
             )
+        }
+        if (compact) {
+            Spacer(modifier = Modifier.height(10.dp))
+            return@Column
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(

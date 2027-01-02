@@ -115,7 +115,7 @@ fun SettingsSheet(
                 Column(Modifier.weight(1f)) {
                     Label("交互偏好", 21f, V2Colors.ink(.95f), FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    Label("触感反馈、动效与账号连接", 12.5f, V2Colors.ink(.40f))
+                    Label("触感、听写术语与消息偏好", 12.5f, V2Colors.ink(.40f))
                 }
                 Spacer(Modifier.width(12.dp))
                 RoundIconButton(
@@ -146,6 +146,10 @@ fun SettingsSheet(
                     checked = reduceMotion,
                     onChange = onReduceMotion,
                 )
+                LocalDictationProfile.current?.let { profile ->
+                    ThinDivider(V2Colors.ink(.05f))
+                    DictationTermSettings(profile)
+                }
                 ThinDivider(V2Colors.ink(.05f))
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -401,6 +405,9 @@ fun NewChatSheet(
     options: List<V2AgentOption>,
     onPick: (V2AgentOption) -> Unit,
     onDismiss: () -> Unit,
+    agentsLoading: Boolean = false,
+    agentsError: String? = null,
+    onRetry: () -> Unit = {},
 ) {
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .82f) {
         SheetHeader(
@@ -416,8 +423,18 @@ fun NewChatSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (options.isEmpty()) {
-                Label("当前设备没有配置 Agent", 11f, V2Colors.ink(.40f), modifier = Modifier.padding(16.dp))
+            if (options.none { it.agent.sdkReady != false } || agentsError != null) {
+                val hint = when {
+                    agentsLoading -> "正在读取 Agent 列表…"
+                    agentsError != null -> agentsError
+                    else -> "请在电脑的「能力资源」接入 Agent 后刷新"
+                }
+                Label(hint, 13f, V2Colors.ink(.68f), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                if (!agentsLoading) {
+                    androidx.compose.material3.TextButton(onClick = onRetry) {
+                        Label("重新读取 Agent", 13f, V2Colors.accent)
+                    }
+                }
             }
             options.forEach { option ->
                 val agent = option.agent
@@ -427,7 +444,7 @@ fun NewChatSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .background(V2Colors.surface(.55f))
                         .border(1.dp, V2Colors.ink(.07f), RoundedCornerShape(16.dp))
-                        .clickable { onPick(option) }
+                        .clickable(enabled = agent.sdkReady != false) { onPick(option) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -446,7 +463,7 @@ fun NewChatSheet(
                             Modifier
                                 .align(Alignment.BottomEnd)
                                 .size(10.dp)
-                                .background(V2Colors.emerald, CircleShape)
+                                .background(if (agent.sdkReady == false) V2Colors.ink(.24f) else V2Colors.emerald, CircleShape)
                                 .border(2.dp, V2Colors.surface, CircleShape),
                         )
                     }
@@ -454,7 +471,10 @@ fun NewChatSheet(
                     Column(Modifier.weight(1f)) {
                         Label(agent.name, 12.5f, V2Colors.ink(.90f), FontWeight.Medium)
                         Spacer(Modifier.height(2.dp))
-                        Label("${agent.role} · 运行 ${agent.running} 个任务", 10f, V2Colors.ink(.36f))
+                        Label(
+                            if (agent.sdkReady == false) "尚未就绪，请在电脑端检查接入" else "${agent.role} · 运行 ${agent.running} 个任务",
+                            10f, V2Colors.ink(.55f),
+                        )
                     }
                 }
             }

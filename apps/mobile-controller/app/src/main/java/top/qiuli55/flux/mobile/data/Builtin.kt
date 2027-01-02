@@ -101,7 +101,10 @@ internal fun parseBuiltinModelStatus(text: String): BuiltinModelStatus {
             throw IllegalArgumentException("内置模型状态时间无效")
         }
     }
-    return status.copy(availableActions = actions, actionLinks = links)
+    return status.copy(
+        availableActions = actions, actionLinks = links,
+        models = status.models.filter { BuiltinPolicy.allows(it.id, it.displayName) },
+    )
 }
 
 internal fun builtinBalanceLabel(status: BuiltinModelStatus?): String {

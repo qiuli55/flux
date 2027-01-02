@@ -7,10 +7,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -20,7 +22,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// The Android DataStore implementation selects its file replacement API by SDK level.
+// Use a real supported Android SDK value on both Windows and Linux test hosts.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
 class PreferencesStoresTest {
 
     private lateinit var dir: File
@@ -34,7 +43,7 @@ class PreferencesStoresTest {
 
     @After
     fun tearDown() {
-        scope.cancel()
+        runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
         dir.deleteRecursively()
     }
 
@@ -43,6 +52,27 @@ class PreferencesStoresTest {
             scope = scope,
             produceFile = { File(dir, "$name.preferences_pb") },
         )
+
+    @Test
+    fun legacyPreferencesSurviveReplacementAndReopen() = runBlocking {
+        // Fixture written with PreferenceDataStoreFactory 1.0.0. Keep unknown keys as well.
+        val legacy = "ChQKCnRoZW1lLm1vZGUSBioEZGFyawomCiBpbnRlcmFjdGlvbi5zb2Z0X3F1ZXVl" +
+            "X2ludGVycnVwdBICCAEKGQoPZnV0dXJlLnNlbnRpbmVsEgYqBGtlZXA="
+        File(dir, "legacy.preferences_pb").writeBytes(Base64.getDecoder().decode(legacy))
+        val original = AppPreferencesStore(dataStore("legacy"))
+        assertEquals(ThemeMode.DARK, original.themeMode.first())
+        assertTrue(original.interaction.first().softQueueInterrupt)
+        original.setThemeMode(ThemeMode.LIGHT)
+        original.setSoftQueueInterrupt(false)
+
+        scope.coroutineContext[Job]!!.cancelAndJoin()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val disk = dataStore("legacy")
+        val reopened = AppPreferencesStore(disk)
+        assertEquals(ThemeMode.LIGHT, reopened.themeMode.first())
+        assertFalse(reopened.interaction.first().softQueueInterrupt)
+        assertEquals("keep", disk.data.first()[stringPreferencesKey("future.sentinel")])
+    }
 
     @Test
     fun `主题默认 system 且可切换`() = runBlocking {

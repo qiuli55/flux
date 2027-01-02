@@ -6,6 +6,8 @@ import kotlinx.coroutines.sync.withLock
 
 internal const val SESSION_EXPIRED_MESSAGE = "Flux 登录已过期，请重新登录"
 
+internal const val LOGOUT_UNCONFIRMED = "已退出本机，未能确认云端会话已撤销。请在账号安全页检查登录设备。"
+
 internal class AccountSessionExpired : Exception(SESSION_EXPIRED_MESSAGE)
 
 /** Coordinates renewal across the account pages and requests sent through the device relay. */
@@ -47,6 +49,27 @@ internal class AccountSessions(
         )
         if (!save(previous, updated)) throw AccountSessionExpired()
         updated
+    }
+
+    /** Wait for any rotation, detach exactly that session, then make one bounded network call. */
+    suspend fun signOut(
+        clearLocal: suspend (AccountSession?) -> Unit,
+        revoke: suspend (AccountSession) -> Unit,
+    ): Boolean {
+        val previous = mutex.withLock {
+            val current = read()
+            clearLocal(current)
+            current
+        } ?: return true
+        if (previous.refreshToken.isBlank()) return false
+        return try {
+            revoke(previous)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private suspend fun verifyAccess(session: AccountSession) {

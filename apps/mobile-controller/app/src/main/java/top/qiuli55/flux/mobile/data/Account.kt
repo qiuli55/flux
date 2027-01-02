@@ -10,11 +10,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -76,7 +77,9 @@ data class CloudTokenResponse(
 
 @Serializable
 data class MailStatus(
-    @SerialName("enabled") val enabled: Boolean = false,
+    @SerialName("enabled") val enabled: Boolean,
+    // 旧版账号云只返回 enabled，维持旧版注册入口。
+    @SerialName("registration_enabled") val registrationEnabled: Boolean = true,
 )
 
 @Serializable
@@ -95,9 +98,22 @@ data class DeviceInfo(
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
 ) {
     val isOnline: Boolean get() = status == "online"
+    val connectionHint: String
+        get() = when {
+            isOnline -> "在线"
+            version == "desktop" || platform in setOf("win32", "windows", "darwin", "macos") ->
+                "离线，请在电脑的「订阅与账号」中允许手机访问"
+            else -> "离线，请检查设备上的 Flux 服务"
+        }
+
+    companion object {
+        const val DESKTOP_SETUP = "电脑登录同一账号，在「设置 → 订阅与账号」点「允许手机访问」，再刷新这里。"
+    }
+
     val platformLabel: String
         get() = when (platform) {
-            "windows" -> "Windows"
+            "win32", "windows" -> "Windows"
+            "darwin", "macos" -> "macOS"
             "linux" -> "Linux"
             "server" -> "服务器"
             "android" -> "Android"
@@ -127,8 +143,8 @@ interface CloudAuthApi {
 
     suspend fun exchange(code: String, codeVerifier: String = ""): AccountSession
 
-    /** 账号云当前是否允许发送邮件；网络失败由调用方按「不可用」处理。 */
-    suspend fun mailStatus(): Boolean
+    /** 邮件发送与邮箱注册分别判断。探测失败不能推断注册无需验证码。 */
+    suspend fun mailStatus(): MailStatus
 
     suspend fun sendRegisterCode(email: String)
 
@@ -219,10 +235,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
         isLenient = true
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val client = AccountTransport.client
 
     override suspend fun login(identifier: String, password: String): AccountSession =
         toSession(
@@ -246,8 +259,8 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
             ),
         )
 
-    override suspend fun mailStatus(): Boolean =
-        json.decodeFromString<MailStatus>(getJson("api/auth/mail-status")).enabled
+    override suspend fun mailStatus(): MailStatus =
+        json.decodeFromString<MailStatus>(getJson("api/auth/mail-status?include_registration=true"))
 
     override suspend fun sendRegisterCode(email: String) {
         postJson(
@@ -330,6 +343,25 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
             ),
         )
 
+    /** Revoke only this native login. No bearer header, redirects or automatic resubmission. */
+    suspend fun logout(refreshToken: String) = withContext(Dispatchers.IO) {
+        val endpoint = (baseUrl.trimEnd('/') + "/api/auth/logout/token").toHttpUrl()
+        require(endpoint.isHttps || endpoint.host in LOOPBACK_HOSTS)
+        require(refreshToken.isNotBlank())
+        val payload = buildJsonObject { put("refresh_token", refreshToken) }.toString()
+        val request = Request.Builder()
+            .url(endpoint)
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()).oneDelivery())
+            .build()
+        val call = AccountTransport.gateway.newCall(request)
+        call.timeout().timeout(5, TimeUnit.SECONDS)
+        call.execute().use { response ->
+            check(response.isSuccessful)
+            check(json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject["ok"] == JsonPrimitive(true))
+        }
+    }
+
     suspend fun devices(accessToken: String): List<DeviceInfo> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/api/devices")
@@ -358,11 +390,11 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
             val request = Request.Builder().url("${baseUrl.trimEnd('/')}/api/me/newapi$method")
                 .header("Authorization", "Bearer ${session.accessToken}")
             if (body != null) request.post(body.toRequestBody("application/json".toMediaType()))
-            client.newBuilder().followRedirects(false).retryOnConnectionFailure(false).build()
-                .newCall(request.build()).execute().use { response ->
-                    check(response.isSuccessful) { "网关请求失败（${response.code}），请检查绑定、额度和模型权限" }
-                    response.body?.string().orEmpty()
-                }
+            if (method == "/permit") return@withContext requestPermit(request.build())
+            AccountTransport.gateway.newCall(request.build()).execute().use { response ->
+                if (!response.isSuccessful) throw gatewayRejected(response.code)
+                response.body?.string().orEmpty()
+            }
         }
 
     suspend fun personalBinding(session: AccountSession, token: String? = null): Boolean {
@@ -375,6 +407,7 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
     }
 
     suspend fun permit(session: AccountSession, offer: BuiltinOffer, message: String): String {
+        BuiltinPolicy.check(offer)
         val result = gateway("/permit", session, buildJsonObject {
             put("device_id", session.deviceId)
             put("model", offer.model)
@@ -427,7 +460,9 @@ class CloudApi(private val baseUrl: String = AccountSession.DEFAULT_CLOUD_URL) :
         }
 
     private fun execute(request: Request): String {
-        val response = client.newCall(request).execute()
+        val call = client.newCall(request)
+        if (request.url.encodedPath.endsWith("/api/me/builtin-models/status")) call.timeout().timeout(10, TimeUnit.SECONDS)
+        val response = call.execute()
         response.use {
             val text = it.body?.string().orEmpty()
             if (it.isSuccessful) return text

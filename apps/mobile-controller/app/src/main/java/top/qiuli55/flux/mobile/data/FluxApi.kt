@@ -1,6 +1,9 @@
 package top.qiuli55.flux.mobile.data
 
 import android.net.Uri
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -15,6 +18,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.serializer
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -32,7 +36,13 @@ import java.util.concurrent.TimeUnit
 data class ConversationQueue(val supported: Boolean = false, val items: List<WaitingMessage> = emptyList())
 
 @kotlinx.serialization.Serializable
-data class WaitingMessage(val seq: Long, val mode: String, val state: String, val withdrawable: Boolean = false)
+data class WaitingMessage(
+    val seq: Long,
+    val mode: String,
+    val state: String,
+    val withdrawable: Boolean = false,
+    @kotlinx.serialization.SerialName("client_message_id") val clientMessageId: String? = null,
+)
 
 class FluxApi(
     private val config: ConnectionConfig,
@@ -44,7 +54,7 @@ class FluxApi(
         isLenient = true
     }
 
-    private val client = OkHttpClient.Builder()
+    private val client = (if (config.isRelay) AccountTransport.client.newBuilder() else OkHttpClient.Builder())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -77,7 +87,9 @@ class FluxApi(
 
     suspend fun health(): HealthData = get("api/v1/health")
     suspend fun dshStatus(): DshStatus = get("api/v1/dsh/status")
-    suspend fun listAgents(): List<Agent> = get("api/v1/agents")
+    suspend fun listAgents(): List<Agent> = requestWithClient(
+        client.newBuilder().callTimeout(20, TimeUnit.SECONDS).build(), "GET", "api/v1/agents", null,
+    )
     suspend fun listTasks(): List<Task> = get("api/v1/tasks")
 
     /** 套餐额度：本地账本 + 最近一次官方快照；不主动抓官方，避免每次进首页都打外部接口。 */
@@ -89,21 +101,34 @@ class FluxApi(
     /** 官方 API 价目表（每 100 万 token，用于成本估算）。 */
     suspend fun billingPrices(): BillingPrices = get("api/v1/billing/prices")
 
-    suspend fun personalModels(runtime: String): List<BuiltinOffer> {
+    suspend fun personalModels(runtime: String, refresh: Boolean = false): List<BuiltinOffer> {
         if (!config.isRelay || !runtime.matches(Regex("[a-z0-9_-]+"))) return emptyList()
-        val catalog = get<BuiltinCatalog>("api/v1/commerce/catalog?runtime=$runtime&mode=normal")
+        val path = "api/v1/commerce/catalog?runtime=$runtime&mode=normal" + if (refresh) "&refresh=true" else ""
+        val catalog = requestWithClient<BuiltinCatalog>(
+            client.newBuilder().callTimeout(10, TimeUnit.SECONDS).build(), "GET", path, null,
+        )
         return catalog.items.filter {
-            catalog.personal && !catalog.mock && it.offer.startsWith("na_") && it.version.isNotBlank()
+            catalog.personal && !catalog.mock && BuiltinPolicy.allows(it) &&
+                it.offer.startsWith("na_") && it.offer.length > 3 && it.version.isNotBlank()
         }
     }
 
     private suspend fun personalGrant(offer: BuiltinOffer, id: String): String {
+        BuiltinPolicy.check(offer)
         val session = FluxEnv.currentAccount()
         check(session != null && session.hasDevice && session.proxyBaseUrl == config.baseUrl &&
             session.accessToken == config.token && offer.offer.startsWith("na_")) {
             "账号或设备已改变，请重新选择模型"
         }
-        return CloudApi(session.cloudUrl).permit(session, offer, id)
+        return try {
+            CloudApi(session.cloudUrl).permit(session, offer, id)
+        } catch (failure: CloudApiException) {
+            if (failure.httpStatus in listOf(400, 401, 402, 403, 404, 409)) {
+                FluxEnv.notifyPermitRejected(session)
+            }
+            // Never retry a paid turn on a different source, even if the catalog changes.
+            throw failure
+        }
     }
 
     suspend fun createTask(
@@ -167,10 +192,18 @@ class FluxApi(
             putAttachmentIds(files)
         })
 
-    suspend fun withdraw(taskId: String, seq: Long): JsonElement = delete("api/v1/tasks/$taskId/pending/$seq")
+    // Controls target exactly what was reviewed. Never follow a redirect to another workspace
+    // or let the transport silently send a second write after an ambiguous response.
+    private val controlClient by lazy {
+        client.newBuilder().retryOnConnectionFailure(false)
+            .followRedirects(false).followSslRedirects(false).callTimeout(35, TimeUnit.SECONDS).build()
+    }
+
+    suspend fun withdraw(taskId: String, seq: Long): JsonElement =
+        requestWithClient(controlClient, "DELETE", "api/v1/tasks/$taskId/pending/$seq", null)
 
     suspend fun resumeQueue(taskId: String): JsonElement =
-        post("api/v1/tasks/$taskId/pending/resume", buildJsonObject {})
+        requestWithClient(controlClient, "POST", "api/v1/tasks/$taskId/pending/resume", buildJsonObject {})
 
     suspend fun getTask(taskId: String): Task = get("api/v1/tasks/$taskId")
 
@@ -361,19 +394,20 @@ class FluxApi(
         size: Long,
         openStream: () -> InputStream,
     ): UploadedAttachment = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val encodedName = Uri.encode(name.ifBlank { "file" })
-        val query = buildString {
-            append("api/v1/uploads?name=").append(encodedName)
-            if (!mime.isNullOrBlank()) append("&mime=").append(Uri.encode(mime))
-        }
-        val mediaType = (mime?.takeIf { it.isNotBlank() } ?: "application/octet-stream").toMediaType()
-        val requestBody = InputStreamRequestBody(mediaType, size, openStream)
+        if (size > UploadedAttachment.MAX_BYTES) throw FluxApiException("too_large", "单个附件不能超过 50MB")
+        if (size == 0L) throw FluxApiException("empty_file", "所选文件为空")
+        val encodedName = Uri.encode(name.ifBlank { "file" }.take(200))
+        val mediaType = mime?.takeIf { it.length <= 200 }?.toMediaTypeOrNull()
+            ?: "application/octet-stream".toMediaType()
+        val query = "api/v1/uploads?name=$encodedName&mime=${Uri.encode(mediaType.toString())}"
+        val requestBody = AttachmentBody(mediaType, size, openStream)
         val request = Request.Builder().url(url(query)).post(requestBody).build()
         val response = try {
             uploadClient.newCall(request).execute()
         } catch (e: Exception) {
-            val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "网络请求失败"
-            throw FluxApiException("network_error", "附件上传失败（$detail）")
+            // Provider and network errors can include private paths or signed cloud URLs.
+            val message = (e as? InvalidAttachment)?.message ?: "文件读取或上传失败，请检查网络和文件访问权限"
+            throw FluxApiException("attachment_unreadable", message)
         }
         response.use {
             val text = it.body?.string().orEmpty()
@@ -386,7 +420,11 @@ class FluxApi(
                 throw FluxApiException(envelope.code.ifBlank { "api_error" }, envelope.message.ifBlank { "附件上传失败" })
             }
             val data = envelope.data ?: throw FluxApiException("empty_data", "服务端响应缺少 data")
-            json.decodeFromJsonElement(UploadedAttachment.serializer(), data)
+            val uploaded = json.decodeFromJsonElement(UploadedAttachment.serializer(), data)
+            if (!requestBody.accepts(uploaded)) {
+                throw FluxApiException("invalid_receipt", "附件大小或编号未确认，请重新选择")
+            }
+            uploaded
         }
     }
 
@@ -399,7 +437,8 @@ class FluxApi(
         return post("api/v1/tasks/$taskId/start", body)
     }
 
-    suspend fun cancelTask(taskId: String): Task = post("api/v1/tasks/$taskId/cancel", buildJsonObject {})
+    suspend fun cancelTask(taskId: String): Task =
+        requestWithClient(controlClient, "POST", "api/v1/tasks/$taskId/cancel", buildJsonObject {})
 
     /** 彻底删除一段对话（任务 + 消息 + 运行记录）；运行中的对话服务端会返回 409。 */
     suspend fun deleteTask(taskId: String): JsonElement = delete("api/v1/tasks/$taskId")
@@ -425,6 +464,7 @@ class FluxApi(
             buildJsonObject {
                 if (revision != null) put("expected_selection_revision", revision)
                 if (builtin != null) {
+                    BuiltinPolicy.check(builtin)
                     require(keyId == null && model == builtin.model)
                     put("model_source", "flux")
                     put("offer_id", builtin.offer)
@@ -538,7 +578,8 @@ class FluxApi(
 
     suspend fun getRun(runId: String): Run = get("api/v1/dsh/runs/$runId")
     suspend fun listRuns(): List<Run> = get("api/v1/dsh/runs")
-    suspend fun interruptRun(runId: String): Run = post("api/v1/dsh/runs/$runId/interrupt", buildJsonObject {})
+    suspend fun interruptRun(runId: String): Run =
+        requestWithClient(controlClient, "POST", "api/v1/dsh/runs/$runId/interrupt", buildJsonObject {})
 
     suspend fun chooseDecision(
         taskId: String,
@@ -554,8 +595,23 @@ class FluxApi(
             if (!note.isNullOrBlank()) put("note", note)
         }
         val data: JsonObject = post("api/v1/tasks/$taskId/decisions/choose", body)
-        val task = data["task"] ?: throw FluxApiException("invalid_response", "服务端响应缺少 task")
-        return json.decodeFromJsonElement(Task.serializer(), task)
+        val value = data["task"] ?: throw FluxApiException("invalid_response", "服务端响应缺少 task")
+        val task = json.decodeFromJsonElement(Task.serializer(), value)
+        if (task.id != taskId) throw FluxApiException("invalid_response", "审批响应与当前任务不符，请刷新后核对")
+        // Check the server's receipt, never infer success from the transport or a running task.
+        // Older nodes may return only the task, including its persisted decision history.
+        val receipt = if ("decision" in data) {
+            (data["decision"] as? JsonObject)?.let { json.decodeFromJsonElement(Decision.serializer(), it) }
+        } else task.decisions.lastOrNull { it.id == decisionId }
+        val accepted = when (action) {
+            "choose" -> !option.isNullOrBlank() && receipt?.status == "resolved" && receipt.chosen == option
+            "reject" -> receipt?.status == "rejected" && receipt.chosen.isNullOrBlank()
+            else -> false
+        }
+        if (!accepted || receipt?.id != decisionId || task.pendingDecision?.id == decisionId) {
+            throw FluxApiException("invalid_response", "审批回执与当前请求不符，请刷新后核对")
+        }
+        return task
     }
 
     suspend fun listChanges(taskId: String? = null): List<Change> {
@@ -1052,12 +1108,19 @@ class FluxApi(
         path: String,
         body: JsonObject?,
     ): T = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val requestBody = body?.toString()?.toRequestBody(JSON)
+        val requestBody = body?.let {
+            val bytes = it.toString().toRequestBody(JSON)
+            if ("grant_id" in it || httpClient === controlClient) bytes.oneDelivery() else bytes
+        } ?: if (method == "DELETE" && httpClient === controlClient) {
+            // Even an empty DELETE can be replayed by OkHttp on 503 + Retry-After: 0.
+            ByteArray(0).toRequestBody(null).oneDelivery()
+        } else null
         val request = Request.Builder().url(url(path)).method(method, requestBody).build()
         val first = executeRequest(httpClient, request)
         // Retry authenticated reads once. Never replay a write or upload here.
         val response = if (first.code == 401 && method == "GET" && renewDeviceAccess != null) {
-            val rejected = first.use { apiExceptionFrom(it.body?.string().orEmpty(), it.code) }
+            val rejected = apiExceptionFrom(first.text, first.code)
+            currentCoroutineContext().ensureActive()
             val fresh = renewDeviceAccess.invoke(config) ?: throw rejected
             if (fresh == config.token) {
                 throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
@@ -1065,38 +1128,49 @@ class FluxApi(
             val retry = request.newBuilder().header("Authorization", "Bearer $fresh").build()
             executeRequest(httpClient, retry).also {
                 if (it.code == 401) {
-                    it.close()
                     throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
                 }
             }
         } else {
             first
         }
-        response.use {
-            val text = it.body?.string().orEmpty()
-            if (!it.isSuccessful) throw apiExceptionFrom(text, it.code)
-            if (text.isBlank()) throw FluxApiException("empty_response", "服务端返回为空")
-            val envelope = runCatching { json.decodeFromString<Envelope<JsonElement>>(text) }.getOrElse {
-                throw FluxApiException("invalid_response", "服务端返回格式无法识别：${it.message ?: "未知格式"}")
-            }
-            if (!envelope.success) {
-                throw FluxApiException(
-                    envelope.code.ifBlank { "api_error" },
-                    envelope.message.ifBlank { fallbackApiMessage(it.code) },
-                )
-            }
-            val data = envelope.data ?: throw FluxApiException("empty_data", "服务端响应缺少 data")
-            json.decodeFromJsonElement(serializer<T>(), data)
+        currentCoroutineContext().ensureActive()
+        val text = response.text
+        if (response.code !in 200..299) throw apiExceptionFrom(text, response.code)
+        if (text.isBlank()) throw FluxApiException("empty_response", "服务端返回为空")
+        val envelope = runCatching { json.decodeFromString<Envelope<JsonElement>>(text) }.getOrElse {
+            throw FluxApiException("invalid_response", "服务端返回格式无法识别：${it.message ?: "未知格式"}")
         }
+        if (!envelope.success) {
+            throw FluxApiException(
+                envelope.code.ifBlank { "api_error" },
+                envelope.message.ifBlank { fallbackApiMessage(response.code) },
+            )
+        }
+        val data = envelope.data ?: throw FluxApiException("empty_data", "服务端响应缺少 data")
+        json.decodeFromJsonElement(serializer<T>(), data)
     }
 
-    private fun executeRequest(httpClient: OkHttpClient, request: Request): okhttp3.Response =
-        try {
-            httpClient.newCall(request).execute()
+    private data class ApiResponse(val code: Int, val text: String)
+
+    private suspend fun executeRequest(httpClient: OkHttpClient, request: Request): ApiResponse {
+        currentCoroutineContext().ensureActive()
+        val call = httpClient.newCall(request)
+        fun read(): ApiResponse = try {
+            call.execute().use { ApiResponse(it.code, it.body?.string().orEmpty()) }
         } catch (failure: java.io.IOException) {
             val detail = failure.message?.takeIf { it.isNotBlank() } ?: "连接失败"
             throw FluxApiException("network_error", "网络请求失败（$detail）")
         }
+
+        // 已在 IO 线程。退出页面或被新刷新取代时，取消等待中的读取（包括响应体），
+        // 不让旧设备的迟到 401 触发续权。已经发出的写操作仍按原语义等待回执。
+        if (request.method != "GET") return read()
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            if (continuation.isActive) continuation.resumeWith(runCatching { read() })
+        }
+    }
 
     private fun idsBody(ids: List<String>): JsonObject = buildJsonObject {
         put("change_ids", json.encodeToJsonElement(ListSerializer(String.serializer()), ids))

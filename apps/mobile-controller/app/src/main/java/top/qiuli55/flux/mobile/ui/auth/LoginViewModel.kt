@@ -48,6 +48,7 @@ data class LoginUiState(
     /** 账号云是否明确允许发信；探测失败时为 false，另见 [mailProbeFailed]。 */
     val mailEnabled: Boolean = false,
     val mailChecked: Boolean = false,
+    val registrationEnabled: Boolean = false,
     /** 发信探测本身失败（网络 / 解析异常），不等于「服务端未开启发信」。 */
     val mailProbeFailed: Boolean = false,
     val sheet: AccountAccessSheet? = null,
@@ -152,10 +153,14 @@ class LoginViewModel(
         val generation = ++mailProbeGeneration
         mailProbeJob = viewModelScope.launch {
             try {
-                val enabled = cloud.mailStatus()
+                val status = cloud.mailStatus()
                 if (generation != mailProbeGeneration) return@launch
+                if (!status.registrationEnabled && _state.value.sheet == AccountAccessSheet.REGISTER) {
+                    dismissAccessSheet()
+                }
                 _state.value = _state.value.copy(
-                    mailEnabled = enabled,
+                    mailEnabled = status.enabled,
+                    registrationEnabled = status.registrationEnabled,
                     mailChecked = true,
                     mailProbeFailed = false,
                 )
@@ -166,6 +171,7 @@ class LoginViewModel(
                 if (generation != mailProbeGeneration) return@launch
                 _state.value = _state.value.copy(
                     mailEnabled = false,
+                    registrationEnabled = false,
                     mailChecked = true,
                     mailProbeFailed = true,
                 )
@@ -181,6 +187,7 @@ class LoginViewModel(
     // ------------------------------------------------------------ 注册
 
     fun openRegister() {
+        if (!_state.value.registrationEnabled && !_state.value.mailProbeFailed) return
         val releasedBusy = cancelAccessRequests()
         val email = _state.value.identifier.trim().takeIf { isEmail(it) }.orEmpty()
         _state.value = _state.value.copy(
@@ -242,7 +249,9 @@ class LoginViewModel(
     }
 
     fun sendRegisterCode() {
-        val form = _state.value.register
+        val current = _state.value
+        if (current.sheet != AccountAccessSheet.REGISTER || !current.registrationEnabled || !current.mailEnabled) return
+        val form = current.register
         if (form.sendingCode || form.cooldownSec > 0 || _state.value.busy) return
         val email = form.email.trim()
         if (!isEmail(email)) {
@@ -271,7 +280,8 @@ class LoginViewModel(
     /** 注册成功直接落会话并进入 App；邮件服务关闭时不要求验证码。 */
     fun submitRegister(onSignedIn: (AccountSession) -> Unit) {
         val current = _state.value
-        if (current.busy) return
+        if (current.busy || current.sheet != AccountAccessSheet.REGISTER) return
+        if (!current.registrationEnabled && !current.mailProbeFailed) return
         val form = current.register
         val email = form.email.trim()
         val username = form.username.trim()
@@ -477,7 +487,7 @@ class LoginViewModel(
         const val CODE_COOLDOWN_SEC = 60
 
         /** 发信探测失败时的统一提示：不把网络异常说成「邮件服务未开启」。 */
-        const val MAIL_PROBE_FAILED_HINT = "网络异常，无法确认邮件服务是否开启，请重试"
+        const val MAIL_PROBE_FAILED_HINT = "暂时无法确认注册和邮件状态"
     }
 }
 

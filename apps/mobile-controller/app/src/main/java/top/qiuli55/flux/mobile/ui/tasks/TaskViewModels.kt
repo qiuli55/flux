@@ -11,13 +11,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.sse.EventSource
@@ -28,10 +34,18 @@ import top.qiuli55.flux.mobile.data.Change
 import top.qiuli55.flux.mobile.data.DraftScope
 import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.FluxApi
+import top.qiuli55.flux.mobile.data.BuiltinPolicy
 import top.qiuli55.flux.mobile.data.FluxApiException
 import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.RunTrace
+import top.qiuli55.flux.mobile.data.RunTarget
+import top.qiuli55.flux.mobile.data.StopResult
+import top.qiuli55.flux.mobile.data.stopReviewedRun
+import top.qiuli55.flux.mobile.data.stopNotice
+import top.qiuli55.flux.mobile.data.canChange
+import top.qiuli55.flux.mobile.data.changeReviewedQueue
+import top.qiuli55.flux.mobile.data.Decision
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskContextUsage
 import top.qiuli55.flux.mobile.data.TaskMessage
@@ -44,6 +58,8 @@ import top.qiuli55.flux.mobile.ui.v2.FLUX_STREAM_LOG_TAG
 import top.qiuli55.flux.mobile.ui.v2.StreamApply
 import top.qiuli55.flux.mobile.ui.v2.StreamUiSnapshot
 import top.qiuli55.flux.mobile.ui.v2.TaskStreamReducer
+import top.qiuli55.flux.mobile.ui.v2.canAnswerDecision
+import top.qiuli55.flux.mobile.ui.v2.canSubmitChoice
 import top.qiuli55.flux.mobile.ui.v2.isFinished
 import top.qiuli55.flux.mobile.ui.v2.readable
 import top.qiuli55.flux.mobile.ui.v2.reconnectDelayMs
@@ -129,6 +145,8 @@ class TaskListViewModel : FluxViewModel() {
 
 data class TaskDetailUiState(
     val queue: ConversationQueue = ConversationQueue(),
+    val stoppingRunId: String? = null,
+    val queuePreviews: Map<String, String> = emptyMap(),
     val loading: Boolean = true,
     val task: Task? = null,
     val messages: List<TaskMessage> = emptyList(),
@@ -199,7 +217,10 @@ internal fun TaskDetailUiState.withCancelFailed(): TaskDetailUiState =
     copy(busyAction = null, cancelPendingVerify = true, notice = null, error = "停止结果待确认")
 
 internal fun TaskDetailUiState.withCancelConfirmed(task: Task): TaskDetailUiState =
-    copy(busyAction = null, cancelPendingVerify = false, task = task, error = null, notice = "已停止")
+    copy(
+        busyAction = null, cancelPendingVerify = false, task = task, error = null,
+        notice = task.stopNotice(task.id),
+    )
 
 internal fun TaskDetailUiState.withRefreshResult(
     task: Task,
@@ -256,10 +277,10 @@ internal fun canSwitchTaskModel(task: Task?): Boolean =
 internal data class PickedAttachment(val name: String, val size: Long, val mime: String?)
 
 /**
- * 用 ContentResolver 读文件名 / 大小；SIZE 拿不到时退回 AssetFileDescriptor，
- * 仍拿不到就用 -1（上传时按分块发送，由服务端兜底 50MB 限制）。
+ * 未知长度的云文档按分块传输。在写入时检查实际大小，避免为探测文件大小重复下载。
  */
 internal fun readPickedAttachment(resolver: ContentResolver, uri: Uri): PickedAttachment? {
+    if (uri.scheme != "content" || uri.authority.isNullOrBlank()) return null
     var name: String? = null
     var size = -1L
     runCatching {
@@ -282,14 +303,16 @@ internal fun readPickedAttachment(resolver: ContentResolver, uri: Uri): PickedAt
             }
         }
     }
-    if (size < 0) {
-        size = runCatching {
-            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-        }.getOrDefault(-1L)
+    val displayName = name?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
+        ?.takeIf { it.isNotBlank() } ?: "file"
+    val mime = try {
+        resolver.getType(uri)
+    } catch (_: SecurityException) {
+        return null
+    } catch (_: RuntimeException) {
+        null
     }
-    val fallback = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-    val displayName = name?.takeIf { it.isNotBlank() } ?: fallback ?: "file"
-    return PickedAttachment(displayName, size, resolver.getType(uri))
+    return PickedAttachment(displayName, size, mime)
 }
 
 
@@ -340,6 +363,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     private var streamRetryJob: Job? = null
     private var streamPollJob: Job? = null
     private var workspaceRefreshJob: Job? = null
+    private var visiblePages = 0
+    private var visibleChats = 0
     private var streamEnabled = false
     /** 上次建立流时是否走云中转：重试要沿用同一传输方式，不能把轮询切成 SSE。 */
     private var streamRelay = false
@@ -353,7 +378,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
      * assistant_delta 乱序会让正文错位，终态事件抢在前面又会让后到的 delta 把气泡重新点亮。
      * 统一进队列，由单个协程按到达顺序消费。
      */
-    private val streamEvents = Channel<TaskStreamEvent>(Channel.UNLIMITED)
+    private val streamEvents = Channel<Pair<Int, TaskStreamEvent>>(Channel.UNLIMITED)
 
     /** 纯归约器：增量攒批、seq 去重、思考/工具状态、连接状态都在这里。 */
     private val streamReducer = TaskStreamReducer()
@@ -364,25 +389,42 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
 
     init {
         refresh()
-        startPolling()
         viewModelScope.launch {
-            for (event in streamEvents) applyStreamEvent(event)
+            for ((generation, event) in streamEvents) {
+                if (streamEnabled && generation == streamGeneration) applyStreamEvent(event)
+            }
         }
-        // 约 30fps 把缓冲的增量合并进 UI：token 再快也不会一条一次重组 / 滚动。
-        viewModelScope.launch {
-            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-                delay(STREAM_BATCH_MS)
-                if (streamDirty) {
-                    streamDirty = false
-                    val snapshot = streamReducer.flush()
-                    applyStreamSnapshot(snapshot)
-                    Log.d(
-                        FLUX_STREAM_LOG_TAG,
-                        "flush liveChars=${snapshot.liveText.length} " +
-                            "reasoningChars=${snapshot.reasoning?.text?.length ?: 0} " +
-                            "revision=${snapshot.revision}",
-                    )
-                }
+    }
+
+    // 同一任务的详情、对话和审核在转场时可短暂重叠。最后一个页面离开才收回读取，
+    // 不取消用户已经提交的写操作，也不在手机上重复启动远程任务。
+    internal suspend fun observePage(chat: Boolean) {
+        visiblePages++
+        if (chat) visibleChats++
+        try {
+            startPolling()
+            refresh(quiet = true)
+            if (chat) startStream()
+            awaitCancellation()
+        } finally {
+            if (chat && --visibleChats == 0) stopStream()
+            if (--visiblePages == 0) {
+                stopPolling()
+                refreshJob?.cancel()
+            }
+        }
+    }
+
+    // 只在首个未刷新的增量到达时预约一帧。没有输出时不为历史会话启动定时器。
+    private var flushJob: Job? = null
+
+    private fun scheduleFlush() {
+        if (flushJob?.isActive == true) return
+        flushJob = viewModelScope.launch {
+            delay(STREAM_BATCH_MS)
+            if (streamDirty) {
+                streamDirty = false
+                applyStreamSnapshot(streamReducer.flush())
             }
         }
     }
@@ -425,14 +467,6 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val store = draftStore ?: return
         val scope = draftScope ?: return
         store.updateDraft(scope, draft, attachments)
-    }
-
-    /** 回到前台或重连后调用：若存在待确认停止/提案操作则立即回查原任务。 */
-    fun reconcileOnResume() {
-        val st = _state.value
-        if (st.cancelPendingVerify || st.pendingVerifyChangeId != null || st.task?.isFinished == false) {
-            refresh(quiet = true)
-        }
     }
 
     fun onDraftChange(value: String) {
@@ -489,6 +523,8 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                         pendingAttachments = updatedAttachments,
                     )
                     persistDraftState(_state.value.draft, updatedAttachments)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     problems += readable(e)
                 }
@@ -640,76 +676,87 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         refreshJob = viewModelScope.launch {
             if (!quiet) _state.value = _state.value.copy(loading = _state.value.task == null)
             try {
-                val api = api()
-                val task = api.getTask(taskId)
-                val pending = async {
-                    if (task.origin == "chat" && task.modelSource != "flux") {
-                        runCatching { api.pending(taskId) }.getOrNull()
-                    } else null
-                }
-                val messagesDeferred = async { api.listMessages(taskId, limit = 60) }
-                val changesDeferred = async { api.listChanges(taskId = taskId) }
-                val contextDeferred = async {
-                    // 上下文占用是提醒用的锦上添花：取不到时保留上一次读数，不打断对话
-                    runCatching { api.getTaskContext(taskId) }.getOrNull()
-                }
-                val runDeferred = async {
-                    task.runId?.let { runId -> runCatching { api.getRun(runId) }.getOrNull() }
-                }
-                val runsDeferred = async {
-                    // 历史轮次的耗时与概览：取不到时不打断对话，先用实时轨迹顶上
-                    runCatching { api.listTaskRuns(taskId) }.getOrDefault(emptyList())
-                }
-                val finished = task.isFinished
-                val queue = pending.await() ?: ConversationQueue()
-                _state.value = _state.value.copy(queue = queue)
-                val messages = messagesDeferred.await()
-                val changes = changesDeferred.await()
-                val contextUsage = contextDeferred.await()
-                val run = runDeferred.await()
-                val runs = runsDeferred.await()
-                // 终态事件可能丢失或晚于这次刷新：只按事件收尾会留下常亮的运行条，
-                // 以及「流式气泡 + 落库消息」两份同样的回复。这里以接口状态为准收尾。
-                val snapshot = _state.value.stream
-                val settleLive = shouldSettleLiveBubble(finished, messages, snapshot.liveText)
-                // liveActive 已经为 false（例如 assistant_error / 手动停止后）但阶段里还留着
-                // 部分正文：任务落定后同样要收尾，否则流式气泡会和落库消息同时挂着。
-                val stream = if (settleLive && (snapshot.liveActive || snapshot.stages.isNotEmpty())) {
-                    Log.i(FLUX_STREAM_LOG_TAG, "refresh settles live bubble finished=$finished")
-                    val status = when {
-                        run?.timeoutKind != null -> "timeout"
-                        run?.finishReason == "truncated" -> "interrupted"
-                        else -> run?.status ?: task.status
-                    }
-                    streamReducer.settleFinished(status)
-                } else if (!finished && task.status == "running" && !cancelledByUser && !snapshot.liveActive) {
-                    // 从主页切回正在运行中的对话：恢复流式活跃态，确保流式气泡与光标立刻可见
-                    streamReducer.resumeRunning()
-                } else {
-                    snapshot
-                }
-                if (_state.value.cancelPendingVerify) {
-                    cancelledByUser = task.status == "cancelled" || task.status == "canceled"
-                }
-                _state.value = _state.value.withRefreshResult(
-                    task = task,
-                    messages = messages,
-                    changes = changes,
-                    contextUsage = contextUsage,
-                    run = run,
-                    runs = runs,
-                    // 时间线按事件顺序保留思考 / 中途正文 / 命令组 / 最终正文；
-                    // 最终正文由落库消息接在时间线末尾，不再整篇顶在前面重复一遍。
-                    stream = stream,
-                )
+                loadDetail()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(loading = false, error = e.message)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 _state.value = _state.value.copy(loading = false, error = e.message ?: "加载失败")
             }
         }
+    }
+
+    // 必需请求失败只让本次刷新失败。异常在这个作用域汇总，再由外层保留旧内容并提示重试。
+    private suspend fun loadDetail() = coroutineScope {
+        val api = api()
+        val task = api.getTask(taskId)
+        if (task.id != taskId) throw FluxApiException("invalid_response", "响应与当前任务不符，请刷新后核对")
+        val pending = async {
+            if (task.origin == "chat" && task.modelSource != "flux") {
+                runCatching { api.pending(taskId) }.getOrNull()
+            } else null
+        }
+        val messagesDeferred = async { api.listMessages(taskId, limit = 60) }
+        val changesDeferred = async { api.listChanges(taskId = taskId) }
+        val contextDeferred = async {
+            // 上下文占用是提醒用的锦上添花：取不到时保留上一次读数，不打断对话
+            runCatching { api.getTaskContext(taskId) }.getOrNull()
+        }
+        val runDeferred = async {
+            task.runId?.let { runId -> runCatching { api.getRun(runId) }.getOrNull() }
+        }
+        val runsDeferred = async {
+            // 历史轮次的耗时与概览：取不到时不打断对话，先用实时轨迹顶上
+            runCatching { api.listTaskRuns(taskId) }.getOrDefault(emptyList())
+        }
+        val finished = task.isFinished
+        val queue = pending.await() ?: ConversationQueue()
+        val messages = messagesDeferred.await()
+        val changes = changesDeferred.await()
+        val contextUsage = contextDeferred.await()
+        val run = runDeferred.await()?.takeIf {
+            it.runId == task.runId && (it.taskId == null || it.taskId == taskId)
+        }
+        val runs = runsDeferred.await().filter { it.taskId == taskId && it.runId.isNotBlank() }
+        currentCoroutineContext().ensureActive()
+        // 终态事件可能丢失或晚于这次刷新：只按事件收尾会留下常亮的运行条，
+        // 以及「流式气泡 + 落库消息」两份同样的回复。这里以接口状态为准收尾。
+        if (task.runId != _state.value.task?.runId && task.status == "running") cancelledByUser = false
+        val snapshot = _state.value.stream
+        val settleLive = shouldSettleLiveBubble(finished, messages, snapshot.liveText)
+        // liveActive 已经为 false（例如 assistant_error / 手动停止后）但阶段里还留着
+        // 部分正文：任务落定后同样要收尾，否则流式气泡会和落库消息同时挂着。
+        val stream = if (settleLive && (snapshot.liveActive || snapshot.stages.isNotEmpty())) {
+            Log.i(FLUX_STREAM_LOG_TAG, "refresh settles live bubble finished=$finished")
+            val status = when {
+                run?.timeoutKind != null -> "timeout"
+                run?.finishReason == "truncated" -> "interrupted"
+                else -> run?.status ?: task.status
+            }
+            streamReducer.settleFinished(status)
+        } else if (!finished && task.status == "running" && !cancelledByUser && !snapshot.liveActive) {
+            // 从主页切回正在运行中的对话：恢复流式活跃态，确保流式气泡与光标立刻可见
+            streamReducer.resumeRunning()
+        } else {
+            snapshot
+        }
+        if (_state.value.cancelPendingVerify) {
+            cancelledByUser = task.status == "cancelled" || task.status == "canceled"
+        }
+        val visible = queue.items.mapNotNull { it.clientMessageId }.toSet()
+        _state.value = _state.value.copy(
+            queue = queue, queuePreviews = recentDrafts.filterKeys { it in visible },
+        ).withRefreshResult(
+            task = task,
+            messages = messages,
+            changes = changes,
+            contextUsage = contextUsage,
+            run = run,
+            runs = runs,
+            // 时间线按事件顺序保留思考 / 中途正文 / 命令组 / 最终正文；
+            // 最终正文由落库消息接在时间线末尾，不再整篇顶在前面重复一遍。
+            stream = stream,
+        )
     }
 
     fun stopPolling() {
@@ -747,9 +794,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     }
 
     /** 建立对话实时流；断线自动重连，并从最后收到的 seq 续传。 */
-    fun startStream() {
-        if (streamEnabled) return
+    private fun startStream() {
+        if (streamEnabled || visibleChats == 0) return
         streamEnabled = true
+        val generation = ++streamGeneration
         if (_state.value.task?.status == "running" && !cancelledByUser) {
             applyStreamSnapshot(streamReducer.resumeRunning())
         }
@@ -757,7 +805,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             // 账号云中转只做请求-响应，SSE 长连接根本到不了手机：
             // 中转模式（Terminal 页同理）改为轮询增量事件，直连才走长连接。
             val relay = runCatching { config().isRelay }.getOrDefault(false)
-            if (!streamEnabled) return@launch
+            if (!streamEnabled || generation != streamGeneration) return@launch
             streamRelay = relay
             Log.i(FLUX_STREAM_LOG_TAG, "start stream relay=$relay afterSeq=$lastStreamSeq")
             applyStreamSnapshot(streamReducer.onConnecting())
@@ -836,7 +884,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                 return@launch
             }
             // api() 是挂起调用：期间页面可能已经离开，这里再确认一次，避免留下孤儿连接
-            if (!streamEnabled) return@launch
+            if (!streamEnabled || generation != streamGeneration) return@launch
             streamSource = runCatching {
                 api.openTaskStream(
                     taskId = taskId,
@@ -850,7 +898,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                             Log.i(FLUX_STREAM_LOG_TAG, "stream connected afterSeq=$lastStreamSeq")
                         }
                     },
-                    onEvent = { event -> streamEvents.trySend(event) },
+                    onEvent = { event -> streamEvents.trySend(generation to event) },
                     onFailure = { reason ->
                         viewModelScope.launch {
                             if (generation != streamGeneration) return@launch
@@ -896,8 +944,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     }
 
     /** 离开对话页时断开实时流，避免常驻连接占着心跳；再次进入从上次 seq 续传。 */
-    fun stopStream() {
+    private fun stopStream() {
         streamEnabled = false
+        flushJob?.cancel()
+        streamDirty = false
         // 让已经在路上的回调失效，不会把旧连接的事件再写回状态
         streamGeneration++
         streamRetryJob?.cancel()
@@ -927,6 +977,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
      * 用于连接失败 / assistant_error 后的「重试」按钮。
      */
     fun retryStream() {
+        if (visibleChats == 0) return
         Log.i(FLUX_STREAM_LOG_TAG, "manual stream retry enabled=$streamEnabled")
         streamRetryJob?.cancel()
         streamRetryJob = null
@@ -938,8 +989,10 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         applyStreamSnapshot(streamReducer.retry())
         if (!streamEnabled) {
             streamEnabled = true
+            val generation = streamGeneration
             viewModelScope.launch {
                 val relay = runCatching { config().isRelay }.getOrDefault(false)
+                if (!streamEnabled || generation != streamGeneration) return@launch
                 streamRelay = relay
                 if (relay) startStreamPolling() else connectStream()
             }
@@ -960,6 +1013,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         when (val outcome = streamReducer.apply(event)) {
             StreamApply.BUFFERED -> {
                 streamDirty = true
+                if (!streamRelay) scheduleFlush()
             }
 
             StreamApply.DUPLICATE -> {
@@ -1051,6 +1105,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         val id: String = UUID.randomUUID().toString(),
     )
 
+    // The remote queue deliberately omits message text. Keep short, user-authored labels
+    // only for this screen's workspace and lifetime. Never echo system assignment payloads.
+    private val recentDrafts = linkedMapOf<String, String>()
     private var queueRetry: Pair<String, AssistantSend>? = null
     private var sendJob: Job? = null
     private var queueJob: Job? = null
@@ -1090,6 +1147,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             previous == mode && body.content == text && body.attachments == files
         }?.second ?: AssistantSend(text, files)
         queueRetry = mode to request
+        recentDrafts[request.id] = text.lineSequence().firstOrNull { it.isNotBlank() }
+            ?.take(96)?.trim() ?: "附件消息"
+        while (recentDrafts.size > 32) recentDrafts.remove(recentDrafts.keys.first())
         val operationId = UUID.randomUUID().toString()
         activeSendOperations += operationId
         _state.value = current.withSendStarted()
@@ -1115,15 +1175,30 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         }
     }
 
-    fun changeQueue(seq: Long?) {
+    fun changeQueue(seq: Long?, reviewed: ConversationQueue, reviewedRun: String?) {
+        val current = _state.value
+        val task = current.task?.takeIf { it.id == taskId } ?: return
+        if (task.runId != reviewedRun || reviewed != current.queue) {
+            _state.value = current.copy(notice = "队列已变化，请重新查看")
+            return
+        }
+        if (!reviewed.supported || current.busyAction != null || current.sending || current.stoppingRunId != null) return
+        if (!reviewed.canChange(seq, task)) return
+        _state.value = current.copy(busyAction = "queue-edit", notice = null, error = null)
         viewModelScope.launch {
-            try {
-                if (seq == null) api().resumeQueue(taskId) else api().withdraw(taskId, seq)
+            val result = try {
+                val service = api()
+                service.changeReviewedQueue(task, reviewed, seq) {
+                    val latest = _state.value
+                    latest.queue == reviewed && latest.task?.id == taskId && latest.task.runId == reviewedRun
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(notice = e.message ?: "队列已变化")
+            } catch (_: Exception) {
+                "队列结果待确认，请刷新查看"
             }
+            currentCoroutineContext().ensureActive()
+            _state.value = _state.value.copy(busyAction = null, notice = result)
             refresh()
         }
     }
@@ -1226,7 +1301,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
      */
     fun cancel() {
         val current = _state.value
-        if (current.busyAction == "cancel") {
+        if (current.busyAction != null || current.stoppingRunId != null) {
             Log.i(FLUX_STREAM_LOG_TAG, "cancel ignored: already in flight")
             return
         }
@@ -1245,10 +1320,18 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             )
             try {
                 val task = api().cancelTask(taskId)
-                cancelledByUser = true
-                applyStreamSnapshot(streamReducer.markCancelled())
-                _state.value = _state.value.withCancelConfirmed(task)
-                refresh(quiet = true)
+                currentCoroutineContext().ensureActive()
+                val latest = _state.value
+                if (task.id != taskId || latest.task?.runId != current.task?.runId ||
+                    (current.task?.runId != null && task.runId != current.task.runId)
+                ) {
+                    _state.value = latest.withCancelFailed()
+                } else {
+                    cancelledByUser = task.status == "cancelled" || task.status == "canceled"
+                    if (cancelledByUser) applyStreamSnapshot(streamReducer.markCancelled())
+                    _state.value = _state.value.withCancelConfirmed(task)
+                }
+                refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FluxApiException) {
@@ -1266,10 +1349,70 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         }
     }
 
-    fun interruptRun() = runAction("interrupt") { api ->
-        val runId = _state.value.task?.runId ?: return@runAction
-        val run = api.interruptRun(runId)
-        _state.value = _state.value.copy(run = run, notice = "已请求停止 Agent：${run.status}")
+    /** Only this task, or a child explicitly created by this assistant, may be targeted.
+     * References, quotes, links and IDs present only in model text never qualify. */
+    private fun isCurrentTarget(target: RunTarget): Boolean {
+        val current = _state.value
+        val parent = current.task?.takeIf { it.id == taskId } ?: return false
+        if (target.taskId == taskId) return target == RunTarget.running(parent)
+        if (parent.origin != "assistant") return false
+        return current.messages.any { message ->
+            if (message.taskId != taskId || message.role != "assistant" || message.kind != "text") return@any false
+            val payload = message.payload as? JsonObject
+            val child = payload?.get("delegated_task") as? JsonObject
+            (child?.get("task_id") as? JsonPrimitive)?.contentOrNull == target.taskId
+        }
+    }
+
+    internal fun stopReviewed(target: RunTarget, refreshList: () -> Unit = {}) {
+        val current = _state.value
+        if (current.stoppingRunId != null || current.busyAction != null) return
+        if (!isCurrentTarget(target)) {
+            _state.value = current.copy(notice = StopResult.CHANGED.label)
+            refresh()
+            return
+        }
+        val own = target.taskId == taskId
+        // An assistant can keep chatting while its child stops. A second stop can't race the first.
+        _state.value = current.copy(
+            stoppingRunId = target.runId, busyAction = if (own) "interrupt" else null, notice = null, error = null,
+        )
+        viewModelScope.launch {
+            val result = try {
+                api().stopReviewedRun(target) { isCurrentTarget(target) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                StopResult.NOT_SENT
+            }
+            currentCoroutineContext().ensureActive()
+            val latest = _state.value
+            val same = own && target.matches(latest.task)
+            val next = if (same && result == StopResult.STOPPED &&
+                (latest.stream.runId.isBlank() || latest.stream.runId == target.runId)
+            ) {
+                cancelledByUser = true
+                streamReducer.markCancelled()
+            } else latest.stream
+            _state.value = latest.copy(
+                stoppingRunId = null,
+                busyAction = if (own && latest.busyAction == "interrupt") null else latest.busyAction,
+                stream = next,
+                notice = when {
+                    !own -> "委派任务 · " + result.label
+                    same -> result.label
+                    else -> "上一轮 · " + result.label
+                },
+            )
+            // Retire any pre-stop read. A response is never proof that the next turn was cancelled.
+            refresh()
+            refreshList()
+        }
+    }
+
+    fun interruptRun(displayedRun: String?) {
+        if (displayedRun == null) return
+        stopReviewed(RunTarget(taskId, displayedRun))
     }
 
     /** 对话页切换执行 Agent：历史消息保留；执行中只排队，本轮结束后自动生效。 */
@@ -1295,6 +1438,7 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
         useNormalMode: Boolean = false,
     ) = runAction("switch-model") { api ->
+        builtin?.let(BuiltinPolicy::check)
         val current = _state.value.task
         val changeMode = useNormalMode && builtin != null && current?.permissionMode != "normal"
         val modeTask = if (changeMode) api.setTaskPermissionMode(taskId, "normal") else current
@@ -1320,7 +1464,25 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         _state.value = _state.value.copy(task = task, notice = "已切换为$label，下一轮生效")
     }
 
-    fun chooseDecision(decisionId: String, option: String?, reject: Boolean) = runAction("decision") { api ->
+    fun submitChoice(reviewed: Decision, option: String?) =
+        writeDecision(reviewed.id.orEmpty(), option, reject = option == null, reviewed = reviewed)
+
+    fun chooseDecision(decisionId: String, option: String?, reject: Boolean) =
+        writeDecision(decisionId, option, reject, reviewed = null)
+
+    private fun writeDecision(
+        decisionId: String,
+        option: String?,
+        reject: Boolean,
+        reviewed: Decision?,
+    ) = runAction("decision") { api ->
+        val before = _state.value.task
+        if (!before.canAnswerDecision(taskId, decisionId) ||
+            (reviewed != null && !before.canSubmitChoice(taskId, reviewed, option))
+        ) {
+            _state.value = _state.value.copy(notice = "审批已更新，请核对最新请求")
+            return@runAction
+        }
         val task = api.chooseDecision(
             taskId = taskId,
             decisionId = decisionId,
@@ -1328,7 +1490,14 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             option = option,
             note = null,
         )
-        _state.value = _state.value.copy(task = task, notice = if (reject) "已拒绝全部候选方案" else "已提交你的选择")
+        currentCoroutineContext().ensureActive()
+        refreshJob?.cancel()
+        refreshJob = null
+        val current = _state.value
+        // A newer decision may already have arrived on the stream during the request.
+        if (current.task.canAnswerDecision(taskId, decisionId)) {
+            _state.value = current.copy(task = task, notice = if (reject) "已拒绝全部候选方案" else "已提交你的选择")
+        }
     }
 
     /**
@@ -1442,22 +1611,36 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
 
     private fun runAction(action: String, block: suspend (FluxApi) -> Unit) {
         if (_state.value.busyAction != null || _state.value.sending) return
+        _state.value = _state.value.copy(busyAction = action, error = null, notice = null)
         viewModelScope.launch {
-            _state.value = _state.value.copy(busyAction = action, error = null, notice = null)
             try {
-                block(api())
+                val service = api()
+                currentCoroutineContext().ensureActive()
+                block(service)
+                currentCoroutineContext().ensureActive()
                 _state.value = _state.value.copy(busyAction = null)
                 refresh(quiet = true)
-            } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(busyAction = null, error = e.message)
+            } catch (e: CancellationException) {
+                _state.value = _state.value.copy(busyAction = null)
+                throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(busyAction = null, error = e.message ?: "操作失败")
+                if (action == "decision") {
+                    // A conflict or lost response needs a fresh read, never a second write.
+                    refreshJob?.cancel()
+                    refreshJob = null
+                    val detail = if (e is FluxApiException) e.message else "暂时无法确认审批结果，请刷新后核对"
+                    _state.value = _state.value.copy(busyAction = null, notice = detail)
+                    refresh(quiet = true)
+                } else {
+                    _state.value = _state.value.copy(busyAction = null, error = e.message ?: "操作失败")
+                }
             }
         }
     }
 
     override fun onCleared() {
         streamEnabled = false
+        streamEvents.close()
         streamRetryJob?.cancel()
         streamRetryJob = null
         streamPollJob?.cancel()

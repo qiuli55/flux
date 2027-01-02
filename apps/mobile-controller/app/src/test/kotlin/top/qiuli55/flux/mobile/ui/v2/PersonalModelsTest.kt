@@ -14,7 +14,7 @@ class PersonalModelsTest {
     fun oneSourceForAllOffersAndNoImplicitMock() = runBlocking {
         MockWebServer().use { server ->
             val offers = (1..59).joinToString(",") {
-                """{"model_id":"model-$it","offer_id":"na_$it","price_version":"v1"}"""
+                """{"model_id":"Qwen$it-Max","offer_id":"na_$it","price_version":"v1"}"""
             }
             for (mock in listOf(false, true)) {
                 server.enqueue(MockResponse().setBody(
@@ -23,12 +23,18 @@ class PersonalModelsTest {
             }
             val api = FluxApi(ConnectionConfig(server.url("/api/devices/device-a/p").toString(), "session"))
             val items = api.personalModels("codex")
-            assertEquals("codex", server.takeRequest().requestUrl?.queryParameter("runtime"))
+            val initial = server.takeRequest().requestUrl
+            assertEquals("codex", initial?.queryParameter("runtime"))
+            assertEquals(null, initial?.queryParameter("refresh"))
             assertEquals(59, items.size)
             assertEquals(1, items.map { it.selector }.distinct().size)
             val choices = items.map { V2ModelOption(it.model, keyId = it.selector, builtin = it) }
-            assertEquals(60, availableModelChoices(choices + V2ModelOption("model-1")).size)
-            assertTrue(api.personalModels("claude-code").isEmpty())
+            assertEquals(60, availableModelChoices(choices + V2ModelOption("Qwen1-Max")).size)
+            assertTrue(api.personalModels("kiro-crew", refresh = true).isEmpty())
+            val forced = server.takeRequest().requestUrl
+            assertEquals("kiro-crew", forced?.queryParameter("runtime"))
+            assertEquals("normal", forced?.queryParameter("mode"))
+            assertEquals("true", forced?.queryParameter("refresh"))
         }
     }
 }

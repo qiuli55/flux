@@ -1,12 +1,12 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.CancellationException
+import top.qiuli55.flux.mobile.data.BuiltinPolicy
 import top.qiuli55.flux.mobile.data.BuiltinModelStatus
-import top.qiuli55.flux.mobile.data.FluxEnv
+import top.qiuli55.flux.mobile.data.BuiltinOffer
 
 internal fun builtinLoginChoices(signedIn: Boolean): List<V2ModelOption> = if (signedIn) {
     emptyList()
@@ -23,72 +23,71 @@ internal fun builtinLoginChoices(signedIn: Boolean): List<V2ModelOption> = if (s
     )
 }
 
+private fun List<BuiltinOffer>.options(stale: Boolean = false) = map {
+    V2ModelOption(it.model, it.label.ifBlank { it.model }, it.selector, "Flux 内置模型",
+        if (stale) "上次可用 · 发送时复核授权" else "使用账号余额", it)
+}
+
 internal fun builtinModelChoices(
     status: BuiltinModelStatus?,
-    offers: List<top.qiuli55.flux.mobile.data.BuiltinOffer>,
+    offers: List<BuiltinOffer>,
     directoryError: Boolean,
+    statusError: String? = null,
+    loading: Boolean = false,
+    directoryLoading: Boolean = false,
+    directoryMessage: String? = null,
+    confirmed: List<BuiltinOffer> = emptyList(),
 ): List<V2ModelOption> {
-    val entitled = status?.takeIf { it.isReady && !it.hasInsufficientBalance }?.models.orEmpty()
-    val available = offers.filter { offer -> entitled.any { it.id == offer.model } }.map {
-        V2ModelOption(it.model, it.label.ifBlank { it.model }, it.selector,
-            "Flux 内置模型", "使用账号余额", it)
+    // A warm start may use only the last confirmed intersection for this exact account + node + Agent.
+    // A fresh catalog by itself is never an entitlement. Each turn still requires a new cloud permit.
+    val stale = directoryError || statusError != null || status == null
+    val available = when {
+        status != null && !stale -> status.allowed(offers)
+        status != null -> status.allowed(confirmed)
+        loading || statusError != null -> confirmed.filter { BuiltinPolicy.allows(it) }
+        else -> emptyList()
     }
-    if (available.isNotEmpty()) return available
+    if (available.isNotEmpty()) return available.options(stale)
     val reason = when {
-        directoryError -> "模型目录读取失败，点击重试"
-        status == null -> "正在读取模型状态"
-        status.hasInsufficientBalance -> "余额不足，请先充值"
-        !status.isReady -> status.reason.orEmpty().ifBlank { "等待模型服务恢复" }
-        else -> "正在同步模型目录，点击重试"
+        statusError != null -> statusError.removeSuffix("，点击重试") + "，点击重试"
+        status?.hasInsufficientBalance == true -> "余额不足，请先充值"
+        status != null && !status.isReady -> status.reason.orEmpty().ifBlank { "内置模型暂不可用" } + "，点击重试"
+        directoryError -> directoryMessage ?: "模型目录读取失败，点击重试"
+        status == null && loading -> "正在读取模型状态"
+        status == null -> "未获取到模型状态，点击重试"
+        status.models.isEmpty() -> "当前账号暂无可用的内置国模，点击刷新"
+        offers.isNotEmpty() && offers.none { BuiltinPolicy.allows(it) } -> "暂无可用的内置国模，点击刷新"
+        directoryLoading -> "正在读取模型目录"
+        offers.isEmpty() -> "当前 Agent 的内置模型目录为空，点击重试"
+        else -> "当前 Agent 没有匹配的已授权模型，点击重试"
     }
     return listOf(V2ModelOption(
-        model = "flux-builtin",
-        label = "Flux 内置模型",
-        keyId = "flux:builtin",
-        sourceLabel = "Flux 内置模型",
-        sourceKind = reason,
-        loginRequired = false,
+        model = "flux-builtin", label = "Flux 内置模型", keyId = "flux:builtin",
+        sourceLabel = "Flux 内置模型", sourceKind = reason,
     ))
 }
 
+internal data class PersonalChoices(
+    val models: List<V2ModelOption> = emptyList(),
+    val refresh: (Boolean) -> Unit = {},
+)
+
 @Composable
 internal fun personalModelChoices(
-    agentId: String,
-    enabled: Boolean,
-    accountKey: String,
-    nodeKey: String,
-    status: BuiltinModelStatus?,
-    statusError: String? = null,
-): List<V2ModelOption> {
-    if (!enabled) return emptyList()
-    val runtime = if (agentId.isBlank()) "dsh" else V2Registry.agents.firstOrNull { it.id == agentId }?.runtime ?: "dsh"
-    return key(accountKey, nodeKey, agentId, runtime, status?.observedAt, status?.models, statusError) {
-        val options by produceState<List<V2ModelOption>>(emptyList()) {
-            var directoryFailed = false
-            repeat(2) { attempt ->
-                try {
-                    val catalog = FluxEnv.api(FluxEnv.configWithFreshToken()).personalModels(runtime)
-                    value = builtinModelChoices(status, catalog, directoryError = false)
-                    return@produceState
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    directoryFailed = true
-                    if (attempt == 0) kotlinx.coroutines.delay(1500)
-                }
-            }
-            if (statusError != null) {
-                value = listOf(V2ModelOption(
-                    model = "flux-builtin",
-                    label = "Flux 内置模型",
-                    keyId = "flux:builtin",
-                    sourceLabel = "Flux 内置模型",
-                    sourceKind = statusError,
-                ))
-            } else {
-                value = builtinModelChoices(status, emptyList(), directoryError = directoryFailed)
-            }
-        }
-        options
-    }
+    vm: V2AppViewModel?, agent: V2Agent?, enabled: Boolean,
+): PersonalChoices {
+    if (!enabled || vm == null || agent == null || !agent.supportsPersonalModels()) return PersonalChoices()
+    val app by vm.state.collectAsState()
+    val account = app.account ?: return PersonalChoices(builtinLoginChoices(false))
+    val key = builtinScope(account, agent) ?: return PersonalChoices()
+    val entries by vm.directories.entries.collectAsState()
+    val directory = entries[key]
+    val authorized = app.builtinModels?.let { it.isReady && !it.hasInsufficientBalance && it.models.isNotEmpty() }
+    LaunchedEffect(vm, key, authorized == true) { vm.loadPersonalModels(key) }
+    val options = builtinModelChoices(
+        app.builtinModels, directory?.raw ?: directory?.confirmed.orEmpty(), directory?.error != null,
+        app.builtinModelsError, app.builtinModelsLoading,
+        directory == null || directory.loading, directory?.error, directory?.confirmed.orEmpty(),
+    )
+    return PersonalChoices(options) { force -> vm.loadPersonalModels(key, force) }
 }

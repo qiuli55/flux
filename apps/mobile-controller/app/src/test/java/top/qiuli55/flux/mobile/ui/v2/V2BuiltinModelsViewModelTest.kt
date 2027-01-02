@@ -1,6 +1,9 @@
 package top.qiuli55.flux.mobile.ui.v2
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Job
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
@@ -31,6 +34,7 @@ import top.qiuli55.flux.mobile.data.BuiltinModelsApi
 import top.qiuli55.flux.mobile.data.CloudApiException
 import top.qiuli55.flux.mobile.data.ConnectionConfig
 import top.qiuli55.flux.mobile.data.FluxEnv
+import top.qiuli55.flux.mobile.data.DeviceInfo
 import top.qiuli55.flux.mobile.data.SettingsStore
 
 @RunWith(AndroidJUnit4::class)
@@ -38,6 +42,7 @@ import top.qiuli55.flux.mobile.data.SettingsStore
 @OptIn(ExperimentalCoroutinesApi::class)
 class V2BuiltinModelsViewModelTest {
     private val dispatcher = UnconfinedTestDispatcher()
+    private val fixtureJobs = mutableListOf<Job>()
     private class Gate {
         private var continuation: Continuation<Unit>? = null
         suspend fun await() = suspendCoroutine<Unit> { continuation = it }
@@ -90,7 +95,13 @@ class V2BuiltinModelsViewModelTest {
             builtinModelsApi = { api },
             startupConfig = { ConnectionConfig() },
             accountDevices = { emptyList() },
+            connectDevice = { device ->
+                requireNotNull(testSession).copy(deviceId = device.deviceId, accessToken = "renewed").also {
+                    testSession = it
+                }
+            },
         )
+        fixtureJobs += requireNotNull(viewModel.viewModelScope.coroutineContext[Job])
         stateForDiagnostics = viewModel.state
         // Bootstrap reads the persisted config before login. Do not let its
         // eventual LOGIN state overwrite the account selected by this fixture.
@@ -135,7 +146,20 @@ class V2BuiltinModelsViewModelTest {
 
     @After
     fun resetDispatcher() {
-        Dispatchers.resetMain()
+        try {
+            // selectDevice also starts reads on Dispatchers.IO. Finish their cancellation
+            // before replacing Main, otherwise a late continuation can break the next UI test.
+            fixtureJobs.forEach { it.cancel() }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (fixtureJobs.any { !it.isCompleted } && System.nanoTime() < deadline) {
+                dispatcher.scheduler.runCurrent()
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue("ViewModel jobs outlived the fixture", fixtureJobs.all { it.isCompleted })
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     companion object {
@@ -227,5 +251,73 @@ class V2BuiltinModelsViewModelTest {
 
         assertNull(vm.state.value.builtinModels)
         assertEquals("当前账号云尚未提供内置模型服务", vm.state.value.builtinModelsError)
+    }
+
+    @Test
+    fun selectedDeviceAndTokenSurviveLatePreselectionStatus() {
+        runBlocking { FluxEnv.settings.save("http://127.0.0.1:1", "") }
+        val api = FakeBuiltinApi()
+        val old = Gate()
+        api.gates["first-token"] = old
+        val vm = viewModel(api, "first")
+        awaitCondition { api.tokens.contains("first-token") }
+        vm.selectDevice(DeviceInfo(deviceId = "device-A", status = "online"))
+        awaitCondition { vm.state.value.builtinModels != null }
+        old.resume()
+        dispatcher.scheduler.runCurrent()
+        assertEquals("device-A", vm.state.value.account?.deviceId)
+        assertEquals("renewed", vm.state.value.account?.accessToken)
+        assertEquals(listOf("first-token", "renewed"), api.tokens)
+        assertEquals(false, vm.state.value.builtinModelsLoading)
+    }
+
+    @Test
+    fun successfulStatusIsReusedAndRefreshDoesNotEraseWhilePending() {
+        val api = FakeBuiltinApi()
+        val vm = viewModel(api, "same")
+        awaitCondition { vm.state.value.builtinModels != null }
+        vm.loadBuiltinModels()
+        assertEquals(listOf("same-token"), api.tokens)
+        val old = Gate()
+        api.gates["same-token"] = old
+        vm.loadBuiltinModels(force = true)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(api.status, vm.state.value.builtinModels)
+        old.resume()
+        dispatcher.scheduler.runCurrent()
+        assertEquals(false, vm.state.value.builtinModelsLoading)
+        assertEquals(2, api.tokens.size)
+    }
+
+    @Test
+    fun rejectedPermitRefreshesOnlyItsOwnWorkspaceAndNeverReplaysTheMessage() {
+        val api = FakeBuiltinApi()
+        val vm = viewModel(api, "same")
+        awaitCondition { vm.state.value.builtinModels != null }
+        val session = requireNotNull(testSession)
+        runBlocking { FluxEnv.notifyPermitRejected(session.copy(deviceId = "other")) }
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, api.tokens.size)
+        api.status = api.status.copy(state = "blocked")
+        runBlocking { FluxEnv.notifyPermitRejected(session) }
+        awaitCondition { vm.state.value.builtinModels?.state == "blocked" }
+        assertEquals(2, api.tokens.size)
+        assertEquals(null, vm.state.value.busyAction)
+    }
+
+    @Test
+    fun transientFailuresKeepLastConfirmedStatusButExplicitDeniedClearsIt() {
+        val api = FakeBuiltinApi()
+        val vm = viewModel(api, "same")
+        awaitCondition { vm.state.value.builtinModels != null }
+        api.failure = java.net.SocketTimeoutException()
+        vm.loadBuiltinModels(force = true)
+        awaitCondition { vm.state.value.builtinModelsError != null }
+        assertEquals(api.status, vm.state.value.builtinModels)
+        assertEquals(false, vm.state.value.builtinModelsLoading)
+        api.failure = CloudApiException("denied", "denied", 403)
+        vm.loadBuiltinModels(force = true)
+        awaitCondition { vm.state.value.builtinModels == null }
+        assertEquals(false, vm.state.value.builtinModelsLoading)
     }
 }

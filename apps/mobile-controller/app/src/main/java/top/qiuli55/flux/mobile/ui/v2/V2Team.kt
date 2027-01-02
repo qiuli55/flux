@@ -37,7 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.data.Agent
@@ -614,24 +617,36 @@ private fun WorkerApproval(id: String, title: String) {
     var busy by remember(id) { mutableStateOf(false) }
     var error by remember(id) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(id) {
+    LaunchedEffect(id, busy) {
+        if (busy) return@LaunchedEffect
         while (true) {
-            runCatching {
+            val next = try {
                 val api = teamApi()
-                val current = api.getTask(id).pendingDecision?.id
-                card = if (current == null) null else api.listMessages(id).asReversed()
-                    .mapNotNull { parseApprovalCard(it.payload) }.firstOrNull { it.id == current && it.status == "pending" }
+                val current = api.getTask(id).takeIf { it.id == id }?.currentDecisionId()
+                if (current == null) null else api.listMessages(id).asReversed()
+                    .mapNotNull { parseApprovalCard(it.payload) }
+                    .firstOrNull { it.id == current && it.status == "pending" && !it.expired }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
+            currentCoroutineContext().ensureActive()
+            if (!busy) card = next
             delay(3000)
         }
     }
     fun decide(key: String, allow: Boolean) {
         if (busy || key != card?.id) return
         busy = true
+        card = null
+        error = ""
         scope.launch {
             try {
                 teamApi().chooseDecision(id, key, if (allow) "choose" else "reject", if (allow) "允许" else null, null)
                 card = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "审批失败"
             } finally { busy = false }

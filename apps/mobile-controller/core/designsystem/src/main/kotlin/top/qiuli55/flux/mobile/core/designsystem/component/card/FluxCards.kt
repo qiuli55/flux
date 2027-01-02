@@ -106,13 +106,14 @@ fun FluxAssistantEntryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     statusLine: String? = null,
+    compact: Boolean = false,
 ) {
     val colors = FluxTheme.colors
     val shapes = FluxTheme.shapes
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 132.dp)
+            .heightIn(min = if (compact) 80.dp else 132.dp)
             .background(colors.surface, shapes.r20)
             .border(1.dp, colors.line, shapes.r20)
             .fluxCardClick(onClick, shapes.r20, 20)
@@ -126,32 +127,39 @@ fun FluxAssistantEntryCard(
     ) {
         Box(
             modifier = Modifier
-                .padding(top = 21.dp)
+                .padding(top = if (compact) 13.dp else 21.dp)
                 .width(3.dp)
                 .height(42.dp)
                 .background(colors.accent, FluxTheme.shapes.pill),
         )
-        Column(modifier = Modifier.padding(start = 16.dp, top = 21.dp, end = 48.dp, bottom = 16.dp)) {
+        Column(
+            modifier = Modifier.padding(
+                start = 16.dp, top = if (compact) 12.dp else 21.dp,
+                end = 48.dp, bottom = if (compact) 12.dp else 16.dp,
+            ),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FluxRecognitionMark(size = 28.dp)
                 Spacer(modifier = Modifier.width(16.dp))
-                Text(text = title, style = FluxTheme.type.serifEntry, color = colors.ink)
+                Text(text = title, style = if (compact) FluxTheme.type.label else FluxTheme.type.serifEntry, color = colors.ink)
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (compact) 4.dp else 10.dp))
             Text(text = subtitle, style = FluxTheme.type.bodyS, color = colors.ink)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = statusLine ?: description,
-                style = FluxTheme.type.meta,
-                color = colors.secondary,
-            )
+            if (!compact || !statusLine.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = statusLine ?: description,
+                    style = FluxTheme.type.meta,
+                    color = colors.secondary,
+                )
+            }
         }
         Icon(
             imageVector = FluxIcons.next,
             contentDescription = null,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 29.dp, end = 15.dp)
+                .padding(top = if (compact) 15.dp else 29.dp, end = 15.dp)
                 .size(22.dp),
             tint = colors.accent,
         )
@@ -160,7 +168,12 @@ fun FluxAssistantEntryCard(
 
 // ------------------------------------------------------- 6.3.3 最近单聊行
 
-enum class FluxRecentChatState { None, Running, Failed }
+enum class FluxRecentChatState(val label: String, val tone: FluxChipTone) {
+    None("", FluxChipTone.Neutral),
+    Running("进行中", FluxChipTone.Accent),
+    AwaitingDecision("待确认", FluxChipTone.Warn),
+    Failed("失败", FluxChipTone.Error),
+}
 
 @Composable
 fun FluxRecentChatRow(
@@ -191,7 +204,7 @@ fun FluxRecentChatRow(
                     role = Role.Button
                     contentDescription = "$title，$subtitle，$time"
                     if (state != FluxRecentChatState.None) {
-                        stateDescription = if (state == FluxRecentChatState.Running) "进行中" else "失败"
+                        stateDescription = state.label
                     }
                 }
                 .padding(start = 22.dp, end = 23.dp, top = 8.dp, bottom = 8.dp),
@@ -232,11 +245,7 @@ fun FluxRecentChatRow(
                 Text(text = time, style = FluxTheme.type.micro, color = colors.secondary)
                 if (state != FluxRecentChatState.None) {
                     Spacer(modifier = Modifier.height(5.dp))
-                    val tone = if (state == FluxRecentChatState.Running) FluxChipTone.Accent else FluxChipTone.Error
-                    FluxStatusChip(
-                        text = if (state == FluxRecentChatState.Running) "进行中" else "失败",
-                        tone = tone,
-                    )
+                    FluxStatusChip(text = state.label, tone = state.tone)
                 }
             }
         }

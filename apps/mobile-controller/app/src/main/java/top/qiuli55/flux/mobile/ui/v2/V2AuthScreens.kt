@@ -66,6 +66,7 @@ import top.qiuli55.flux.mobile.BuildConfig
 import top.qiuli55.flux.mobile.data.AccountSession
 import top.qiuli55.flux.mobile.data.CloudAuthBus
 import top.qiuli55.flux.mobile.data.DeviceInfo
+import top.qiuli55.flux.mobile.data.LOGOUT_UNCONFIRMED
 import top.qiuli55.flux.mobile.data.SESSION_EXPIRED_MESSAGE
 import top.qiuli55.flux.mobile.ui.auth.AccountAccessSheet
 import top.qiuli55.flux.mobile.ui.auth.ForgotFormState
@@ -119,6 +120,8 @@ fun V2LoginScreen(
             ) {
                 if (hint == SESSION_EXPIRED_MESSAGE) {
                     FluxNote(FluxChipTone.Warn, "账号会话已过期", "重新登录后即可继续使用。")
+                } else if (hint == LOGOUT_UNCONFIRMED) {
+                    FluxNote(FluxChipTone.Warn, "请检查登录设备", hint)
                 } else if (hint != null) {
                     FluxNote(FluxChipTone.Error, "连接失败", hint)
                 }
@@ -171,11 +174,14 @@ fun V2LoginScreen(
                 )
                 if (state.mailChecked) {
                     Box(Modifier.align(Alignment.CenterHorizontally)) {
-                        LoginTextLink("注册") { vm.openRegister() }
-                    }
-                    if (state.mailProbeFailed) {
-                        FluxNote(FluxChipTone.Warn, "邮箱服务暂不可用", LoginViewModel.MAIL_PROBE_FAILED_HINT)
-                        LoginTextLink("重试") { vm.retryMailStatus() }
+                        when {
+                            state.mailProbeFailed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Label(LoginViewModel.MAIL_PROBE_FAILED_HINT, 12f, V2Colors.ink(.65f))
+                                LoginTextLink("重试") { vm.retryMailStatus() }
+                            }
+                            state.registrationEnabled -> LoginTextLink("注册") { vm.openRegister() }
+                            else -> Label("暂未开放邮箱注册", 12f, V2Colors.ink(.65f))
+                        }
                     }
                 }
                 if (onCheckUpdate != null) {
@@ -255,7 +261,7 @@ private fun RegisterSheet(
             title = "注册 Flux 账号",
             subtitle = when {
                 mailProbeFailed -> "网络异常，无法确认邮件服务是否开启，请返回重试"
-                mailEnabled -> "验证邮箱后即可登录，同一账号下的设备会自动连接"
+                mailEnabled -> "验证邮箱后即可登录，再选择在线设备"
                 else -> "当前邮件服务未开启，可直接注册"
             },
             onClose = onDismiss,
@@ -468,18 +474,14 @@ fun V2DeviceScreen(
                 item {
                     FluxNote(
                         FluxChipTone.Neutral,
-                        "这个账号下还没有设备",
-                        "在电脑端登录同一个 Flux 账号，等设备在线后刷新列表。",
+                        "还没有连接设备",
+                        DeviceInfo.DESKTOP_SETUP,
                     )
                 }
             }
             items(state.devices, key = { it.deviceId }) { device ->
                 val connecting = state.busyAction == "device:${device.deviceId}"
-                val availability = when {
-                    connecting -> "正在验证后端连接"
-                    device.isOnline -> "在线"
-                    else -> "离线，电脑开启 Flux 后可选"
-                }
+                val availability = if (connecting) "正在验证后端连接" else device.connectionHint
                 FluxOptionCard(
                     title = device.name.ifBlank { device.deviceId.take(8) },
                     selected = device.deviceId == account?.deviceId,
