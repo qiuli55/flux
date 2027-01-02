@@ -1594,11 +1594,20 @@ def test_codex_pool_reuses_the_app_server_process(
 
 def test_pending_cli_handoff(settings: Settings, tmp_path: Path, db_schema: None) -> None:
     """Use the real runtime and subprocess protocol, with a deterministic model stub."""
+    # Let the first turn finish only after both requests have been accepted.
+    # Fixed sleeps race slow Windows workers and make later turns easy to miss.
     script = _COMPLETED_SCRIPT.replace(
         'elif method == "thread/start":', 'elif method in ("thread/start", "thread/resume"):'
     ).replace(
         'elif method == "turn/start":',
-        'elif method == "turn/start":\n        import time; time.sleep(0.5)',
+        """elif method == "turn/start":
+        import time
+        from pathlib import Path
+        deadline = time.monotonic() + 15
+        while not Path(__file__).with_suffix(".queued").exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("queue was not populated")
+            time.sleep(0.02)""",
     )
     binary = _write_script(tmp_path / "queue-codex", script)
     with _cli_app(settings, tmp_path, binary) as client:
@@ -1607,20 +1616,39 @@ def test_pending_cli_handoff(settings: Settings, tmp_path: Path, db_schema: None
         started = _start_task(client, _create_cli_agent(client, RUNTIME_CODEX))
         task = started["task"]
         url = f"{PREFIX}/tasks/{task['id']}"
-        for name, mode in (("B", "queue"), ("C", "soft_priority")):
-            result = client.post(
-                url + "/pending", json=dict(content=name, mode=mode, client_message_id=name)
-            )
-            assert result.status_code == 200, result.text
-            assert client.get(url).json()["data"]["run_id"] == task["run_id"]
-        seen = [task["run_id"]]
-        for _ in range(180):
-            current = client.get(url).json()["data"]
-            if current["run_id"] and current["run_id"] not in seen:
-                seen.append(current["run_id"])
-            if len(seen) == 3 and current["status"] == "completed":
-                break
-            time.sleep(0.04)
-        assert len(seen) == 3 and current["status"] == "completed", current
-        messages = client.get(url + "/messages").json()["data"]
+        try:
+            for name, mode in (("B", "queue"), ("C", "soft_priority")):
+                result = client.post(
+                    url + "/pending", json=dict(content=name, mode=mode, client_message_id=name)
+                )
+                assert result.status_code == 200, result.text
+                assert client.get(url).json()["data"]["run_id"] == task["run_id"]
+            queued = client.get(url + "/pending").json()["data"]["items"]
+            assert [item["client_message_id"] for item in queued] == ["C", "B"]
+        finally:
+            (tmp_path / "queue-codex.queued").touch()
+
+        # A GET of the task only sees the latest run. Use persisted terminal
+        # messages so a fast handoff cannot skip the middle run between polls.
+        for count in range(1, 4):
+            deadline = time.monotonic() + 15
+            while True:
+                messages = client.get(url + "/messages").json()["data"]
+                finished = [m["payload"] for m in messages if m["kind"] == "run_finished"]
+                assert all(item["status"] == "completed" for item in finished), finished
+                if len(finished) >= count:
+                    break
+                if time.monotonic() >= deadline:
+                    current = client.get(url).json()["data"]
+                    pytest.fail(
+                        f"Timed out waiting for turn {count}, got {len(finished)} results, "
+                        f"status={current['status']}, run={current['run_id']}"
+                    )
+                time.sleep(0.05)
+        runs = [item["run_id"] for item in finished]
+        assert len(runs) == len(set(runs)) == 3 and all(runs)
+        assert runs[0] == task["run_id"]
+        current = client.get(url).json()["data"]
+        assert current["run_id"] == runs[-1] and current["status"] == "completed", current
         assert [m["content"] for m in messages if m["role"] == "user"][-2:] == ["C", "B"]
+        assert client.get(url + "/pending").json()["data"]["items"] == []
