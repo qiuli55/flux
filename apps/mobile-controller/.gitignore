@@ -16,3 +16,9 @@ remote-artifacts/
 *.keystore
 # 本地签名参数（keystore 路径/口令），机器相关，禁止入库
 signing.properties
+# Local Android verification caches; never publish build outputs or machine settings.
+.account-build/
+.mobile-creation-build/
+build-logic/.account-build/
+build-logic/build-before-mobile-creation-validation/
+build-logic/build-before-readonly-repair/

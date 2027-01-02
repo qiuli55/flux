@@ -62,6 +62,30 @@ def test_plan_preserves_previous_file_if_permissions_cannot_be_set(
     assert list(tmp_path.iterdir()) == [record]
 
 
+def test_assistant_running_message_strategy_is_persistent(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    container = client.app.state.container
+    monkeypatch.setattr(container.assistant_coordinator, "_directory", tmp_path)
+
+    initial = client.get(f"{TASKS}/assistant-settings")
+    assert initial.status_code == 200, initial.json()
+    assert initial.json()["data"]["preferences"]["running_message_strategy"] == "queue"
+
+    updated = client.put(
+        f"{TASKS}/assistant-settings", json={"running_message_strategy": "soft_priority"}
+    )
+    assert updated.status_code == 200, updated.json()
+    assert updated.json()["data"]["preferences"]["running_message_strategy"] == "soft_priority"
+    saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+    assert saved["running_message_strategy"] == "soft_priority"
+
+    invalid = client.put(
+        f"{TASKS}/assistant-settings", json={"running_message_strategy": "interrupt"}
+    )
+    assert invalid.status_code == 422
+
+
 def test_assistant_reads_history_and_creates_a_separate_pending_task(
     client: TestClient, settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

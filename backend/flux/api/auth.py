@@ -33,10 +33,10 @@ from __future__ import annotations
 import hmac
 from urllib.parse import urlparse
 
-from fastapi import Request, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from flux.api.deps import get_container
+from flux.api.deps import get_settings_dep
 from flux.cloud.owner import load_owner
 from flux.cloud.session import verify_hs256
 from flux.config import Settings
@@ -194,12 +194,11 @@ def validate_auth_configuration(settings: Settings) -> None:
 def require_rest_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+    settings: Settings = Depends(get_settings_dep),
 ) -> None:
     """`/api/v1` 的统一鉴权依赖。"""
     if not same_origin_request(request):
         raise AuthenticationError("跨站请求被拒绝")
-
-    settings = get_container(request).settings
     provided = (
         credentials.credentials.strip()
         if credentials is not None and credentials.credentials.strip()

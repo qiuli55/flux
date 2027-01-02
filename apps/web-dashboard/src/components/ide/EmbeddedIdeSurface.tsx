@@ -21,7 +21,7 @@ export function EmbeddedIdeSurface({ projectId, taskId, changeId }: {
       return { x, y, width, height };
     };
     const updateVisibility = () => {
-      const blocked = Boolean(document.querySelector(".fx-overlay, .flux-workspace-menu"));
+      const blocked = Boolean(document.querySelector(".fx-overlay, .flux-workspace-menu, .flx-pop-menu"));
       if (blocked) {
         if (shown) {
           shown = false;

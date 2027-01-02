@@ -853,10 +853,13 @@ class V2StreamUiTest {
             stream = finished.copy(revision = 6)
         }
         command.assertDoesNotExist()
-        // 收尾后阶段正文继续可见，用户可以切换到详细模式回看原始顺序。
+        // 收尾后仍可展开聚合阶段回看思考和命令，不再提供密度切换。
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
         progressNode.assertIsDisplayed()
-        rule.onNodeWithText("详细").performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("聚合").assertDoesNotExist()
+        rule.onNodeWithText("详细").assertDoesNotExist()
+        rule.onNodeWithText("极简").assertDoesNotExist()
+        phase.performSemanticsAction(SemanticsActions.OnClick)
         // 展开后内容变高，先滚回列表底部，让最终答复回到改动卡片上方。
         rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performTouchInput { swipeUp() }
         rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()
@@ -989,5 +992,46 @@ class V2StreamUiTest {
 
         rule.runOnIdle { stopping = true }
         rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `main button switches from send to stop then idle and stopping`() {
+        var sends = 0
+        var stops = 0
+        var running by mutableStateOf(false)
+        var sendEnabled by mutableStateOf(true)
+        var stopping by mutableStateOf(false)
+        rule.setContent {
+            ChatSendButton(
+                running = running,
+                sendEnabled = sendEnabled,
+                stopping = stopping,
+                onSend = { sends++ },
+                onStop = { stops++ },
+            )
+        }
+
+        rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals(0, stops)
+            sendEnabled = false
+            running = true
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).performClick()
+        rule.runOnIdle {
+            assertEquals(1, stops)
+            running = false
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
+        rule.runOnIdle {
+            sendEnabled = true
+            stopping = true
+        }
+        rule.onNodeWithTag(V2ComposerTags.SEND).assertIsNotEnabled()
+        rule.runOnIdle {
+            assertEquals(1, sends)
+            assertEquals(1, stops)
+        }
     }
 }

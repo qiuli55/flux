@@ -102,20 +102,30 @@ class DraftStore(
         attachments: List<UploadedAttachment>,
     ): ScopedDraft {
         val prev = load(scope)
-        val cleanText = text.trim()
-        val attIds = attachments.map { it.id }
-        val keepPending = !prev.pendingRequestId.isNullOrBlank() &&
-            prev.pendingText == cleanText &&
-            prev.pendingAttachmentIds == attIds
         val next = ScopedDraft(
             text = text,
             attachments = attachments,
-            pendingRequestId = if (keepPending) prev.pendingRequestId else null,
-            pendingText = if (keepPending) prev.pendingText else null,
-            pendingAttachmentIds = if (keepPending) prev.pendingAttachmentIds else emptyList(),
+            // 首个请求在途时允许继续输入。新草稿不能抹掉旧请求的幂等键；
+            // 下次发送内容不同时，preparePendingRequestId() 会生成新键。
+            pendingRequestId = prev.pendingRequestId,
+            pendingText = prev.pendingText,
+            pendingAttachmentIds = prev.pendingAttachmentIds,
         )
         save(scope, next)
         return next
+    }
+
+    /** 首条消息已创建任务，只结束旧幂等操作，保留用户在等待期间输入的新草稿。 */
+    fun clearPendingRequest(scope: DraftScope) {
+        val current = load(scope)
+        save(
+            scope,
+            current.copy(
+                pendingRequestId = null,
+                pendingText = null,
+                pendingAttachmentIds = emptyList(),
+            ),
+        )
     }
 
     /**

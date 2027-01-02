@@ -16,7 +16,7 @@ import { MessageActions } from "../aui/message-actions-clean";
 import { Loading, Skeleton } from "../aui/skeleton-clean";
 import { Spinner } from "../aui/spinner-clean";
 import { ThinkingLoader } from "../aui/thinking-loader-clean";
-import { StreamStatusLine, StreamTimeline } from "../stream/StreamTimeline";
+import { StreamTimeline } from "../stream/StreamTimeline";
 import { dedupeStreamText, ensureRunningSnapshot, type StreamSnapshot } from "../stream/streamModel";
 import { useRunCompletionNotify } from "../stream/useRunCompletionNotify";
 import { presentMessage, StructuredMessageCard } from "./MessageCards";
@@ -73,20 +73,17 @@ function ClarifyBlock({
 
 interface Props {
   taskId: string | null;
+  agentName?: string;
   messages: TaskMessage[];
   hasMore: boolean;
   loading: boolean;
   loadingOlder: boolean;
   error: string | null;
   sending: boolean;
-  sendingHint: string;
   /** 当前任务的实时工作流（思考 / 命令 / 正文 + Working 状态行） */
   stream?: StreamSnapshot;
   /** 任务是否正在执行：还没有任何增量时也要显示 Working 状态行 */
   running?: boolean;
-  /** 停止本轮执行（Esc / 状态行按钮） */
-  onStop?: () => void;
-  stopping?: boolean;
   onLoadOlder: () => void;
   onCopy: (text: string) => void;
   onQuote: (text: string) => void;
@@ -94,17 +91,15 @@ interface Props {
 
 export function SoloChat({
   taskId,
+  agentName = "flux",
   messages,
   hasMore,
   loading,
   loadingOlder,
   error,
   sending,
-  sendingHint,
   stream,
   running = false,
-  onStop,
-  stopping,
   onLoadOlder,
   onCopy,
   onQuote,
@@ -312,10 +307,9 @@ export function SoloChat({
     updateThumb();
   };
 
-  const showStatus = Boolean(visibleStream && (visibleStream.live || visibleStream.stages.length > 0));
 
   return (
-    <div className={`chat-wrap${showStatus ? " has-status" : ""}`} ref={wrapRef}>
+    <div className="chat-wrap" ref={wrapRef}>
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="chat" ref={chatRef}>
           {loading ? (
@@ -380,7 +374,7 @@ export function SoloChat({
                 )}
                 <div className="msg-body">
                   <div className="msg-meta">
-                    {isUser ? "你" : "Flux"} · {clockOf(message.created_at)}
+                    {isUser ? "你" : agentName} · {clockOf(message.created_at)}
                   </div>
                   {card ? (
                     <StructuredMessageCard card={card} content={message.content} />
@@ -503,9 +497,8 @@ export function SoloChat({
             <div className="msg msg-typing">
               <span className="ava ava-flux">{FLUX_AVATAR}</span>
               <div className="msg-body">
-                <div className="msg-meta">Flux</div>
+                <div className="msg-meta">{agentName}</div>
                 <ThinkingLoader variant="plain" size="sm" phases={["正在思考"]} />
-                <div className="msg-text dim">{sendingHint}</div>
               </div>
             </div>
           ) : null}
@@ -529,9 +522,6 @@ export function SoloChat({
       >
         回到最新 ↓
       </button>
-      {showStatus && visibleStream ? (
-        <StreamStatusLine snapshot={visibleStream} onStop={onStop} stopping={stopping} />
-      ) : null}
     </div>
   );
 }

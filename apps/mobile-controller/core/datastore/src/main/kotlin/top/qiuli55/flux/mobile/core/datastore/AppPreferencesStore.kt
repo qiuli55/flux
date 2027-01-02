@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.map
 data class InteractionPreferences(
     val haptics: Boolean = true,
     val reduceMotion: Boolean = false,
+    val softQueueInterrupt: Boolean = false,
 )
 
 /**
@@ -39,6 +40,7 @@ class AppPreferencesStore(
         InteractionPreferences(
             haptics = prefs[PrefKeys.App.HAPTICS] ?: true,
             reduceMotion = prefs[PrefKeys.App.REDUCE_MOTION] ?: false,
+            softQueueInterrupt = prefs[PrefKeys.App.SOFT_QUEUE_INTERRUPT] ?: false,
         )
     }
 
@@ -48,6 +50,10 @@ class AppPreferencesStore(
 
     suspend fun setReduceMotion(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[PrefKeys.App.REDUCE_MOTION] = enabled }
+    }
+
+    suspend fun setSoftQueueInterrupt(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[PrefKeys.App.SOFT_QUEUE_INTERRUPT] = enabled }
     }
 
     val pasteAlwaysInline: Flow<Boolean> = preferences.map { prefs ->

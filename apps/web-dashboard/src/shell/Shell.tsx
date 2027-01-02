@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { getAuth } from "../api/auth";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
 import { useDesktopWorkspace } from "../app/DesktopWorkspace";
 import { platform } from "../app/platform";
@@ -20,7 +21,6 @@ import { setPref, usePrefs } from "./prefs";
 import { WorkspaceContent } from "./WorkspaceContent";
 import { WorkspacePicker } from "../components/workspace/WorkspacePicker";
 import { BrandMark } from "../brand/BrandMark";
-import { toast } from "../app/toast";
 
 export function Shell({
   view,
@@ -29,7 +29,13 @@ export function Shell({
   view: View;
   navigate: (v: View) => void;
 }) {
+  const navigateWithSection = (next: View, section: string) => {
+    routerNavigate({ pathname: window.location.pathname, search: new URLSearchParams({ section }).toString() }, { replace: false });
+    navigate(next);
+  };
+  const accountName = getAuth()?.user?.username || "Flux 账号";
   const prefs = usePrefs();
+  const routerNavigate = useNavigate();
   const workspace = useDesktopWorkspace();
   const desktop = Boolean(workspace);
   const embedded = view === "solo" || view === "ide";
@@ -38,7 +44,6 @@ export function Shell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [extMenuOpen, setExtMenuOpen] = useState(false);
-  const [nativeBusy, setNativeBusy] = useState(false);
   const navigationRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
   const appMenuBtnRef = useRef<HTMLButtonElement>(null);
@@ -193,21 +198,16 @@ export function Shell({
             <Icon name="grid" />
             <span>收起导航</span>
           </button>
-          <div className="flx-instance">
+          <button type="button" className="flx-instance" aria-label="账号设置" title="账号设置" onClick={() => navigateWithSection("settings", "account")}>
             <span className="flx-instance-avatar"><BrandMark /></span>
             <span>
-              Flux 工作台
+              {accountName}
               <small>
-                {platform.label} ·{" "}
-                {health.data
-                  ? "已连接"
-                  : health.isPending
-                    ? "正在连接"
-                    : "连接中断"}
+                账号、订阅与内置模型
               </small>
             </span>
-            <i className={health.data ? "is-online" : ""} />
-          </div>
+            <Icon name="chevron" />
+          </button>
         </div>
       </aside> : null}
       <div className="flx-body" inert={mobileOpen}>
@@ -270,6 +270,19 @@ export function Shell({
                               ))}
                             </div>
                           ))}
+                          <div className="flx-pop-section">
+                            <div className="flx-pop-caption">工作区与账号</div>
+                            {view === "solo" ? <button type="button" role="menuitem" onClick={() => { setAppMenuOpen(false); queueSoloIntent("tools"); }}><Icon name="panelright" /><span>打开侧边栏</span></button> : null}
+                            {view === "ide" && workspace ? <>
+                              {workspace.embeddedAvailable ? <button type="button" role="menuitem" onClick={() => { workspace.setEmbeddedEnabled(!workspace.embeddedEnabled); setAppMenuOpen(false); }}><Icon name="code" /><span>{workspace.embeddedEnabled ? "Flux 审核界面" : "打开同窗 IDE"}</span></button> : null}
+                              <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleLeft(); setAppMenuOpen(false); }}><Icon name="panelleft" /><span>{workspace.ideLayout.leftOpen ? "收起资源管理器" : "展开资源管理器"}</span></button>
+                              <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleBottom(); setAppMenuOpen(false); }}><Icon name="panelbottom" /><span>切换底部面板</span></button>
+                              <button type="button" role="menuitem" onClick={() => { workspace.ideActions.toggleAgent(); setAppMenuOpen(false); }}><Icon name="panelright" /><span>切换 Flux AI 面板</span></button>
+                              <button type="button" role="menuitem" onClick={() => { setAppMenuOpen(false); openTerminalWindow(); }}><Icon name="terminal" /><span>Agent 终端</span></button>
+                            </> : null}
+                            <button type="button" role="menuitem" onClick={() => { setAppMenuOpen(false); navigateWithSection("settings", "account"); }}><Icon name="user" /><span>账号设置</span></button>
+                            <button type="button" role="menuitem" onClick={() => { setPref("theme", prefs.theme === "light" ? "dark" : "light"); setAppMenuOpen(false); }}><Icon name={prefs.theme === "light" ? "moon" : "sun"} /><span>切换主题</span></button>
+                          </div>
                         </div>
                       </>
                     ) : null}
@@ -299,144 +312,7 @@ export function Shell({
             <kbd>{platform.modifier} K</kbd>
           </button>
           <div className="flx-topbar-right">
-            {desktop && view === "ide" && workspace ? (
-              workspace.embeddedEnabled ? (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-xs"
-                  aria-pressed={true}
-                  onClick={() => workspace.setEmbeddedEnabled(false)}
-                >
-                  Flux 审核界面
-                </button>
-              ) : (
-                <>
-                  <div className="flx-layout-group" role="group" aria-label="面板布局">
-                    <button
-                      type="button"
-                      className="fx-iconbtn"
-                      aria-label="切换侧边栏"
-                      aria-pressed={workspace.ideLayout.leftOpen}
-                      title={`切换左侧边栏 (${platform.modifier}B)`}
-                      onClick={workspace.ideActions.toggleLeft}
-                    >
-                      <Icon name="panelleft" />
-                    </button>
-                    <button
-                      type="button"
-                      className="fx-iconbtn"
-                      aria-label="切换底部面板"
-                      aria-pressed={workspace.ideLayout.bottomOpen}
-                      title={`切换底部面板 (${platform.modifier}J)`}
-                      onClick={workspace.ideActions.toggleBottom}
-                    >
-                      <Icon name="panelbottom" />
-                    </button>
-                    <button
-                      type="button"
-                      className="fx-iconbtn"
-                      aria-label="Flux AI 对话"
-                      aria-pressed={workspace.ideLayout.agentOpen}
-                      title="切换右侧 Flux AI 面板"
-                      onClick={workspace.ideActions.toggleAgent}
-                    >
-                      <Icon name="panelright" />
-                    </button>
-                  </div>
-                  <div className="flx-pop-anchor">
-                    <button
-                      ref={extMenuBtnRef}
-                      type="button"
-                      className={`flx-ext-trigger${extMenuOpen ? " is-open" : ""}`}
-                      aria-label="外部开发工具"
-                      aria-expanded={extMenuOpen}
-                      title="同窗 IDE、独立窗口与 Agent 终端"
-                      onClick={() => {
-                        setAppMenuOpen(false);
-                        setExtMenuOpen((prev) => !prev);
-                      }}
-                    >
-                      <Icon name="external" />
-                      <span>外部工具</span>
-                      <Icon name="chevdown" />
-                    </button>
-                    {extMenuOpen ? (
-                      <>
-                        <button
-                          type="button"
-                          className="flx-pop-backdrop"
-                          aria-label="关闭外部工具菜单"
-                          onClick={() => setExtMenuOpen(false)}
-                        />
-                        <div className="flx-pop-menu flx-ext-menu" role="menu" aria-label="外部开发工具">
-                          {workspace.embeddedAvailable ? (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setExtMenuOpen(false);
-                                workspace.setEmbeddedEnabled(true);
-                              }}
-                            >
-                              <Icon name="code" />
-                              <span>
-                                同窗 IDE
-                                <small>在当前窗口内打开 Code-OSS</small>
-                              </span>
-                            </button>
-                          ) : null}
-                          {platform.desktop?.openNativeIde ? (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={nativeBusy}
-                              onClick={async () => {
-                                if (!platform.desktop?.openNativeIde || nativeBusy) return;
-                                setExtMenuOpen(false);
-                                setNativeBusy(true);
-                                try {
-                                  await platform.desktop.openNativeIde({
-                                    projectId: workspace.projectId ?? undefined,
-                                    taskId: workspace.taskId ?? undefined,
-                                  });
-                                } catch (error) {
-                                  const message = error instanceof Error
-                                    ? error.message.replace(/^Error invoking remote method .*?: Error: /, "")
-                                    : "无法打开 Flux IDE";
-                                  toast(message, "error");
-                                } finally {
-                                  setNativeBusy(false);
-                                }
-                              }}
-                            >
-                              <Icon name="external" />
-                              <span>
-                                打开 Flux IDE
-                                <small>在独立 Code-OSS 窗口打开</small>
-                              </span>
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setExtMenuOpen(false);
-                              openTerminalWindow();
-                            }}
-                          >
-                            <Icon name="terminal" />
-                            <span>
-                              Agent 终端
-                              <small>实时观察与接管 AI 命令</small>
-                            </span>
-                          </button>
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-                </>
-              )
-            ) : (
+            {(
               <button
                 className="fx-iconbtn"
                 aria-label="打开 Agent 终端"

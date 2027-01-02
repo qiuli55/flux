@@ -52,6 +52,7 @@
 .flux-desktop-login .flux-login-reveal { position: absolute; right: 5px; top: 5px; bottom: 5px; padding: 0 12px; background: transparent; border: 0; border-radius: 5px; color: var(--tn-text-3); font-size: 11px; }
 .flux-login-reveal:hover { color: var(--tn-text); background: var(--tn-bg-2); }
 .flux-login-submit, .flux-login-browser { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 46px; border-radius: 8px; position: relative; font-size: 13px !important; text-decoration: none; }
+.flux-login-providers { display: grid; gap: 10px; }
 .flux-login-submit { color: var(--tn-on-accent); background: var(--tn-accent); border: 1px solid var(--tn-accent); margin-top: 4px; }
 .flux-login-submit:hover:not(:disabled) { filter: brightness(.94); }
 .flux-login-submit > span:last-child, .flux-login-browser > span:last-child { position: absolute; right: 16px; font-size: 17px; }

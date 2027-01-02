@@ -54,7 +54,10 @@ MOCK_OFFER: dict[str, Any] = {
     "display_name": "示例代码模型",
     "model_id": "demo-code",
     "wire_api": "chat",
-    "routes": [{"runtime": "opencode", "backend": "sdk", "modes": ["normal"]}],
+    "routes": [
+        {"runtime": "dsh", "backend": "dsh", "modes": ["normal"]},
+        {"runtime": "opencode", "backend": "sdk", "modes": ["normal"]},
+    ],
     "context_window": 131072,
     "max_output": 4096,
     "capabilities": {

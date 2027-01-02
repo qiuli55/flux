@@ -566,6 +566,9 @@ fun V2TaskChatScreen(
     onOpenConversationSource: (String) -> Unit = {},
     draftAccountKey: String = "local",
     draftNodeKey: String = "default",
+    builtinStatus: top.qiuli55.flux.mobile.data.BuiltinModelStatus? = null,
+    builtinStatusError: String? = null,
+    onRefreshBuiltin: () -> Unit = {},
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
@@ -774,9 +777,14 @@ fun V2TaskChatScreen(
             agentOptions = if (canSwitchAgent) agentOptionsForChat else emptyList(),
             onSwitchAgent = { vm.switchAgent(it) },
             // 当前 Agent 支持的模型下拉（原生模型 + 密钥库模型），跟随待切换 Agent。
-            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId, chat.permissionMode,
-                task?.pendingAgentId == null, taskId, device) + modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
+            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId,
+                task?.pendingAgentId == null, draftAccountKey, draftNodeKey, builtinStatus, builtinStatusError) +
+                modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
             onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
+            onRefreshModels = onRefreshBuiltin,
+            onSwitchBuiltinModel = {
+                vm.switchModel(it.model, null, it.builtin, useNormalMode = true)
+            },
             contextUsage = usage,
             contextPromptVisible = contextPromptVisible,
             onContinueContext = { vm.continueInCurrentChat() },
@@ -924,8 +932,8 @@ internal fun TaskMessage.toV2Message(): V2Message? {
         }
     }
     if (text.isEmpty()) return null
-    // run_finished 携带 run_id：答案气泡上方据此显示「任务耗时」入口
-    val runId = if (kind == "run_finished") payloadRunId(payload) else ""
+    // 同一 Run 的进度、重试提示与最终答复共用一个作者标题。
+    val runId = payloadRunId(payload)
     val root = payload as? JsonObject
     val delegated = root?.get("delegated_task") as? JsonObject
     return V2Message(

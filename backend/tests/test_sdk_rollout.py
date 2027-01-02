@@ -27,7 +27,7 @@ def test_fine_grained_sdk_routing_replaces_coarse_toggle() -> None:
     s_default = Settings()
     assert not sdk_enabled_for(s_default, "opencode")
     assert execution_backend_for(s_default, "dsh") == "dsh"
-    assert execution_backend_for(s_default, "opencode") == "cli"
+    assert execution_backend_for(s_default, "opencode") == "legacy_cli"
 
     s_partial = Settings(sdk_enabled_runtimes="opencode,codex")
     assert parse_sdk_enabled_runtimes(s_partial) == frozenset({"opencode", "codex"})
@@ -35,7 +35,7 @@ def test_fine_grained_sdk_routing_replaces_coarse_toggle() -> None:
     assert sdk_enabled_for(s_partial, "codex")
     assert not sdk_enabled_for(s_partial, "claude-code")
     assert execution_backend_for(s_partial, "opencode") == "sdk"
-    assert execution_backend_for(s_partial, "claude-code") == "cli"
+    assert execution_backend_for(s_partial, "claude-code") == "legacy_cli"
 
     s_all = Settings(agent_sdk_only=True)
     assert sdk_enabled_for(s_all, "claude-code")

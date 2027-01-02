@@ -191,7 +191,6 @@ fun ArtifactsScreen(
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 CreationSearch(query) { query = it }
-                if (query.isBlank() && state.artifacts.isEmpty()) ZoneResponsibilityBanner(state.filter)
             }
 
             if (state.error != null || state.notice != null) {
@@ -227,20 +226,23 @@ fun ArtifactsScreen(
                 }
                 state.filter == FILTER_ALL -> {
                     val zoneOrder = listOf(
-                        Triple(FILTER_PAGE, "交互页面", "可运行 HTML / 3D / WebGL / 交互组件"),
-                        Triple(FILTER_DESIGN, "设计稿 / 画布", "静态视觉稿与多屏画板"),
-                        Triple(FILTER_DOC, "文档", "Markdown 报告与方案"),
+                        FILTER_PAGE to "交互页面",
+                        FILTER_DESIGN to "设计稿 / 画布",
+                        FILTER_DOC to "文档",
                     )
-                    zoneOrder.forEach { (zoneType, zoneTitle, zoneDesc) ->
+                    zoneOrder.forEach { (zoneType, zoneTitle) ->
                         val group = visible.filter { it.type == zoneType }
                         if (group.isNotEmpty()) {
                             item(
                                 key = "header:$zoneType",
                                 span = { GridItemSpan(maxLineSpan) },
                             ) {
-                                ZoneSectionHeader(
-                                    title = "$zoneTitle（${group.size}）",
-                                    subtitle = zoneDesc,
+                                Label(
+                                    "$zoneTitle（${group.size}）",
+                                    12.5f,
+                                    V2Colors.ink(.88f),
+                                    FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
                             items(
@@ -280,46 +282,6 @@ fun ArtifactsScreen(
                 onOpenDesignStudio()
             },
         )
-    }
-}
-
-@Composable
-private fun ZoneResponsibilityBanner(filter: String) {
-    val (title, body) = when (filter) {
-        FILTER_PAGE -> "交互页面区 · 可运行" to
-            "存放可运行的单文件网页、3D / WebGL / Three.js / Canvas、动画与生成式交互组件（点开直接运行）。"
-        FILTER_DESIGN -> "设计稿 / 画布区 · 静态视觉稿" to
-            "存放 Luma 设计工作室的静态 UI 视觉稿、线框图与多屏画板，不与可运行网页混放。"
-        FILTER_DOC -> "文档区 · Markdown" to
-            "存放技术方案、分析报告、规格说明与复盘笔记，专注长文结构化阅读。"
-        else -> "创作三分区 · 各司其职" to
-            "交互页面（可运行 HTML / 3D）、设计稿 / 画布（静态视觉稿）、文档（Markdown）按区分组展示，互不串区。"
-    }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(V2Colors.ink(.035f))
-            .border(1.dp, V2Colors.ink(.07f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Label(title, 11.5f, V2Colors.ink(.86f), FontWeight.SemiBold)
-        Spacer(Modifier.height(3.dp))
-        Label(body, 10f, V2Colors.ink(.50f), maxLines = 3)
-    }
-}
-
-@Composable
-private fun ZoneSectionHeader(title: String, subtitle: String) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Label(title, 12.5f, V2Colors.ink(.88f), FontWeight.SemiBold)
-        Spacer(Modifier.width(8.dp))
-        Label(subtitle, 10f, V2Colors.ink(.42f), maxLines = 1)
     }
 }
 

@@ -309,7 +309,7 @@ private fun TeamJobCard(
     }
 }
 
-/** 「我的 → 团队模式」：子 Agent 池配置（Agent / 模型 / 启用 / 并发上限）。 */
+/** 「我的 → 团队模式」：可复用的执行配置与独立的运行并发上限。 */
 @Composable
 internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -359,14 +359,26 @@ internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
             Text("团队模式", style = FluxTheme.type.titleL, color = FluxTheme.colors.ink)
             Spacer(Modifier.height(6.dp))
             Text(
-                "在对话加号里开启 Swarm。成员留空时跟随主对话的 Agent 和模型。默认最多同时运行 5 个，按需分配，最高 15 个。",
+                "在对话加号里开启 Swarm，主对话即可拆分并委派子任务。",
+                style = FluxTheme.type.caption,
+                color = FluxTheme.colors.secondary,
+            )
+            Spacer(Modifier.height(18.dp))
+            Label("执行配置", 13f, V2Colors.ink(.90f), FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "成员留空时跟随主对话，包括 Flux 内置模型，无需添加 Agent。添加成员后，多个子任务会循环使用这些 Agent、模型和 Key 配置。",
                 style = FluxTheme.type.caption,
                 color = FluxTheme.colors.secondary,
             )
             Spacer(Modifier.height(12.dp))
             when {
                 members == null -> Text("正在加载…", style = FluxTheme.type.caption, color = FluxTheme.colors.secondary)
-                agents.isEmpty() -> Text("还没有可用的执行 Agent，请先在设备上接入。", style = FluxTheme.type.caption, color = FluxTheme.colors.secondary)
+                agents.isEmpty() -> Text(
+                    "当前没有可添加的执行 Agent，可以保持留空并直接保存。",
+                    style = FluxTheme.type.caption,
+                    color = FluxTheme.colors.secondary,
+                )
             }
             members?.forEachIndexed { index, member ->
                 TeamMemberEditor(
@@ -392,28 +404,41 @@ internal fun TeamSettingsSheet(onDismiss: () -> Unit) {
                         .padding(vertical = 8.dp),
                 )
             }
+            Spacer(Modifier.height(18.dp))
+            Label("运行限制", 13f, V2Colors.ink(.90f), FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "最大并行只限制同时运行的子任务数，不要求等于成员数。超出名额的子任务会等待空位。",
+                style = FluxTheme.type.caption,
+                color = FluxTheme.colors.secondary,
+            )
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Label("最大并行", 12.5f, V2Colors.ink(.75f))
-                Spacer(Modifier.width(12.dp))
-                Label("−", 16f, V2Colors.ink(.60f), modifier = Modifier.clickable {
-                    maxParallel = (maxParallel - 1).coerceAtLeast(1)
-                }.padding(horizontal = 10.dp, vertical = 4.dp))
-                Label("$maxParallel", 13f, V2Colors.ink(.90f), FontWeight.SemiBold)
-                Label("+", 15f, V2Colors.ink(.60f), modifier = Modifier.clickable {
-                    maxParallel = (maxParallel + 1).coerceAtMost(15)
-                }.padding(horizontal = 10.dp, vertical = 4.dp))
                 Spacer(Modifier.weight(1f))
+                Label("−", 18f, V2Colors.ink(.70f), modifier = Modifier.clickable {
+                    maxParallel = (maxParallel - 1).coerceAtLeast(1)
+                }.padding(horizontal = 14.dp, vertical = 8.dp))
+                Label("$maxParallel", 13f, V2Colors.ink(.90f), FontWeight.SemiBold)
+                Label("+", 17f, V2Colors.ink(.70f), modifier = Modifier.clickable {
+                    maxParallel = (maxParallel + 1).coerceAtMost(15)
+                }.padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(V2Colors.accent.copy(alpha = if (saving || members == null) .35f else 1f))
+                    .clickable(enabled = !saving && members != null) { save() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Label(
                     if (saving) "保存中…" else "保存团队配置",
-                    12.5f,
-                    V2Colors.accent,
-                    FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .border(1.dp, V2Colors.accent.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                        .clickable(enabled = !saving && members != null) { save() }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    13f,
+                    V2Colors.actionInk,
+                    FontWeight.SemiBold,
                 )
             }
         }

@@ -15,7 +15,7 @@ object FluxEnv {
     private val _accountExpired = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 1)
     internal val accountExpired = _accountExpired.asSharedFlow()
 
-    private val accountSessions = AccountSessions(
+    private var accountSessions = AccountSessions(
         mutex = refreshMutex,
         read = { settings.account.first() },
         save = { previous, renewed -> settings.saveRenewedAccount(previous, renewed) },
@@ -26,6 +26,17 @@ object FluxEnv {
         checkAccess = { session -> CloudApi(session.cloudUrl).checkAccess(session.accessToken) },
     )
 
+    @androidx.annotation.VisibleForTesting
+    fun installForTest(
+        read: suspend () -> AccountSession?,
+        save: suspend (AccountSession, AccountSession) -> Boolean,
+        expire: suspend (AccountSession) -> Unit,
+        refresh: suspend (AccountSession) -> AccountSession,
+        checkAccess: suspend (AccountSession) -> Unit,
+    ) {
+        accountSessions = AccountSessions(refreshMutex, read, save, expire, refresh, checkAccess)
+    }
+
     private val apiLock = Any()
     private var cachedApi: FluxApi? = null
     private var cachedConfig: ConnectionConfig? = null
@@ -34,6 +45,11 @@ object FluxEnv {
         if (!::settings.isInitialized) {
             settings = SettingsStore(context.applicationContext)
         }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    fun installSettingsForTest(store: SettingsStore) {
+        settings = store
     }
 
     /**

@@ -32,6 +32,7 @@ from flux.api.v1 import (
     memory,
     models,
     projects,
+    runtime_updates,
     supervisor,
     tasks,
     team,
@@ -49,6 +50,7 @@ api_v1_router.include_router(desktop.router)
 api_v1_router.include_router(billing.router)
 api_v1_router.include_router(keys.router)
 api_v1_router.include_router(installations.router)
+api_v1_router.include_router(runtime_updates.router)
 api_v1_router.include_router(agent_lifecycle.router)
 api_v1_router.include_router(tasks.router)
 api_v1_router.include_router(bot_links.router)

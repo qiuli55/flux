@@ -11,12 +11,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type SubscriptionProfile } from "../../api/client";
 import type {
   AgentCapability,
   AgentCapabilityPatch,
   AgentLifecycleJob,
   Installation,
+  RuntimeInventory,
+  RuntimeInventoryItem,
 } from "../../api/types";
 import { platform } from "../../app/platform";
 import { toast } from "../../app/toast";
@@ -64,24 +66,81 @@ interface AccountStatus {
 }
 
 function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }) {
+  const title = kind === "codex" ? "登录 ChatGPT（Codex 订阅）" : "登录 Claude Code 订阅";
+  const [profiles, setProfiles] = useState<SubscriptionProfile[]>([]);
+  const [selected, select] = useState("");
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    api.subscriptionProfiles(kind)
+      .then(rows => { if (active) setProfiles(rows); })
+      .catch(err => { if (active) setProblem(errorText(err)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [kind]);
+  const add = async () => {
+    if (!name.trim() || creating || loading) return;
+    setCreating(true);
+    setProblem("");
+    try {
+      const row = await api.createSubscriptionProfile(kind, name.trim());
+      setProfiles(rows => [...rows, row]);
+      select(row.id);
+      setName("");
+    } catch (err) {
+      setProblem(errorText(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      title={title}
+      onClose={onClose}
+      footer={<Button onClick={onClose}>关闭</Button>}
+    >
+      <div className="fx-col fx-gap-3">
+        <select aria-label="订阅账号" value={selected} disabled={creating}
+          onChange={event => select(event.target.value)}>
+          <option value="">默认账号</option>
+          {profiles.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        </select>
+        <div style={{display: "flex", gap: 8}}>
+          <Input aria-label="账号名称" placeholder="账号名称，例如工作账号" maxLength={128}
+            value={name} onChange={event => setName(event.target.value)} />
+          <Button disabled={!name.trim() || loading || creating} onClick={() => void add()}>添加账号</Button>
+        </div>
+        {problem && <div role="alert">{problem}</div>}
+        <div className="fx-d">在这里管理登录。手机连接本机后，可在模型列表按账号选择，已有对话保持原来源。</div>
+        <AccountLogin key={kind + selected} kind={kind} profile={selected || undefined} />
+      </div>
+    </Modal>
+  );
+}
+
+function AccountLogin({kind, profile}: {kind: LoginKind; profile?: string}) {
   const [status, setStatus] = useState<AccountStatus | null>(null);
   const [session, setSession] = useState<Record<string, unknown> | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const title = kind === "codex" ? "登录 ChatGPT（Codex 订阅）" : "登录 Claude Code 订阅";
+
 
   const refresh = useCallback(async () => {
     try {
       const data =
-        kind === "codex" ? await api.getCodexAccount() : await api.getClaudeAccount();
+        kind === "codex" ? await api.getCodexAccount(profile) : await api.getClaudeAccount(profile);
       setStatus(data as AccountStatus);
       return data as AccountStatus;
     } catch (err) {
       setError(errorText(err));
       return null;
     }
-  }, [kind]);
+  }, [kind, profile]);
 
   useEffect(() => {
     void refresh();
@@ -92,7 +151,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
     setError(null);
     try {
       const data =
-        kind === "codex" ? await api.startCodexLogin() : await api.startClaudeLogin();
+        kind === "codex" ? await api.startCodexLogin(profile) : await api.startClaudeLogin(profile);
       setSession(data);
     } catch (err) {
       setError(errorText(err));
@@ -104,35 +163,50 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
   const loginId = typeof session?.login_id === "string" ? session.login_id : "";
   const loginStatus = typeof session?.status === "string" ? session.status : "";
   useEffect(() => {
-    if (!loginId || loginStatus === "success" || loginStatus === "failed") return;
+    if (busy || !loginId || loginStatus === "success" || loginStatus === "failed") return;
+    let active = true;
+    let polling = false;
     const timer = window.setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
-        const state =
-          kind === "codex"
-            ? await api.getCodexLogin(loginId)
-            : await api.getClaudeLogin(loginId);
-        setSession(state);
+        const state = kind === "codex"
+          ? await api.getCodexLogin(loginId, profile)
+          : await api.getClaudeLogin(loginId, profile);
+        if (!active) return;
         if (state.status === "success") {
           window.clearInterval(timer);
-          await refresh();
-          toast(kind === "codex" ? "ChatGPT 账号已登录" : "Claude Code 订阅已登录");
+          const account = await refresh();
+          if (active && account?.logged_in) {
+            setSession(null);
+            setCode("");
+            toast(kind === "codex" ? "ChatGPT 账号已登录" : "Claude Code 订阅已登录");
+          }
+        } else {
+          setSession(state);
         }
       } catch (err) {
         window.clearInterval(timer);
-        setError(errorText(err));
+        if (active) setError(errorText(err));
+      } finally {
+        polling = false;
       }
     }, 1500);
-    return () => window.clearInterval(timer);
-  }, [loginId, loginStatus, kind, refresh]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [busy, loginId, loginStatus, kind, profile, refresh]);
 
   const submitCode = async () => {
     if (!loginId || !code.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      const data = await api.submitClaudeCode(loginId, code.trim());
-      setSession(data);
+      const data = await api.submitClaudeCode(loginId, code.trim(), profile);
+      setSession(data.status === "success" ? null : data);
       setCode("");
+      if (data.status === "success") await refresh();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -144,9 +218,10 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
     setBusy(true);
     setError(null);
     try {
-      if (kind === "codex") await api.logoutCodex();
-      else await api.logoutClaude();
+      if (kind === "codex") await api.logoutCodex(profile);
+      else await api.logoutClaude(profile);
       setSession(null);
+      setCode("");
       await refresh();
       toast("已退出登录");
     } catch (err) {
@@ -161,13 +236,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
   const pending = typeof session?.status === "string" ? session.status : "";
 
   return (
-    <Modal
-      open
-      title={title}
-      onClose={onClose}
-      footer={<Button onClick={onClose}>关闭</Button>}
-    >
-      <div className="fx-col fx-gap-3">
+    <div className="fx-col fx-gap-3">
         {status?.logged_in ? (
           <div className="fx-info">
             <div className="fx-t">已登录</div>
@@ -240,8 +309,7 @@ function LoginDialog({ kind, onClose }: { kind: LoginKind; onClose: () => void }
             {error}
           </div>
         ) : null}
-      </div>
-    </Modal>
+    </div>
   );
 }
 
@@ -343,6 +411,37 @@ function CapabilitySwitches({
   );
 }
 
+const RUNTIME_STATE_LABELS: Record<string, string> = {
+  ready: "运行时就绪",
+  missing: "运行时缺失",
+  disabled: "运行时已停用",
+  broken: "运行时异常",
+  unsupported: "运行时不支持",
+  unknown: "运行时状态未知",
+};
+
+function RuntimeVersionRow({ item }: { item: RuntimeInventoryItem | undefined }) {
+  if (!item) return null;
+  const backend = { dsh: "内置 DSH", sdk: "官方 SDK", legacy_cli: "旧版 CLI", none: "无执行后端" }[item.execution_backend];
+  const version = item.execution_backend === "sdk"
+    ? `SDK ${item.sdk_version ?? "版本未知"}`
+    : `CLI 诊断版本 ${item.cli_version ?? "未知"}`;
+  return (
+    <div className="fx-info" aria-label="运行时版本事实">
+      <div className="fx-t">
+        {backend} · {version}
+      </div>
+      <div className="fx-d">
+        {item.catalog_state === "unconfigured" ? "版本目录未配置，无法判断是否最新。" : "版本目录已配置。"}
+        {item.last_execution_at
+          ? ` 最近执行 ${new Date(item.last_execution_at).toLocaleString()} · ${item.last_execution_version ?? "版本未知"}`
+          : " 暂无版本可核对的历史执行。"}
+        <br />检查时间 {new Date(item.checked_at).toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   /** 深链到设置里的「密钥库」页签 */
   onOpenKeyVault: () => void;
@@ -351,6 +450,8 @@ interface Props {
 export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   const isDesktop = platform.isDesktop;
   const [installations, setInstallations] = useState<Installation[]>([]);
+  const [inventory, setInventory] = useState<RuntimeInventory | null>(null);
+  const [inventoryUnsupported, setInventoryUnsupported] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [job, setJob] = useState<AgentLifecycleJob | null>(null);
@@ -365,8 +466,16 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
   const reload = useCallback(async (scan: boolean) => {
     setLoading(true);
     try {
-      const rows = scan ? await api.scanInstallations() : await api.listInstallations();
+      const [rows, currentInventory] = await Promise.all([
+        scan ? api.scanInstallations() : api.listInstallations(),
+        api.runtimeInventory().catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 404) return null;
+          throw error;
+        }),
+      ]);
       setInstallations(rows);
+      setInventory(currentInventory);
+      setInventoryUnsupported(currentInventory === null);
     } catch (error) {
       toast(errorText(error), "error");
     } finally {
@@ -490,6 +599,12 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
     return map;
   }, [installations]);
 
+  const byRuntime = useMemo(() => {
+    const map = new Map<string, RuntimeInventoryItem>();
+    inventory?.items.forEach((item) => map.set(item.runtime_id, item));
+    return map;
+  }, [inventory]);
+
   const connect = async (name: AgentName) => {
     setBusy(name);
     try {
@@ -562,11 +677,19 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
       </div>
 
       <div className="fx-col fx-gap-3">
+        {inventoryUnsupported ? (
+          <div className="fx-info" role="note">
+            当前节点尚未提供运行时版本管理，以下保留旧版 CLI 状态与安装操作。
+          </div>
+        ) : null}
         {AGENTS.map((meta) => {
           const row = byName.get(meta.name) ?? null;
+          const runtime = byRuntime.get(meta.name);
           const status = row?.status ?? "NOT_INSTALLED";
           const installed = status !== "NOT_INSTALLED";
-          const ready = status === "READY";
+          const installationReady = status === "READY";
+          const runtimeReady = runtime?.runtime_state === "ready";
+          const usesLegacyCli = !runtime || runtime.execution_backend === "legacy_cli";
           const rowBusy = busy === meta.name;
           return (
             <div
@@ -576,17 +699,21 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
             >
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <b style={{ fontSize: 14 }}>{meta.title}</b>
-                <Badge tone={ready ? "green" : installed ? "orange" : "default"}>
-                  {statusLabel(row)}
+                <Badge tone={runtimeReady || (!runtime && installationReady) ? "green" : installed ? "orange" : "default"}>
+                  {runtime ? RUNTIME_STATE_LABELS[runtime.runtime_state] ?? runtime.runtime_state : statusLabel(row)}
                 </Badge>
                 <span className="fx-d">
-                  {row?.version ? `版本 ${row.version}` : "版本未知"}
+                  {row?.version
+                    ? `${runtime?.execution_backend === "sdk" ? "CLI 诊断版本" : "CLI 版本"} ${row.version}`
+                    : "CLI 版本未知"}
                   {row?.path ? ` · ${row.path}` : ""}
                 </span>
               </div>
 
+              <RuntimeVersionRow item={runtime} />
+
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {installed && !ready ? (
+                {installed && !installationReady ? (
                   <Button
                     variant="primary"
                     busy={rowBusy}
@@ -595,7 +722,7 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
                     接入
                   </Button>
                 ) : null}
-                {ready ? (
+                {installationReady ? (
                   <Button
                     variant="ghost"
                     busy={rowBusy}
@@ -616,12 +743,14 @@ export function ExecAgentSettings({ onOpenKeyVault }: Props) {
                       </Button>
                     ) : (
                       <>
-                        <Button
-                          busy={busy === `upgrade:${meta.name}`}
-                          onClick={() => void runLifecycle(meta.name, "upgrade")}
-                        >
-                          升级
-                        </Button>
+                        {usesLegacyCli ? (
+                          <Button
+                            busy={busy === `upgrade:${meta.name}`}
+                            onClick={() => void runLifecycle(meta.name, "upgrade")}
+                          >
+                            升级 CLI
+                          </Button>
+                        ) : null}
                         <Button
                           variant="danger"
                           busy={busy === `uninstall:${meta.name}`}

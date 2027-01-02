@@ -14,6 +14,8 @@ vi.mock("../api/client", async (importOriginal) => {
     ApiError: original.ApiError,
     api: {
       getWorkspaceRoot: vi.fn(),
+      getAssistantSettings: vi.fn(),
+      updateAssistantSettings: vi.fn(),
       scanInstallations: vi.fn(),
       listInstallations: vi.fn(),
       connectInstallation: vi.fn(),
@@ -41,6 +43,16 @@ beforeEach(() => {
   localStorage.clear();
   resetPrefs();
   vi.mocked(api.getWorkspaceRoot).mockResolvedValue({ root: "/workspace" });
+  vi.mocked(api.getAssistantSettings).mockResolvedValue({
+    preferences: {
+      source: "anthropic",
+      model: "claude-sonnet",
+      task_agent_id: "agent-1",
+      task_model: "task-model",
+      task_key_id: "key-1",
+      running_message_strategy: "queue",
+    },
+  });
   vi.mocked(api.scanInstallations).mockResolvedValue([]);
   vi.mocked(api.listInstallations).mockResolvedValue([]);
   vi.mocked(api.getCodexAccount).mockResolvedValue({ logged_in: false });
@@ -77,6 +89,36 @@ it("keeps the default permission mode on localStorage", async () => {
   const stored = JSON.parse(localStorage.getItem("flux.fx.prefs") ?? "{}");
   expect(stored.permissionMode).toBe("full");
   expect(api.scanInstallations).toHaveBeenCalled();
+});
+
+it("saves the account-level running-message strategy without dropping other preferences", async () => {
+  vi.mocked(api.updateAssistantSettings).mockImplementation(async (preferences) => ({ preferences }));
+  renderAgentTab();
+  fireEvent.click(await screen.findByRole("button", { name: "软插队" }));
+
+  await waitFor(() => expect(api.updateAssistantSettings).toHaveBeenCalledWith({
+    source: "anthropic",
+    model: "claude-sonnet",
+    task_agent_id: "agent-1",
+    task_model: "task-model",
+    task_key_id: "key-1",
+    running_message_strategy: "soft_priority",
+  }));
+  const stored = JSON.parse(localStorage.getItem("flux.fx.prefs") ?? "{}");
+  expect(stored.runningMessageStrategy).toBe("soft_priority");
+});
+
+it("rolls back the cached running-message strategy when account synchronization fails", async () => {
+  vi.mocked(api.updateAssistantSettings).mockRejectedValue(new Error("offline"));
+  renderAgentTab();
+  fireEvent.click(await screen.findByRole("button", { name: "软插队" }));
+
+  await waitFor(() => expect(api.updateAssistantSettings).toHaveBeenCalled());
+  await waitFor(() => {
+    const stored = JSON.parse(localStorage.getItem("flux.fx.prefs") ?? "{}");
+    expect(stored.runningMessageStrategy).toBe("queue");
+  });
+  expect(screen.getByRole("button", { name: "排队发送", pressed: true })).toBeTruthy();
 });
 
 it("deep-links between execution-agent cards and the key vault", async () => {

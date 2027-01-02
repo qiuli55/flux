@@ -28,7 +28,7 @@ import type {
   AutomationRun,
   FileLibraryItem,
   IdeCatalog, IdeInstallResult, IdeSession,
-  ImportedCapability, Installation, PermissionMode, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
+  ImportedCapability, Installation, PermissionMode, RuntimeInventory, Project, ReadyData, RecoveryItem, ScanOutcome, SearchHit,
   ThinkingCapability, ThinkingLevel,
   SupervisorAssessResult, SupervisorDispatchOutcome, SupervisorDispatchThreadResult,
   SupervisorOverview, SupervisorPlanResult, SupervisorProcessResult, SupervisorProjectOverview,
@@ -36,6 +36,7 @@ import type {
   SupervisorTicket, SupervisorTimelineItem, SupervisorTrigger, SupervisorWatchdogResult, Task,
   TaskConfirmationOutcome, TaskMessage, TaskMessagePage, TaskPermissionModeOutcome,
   TaskHandoff, TaskReplyOutcome, TaskStartOutcome,
+  AssistantPreferences, AssistantSettings, ConversationQueue, RunningMessageStrategy,
   TeamJob, TeamMember, TeamMessage, TeamSettings,
   TerminalEvent, TerminalSession,
 } from "./types";
@@ -83,9 +84,11 @@ function formatValidationDetails(details: unknown): string | null {
   return lines.length > 0 ? lines.join("；") : null;
 }
 
-async function send(method: string, path: string, body?: unknown): Promise<Response> {
+async function send(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
+  const blob = rawBody ?? (body instanceof Blob ? body : undefined);
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (blob !== undefined) headers["Content-Type"] = blob.type || "application/octet-stream";
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (
     typeof window !== "undefined" &&
     (window as Window & { fluxDesktop?: { isDesktop?: boolean } }).fluxDesktop?.isDesktop
@@ -98,24 +101,24 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
     return await fetch(`${API_BASE}${path}`, {
       method,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: blob ?? (body !== undefined ? JSON.stringify(body) : undefined),
     });
   } catch {
     throw new ApiError("无法连接后端服务，请确认 Flux 后端已启动", "network_error", 0);
   }
 }
 
-async function sendWithRefresh(method: string, path: string, body?: unknown): Promise<Response> {
-  let response = await send(method, path, body);
+async function sendWithRefresh(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Response> {
+  let response = await send(method, path, body, rawBody);
   // access token 到期（默认 30 分钟）：续期一次再重放。
   if (response.status === 401 && getAuth() && await refreshAuth()) {
-    response = await send(method, path, body);
+    response = await send(method, path, body, rawBody);
   }
   return response;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<Envelope<T>> {
-  const response = await sendWithRefresh(method, path, body);
+async function request<T>(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<Envelope<T>> {
+  const response = await sendWithRefresh(method, path, body, rawBody);
   let envelope: Envelope<T> | null = null;
   try { envelope = (await response.json()) as Envelope<T>; }
   catch { throw new ApiError(`后端返回了无法解析的响应（HTTP ${response.status}）`, "bad_response", response.status); }
@@ -132,13 +135,17 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return envelope;
 }
 
-async function getData<T>(method: string, path: string, body?: unknown): Promise<T> { return (await request<T>(method, path, body)).data; }
+async function getData<T>(method: string, path: string, body?: unknown, rawBody?: Blob): Promise<T> { return (await request<T>(method, path, body, rawBody)).data; }
 function query(params: Record<string, string | undefined>): string {
   const parts = Object.entries(params).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== "").map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
   return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 
+export type SubscriptionProfile = { id: string; name: string; logged_in: boolean; models: string[] };
+const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
+
 export const api = {
+  uploadAttachment: (file: File) => getData<{ id: string; name: string; size: number; path: string }>("POST", `/uploads?name=${encodeURIComponent(file.name)}&mime=${encodeURIComponent(file.type)}`, undefined, file),
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */
@@ -204,6 +211,7 @@ export const api = {
   createAgent: (body: AgentCreateRequest) => getData<AgentHandle>("POST", "/agents", body),
   listInstallations: () => getData<Installation[]>("GET", "/installations"),
   scanInstallations: () => getData<Installation[]>("POST", "/installations/scan"),
+  runtimeInventory: () => getData<RuntimeInventory>("GET", "/runtime-updates/inventory"),
   connectInstallation: (body: { agent?: string; all?: boolean }) => getData<Installation | Installation[]>("POST", "/installations/connect", body),
   removeInstallation: (name: string) => getData<{ agent: string; removed: boolean }>("DELETE", `/installations/${name}`),
   listCapabilities: (kind?: CapabilityKind) => getData<ImportedCapability[]>("GET", `/capabilities${query({ kind })}`),
@@ -222,6 +230,8 @@ export const api = {
     permissionMode?: PermissionMode,
     thinkingLevel?: ThinkingLevel,
     taskId?: string | null,
+    paid?: { grantId: string; clientMessageId: string; model: string; offerId: string; priceVersion: string; selectionRevision: number },
+    attachmentIds: string[] = [],
   ) =>
     getData<DshRun>("POST", "/dsh/runs", {
       instruction,
@@ -232,8 +242,12 @@ export const api = {
       ...(permissionMode ? { permission_mode: permissionMode } : {}),
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(taskId ? { task_id: taskId } : {}),
+      ...(paid ? { model_source: "flux", model: paid.model, offer_id: paid.offerId, price_version: paid.priceVersion, grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+      attachment_ids: attachmentIds,
     }),
   getDshModels: () => getData<DshModels>("GET", "/dsh/models"),
+  getCommerceCatalog: (runtime: string) => getData<unknown>("GET", `/commerce/catalog${query({ runtime, mode: "normal" })}`),
+  getCommerceCapabilities: () => getData<unknown>("GET", "/commerce/capabilities"),
   /** 思考档位能力（后端是唯一权威：是否支持、可用档位、不支持的中文原因）。 */
   getThinkingCapability: (runtime: string, model = "") =>
     getData<ThinkingCapability>(
@@ -271,6 +285,13 @@ export const api = {
     thinking_level?: ThinkingLevel;
     agent_id?: string | null;
     model?: string | null;
+    model_source?: "native" | "byok" | "flux";
+    offer_id?: string;
+    price_version?: string;
+    selection_revision?: number;
+    client_message_id?: string;
+    grant_id?: string;
+    attachment_ids?: string[];
     key_id?: string | null;
     source_ref?: string;
     /** bot 自定义名称（对话即 bot） */
@@ -401,17 +422,48 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  sendTaskMessage: (taskId: string, content: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, { content }),
-  continueTask: (taskId: string, content: string, failedChangeId?: string) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, { content, failed_change_id: failedChangeId }),
+  sendTaskMessage: (taskId: string, content: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }, attachmentIds: string[] = []) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
+      content,
+      attachment_ids: attachmentIds,
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+    }),
+  continueTask: (
+    taskId: string,
+    content: string,
+    failedChangeId?: string,
+    paid?: { grantId: string; clientMessageId: string; selectionRevision: number },
+    attachmentIds: string[] = [],
+  ) =>
+    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
+      content,
+      failed_change_id: failedChangeId,
+      attachment_ids: attachmentIds,
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
+    }),
+  getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
+  updateAssistantSettings: (preferences: AssistantPreferences) =>
+    getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
+  getTaskQueue: (taskId: string) => getData<ConversationQueue>("GET", `/tasks/${taskId}/pending`),
+  enqueueTaskMessage: (
+    taskId: string,
+    content: string,
+    mode: RunningMessageStrategy,
+    clientMessageId: string,
+  ) => getData<{ seq: number }>("POST", `/tasks/${taskId}/pending`, {
+    content,
+    mode,
+    client_message_id: clientMessageId,
+  }),
+  withdrawTaskMessage: (taskId: string, seq: number) =>
+    getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),
   switchTaskAgent: (taskId: string, agentId: string) =>
     getData<Task & { queued: boolean; target_agent: string }>("POST", `/tasks/${taskId}/agent`, { agent_id: agentId }),
-  startTask: (taskId: string, confirmation?: ConfirmationItem[]) =>
+  startTask: (taskId: string, confirmation?: ConfirmationItem[], paid?: { grantId: string; clientMessageId: string }) =>
     getData<TaskStartOutcome>(
       "POST",
       `/tasks/${taskId}/start`,
-      confirmation ? { confirmation } : {},
+      { ...(confirmation ? { confirmation } : {}), ...(paid ? { grant_id: paid.grantId, client_message_id: paid.clientMessageId } : {}) },
     ),
   setDecisionMode: (taskId: string, mode: DecisionMode) =>
     getData<Task>("POST", `/tasks/${taskId}/decision-mode`, { mode }),
@@ -430,23 +482,27 @@ export const api = {
       { level },
     ),
   /** ChatGPT / Codex 账号（订阅通道）：状态、设备码登录、轮询、退出 */
-  getCodexAccount: () => getData<Record<string, unknown>>("GET", "/codex-account"),
-  startCodexLogin: () => getData<Record<string, unknown>>("POST", "/codex-account/login"),
-  getCodexLogin: (loginId: string) =>
-    getData<Record<string, unknown>>("GET", `/codex-account/login/${encodeURIComponent(loginId)}`),
-  logoutCodex: () => getData<Record<string, unknown>>("POST", "/codex-account/logout"),
+  subscriptionProfiles: (kind: "codex" | "claude") =>
+    getData<SubscriptionProfile[]>("GET", `/${kind}-account/profiles`),
+  createSubscriptionProfile: (kind: "codex" | "claude", name: string) =>
+    getData<SubscriptionProfile>("POST", `/${kind}-account/profiles`, { name }),
+  getCodexAccount: (profile?: string) => getData<Record<string, unknown>>("GET", "/codex-account" + profileQuery(profile)),
+  startCodexLogin: (profile?: string) => getData<Record<string, unknown>>("POST", "/codex-account/login" + profileQuery(profile)),
+  getCodexLogin: (loginId: string, profile?: string) =>
+    getData<Record<string, unknown>>("GET", `/codex-account/login/${encodeURIComponent(loginId)}` + profileQuery(profile)),
+  logoutCodex: (profile?: string) => getData<Record<string, unknown>>("POST", "/codex-account/logout" + profileQuery(profile)),
   /** Claude Code 订阅：状态、setup-token 登录、轮询、授权码、退出 */
-  getClaudeAccount: () => getData<Record<string, unknown>>("GET", "/claude-account"),
-  startClaudeLogin: () => getData<Record<string, unknown>>("POST", "/claude-account/login"),
-  getClaudeLogin: (loginId: string) =>
-    getData<Record<string, unknown>>("GET", `/claude-account/login/${encodeURIComponent(loginId)}`),
-  submitClaudeCode: (loginId: string, code: string) =>
+  getClaudeAccount: (profile?: string) => getData<Record<string, unknown>>("GET", "/claude-account" + profileQuery(profile)),
+  startClaudeLogin: (profile?: string) => getData<Record<string, unknown>>("POST", "/claude-account/login" + profileQuery(profile)),
+  getClaudeLogin: (loginId: string, profile?: string) =>
+    getData<Record<string, unknown>>("GET", `/claude-account/login/${encodeURIComponent(loginId)}` + profileQuery(profile)),
+  submitClaudeCode: (loginId: string, code: string, profile?: string) =>
     getData<Record<string, unknown>>(
       "POST",
-      `/claude-account/login/${encodeURIComponent(loginId)}/code`,
+      `/claude-account/login/${encodeURIComponent(loginId)}/code` + profileQuery(profile),
       { code },
     ),
-  logoutClaude: () => getData<Record<string, unknown>>("POST", "/claude-account/logout"),
+  logoutClaude: (profile?: string) => getData<Record<string, unknown>>("POST", "/claude-account/logout" + profileQuery(profile)),
   updateTaskConfirmation: (taskId: string, items: ConfirmationItem[]) =>
     getData<TaskConfirmationOutcome>("PUT", `/tasks/${taskId}/confirmation`, { items }),
   cancelTask: (taskId: string) => getData<Task>("POST", `/tasks/${taskId}/cancel`),

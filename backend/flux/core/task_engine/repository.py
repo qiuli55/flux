@@ -249,7 +249,10 @@ class TaskRepository:
     async def get(self, task_id: uuid.UUID) -> Task:
         """不存在时抛 NotFoundError（消息含 task_id）。"""
         async with self._session_factory() as session:
-            task = await session.get(Task, task_id)
+            lookup_id = (
+                uuid.UUID(task_id).hex if isinstance(task_id, str) and "-" in task_id else task_id
+            )
+            task = await session.get(Task, lookup_id)
             if task is None:
                 raise NotFoundError(f"任务 {task_id} 不存在", details={"task_id": str(task_id)})
             return task

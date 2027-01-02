@@ -7,7 +7,7 @@ import re
 import uuid
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field
@@ -94,6 +94,7 @@ class AssistantPreferences(BaseModel):
     task_agent_id: uuid.UUID | None = None
     task_model: str = Field(default="", max_length=128)
     task_key_id: uuid.UUID | None = None
+    running_message_strategy: Literal["queue", "soft_priority"] = "queue"
 
 
 class AssistantCoordinator:

@@ -111,6 +111,23 @@ class AgentRunRepository:
             newest_first = list(await session.scalars(statement))
         return list(reversed(newest_first))
 
+    async def latest_for_runtime(
+        self, runtime_id: str, *, scan_limit: int = 200
+    ) -> AgentRun | None:
+        """Return the newest run with an execution snapshot for this runtime."""
+        statement = (
+            select(AgentRun)
+            .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+            .limit(max(scan_limit, 1))
+        )
+        async with self._session_factory() as session:
+            rows = list(await session.scalars(statement))
+        for row in rows:
+            snapshot = row.execution_snapshot or {}
+            if snapshot.get("runtime") == runtime_id or snapshot.get("runtime_id") == runtime_id:
+                return row
+        return None
+
     async def set_status(
         self,
         run_id: str,

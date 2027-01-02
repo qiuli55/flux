@@ -321,6 +321,37 @@ export interface Installation {
   detail: Record<string, unknown>;
 }
 
+export interface RuntimeInventoryItem {
+  runtime_id: string;
+  management: "bundled" | "managed" | "external" | "unavailable";
+  execution_backend: "dsh" | "sdk" | "legacy_cli" | "none";
+  runtime_state: "ready" | "missing" | "disabled" | "broken" | "unsupported" | "unknown";
+  auth_state: string;
+  active_release_id: string | null;
+  sdk_version: string | null;
+  adapter_version: string | null;
+  generation: number;
+  catalog_state: string;
+  update_state: string;
+  checked_at: string;
+  last_execution_at: string | null;
+  last_execution_version: string | null;
+  allowed_actions: string[];
+  reason_codes: string[];
+  cli_version: string | null;
+  cli_path: string | null;
+  recommended_release_id: string | null;
+}
+
+export interface RuntimeInventory {
+  node_id: string;
+  manager_api: number;
+  catalog_state: string;
+  catalog_revision: number;
+  checked_at: string;
+  items: RuntimeInventoryItem[];
+}
+
 /**
  * 任务状态机（主规格 §5.1 + 文档 §5）：
  * pending → running → 终态 completed / failed / cancelled；
@@ -472,6 +503,10 @@ export interface Task {
   run_id: string | null;
   /** 任务级模型覆盖；null = 用所属 Agent 的默认模型 */
   model?: string | null;
+  model_source?: "native" | "byok" | "flux";
+  offer_id?: string | null;
+  price_version?: string | null;
+  selection_revision?: number | null;
   /** 任务级模型来自哪条 key 库条目；null = 原生模型 */
   api_key_id?: string | null;
   /** 对话即 bot：自定义 bot 名称；null = 用需求首行兜底 */
@@ -651,6 +686,34 @@ export interface TaskMessagePage {
 export interface TaskReplyOutcome {
   task: Task;
   messages: TaskMessage[];
+}
+
+export type RunningMessageStrategy = "queue" | "soft_priority";
+
+export interface AssistantPreferences {
+  source: string;
+  model: string;
+  task_agent_id: string | null;
+  task_model: string;
+  task_key_id: string | null;
+  running_message_strategy: RunningMessageStrategy;
+}
+
+export interface AssistantSettings {
+  preferences: AssistantPreferences;
+}
+
+export interface WaitingMessage {
+  seq: number;
+  client_message_id: string;
+  mode: "queue" | "soft_priority" | string;
+  state: string;
+  withdrawable: boolean;
+}
+
+export interface ConversationQueue {
+  supported: boolean;
+  items: WaitingMessage[];
 }
 
 /** PUT /api/v1/tasks/{id}/confirmation 的 data（确认卡刷新 + 一条 kind=confirmation 的用户消息） */

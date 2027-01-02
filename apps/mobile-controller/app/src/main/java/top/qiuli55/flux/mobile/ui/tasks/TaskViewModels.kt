@@ -175,7 +175,14 @@ internal fun TaskDetailUiState.withDismissedNotice(): TaskDetailUiState =
  * 真正的发送失败由 [TaskDetailUiState.sendError] 表达，后台刷新不会清掉它。
  */
 internal fun TaskDetailUiState.withSendStarted(): TaskDetailUiState =
-    copy(sending = true, sendError = null, error = null, notice = null, draft = "")
+    copy(
+        sending = true,
+        sendError = null,
+        error = null,
+        notice = null,
+        draft = "",
+        pendingAttachments = emptyList(),
+    )
 
 /**
  * 把一次成功的刷新并入当前 UI 状态。
@@ -1045,28 +1052,64 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     )
 
     private var queueRetry: Pair<String, AssistantSend>? = null
+    private var sendJob: Job? = null
+    private var queueJob: Job? = null
+    private val activeSendOperations = mutableSetOf<String>()
+    private val cancelledSendOperations = mutableSetOf<String>()
+
+    private fun finishSendOperation(operationId: String): Boolean {
+        if (cancelledSendOperations.remove(operationId)) return false
+        activeSendOperations.remove(operationId)
+        _state.value = _state.value.copy(sending = activeSendOperations.isNotEmpty())
+        return true
+    }
+
+    private fun restoreFailedDraft(
+        content: String,
+        attachments: List<UploadedAttachment>,
+        error: String?,
+    ) {
+        val current = _state.value
+        val restoredDraft = current.draft.ifEmpty { content }
+        val restoredAttachments = current.pendingAttachments.ifEmpty { attachments }
+        _state.value = current.copy(
+            draft = restoredDraft,
+            pendingAttachments = restoredAttachments,
+            sendError = error ?: "发送结果未确认",
+        )
+        persistDraftState(restoredDraft, restoredAttachments)
+    }
 
     fun enqueue(text: String, priority: Boolean) {
         val current = _state.value
-        if (!current.queue.supported || current.sending || current.uploading || current.busyAction != null) return
-        val files = current.pendingAttachments.map { it.id }
+        if (!current.queue.supported || current.uploading || current.busyAction != null) return
+        val attachments = current.pendingAttachments
+        val files = attachments.map { it.id }
         val mode = if (priority) "soft_priority" else "queue"
         val request = queueRetry?.takeIf { (previous, body) ->
             previous == mode && body.content == text && body.attachments == files
         }?.second ?: AssistantSend(text, files)
         queueRetry = mode to request
-        _state.value = current.copy(sending = true, sendError = null)
-        viewModelScope.launch {
+        val operationId = UUID.randomUUID().toString()
+        activeSendOperations += operationId
+        _state.value = current.withSendStarted()
+        persistDraftState("", emptyList())
+        val initialSend = sendJob
+        val previousQueue = queueJob
+        queueJob = viewModelScope.launch {
+            initialSend?.join()
+            previousQueue?.join()
+            if (cancelledSendOperations.remove(operationId)) return@launch
             try {
                 api().enqueue(taskId, text, files, request.id, mode)
+                if (!finishSendOperation(operationId)) return@launch
                 queueRetry = null
-                _state.value = _state.value.copy(sending = false, draft = "", pendingAttachments = emptyList())
-                persistDraftState("", emptyList())
                 refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = _state.value.copy(sending = false, sendError = e.message ?: "排队未确认")
+                if (!finishSendOperation(operationId)) return@launch
+                restoreFailedDraft(text, attachments, e.message ?: "排队未确认")
                 refresh()
             }
         }
@@ -1088,8 +1131,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     fun send() {
         val current = _state.value
         val content = current.draft.trim()
-        val attachmentIds = current.pendingAttachments.map { it.id }
-        if (current.sending || current.busyAction != null || current.uploading) return
+        val attachments = current.pendingAttachments
+        val attachmentIds = attachments.map { it.id }
+        if (current.busyAction != null || current.uploading) return
         if (content.isEmpty() && attachmentIds.isEmpty()) return
         val assistantSend = if (current.task?.origin == "assistant" || current.task?.isFinished == true) {
             pendingAssistantSend?.takeIf { it.content == content && it.attachments == attachmentIds }
@@ -1097,8 +1141,11 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
         } else {
             null
         }
-        _state.value = _state.value.withSendStarted()
-        viewModelScope.launch {
+        val operationId = UUID.randomUUID().toString()
+        activeSendOperations += operationId
+        _state.value = current.withSendStarted()
+        persistDraftState("", emptyList())
+        sendJob = viewModelScope.launch {
             // 新的一轮：上一轮的思考/命令过程清掉（连接与 seq 水位保留）。
             cancelledByUser = false
             applyStreamSnapshot(streamReducer.resetActivity())
@@ -1112,14 +1159,11 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
                     check(current.task?.modelSource != "flux") { "本轮结束后再发" }
                     api.sendMessage(taskId, content, attachmentIds, assistantSend?.id)
                 }
+                if (!finishSendOperation(operationId)) return@launch
                 pendingAssistantSend = null
-                draftScope?.let { scope -> draftStore?.clear(scope) }
                 _state.value = _state.value.copy(
-                    sending = false,
                     task = outcome.task,
                     messages = (_state.value.messages + outcome.messages).distinctBy { it.id },
-                    // 发送成功：清空附件；失败时保留，用户可以直接重试
-                    pendingAttachments = emptyList(),
                 )
                 // 拉一次全量历史：既补齐上下文，也避免终态/续跑后的状态漂移。
                 refresh()
@@ -1128,11 +1172,11 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FluxApiException) {
-                _state.value = _state.value.copy(sending = false, draft = content, sendError = e.message)
+                if (!finishSendOperation(operationId)) return@launch
+                restoreFailedDraft(content, attachments, e.message)
             } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    sending = false, draft = content, sendError = e.message ?: "发送结果未确认",
-                )
+                if (!finishSendOperation(operationId)) return@launch
+                restoreFailedDraft(content, attachments, e.message)
             }
         }
     }
@@ -1191,7 +1235,9 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
             return
         }
         // 先同步占位再起协程：两次点击落在同一帧时第二次也进不来
-        _state.value = current.withCancelStarted()
+        cancelledSendOperations += activeSendOperations
+        activeSendOperations.clear()
+        _state.value = current.copy(sending = false).withCancelStarted()
         viewModelScope.launch {
             Log.i(
                 FLUX_STREAM_LOG_TAG,
@@ -1243,11 +1289,23 @@ class TaskDetailViewModel(private val taskId: String) : FluxViewModel() {
     }
 
     /** 对话页切换模型：必须是当前 Agent 支持的模型，后续 Run 用它执行；keyId 非空表示来自密钥库。 */
-    fun switchModel(model: String, keyId: String? = null, builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null) = runAction("switch-model") { api ->
-        val task = api.setTaskModel(taskId, model, keyId, builtin, _state.value.task?.selectionRevision)
+    fun switchModel(
+        model: String,
+        keyId: String? = null,
+        builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
+        useNormalMode: Boolean = false,
+    ) = runAction("switch-model") { api ->
+        val current = _state.value.task
+        val changeMode = useNormalMode && builtin != null && current?.permissionMode != "normal"
+        val modeTask = if (changeMode) api.setTaskPermissionMode(taskId, "normal") else current
+        if (changeMode) _state.value = _state.value.copy(task = modeTask)
+        val task = api.setTaskModel(taskId, model, keyId, builtin, modeTask?.selectionRevision)
         // 较早发起的刷新可能读到旧来源，切换成功后只接收新请求的数据。
         refreshJob?.cancel()
-        _state.value = _state.value.copy(task = task, notice = "已切换模型：$model")
+        _state.value = _state.value.copy(
+            task = task,
+            notice = if (changeMode) "已切换到正常模式并选择模型：$model" else "已切换模型：$model",
+        )
     }
 
     /** 切换对话权限模式：只影响后续消息，正在跑的一轮按原模式跑完。 */

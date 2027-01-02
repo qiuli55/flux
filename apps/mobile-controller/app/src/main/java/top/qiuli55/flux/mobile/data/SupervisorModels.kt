@@ -232,6 +232,7 @@ data class AssistantPreferences(
     @SerialName("task_agent_id") val taskAgentId: String? = null,
     @SerialName("task_model") val taskModel: String = "",
     @SerialName("task_key_id") val taskKeyId: String? = null,
+    @SerialName("running_message_strategy") val runningMessageStrategy: String = "queue",
 )
 
 @Serializable

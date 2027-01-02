@@ -82,6 +82,29 @@ class LostAckReliabilityTest {
     }
 
     @Test
+    fun draftStoreKeepsNewDraftWhenFirstRequestCompletes() {
+        val backend = InMemoryDraftBackend()
+        val store = DraftStore(backend) { "request-1" }
+        val scope = DraftScope("alice", "node-a", DraftScope.NEW_CHAT_TASK)
+        val sentAttachments = listOf(UploadedAttachment(id = "old", name = "old.txt", size = 10))
+
+        store.preparePendingRequestId(scope, "首条消息", sentAttachments)
+        store.updateDraft(scope, "等待期间的新草稿", emptyList())
+
+        val duringSend = store.load(scope)
+        assertEquals("request-1", duringSend.pendingRequestId)
+        assertEquals("首条消息", duringSend.pendingText)
+        assertEquals("等待期间的新草稿", duringSend.text)
+
+        store.clearPendingRequest(scope)
+
+        val completed = store.load(scope)
+        assertNull(completed.pendingRequestId)
+        assertEquals("等待期间的新草稿", completed.text)
+        assertTrue(completed.attachments.isEmpty())
+    }
+
+    @Test
     fun cancelStateMachineRecoversAfterNetworkDrop() {
         val initial = TaskDetailUiState(loading = false, task = Task(id = "t1", status = "running"))
 

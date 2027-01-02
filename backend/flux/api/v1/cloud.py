@@ -1,6 +1,6 @@
 """账号云接入 API（Flux 本体 ↔ B 机 `flux.qiuli55.top` 账号系统）。
 
-这里的端点都**不**受 `require_rest_auth` 保护（见 flux.main 的挂载方式）：
+登录入口与令牌换取端点不挂在全局 `require_rest_auth` 路由组下（见 flux.main 的挂载方式）：
 浏览器在未登录时也要能读到登录入口，并用密码或一次性 code 换取会话——
 这正是"先有鸡还是先有蛋"的那一步。
 
@@ -10,7 +10,9 @@
   cookie，手机 / 桌面仍读响应里的 Bearer），只影响它自己；
 - **服务器单例会话（`~/.flux/cloud.json`）与本机主人绑定（`~/.flux/cloud-owner.json`）**：
   只有通过本机主人鉴权（回环直连或有效 `FLUX_AUTH_TOKEN`）的写操作（`POST`）才能写 / 清它，
-  并把当前账号绑成这台机器的主人（见 `flux.cloud.owner`）。`GET /session` 绝不改写主人绑定。
+  并把当前账号绑成这台机器的主人（见 `flux.cloud.owner`）。`GET /session` 绝不改写主人绑定，
+  且仅向本机可信回环请求返回已绑定主人的令牌凭据；
+- **代理本机会话的 `/builtin-models/status` 与 `/newapi/permit`**：明确受 `require_rest_auth` 保护。
 
 未鉴权的公网请求因此不能清掉服务器会话，也不能用攻击者自己的登录码把后台同步
 绑到攻击者账号上。
@@ -35,7 +37,9 @@ from flux.api.auth import (
     cloud_access_claims,
     is_cloud_user_allowed,
     is_local_owner_request,
+    is_trusted_local,
     request_token,
+    require_rest_auth,
     same_origin_request,
 )
 from flux.api.deps import get_settings_dep
@@ -63,6 +67,122 @@ _REFRESH_COOKIE = "flux_refresh_token"
 _REFRESH_COOKIE_PATH = "/api/v1/cloud"
 #: refresh token 的 cookie 寿命（秒）：账号云侧才是权威，这里给 30 天足够。
 _REFRESH_COOKIE_MAX_AGE = 30 * 24 * 3600
+
+
+async def _refresh_if_expired(settings: Settings) -> None:
+    """本机存有 refresh token 时，access token 一过期就先续期再代理内置模型接口。
+
+    续期失败（凭据失效 / 账号云不可达）则保持原样，让下游按 401 处理；
+    不改写本机主人绑定。
+    """
+    session = load_session(settings.cloud_session_path)
+    if session is None or not session.expired or not session.refresh_token:
+        return
+
+    try:
+        client = CloudClient(settings.cloud_base_url)
+        refreshed = await client.refresh(session.refresh_token)
+    except (CloudError, httpx.HTTPError):
+        return
+
+    save_session(settings.cloud_session_path, refreshed)
+
+
+@router.get(
+    "/builtin-models/status",
+    summary="通过本机会话读取内置模型状态",
+    dependencies=[Depends(require_rest_auth)],
+)
+async def builtin_models_status(
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, object]:
+    session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        await _refresh_if_expired(settings)
+        session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if settings.cloud_base_url.split("://", 1)[0] != "https":
+        raise AIOSError("账号云地址必须使用 HTTPS", code="cloud_unavailable", http_status=503)
+    try:
+        async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+            response = await client.get(
+                f"{settings.cloud_base_url.rstrip('/')}/api/me/builtin-models/status",
+                headers={"Authorization": f"Bearer {session.access_token}"},
+            )
+    except httpx.HTTPError as exc:
+        raise AIOSError(
+            "暂时无法读取内置模型状态，请稍后重试", code="cloud_unavailable", http_status=503
+        ) from exc
+    if response.status_code == 401:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if response.status_code in (404, 405, 501):
+        raise AIOSError(
+            "当前账号云暂未提供内置模型服务",
+            code="builtin_models_unavailable",
+            http_status=response.status_code,
+        )
+    if not response.is_success:
+        raise AIOSError(
+            "内置模型状态暂时不可用，请稍后重试", code="cloud_unavailable", http_status=502
+        )
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise AIOSError(
+            "账号云返回了无法解析的内置模型状态", code="cloud_invalid_response", http_status=502
+        ) from exc
+
+
+class BuiltinPermitIn(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    model: str = Field(min_length=1, max_length=128)
+    price_version: str = Field(min_length=1, max_length=64)
+    client_message_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post(
+    "/newapi/permit",
+    summary="通过本机会话受理一条内置模型消息",
+    dependencies=[Depends(require_rest_auth)],
+)
+async def builtin_permit(
+    payload: BuiltinPermitIn, settings: Settings = Depends(get_settings_dep)
+) -> dict[str, object]:
+    session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        await _refresh_if_expired(settings)
+        session = load_session(settings.cloud_session_path)
+    if session is None or session.expired:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if settings.cloud_base_url.split("://", 1)[0] != "https":
+        raise AIOSError("账号云地址必须使用 HTTPS", code="cloud_unavailable", http_status=503)
+    try:
+        async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
+            response = await client.post(
+                f"{settings.cloud_base_url.rstrip('/')}/api/me/newapi/permit",
+                headers={"Authorization": f"Bearer {session.access_token}"},
+                json=payload.model_dump(),
+            )
+    except httpx.HTTPError as exc:
+        raise AIOSError(
+            "暂时无法受理内置模型消息，请稍后重试", code="cloud_unavailable", http_status=503
+        ) from exc
+    if response.status_code == 401:
+        raise AuthenticationError("Flux 登录已过期，请重新登录")
+    if not response.is_success:
+        raise AIOSError(
+            "内置模型授权未完成，请检查设备和模型权限", code="grant_denied", http_status=403
+        )
+    try:
+        body = response.json()
+        if not isinstance(body.get("grant_id"), str) or not body["grant_id"].startswith("na_"):
+            raise ValueError
+        return body
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise AIOSError(
+            "账号云返回了无法解析的内置模型授权", code="cloud_invalid_response", http_status=502
+        ) from exc
 
 
 class CloudLoginIn(BaseModel):
@@ -323,7 +443,7 @@ async def cloud_session(
     公网不读服务器单例里的用户（否则陌生人会拿到本机主人 username），也不拿单例去续期。
     唯一例外是回环直连、未携带任何客户端凭据的本机主人请求：可从已绑定主人的
     单例恢复桌面端重启后的登录态，过期时用其中 refresh token 续期（只刷新会话文件，
-    不改写主人绑定）。
+    不改写主人绑定），并在本机可信回环请求上附带令牌凭据供桌面端恢复本地存储。
     本机主人退出后，落盘的退出标记会禁止上述无凭据恢复，直到本机主人主动重新登录
     （login / exchange）或解绑；显式 access / refresh 凭据的校验和续期不受此标记影响。
     客户端 access token（Authorization 头或 HttpOnly cookie）过期时，用客户端自己的
@@ -333,6 +453,7 @@ async def cloud_session(
     if not same_origin_request(request):
         raise AuthenticationError("跨站请求被拒绝")
 
+    local = is_trusted_local(request)
     trusted = is_local_owner_request(settings, request)
     # 浏览器只靠 HttpOnly cookie；手机 / 桌面仍可把 access token 放在
     # `Authorization: Bearer` 里（request_token 优先取头，其次 cookie）。
@@ -413,12 +534,16 @@ async def cloud_session(
                 else:
                     restored = None
 
+    payload = _session_payload(settings, authenticated=authenticated, user=user)
     # 只有账号通过校验且属于本实例（authenticated）时才下发 cookie。
     if refreshed is not None and authenticated:
         _set_auth_cookies(response, request, refreshed)
     elif restored is not None and authenticated:
         _set_auth_cookies(response, request, restored)
-    return ok(_session_payload(settings, authenticated=authenticated, user=user))
+        if local:
+            payload.update(_token_payload(restored))
+            payload["user"] = user
+    return ok(payload)
 
 
 @router.post("/login", summary="通过既有账号云使用邮箱或用户名登录")

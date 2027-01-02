@@ -26,6 +26,7 @@ from flux.cloud.commerce import CommerceCloudClient
 from flux.core.agent_runtime.runtimes.base import (
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
+    RUNTIME_DSH,
     RUNTIME_OPENCODE,
     ModelChannel,
 )
@@ -54,12 +55,18 @@ from flux.logging import get_logger
 logger = get_logger(__name__)
 
 #: 已验证可用内置模型的 SDK runtime（其余 runtime 一律不进能力接口）
-VERIFIED_RUNTIMES: tuple[str, ...] = (RUNTIME_OPENCODE, RUNTIME_CODEX, RUNTIME_CLAUDE_CODE)
+VERIFIED_RUNTIMES: tuple[str, ...] = (
+    RUNTIME_DSH,
+    RUNTIME_OPENCODE,
+    RUNTIME_CODEX,
+    RUNTIME_CLAUDE_CODE,
+)
 #: 已验证的协议组合：Codex 只验过 Responses，OpenCode 验过 chat，Claude Code 验过 messages
 _RUNTIME_WIRE_APIS: dict[str, tuple[str, ...]] = {
     "dsh": ("chat",),
     "copilot": ("chat",),
     "antigravity": ("gemini",),
+    "gemini": ("gemini",),
     RUNTIME_OPENCODE: ("chat",),
     RUNTIME_CODEX: ("responses",),
     RUNTIME_CLAUDE_CODE: ("messages",),
@@ -292,13 +299,14 @@ class CommerceService:
             import time
 
             from flux.cloud.commerce import RunBinding
+            from flux.core.commerce.personal import is_domestic_model
 
             if (
                 not grant_id.startswith("na_")
                 or not offer_id.startswith("na_")
                 or runtime_id not in self.verified_runtimes()
                 or wire_api != self.wire_api_for(runtime_id)
-                or (runtime_id == "dsh" and not model.lower().startswith("deepseek-"))
+                or (runtime_id == "dsh" and not is_domestic_model(model))
                 or permission_mode != "normal"
             ):
                 raise PermissionDeniedError("个人网关授权与所选模型不符", code="grant_denied")
@@ -408,15 +416,17 @@ class CommerceService:
         ):
             return []
         if self._settings.commerce_personal_gateway:
-            from flux.core.commerce.personal import personal_catalog
+            from flux.core.commerce import personal
 
             if mode != "normal" or self.client.mock:
                 return []
             return [
                 dict(item, wire_api=self.wire_api_for(runtime))
-                for item in await personal_catalog(self._settings)
-                if runtime != "dsh" or item["model_id"].lower().startswith("deepseek-")
+                for item in await personal.personal_catalog(self._settings)
+                if runtime != "dsh" or personal.is_domestic_model(item.get("model_id"))
             ]
+        from flux.core.commerce.personal import is_domestic_model
+
         catalog = await self._client.catalog(device_id=self.device_id, runtime=runtime, mode=mode)
         if not isinstance(catalog, dict):
             raise ConfigurationError("内置模型目录不可用")
@@ -426,6 +436,7 @@ class CommerceService:
             for item in items
             if isinstance(item, dict)
             and item.get("availability") == "available"
+            and (runtime != "dsh" or self._client.mock or is_domestic_model(item.get("model_id")))
             and item.get("wire_api") == self.wire_api_for(runtime)
             and item.get("model_id")
             and item.get("offer_id")
@@ -434,7 +445,7 @@ class CommerceService:
                 not item.get("routes")
                 or any(
                     route.get("runtime") == runtime
-                    and route.get("backend") == "sdk"
+                    and route.get("backend") == execution_backend_for(self._settings, runtime)
                     and mode in route.get("modes", [])
                     for route in item["routes"]
                 )

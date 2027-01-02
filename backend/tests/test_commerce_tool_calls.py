@@ -879,6 +879,7 @@ def test_personal_runtime_catalog(monkeypatch):
         "opencode": "chat",
         "copilot": "chat",
         "antigravity": "gemini",
+        "gemini": "gemini",
         "claude-code": "messages",
         "codex": "responses",
     }.items():
@@ -890,3 +891,41 @@ def test_personal_runtime_catalog(monkeypatch):
     config.sdk_enabled_runtimes = "codex"
     for runtime in ("cursor", "dsh", "copilot", "unknown"):
         assert not asyncio.run(service.offers(runtime, "normal"))
+
+
+def test_domestic_catalog_and_launch_routing(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from flux.core.commerce.personal import is_domestic_model
+    from flux.core.commerce.service import CommerceService
+
+    async def catalog(_):
+        return [
+            {"model_id": "DeepSeek-V4-Pro", "offer_id": "na_deep", "price_version": "v1"},
+            {"model_id": "GLM-5.3", "offer_id": "na_glm", "price_version": "v1"},
+            {"model_id": "Kimi-K3", "offer_id": "na_kimi", "price_version": "v1"},
+            {"model_id": "Qwen3.8-Flash", "offer_id": "na_qwen", "price_version": "v1"},
+            {"model_id": "claude-opus-4-8", "offer_id": "na_claude", "price_version": "v1"},
+            {"model_id": "gpt-6.3-astra", "offer_id": "na_gpt", "price_version": "v1"},
+        ]
+
+    config = SimpleNamespace(
+        commerce_personal_gateway=True,
+        dsh_enabled=True,
+        sdk_enabled_runtimes="dsh",
+        device_credentials_file=str(tmp_path / "device.json"),
+    )
+    service = CommerceService(config, client=SimpleNamespace(mock=False))
+    monkeypatch.setattr(service, "flux_available", lambda: True)
+    monkeypatch.setattr("flux.core.commerce.personal.personal_catalog", catalog)
+    offers = asyncio.run(service.offers("dsh", "normal"))
+    assert [offer["model_id"] for offer in offers] == [
+        "DeepSeek-V4-Pro",
+        "GLM-5.3",
+        "Kimi-K3",
+        "Qwen3.8-Flash",
+    ]
+    assert all(offer["wire_api"] == "chat" for offer in offers)
+    assert not is_domestic_model("claude-opus-4-8")
+    assert not is_domestic_model("gpt-6.3-astra")
+    assert not is_domestic_model("deep-model")

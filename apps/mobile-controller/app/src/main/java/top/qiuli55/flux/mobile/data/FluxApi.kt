@@ -988,6 +988,7 @@ class FluxApi(
             put("task_agent_id", preferences.taskAgentId)
             put("task_model", preferences.taskModel)
             put("task_key_id", preferences.taskKeyId)
+            put("running_message_strategy", preferences.runningMessageStrategy)
         })
 
     suspend fun supervisorSettings(): SupervisorSettings = get("api/v1/supervisor/settings")

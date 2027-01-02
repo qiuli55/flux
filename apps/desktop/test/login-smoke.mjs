@@ -47,11 +47,12 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.webContents.setZoomFactor(1); win.setSize(1440, 940); });
   await app.evaluate(({ shell }) => { shell.fluxOpened = []; shell.openExternal = async (url) => { shell.fluxOpened.push(url); }; });
-  await page.getByRole("button", { name: "在浏览器中登录" }).click();
+  await page.getByRole("button", { name: "使用 GitHub 登录" }).click();
   await page.getByRole("button", { name: "我已完成登录" }).waitFor();
   const opened = await app.evaluate(({ shell }) => shell.fluxOpened);
   assert.equal(opened.length, 1);
   assert.equal(new URL(opened[0]).protocol, "https:");
+  assert.equal(new URL(opened[0]).pathname, "/api/auth/oauth/github/start");
   assert.equal(new URL(new URL(opened[0]).searchParams.get("next")).origin, origin);
 
   // Plain Web uses the same form, with browser authorization links and no chrome.

@@ -10,7 +10,7 @@ import uuid
 from sqlalchemy import select
 
 from flux.core.context.projection import redact_text, redacted_message
-from flux.core.task_engine import pending
+from flux.core.task_engine import pending, wake
 from flux.core.task_engine.repository import MessageDraft
 from flux.errors import ConflictError
 from flux.models.task import PendingMessage as Item
@@ -142,6 +142,8 @@ async def _deliver(c, seq):
             item = await s.get(Item, seq, with_for_update=True)
             if not item or item.state != "returning" or t.origin != "assistant":
                 return
+            if not wake.active(t):
+                return
             result = await s.get(TaskMessage, uuid.UUID(item.preparation["result"]))
             if not result or result.task_id != item.task_id:
                 item.state = "cancelled"
@@ -180,6 +182,8 @@ async def _deliver(c, seq):
         async with pending.locked(c, owner) as (s, t, _):
             item = await s.get(Item, seq, with_for_update=True)
             if not item or item.state != "returning":
+                return
+            if not wake.active(t):
                 return
             messages, _ = await c.task_repo._add_messages_in_session(
                 s,

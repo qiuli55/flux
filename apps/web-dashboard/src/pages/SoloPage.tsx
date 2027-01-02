@@ -12,10 +12,12 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
+import { buildLoginUrl, getAuth } from "../api/auth";
 import type {
   AgentHandle,
   Change,
   ConfirmationItem,
+  ConversationQueue,
   DshStatus,
   Installation,
   Project,
@@ -35,21 +37,23 @@ import { setSoloIntentHandler } from "../app/soloIntent";
 import { toast } from "../app/toast";
 import { MOBILE_QUERY, useMediaQuery } from "../app/useMediaQuery";
 import { AgentChatPanel } from "../components/agent/AgentChatPanel";
-import { BotAvatar } from "../components/group/BotAvatar";
-import { CreateBotDialog } from "../components/group/CreateBotDialog";
 import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
 import { ProposalVerification } from "../components/ide/ProposalVerification";
+import { Spinner } from "../components/ui";
 import { ChangeMessageCards, MessageCard } from "../components/solo/MessageCards";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
-import { usePrefs } from "../shell/prefs";
+import { setPref, usePrefs } from "../shell/prefs";
 import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
+import { agentDisplayName } from "../utils/agentDisplayName";
+import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
+import { ComposerAttachmentMenu, type AttachmentItem } from "../components/solo/ComposerAttachmentMenu";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -123,14 +127,9 @@ function taskTitle(description: string): string {
   return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
-/** 对话即 bot：有自定义名称时优先用它，否则退回需求首行 */
+/** Solo 是普通对话；bot_name 等字段只属于 Flux Bot 项目。 */
 function botTitle(task: Task): string {
-  return (task.bot_name ?? "").trim() || taskTitle(task.description);
-}
-
-/** 从需求首行提一个 bot 默认名（创建弹窗的预填） */
-function botNameSeed(content: string): string {
-  return taskTitle(content).replace(/…$/, "").slice(0, 24);
+  return taskTitle(task.description);
 }
 
 type StepState = "done" | "active" | "todo";
@@ -440,10 +439,10 @@ function AgentRoster({
           {agents.map((agent, index) => (
             <div className="card m-agent" key={agent.id}>
               <span className={`tm-ava a${(index % 4) + 1}`}>
-                {agent.spec.name.slice(0, 2).toUpperCase()}
+                {agentDisplayName(agent.spec.name).slice(0, 2).toUpperCase()}
               </span>
               <div className="m-agent-main">
-                <b>{agent.spec.name}</b>
+                <b>{agentDisplayName(agent.spec.name)}</b>
                 <i>
                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role} ·{" "}
                   {RUNTIME_LABELS[agent.spec.runtime ?? "dsh"] ?? agent.spec.runtime ?? "dsh"} · 已执行{" "}
@@ -494,17 +493,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
-  const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
+  const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
-  /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
-  const [createBotOpen, setCreateBotOpen] = useState(false);
-  const [createBotSeed, setCreateBotSeed] = useState("");
-  /** 在空对话里直接发需求时，先建 bot，建完再把这条补发出去 */
-  const pendingSendRef = useRef<{ content: string; payload: string } | null>(null);
+  /** 首条需求先创建普通对话，再沿正常消息链发送。 */
+  const pendingSendRef = useRef<{ content: string; payload: string; attachments: string[] } | null>(null);
 
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -519,8 +516,37 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [changes, setChanges] = useState<Change[]>([]);
   const [assembling, setAssembling] = useState(false);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => {
+    try { return window.sessionStorage.getItem("flux.solo.login-draft") ?? ""; }
+    catch { return ""; }
+  });
+  useEffect(() => {
+    try {
+      if (getAuth()) window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Memory is enough. */ }
+  }, []);
+  useEffect(() => {
+    try {
+      if (draft) window.sessionStorage.setItem("flux.solo.login-draft", draft);
+      else window.sessionStorage.removeItem("flux.solo.login-draft");
+    } catch { /* Storage may be unavailable. */ }
+  }, [draft]);
   const [sending, setSending] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [queue, setQueue] = useState<ConversationQueue>({ supported: false, items: [] });
+  const [queueBusy, setQueueBusy] = useState<number | null>(null);
+  const activeSendOperationsRef = useRef(0);
+  const sendPromiseRef = useRef<Promise<void> | null>(null);
+  const sendOperationsRef = useRef(new Set<Promise<void>>());
+  const cancelRequestedRef = useRef(false);
+  const draftRevisionRef = useRef(0);
+  const queueRetryRef = useRef<{
+    target: string;
+    content: string;
+    mode: "queue" | "soft_priority";
+    id: string;
+  } | null>(null);
+  const queueRequestRef = useRef(0);
   const [quote, setQuote] = useState<string | null>(null);
   const [strategy, setStrategy] = useState<"auto" | "manual">(() =>
     window.localStorage.getItem("flux.solo.strategy") === "manual" ? "manual" : "auto",
@@ -626,6 +652,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     return picked?.spec.runtime ?? "dsh";
   }, [task?.agent_id, taskAgentId, agents]);
   const thinkingModel = task?.model ?? "";
+  const builtin = useBuiltinModelSelection(thinkingRuntime);
+  const selectedBuiltin = task?.model_source === "flux"
+    ? builtin.offers.find((offer) => offer.model === task.model) ?? null
+    : builtin.selectedOffer;
   const taskChanges = useMemo(() => taskId ? changes.filter((change) => change.task_id === taskId) : [], [changes, taskId]);
   const latestTaskChanges = useMemo(() => [...new Map(taskChanges.map((change) => [change.file_path, change])).values()], [taskChanges]);
   const latestTaskChangeIds = useMemo(() => new Set(latestTaskChanges.map((change) => change.id)), [latestTaskChanges]);
@@ -652,7 +682,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     const picked = agents.find((agent) => agent.id === agentId);
     if (!picked) return "内置 DSH（默认）";
     const runtime = picked.spec.runtime ?? "dsh";
-    return `${picked.spec.name} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
+    return `${agentDisplayName(picked.spec.name)} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
   }, [taskAgentId, agents, desktopMode, task]);
   /** CLI runtime 是否已接入（内置 DSH 恒可用；未接入的选了也会在起 Run 时被拒） */
   const runtimeReady = (runtime: string) =>
@@ -724,6 +754,14 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     void loadChanges();
     void loadTasks();
   }, [loadProjects, loadAgents, loadInstallations, loadChanges, loadTasks]);
+
+  useEffect(() => {
+    let alive = true;
+    void api.getAssistantSettings().then((data) => {
+      if (alive) setPref("runningMessageStrategy", data.preferences.running_message_strategy);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
 
   // 深链 ?task=<id>：页面已挂载时再次带入新任务也要切换过去。
   useEffect(() => {
@@ -814,6 +852,40 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       alive = false;
     };
   }, [taskId]);
+
+  const reloadQueue = useCallback(async () => {
+    const target = taskId;
+    const request = ++queueRequestRef.current;
+    if (!target) {
+      setQueue({ supported: false, items: [] });
+      return;
+    }
+    try {
+      const snapshot = await api.getTaskQueue(target);
+      if (request === queueRequestRef.current) setQueue(snapshot);
+    } catch {
+      if (request === queueRequestRef.current) setQueue({ supported: false, items: [] });
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    setQueue({ supported: false, items: [] });
+    if (active) void reloadQueue();
+  }, [active, reloadQueue, task?.status]);
+
+  const withdrawQueuedMessage = useCallback(async (seq: number) => {
+    if (!taskId || queueBusy !== null) return;
+    setQueueBusy(seq);
+    try {
+      await api.withdrawTaskMessage(taskId, seq);
+      await reloadQueue();
+      toast("已撤回未执行消息");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setQueueBusy(null);
+    }
+  }, [queueBusy, reloadQueue, taskId]);
 
   const loadOlder = useCallback(async () => {
     const first = messages[0];
@@ -929,35 +1001,50 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     };
   }, [active, desktopMode, taskId]);
 
-  // 实时工作流：思考 / 命令 / stdout / 正文走同一条时间线，底部是 Working 状态行
+  // 实时工作流：思考、命令、stdout 和正文走同一条时间线。
   // 事件流在 SSE 不可用时自动退化为 /events 轮询，所以 Web 与桌面都接同一条通道
   const { snapshot: stream, stop: stopStream, settle: settleStream, reset: resetStream } = useTaskStream(
     active ? taskId : null,
     {
       onEvent: (type) => {
+        if (type === "pending_changed") void reloadQueue();
         if (!["run_event", "assistant_delta"].includes(type)) streamRefreshRef.current?.();
       },
     },
   );
   const streamLive = stream.live;
-  const [stopBusy, setStopBusy] = useState(false);
-  /** 停止本轮：Esc / 状态行按钮都走这里；先按 Esc 的口径收起时间线，再请求后端取消 */
+  const effectiveRunning = sending || taskRunning;
+  const hasDraft = draft.trim().length > 0;
+  const canQueue = queue.supported && effectiveRunning && pendingDecision === null && task?.model_source !== "flux";
+  const sendEnabled = hasDraft && !stopBusy && (!effectiveRunning || canQueue);
+  const composerAction = stopBusy
+    ? "stopping"
+    : effectiveRunning && !hasDraft
+      ? "stop"
+      : sendEnabled
+        ? "send"
+        : "disabled";
+  /** 停止保留已生成正文和执行记录，并忽略取消前发送请求的迟到回执。 */
   const stopStreamRun = useCallback(async () => {
-    if (stopBusy) return;
-    stopStream();
-    if (!taskId || !taskRunning) return;
+    if (stopBusy || !taskId || !effectiveRunning) return;
+    cancelRequestedRef.current = true;
     setStopBusy(true);
+    stopStream();
     try {
+      // A late send response may start a run. Wait for it before cancelling the
+      // authoritative task so the stop action also covers that newly started run.
+      await Promise.allSettled([...sendOperationsRef.current]);
       const updated = await api.cancelTask(taskId);
       setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       toast("已停止本轮执行");
-      await reloadMessages();
+      await Promise.all([reloadMessages(), reloadQueue()]);
     } catch (error) {
+      cancelRequestedRef.current = false;
       toast(errorMessage(error), "error");
     } finally {
       setStopBusy(false);
     }
-  }, [stopBusy, stopStream, taskId, taskRunning, reloadMessages]);
+  }, [stopBusy, stopStream, taskId, effectiveRunning, reloadMessages, reloadQueue]);
   // 任务进入终态时收起还没落定的一轮：刷新可能早于 run_status 到达
   useEffect(() => {
     if (!streamLive || !finalStatus) return;
@@ -983,8 +1070,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       if (intent === "tools") setToolsOpen(true);
       if (intent === "new-task") {
         pendingSendRef.current = null;
-        setCreateBotSeed("");
-        setCreateBotOpen(true);
+        setDraft("");
+        startNewTask();
       }
       if (intent.startsWith("open-task:")) {
         const id = intent.slice("open-task:".length);
@@ -1028,40 +1115,172 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   // --- 操作 ---
 
+  /** 进入某个任务详情（传 null 表示新建任务） */
+  const openTaskScreen = useCallback((selected: Task) => {
+    requestedTaskId.current = null;
+    if (selectTask) selectTask(selected);
+    else setTaskId(selected.id);
+    setQuote(null);
+    setMScreen("task");
+  }, [selectTask]);
+
   const send = useCallback(async () => {
     const content = draft.trim();
-    if (!content) {
-      toast("请输入内容后再发送");
+    if (!content || stopBusy) return;
+    if (attachments.some((item) => !item.id)) {
+      toast("附件仍在上传，请完成后再发送；失败附件可先移除。", "error");
       return;
     }
-    if (sending) return;
+    const attachmentIds = attachments.filter((item) => item.id).map((item) => item.id);
     const target = taskId ?? "";
-    const payload = quote ? `${QUOTE_PREFIX}「${quote}」\n\n${content}` : content;
+    const payload = quote ? `${QUOTE_PREFIX}「${quote}」
+
+${content}` : content;
+    const handleConversationCreated = async () => {
+      // 首条需求直接创建普通对话，不经过 Flux Bot 的名称和头像流程。
+      pendingSendRef.current = { content, payload, attachments: attachmentIds };
+      setSending(true);
+      try {
+        const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
+        const supportedThinkingLevel =
+          thinkingCapability?.supported &&
+          (thinkingCapability.levels.length === 0 ||
+            thinkingCapability.levels.some((opt) => opt.value === thinkingLevel && opt.available))
+            ? thinkingLevel
+            : undefined;
+        const created = await api.createTask({
+          description: content,
+          project_id: projectId,
+          ...(taskAgentId ? { agent_id: taskAgentId } : {}),
+          ...(supportedThinkingLevel ? { thinking_level: supportedThinkingLevel } : {}),
+          ...(builtin.selectedOffer ? {
+            model: builtin.selectedOffer.model,
+            model_source: "flux",
+            offer_id: builtin.selectedOffer.offerId,
+            price_version: builtin.selectedOffer.priceVersion,
+            grant_id: authorization?.grantId,
+            client_message_id: authorization?.clientMessageId,
+          } : {}),
+          decision_mode: strategy,
+          permission_mode: permissionMode,
+          attachment_ids: attachmentIds,
+        });
+        setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+        setAttachments([]);
+        openTaskScreen(created);
+        pendingSendRef.current = null;
+        setDraft("");
+        await Promise.all([loadTasks(), reloadMessages()]);
+      } catch (error) {
+        pendingSendRef.current = null;
+        toast(errorMessage(error), "error");
+      } finally {
+        setSending(false);
+      }
+    };
     if (!target) {
-      // 还没有对话：先让用户给这个新 bot 起名、挑头像，创建成功后自动补发这条消息
-      pendingSendRef.current = { content, payload };
-      setCreateBotSeed(botNameSeed(content));
-      setCreateBotOpen(true);
-      setDraft("");
+      if (sending || sendPromiseRef.current) return;
+      const operation = handleConversationCreated();
+      sendPromiseRef.current = operation;
+      try {
+        await operation;
+      } finally {
+        if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
+      }
       return;
     }
+
+    const draftRevision = draftRevisionRef.current;
+    const restoreDraft = () => {
+      if (draftRevisionRef.current === draftRevision) setDraft(content);
+    };
+    const finishOperation = () => {
+      activeSendOperationsRef.current = Math.max(0, activeSendOperationsRef.current - 1);
+      if (activeSendOperationsRef.current === 0) setSending(false);
+    };
+
+    if (canQueue) {
+      cancelRequestedRef.current = false;
+      const mode = prefs.runningMessageStrategy;
+      const retry = queueRetryRef.current;
+      const request = retry?.target === target && retry.content === payload && retry.mode === mode
+        ? retry
+        : { target, content: payload, mode, id: window.crypto.randomUUID() };
+      queueRetryRef.current = request;
+      activeSendOperationsRef.current += 1;
+      setSending(true);
+      setDraft("");
+      const operation = (async () => {
+        try {
+          const initialSend = sendPromiseRef.current;
+          if (initialSend) await initialSend;
+          if (cancelRequestedRef.current) {
+            restoreDraft();
+            return;
+          }
+          await api.enqueueTaskMessage(target, request.content, mode, request.id);
+          queueRetryRef.current = null;
+          setQuote(null);
+          await reloadQueue();
+          toast(mode === "soft_priority" ? "等待插入" : "已排队");
+        } catch (error) {
+          if (!cancelRequestedRef.current) {
+            toast(errorMessage(error), "error");
+            restoreDraft();
+          }
+        } finally {
+          finishOperation();
+        }
+      })();
+      sendOperationsRef.current.add(operation);
+      void operation.finally(() => sendOperationsRef.current.delete(operation));
+      await operation;
+      return;
+    }
+
+    if (effectiveRunning || sendPromiseRef.current) return;
+    cancelRequestedRef.current = false;
+    activeSendOperationsRef.current += 1;
     setSending(true);
     setDraft("");
-    // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
     resetStream();
+    const operation = (async () => {
+      try {
+        if (builtin.selectedOffer && task?.model_source !== "flux") throw new Error("请先创建使用内置模型的对话，再发送这条消息");
+        const authorization = task?.model_source === "flux" ? await builtin.authorizeTask(task) : null;
+        const paid = authorization && task?.model_source === "flux"
+          ? { ...authorization, selectionRevision: task.selection_revision ?? 1 }
+          : null;
+        const outcome = desktopMode && taskFinal
+          ? await api.continueTask(target, payload, undefined, paid ?? undefined, attachmentIds)
+          : await api.sendTaskMessage(target, payload, paid ?? undefined, attachmentIds);
+        if (cancelRequestedRef.current) return;
+        setAttachments([]);
+        setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
+        setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
+        setQuote(null);
+        toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
+      } catch (error) {
+        if (!cancelRequestedRef.current) {
+          toast(errorMessage(error), "error");
+          restoreDraft();
+        }
+      } finally {
+        finishOperation();
+      }
+    })();
+    sendOperationsRef.current.add(operation);
+    void operation.finally(() => sendOperationsRef.current.delete(operation));
+    sendPromiseRef.current = operation;
     try {
-      const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
-      setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
-      setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
-      setQuote(null);
-      toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
-    } catch (error) {
-      toast(errorMessage(error), "error");
-      setDraft(content);
+      await operation;
     } finally {
-      setSending(false);
+      if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
-  }, [draft, quote, sending, taskId, desktopMode, taskFinal, resetStream]);
+  }, [draft, quote, stopBusy, attachments, taskId, sending, projectId, taskAgentId,
+    thinkingCapability, thinkingLevel, strategy, permissionMode, openTaskScreen,
+    loadTasks, reloadMessages, canQueue, effectiveRunning, prefs.runningMessageStrategy,
+    desktopMode, taskFinal, resetStream, reloadQueue, builtin, task]);
 
   const retryProposal = async (change: Change) => {
     if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
@@ -1454,7 +1673,8 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     // 新一轮执行：清掉上一轮的过程行，时间线从这次 Run 重新开始
     resetStream();
     try {
-      const outcome = await api.startTask(task.id, confirmDraft ?? undefined);
+      const authorization = await builtin.authorizeTask(task);
+      const outcome = await api.startTask(task.id, confirmDraft ?? undefined, authorization ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
       toast(`已开始执行（Run ${outcome.run.run_id.slice(0, 8)}）`);
       await reloadMessages();
@@ -1539,14 +1759,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     () => assistantTurns.reduce((sum, message) => sum + (message.payload?.clarify?.length ?? 0), 0),
     [assistantTurns],
   );
-  const lastModel = useMemo(() => {
-    for (let i = assistantTurns.length - 1; i >= 0; i -= 1) {
-      const model = assistantTurns[i]?.payload?.model;
-      if (model) return model;
-    }
-    return null;
-  }, [assistantTurns]);
-
   const flow = useMemo<FlowStep[]>(() => {
     const hasTask = task !== null;
     const changeCount = desktopMode ? taskChanges.length : changes.length;
@@ -1641,48 +1853,20 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     ];
   }, [flow]);
 
-  /** 进入某个任务详情（传 null 表示新建任务） */
-  const openTaskScreen = (selected: Task) => {
+  const startNewTask = useCallback(() => {
+    pendingSendRef.current = null;
     requestedTaskId.current = null;
-    if (selectTask) selectTask(selected);
-    else setTaskId(selected.id);
-    setQuote(null);
-    setMScreen("task");
-  };
-
-  const startNewTask = () => {
-    pendingSendRef.current = null;
-    setCreateBotSeed("");
-    setCreateBotOpen(true);
-  };
-
-  /** 新 bot 建好：进入它的对话；若是从空对话直接发需求触发，补发那条消息 */
-  const handleBotCreated = useCallback(async (created: Task) => {
-    setQuote(null);
-    setTasks((prev) => [created, ...prev]);
-    if (selectTask) selectTask(created);
-    else setTaskId(created.id);
-    setMScreen("task");
-    const pending = pendingSendRef.current;
-    pendingSendRef.current = null;
-    if (!pending) {
-      window.setTimeout(() => inputRef.current?.focus(), 120);
-      return;
+    if (desktopWorkspace) desktopWorkspace.startNewConversation();
+    else setTaskId(null);
+    if (deepTaskId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("task");
+      setSearchParams(next, { replace: true });
     }
-    setSending(true);
-    try {
-      const outcome = await api.sendTaskMessage(created.id, pending.payload);
-      setTasks((prev) => prev.map((item) => (item.id === created.id ? outcome.task : item)));
-      const page = await api.listTaskMessages(created.id, { limit: 30 });
-      setMessages(page.items);
-      setHasMore(page.hasMore);
-    } catch (error) {
-      toast(errorMessage(error), "error");
-      setDraft(pending.content);
-    } finally {
-      setSending(false);
-    }
-  }, [selectTask]);
+    setQuote(null);
+    setDraft("");
+    setMScreen("solo");
+  }, [deepTaskId, desktopWorkspace, searchParams, setSearchParams]);
 
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });
@@ -1796,7 +1980,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
           </button>
           {mScreen === "solo" ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={startNewTask}>
-              ＋ 新建 Bot
+              ＋ 新建对话
             </button>
           ) : mScreen === "agents" ? (
             <button
@@ -2103,6 +2287,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
       <div
         className={`s-body${isMobile && mScreen !== "task" ? " is-hidden" : ""}`}
+        data-side-open={toolsOpen ? "true" : "false"}
         style={sideWidth === null ? undefined : ({ "--side-w": `${sideWidth}px` } as CSSProperties)}
       >
         <nav className="s-nav">
@@ -2116,7 +2301,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             onClick={startNewTask}
           >
             {desktopMode ? <Icon name="plus" /> : <span className="n-ic i-solo" />}
-            {desktopMode ? "新建对话" : "新建 Bot"}
+            新建对话
           </button>
           {desktopMode ? (
             <div className="solo-nav-head">
@@ -2138,12 +2323,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     title={botTitle(item)}
                     style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
                   >
-                    <BotAvatar
-                      shape={item.avatar_shape}
-                      color={item.avatar_color}
-                      size={26}
-                      name={botTitle(item)}
-                    />
                     <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
                       <span className="s-task-title">{botTitle(item)}</span>
                       <span className="s-task-meta">
@@ -2175,6 +2354,18 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               </div>
             )}
             <div className="solo-crumb-actions">
+              {desktopMode ? (
+                <button
+                  type="button"
+                  className="icon-btn solo-side-toggle"
+                  aria-label={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  title={toolsOpen ? "收起侧边栏" : "打开侧边栏"}
+                  aria-expanded={toolsOpen}
+                  onClick={() => setToolsOpen((open) => !open)}
+                >
+                  <Icon name="panel" />
+                </button>
+              ) : null}
               {desktopMode && pendingChanges.length > 0 ? (
                 <button
                   type="button"
@@ -2239,14 +2430,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
           {!isMobile && !desktopMode ? (
             <section className="s-head card">
-              {task ? (
-                <BotAvatar
-                  shape={task.avatar_shape}
-                  color={task.avatar_color}
-                  size={26}
-                  name={botTitle(task)}
-                />
-              ) : null}
               <h1>{task ? botTitle(task) : "新建任务"}</h1>
               <span className="chip chip-dim">
                 {projects.find((project) => project.id === (task?.project_id ?? projectId))?.name ??
@@ -2529,26 +2712,38 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               </div>
               <SoloChat
                 taskId={taskId}
+                agentName={agentDisplayName(agents.find((agent) => agent.id === task?.agent_id)?.spec.name ?? "flux")}
                 messages={messages}
                 hasMore={hasMore}
                 loading={msgLoading}
                 loadingOlder={loadingOlder}
                 error={msgError}
                 sending={sending}
-                sendingHint={
-                  lastModel
-                    ? `模型 ${lastModel.provider} · ${lastModel.model} 正在处理`
-                    : "正在调用平台助手"
-                }
                 stream={stream}
-                running={taskRunning}
-                onStop={() => void stopStreamRun()}
-                stopping={stopBusy}
+                running={effectiveRunning}
                 onLoadOlder={() => void loadOlder()}
                 onCopy={(text) => void copyMessage(text)}
                 onQuote={quoteMessage}
               />
             </section>
+            {queue.items.filter((item) => !["team_report", "wake"].includes(item.mode)).length > 0 ? (
+              <section className="conversation-queue" aria-label="待处理消息">
+                {queue.items.filter((item) => !["team_report", "wake"].includes(item.mode)).map((item) => (
+                  <div className="conversation-queue-item" key={item.seq}>
+                    <span>{item.state === "paused" ? "已暂停" : item.mode === "soft_priority" ? "等待插入" : "已排队"} · 消息 #{item.seq}</span>
+                    {item.withdrawable ? (
+                      <button
+                        type="button"
+                        disabled={queueBusy !== null}
+                        onClick={() => void withdrawQueuedMessage(item.seq)}
+                      >
+                        {queueBusy === item.seq ? "撤回中…" : "撤回"}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </section>
+            ) : null}
             {desktopMode && taskId && taskChanges.length > 0 ? (
               <ChangeMessageCards taskId={taskId} changes={taskChanges} latestIds={latestTaskChangeIds}
                 canContinue={taskFinal} busy={sending || switchingAgent}
@@ -2581,15 +2776,75 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
               aria-label="任务需求或补充说明"
               value={draft}
               placeholder="描述你的需求或补充说明…（Enter 发送，Shift+Enter 换行）"
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                draftRevisionRef.current += 1;
+                setDraft(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  void send();
+                  if (sendEnabled) void send();
                 }
               }}
             />
-            <div className="s-compose-bar">
+            {desktopMode ? <div className="s-compose-bottom">
+              <div className="s-compose-controls">
+                <ComposerAttachmentMenu attachments={attachments} onChange={setAttachments} onOpenTools={() => setToolsOpen(true)} />
+                <select
+                  aria-label="执行 Agent"
+                  className="strat-pill solo-agent-select"
+                  title={task ? "切换当前任务的 Agent；执行中在下一轮生效" : "选择新对话的执行 Agent"}
+                  value={task?.pending_agent_id ?? (task ? task.agent_id : taskAgentId) ?? ""}
+                  disabled={switchingAgent || sending}
+                  onChange={(event) => {
+                    const agentId = event.target.value || null;
+                    if (task) {
+                      if (agentId) void switchEngine(agentId);
+                    } else pickEngine(agentId);
+                  }}
+                >
+                  {!task ? <option value="">内置 DSH（默认）</option> : null}
+                  {agents.map((agent) => {
+                    const runtime = agent.spec.runtime ?? "dsh";
+                    const ready = runtimeReady(runtime);
+                    return <option key={agent.id} value={agent.id} disabled={!ready} title={ready ? ROLE_LABELS[agent.spec.role] ?? agent.spec.role : RUNTIME_LABELS[runtime] + " 尚未接入"}>{agentDisplayName(agent.spec.name)}{runtime === "dsh" ? "" : ` · ${RUNTIME_LABELS[runtime] ?? runtime}`}{ready ? "" : "（未接入）"}</option>;
+                  })}
+                </select>
+                <select
+                  aria-label="模型来源"
+                  className="strat-pill"
+                  value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                  disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                  onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                >
+                  <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                  {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                  {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                </select>
+                <PermissionModeSelect value={permissionMode} onChange={(next) => void changePermissionMode(next)} disabled={permissionBusy} />
+                {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                  <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                    <option value="">选择执行设备</option>
+                    {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                  </select>
+                ) : null}
+              </div>
+              <div className="compose-actions s-compose-send">
+              <button
+                type="button"
+                className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
+                disabled={composerAction === "disabled" || composerAction === "stopping"}
+                aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                onClick={() => {
+                  if (composerAction === "stop") void stopStreamRun();
+                  else if (composerAction === "send") void send();
+                }}
+              >
+                {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
+              </button>
+              </div>
+            </div> : null}
+            {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
                 {!task || desktopMode ? (
                   <div className="strat-wrap" ref={engineRef}>
@@ -2609,7 +2864,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                       }}
                     >
                       <Icon name="bot" />
-                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent"}` : ""}</span>
+                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agentDisplayName(agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent")}` : ""}</span>
                       <i className="sp-caret">⌄</i>
                     </button>
                     <div
@@ -2647,7 +2902,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                             >
                               <span className="st-ic">{active ? "◉" : "◯"}</span>
                               <div>
-                                <b>{agent.spec.name}</b>
+                                <b>{agentDisplayName(agent.spec.name)}</b>
                                 <i>
                                   {RUNTIME_LABELS[runtime] ?? runtime} ·{" "}
                                   {ROLE_LABELS[agent.spec.role] ?? agent.spec.role}
@@ -2720,6 +2975,34 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     </div>
                   </div>
                 </div>
+                {!desktopMode ? <div className="strat-wrap">
+                  <select
+                    aria-label="模型来源"
+                    className="strat-pill"
+                    value={selectedBuiltin ? `flux:${selectedBuiltin.model}` : "default"}
+                    disabled={builtin.loading || Boolean(task?.model_source === "flux")}
+                    onChange={(event) => builtin.setSelectedModel(event.target.value.startsWith("flux:") ? event.target.value.slice(5) : "")}
+                  >
+                    <option value="default">{task?.model_source === "byok" ? "个人密钥库" : "Agent 自有订阅"}</option>
+                    {!getAuth() ? <option value="flux:login">Flux 内置模型 · 登录后使用</option> : null}
+                    {builtin.offers.map((offer) => <option key={offer.offerId} value={`flux:${offer.model}`}>Flux · {offer.displayName}</option>)}
+                  </select>
+                  {builtin.loginRequired ? (
+                    <button type="button" className="strat-pill" onClick={() => {
+                      try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
+                      toast("登录后请重新确认发送，当前文字已保留");
+                      window.location.assign(buildLoginUrl(window.location.href));
+                    }}>登录 Flux 使用内置模型</button>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.devices.length > 1 ? (
+                    <select aria-label="内置模型执行设备" className="strat-pill" value={builtin.deviceId} onChange={(event) => builtin.chooseDevice(event.target.value)}>
+                      <option value="">选择执行设备</option>
+                      {builtin.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                    </select>
+                  ) : null}
+                  {builtin.selectedOffer && builtin.status?.balance_minor === 0 ? <span className="fx-d" role="alert">内置模型余额不足，请先充值</span> : null}
+                  {builtin.error ? <span className="fx-d" title={builtin.error}>内置模型暂不可用</span> : null}
+                </div> : null}
                 {desktopMode ? (
                   <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>
                     <Icon name="layers" /> 工具与上下文
@@ -2741,24 +3024,27 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                     <Icon name="users" /> 团队{task.team_mode ? "已开" : "关闭"}
                   </button>
                 ) : null}
-                <PermissionModeSelect
+                {!desktopMode ? <PermissionModeSelect
                   value={permissionMode}
                   onChange={(next) => void changePermissionMode(next)}
                   disabled={permissionBusy}
-                />
+                /> : null}
               </div>
-              <div className="compose-actions">
+              <div className="compose-actions s-compose-send">
                 <button
                   type="button"
-                  className="btn btn-primary btn-send"
-                  disabled={sending}
-                  aria-label="发送"
-                  onClick={() => void send()}
+                  className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
+                  disabled={composerAction === "disabled" || composerAction === "stopping"}
+                  aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                  onClick={() => {
+                    if (composerAction === "stop") void stopStreamRun();
+                    else if (composerAction === "send") void send();
+                  }}
                 >
-                  ↑
+                  {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
                 </button>
               </div>
-            </div>
+            </div> : null}
           </div>
             </>
           )}
@@ -2770,7 +3056,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
           onMouseDown={onSideResizeDown}
         />
 
-        <aside className="s-side">
+        {toolsOpen ? <aside className="s-side">
           <SoloSidePanel
             state={sideState}
             installations={installations}
@@ -2780,15 +3066,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             onRemove={(name) => void removeInstallation(name)}
             onCreateAgent={(runtime) => void createAgentForRuntime(runtime)}
           />
-        </aside>
+        </aside> : null}
       </div>
 
       {/* 移动端底部 Tab（任务详情屏不显示，与设计稿一致） */}
-      <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
+      {!desktopMode ? <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
         <SoloSidePanel state={sideState} installations={installations} installBusy={installBusy}
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
-      </Drawer>
+      </Drawer> : null}
       {active && task && handoffTaskId === task.id ? (
         <HandoffDialog
           task={task}
@@ -2911,7 +3197,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
             </div>
             <div className="dialog-body">
               {tasksLoading ? <div role="status" className="empty-note">正在读取任务…</div> : tasksError ? <div role="alert" className="empty-note">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
-                <div className="empty-note wide">还没有对话：点下方「新建 Bot」创建一个。</div>
+                <div className="empty-note wide">还没有对话：点上方「新建对话」创建一个。</div>
               ) : (
                 <ul className="tasks">
                   {tasks.map((item) => (
@@ -2926,12 +3212,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                         setTaskListOpen(false);
                       }}
                     >
-                      <BotAvatar
-                        shape={item.avatar_shape}
-                        color={item.avatar_color}
-                        size={28}
-                        name={botTitle(item)}
-                      />
                       <div className="tk-main">
                         <b>{botTitle(item)}</b>
                         <i>
@@ -2953,7 +3233,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
                   startNewTask();
                 }}
               >
-                新建 Bot
+                新建对话
               </button>
             </div>
         </Modal>
@@ -2996,23 +3276,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
         </Modal>
       ) : null}
 
-      <CreateBotDialog
-        open={active && createBotOpen}
-        initialName={createBotSeed}
-        projectId={projectId}
-        decisionMode={strategy}
-        permissionMode={taskId === null ? permissionMode : prefs.permissionMode}
-        thinkingLevel={thinkingCapability?.supported ? thinkingLevel : undefined}
-        agentId={taskAgentId}
-        onClose={() => {
-          setCreateBotOpen(false);
-          const pending = pendingSendRef.current;
-          pendingSendRef.current = null;
-          // 取消创建时把用户刚写的需求放回输入框，别让它跟着弹窗一起消失
-          if (pending) setDraft(pending.content);
-        }}
-        onCreated={(task) => void handleBotCreated(task)}
-      />
     </div>
   );
 }

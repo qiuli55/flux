@@ -69,6 +69,8 @@ def supported_permission_modes(runtime_id: str | None, *, sdk_only: bool = False
         from flux.core.agent_runtime.runtimes.routing import FULL_CAPABILITY_SDK_RUNTIMES
         from flux.core.agent_runtime.runtimes.sdk import SDK_PROVIDERS
 
+        if runtime == "gemini":
+            return frozenset({"normal", "plan"})
         if runtime in FULL_CAPABILITY_SDK_RUNTIMES:
             return ALL_PERMISSION_MODES
         return frozenset({PermissionMode.PLAN.value}) if runtime in SDK_PROVIDERS else frozenset()
