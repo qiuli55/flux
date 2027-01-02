@@ -15,6 +15,7 @@ import { ChangeContentProvider, ChangeNode, ChangesProvider, openChangeDiff } fr
 import { TaskPanel } from "./panel";
 import { LanguageService } from "./lsp";
 import { FluxCompletionService } from "./completion";
+import { folderMatchesHandoff, readDesktopHandoff, type DesktopHandoff } from "./desktopHandoff";
 
 let statusItem: vscode.StatusBarItem;
 let client: FluxClient;
@@ -26,6 +27,8 @@ let projectsView: vscode.TreeView<ProjectNode>;
 let tasksView: vscode.TreeView<TaskNode>;
 let healthTimer: NodeJS.Timeout | undefined;
 let connected = false;
+const handoffFile = process.env.FLUX_DESKTOP_IDE_HANDOFF;
+let desktopHandoff: DesktopHandoff | undefined;
 
 function selectedChanges(arg?: ChangeNode | ChangeNode[]): ChangeNode[] {
   if (Array.isArray(arg)) {
@@ -44,6 +47,7 @@ function config(): vscode.WorkspaceConfiguration {
 }
 
 function projectId(): string {
+  if (desktopHandoff) return desktopHandoff.projectId ?? "";
   return config().get<string>("projectId") || "";
 }
 
@@ -69,11 +73,13 @@ function shortProjectPath(project: FluxProject): string {
 }
 
 function serverUrl(): string {
+  if (desktopHandoff) return desktopHandoff.backendOrigin;
   // 独立 IDE 由桌面端拉起时，后端端口是随机的，通过环境变量下发
   return process.env.FLUX_SERVER_URL || config().get<string>("serverUrl") || "http://127.0.0.1:8000";
 }
 
 function authToken(): string {
+  if (desktopHandoff) return "";
   return process.env.FLUX_AUTH_TOKEN || config().get<string>("token") || "";
 }
 
@@ -163,7 +169,8 @@ async function selectProject(arg?: ProjectNode | string): Promise<void> {
   if (!target) {
     return;
   }
-  await config().update("projectId", target.project.id, vscode.ConfigurationTarget.Global);
+  if (desktopHandoff) desktopHandoff = { ...desktopHandoff, projectId: target.project.id };
+  else await config().update("projectId", target.project.id, vscode.ConfigurationTarget.Global);
   projectsProvider.refresh();
   tasksProvider.refresh();
   changesProvider.refresh();
@@ -259,8 +266,9 @@ async function quickMenu(): Promise<void> {
 
 let extensionContext: vscode.ExtensionContext;
 
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
   extensionContext = context;
+  if (handoffFile) desktopHandoff = await readDesktopHandoff(handoffFile);
   client = clientFromConfig();
   projectsProvider = new ProjectsProvider(() => client, () => projectId());
   tasksProvider = new TasksProvider(() => client, () => projectId());
@@ -360,16 +368,17 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `正在应用 ${nodes.length} 条提案（写入磁盘并运行测试）`,
+            title: `正在落盘 ${nodes.length} 条提案`,
             cancellable: false,
           },
           () => client.applyChanges(nodes.map((n) => n.change.id))
         );
-        contentProvider.invalidate();
-        changesProvider.refresh();
-        void vscode.window.showInformationMessage(`已应用 ${nodes.length} 条提案`);
+        void vscode.window.showInformationMessage(`已落盘 ${nodes.length} 条提案，可在提案列表查看验证结果`);
       } catch (err) {
         void vscode.window.showErrorMessage(`应用提案失败：${(err as Error).message}`);
+      } finally {
+        contentProvider.invalidate();
+        changesProvider.refresh();
       }
     }),
     vscode.commands.registerCommand("flux.rollbackChange", async (arg?: ChangeNode | ChangeNode[]) => {
@@ -561,6 +570,41 @@ export function activate(context: vscode.ExtensionContext): void {
     void updateStatus();
   }, 60_000);
   context.subscriptions.push({ dispose: () => healthTimer && clearInterval(healthTimer) });
+
+  if (handoffFile) {
+    let processing = false;
+    let seen: string | undefined;
+    const sync = async () => {
+      if (processing) return;
+      processing = true;
+      try {
+        const request = await readDesktopHandoff(handoffFile);
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+        if (!request || request.requestId === seen || !folder || !["file", "vscode-remote"].includes(folder.scheme)
+            || !await folderMatchesHandoff(folder.fsPath, request.workspaceRoot)) return;
+        if (!seen && vscode.env.uiKind === vscode.UIKind.Web) {
+          await vscode.commands.executeCommand("workbench.action.closeAuxiliaryBar");
+        }
+        seen = request.requestId;
+        const nextOrigin = request.backendOrigin !== desktopHandoff?.backendOrigin;
+        desktopHandoff = request;
+        if (nextOrigin) client = clientFromConfig();
+        await vscode.commands.executeCommand("flux.refresh");
+        if (request.changeId) await openChangeDiff(() => client, request.changeId, vscode.ViewColumn.One);
+        if (request.taskId) {
+          await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+          TaskPanel.show(context, client, request.taskId, vscode.ViewColumn.Beside, true);
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Flux 无法打开当前任务或变更：${(error as Error).message}`);
+      } finally {
+        processing = false;
+      }
+    };
+    const timer = setInterval(() => void sync(), 1000);
+    context.subscriptions.push({ dispose: () => clearInterval(timer) });
+    void sync();
+  }
 
   // 代码智能：补全 / 悬停 / 跳转 / 重命名 / 诊断 / 语义高亮，全部走 Flux 后端的 LSP 网关
   const languageService = new LanguageService(() => client);

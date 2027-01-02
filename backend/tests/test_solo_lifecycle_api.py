@@ -467,7 +467,7 @@ def test_continue_reopens_a_finished_conversation(settings: Settings, tmp_path: 
             time.sleep(0.01)
         followup_instruction = factory.created[1].prompts[0]
         assert "再补一个按关键字搜索的参数" in followup_instruction
-        assert "## 本轮任务" in followup_instruction
+        assert "## 本轮用户指令" in followup_instruction
         assert "需求确认" not in followup_instruction
         # 两轮必须用不同 session：DSH 复用同一个 id 起第二轮会报 already exists
         assert factory.created[0].session_ids and factory.created[1].session_ids

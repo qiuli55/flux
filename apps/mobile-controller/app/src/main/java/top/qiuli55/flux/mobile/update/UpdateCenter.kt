@@ -24,7 +24,7 @@ import java.security.MessageDigest
 import java.time.LocalDate
 
 /** 更新弹层当前所处的阶段。 */
-enum class UpdateKind { HIDDEN, AVAILABLE, DOWNLOADING, PERMISSION, READY, FAILED }
+enum class UpdateKind { HIDDEN, STATUS, AVAILABLE, DOWNLOADING, PERMISSION, READY, FAILED }
 
 data class UpdateState(
     val kind: UpdateKind = UpdateKind.HIDDEN,
@@ -65,6 +65,7 @@ object UpdateCenter {
     /** 下载任务超过该时长仍未结束即判失败，避免轮询协程无限挂着。 */
     private const val MAX_DOWNLOAD_MS = 15 * 60 * 1000L
     private const val POLL_INTERVAL_MS = 700L
+    private const val AUTO_CHECK_INTERVAL_MS = 60 * 60 * 1000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(UpdateState())
@@ -128,30 +129,57 @@ object UpdateCenter {
     private fun check(auto: Boolean) {
         if (!::appContext.isInitialized) return
         val current = _state.value
-        if (current.checking) return
+        if (pollJob?.isActive == true) {
+            if (!auto) _state.update { it.copy(kind = UpdateKind.DOWNLOADING) }
+            return
+        }
+        if (current.kind in setOf(UpdateKind.AVAILABLE, UpdateKind.READY, UpdateKind.PERMISSION, UpdateKind.FAILED)) return
+        if (current.checking) {
+            if (!auto) _state.update { it.copy(kind = UpdateKind.STATUS) }
+            return
+        }
         if (auto && current.kind != UpdateKind.HIDDEN) return
-        // 冷启动的 boot 回调与 ON_RESUME 几乎同时到达，30 秒内只查一次。
+        // 冷启动和回前台的回调可能同时到达。
         val now = System.currentTimeMillis()
-        if (auto && now - lastCheckAt < 30_000L) return
+        if (auto && now - lastCheckAt < AUTO_CHECK_INTERVAL_MS) return
         lastCheckAt = now
+        _state.update {
+            it.copy(
+                kind = if (auto) UpdateKind.HIDDEN else UpdateKind.STATUS,
+                checking = true,
+                hint = "正在检查 GitHub…",
+                error = null,
+            )
+        }
         scope.launch {
-            _state.update { it.copy(checking = true) }
             checker.fetch()
                 .onSuccess { manifest -> handleManifest(manifest, auto) }
                 .onFailure { error ->
                     Log.w(TAG, "检查更新失败: ${error.message}")
                     _state.update {
-                        it.copy(checking = false, hint = if (auto) it.hint else "检查失败，请稍后再试")
+                        it.copy(
+                            checking = false,
+                            hint = if (it.kind == UpdateKind.STATUS) "检查失败，请稍后重试" else "",
+                        )
                     }
                 }
         }
     }
 
-    private fun handleManifest(manifest: UpdateManifest, auto: Boolean) {
+    private fun handleManifest(manifest: UpdateManifest?, autoRequest: Boolean) {
+        val statusOpen = _state.value.kind == UpdateKind.STATUS
+        val auto = autoRequest && !statusOpen
         val currentCode = BuildConfig.VERSION_CODE
-        if (!manifest.isNewerThan(currentCode)) {
-            Log.d(TAG, "已是最新版本 v${BuildConfig.VERSION_NAME}")
-            _state.value = UpdateState(checking = false, hint = if (auto) "" else "已是最新版本")
+        if (manifest == null || !manifest.isNewerThan(currentCode) || (!autoRequest && !statusOpen)) {
+            _state.value = UpdateState(
+                kind = if (statusOpen) UpdateKind.STATUS else UpdateKind.HIDDEN,
+                manifest = manifest,
+                hint = when {
+                    !statusOpen -> ""
+                    manifest == null -> "GitHub 暂无可用的安装包"
+                    else -> "已是最新版本"
+                },
+            )
             return
         }
         val today = LocalDate.now().toString()
@@ -234,8 +262,11 @@ object UpdateCenter {
         val manifest = store.pendingManifest()?.let { raw ->
             runCatching { UpdateJson.decodeFromString<UpdateManifest>(raw) }.getOrNull()
         }
-        if (manifest == null) {
-            Log.w(TAG, "上次下载的清单无法解析，放弃接管")
+        if (manifest == null || !manifest.isNewerThan(BuildConfig.VERSION_CODE) ||
+            !manifest.apkUrl.startsWith("https://github.com/$GITHUB_RELEASE_REPOSITORY/releases/download/") ||
+            manifest.sha256.length != 64
+        ) {
+            runCatching { manager.remove(id) }
             store.clearPendingDownload()
             return false
         }
@@ -375,7 +406,7 @@ object UpdateCenter {
     }
 
     private fun matchesSha(file: File, expected: String): Boolean {
-        if (expected.isBlank()) return true
+        if (expected.length != 64) return false
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

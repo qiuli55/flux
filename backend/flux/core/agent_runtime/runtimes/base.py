@@ -21,15 +21,22 @@ RUNTIME_DSH = "dsh"
 RUNTIME_CODEX = "codex"
 RUNTIME_OPENCODE = "opencode"
 RUNTIME_CLAUDE_CODE = "claude-code"
+ACP_RUNTIMES = ("cursor", "antigravity", "kiro", "copilot", "gemini")
 DEFAULT_RUNTIME = RUNTIME_DSH
 KNOWN_RUNTIMES: tuple[str, ...] = (
     RUNTIME_DSH,
     RUNTIME_CODEX,
     RUNTIME_OPENCODE,
     RUNTIME_CLAUDE_CODE,
+    *ACP_RUNTIMES,
 )
 #: 需要 Flux 主动拉起本机 CLI 的 runtime（安装状态必须是 READY）
-CLI_RUNTIMES: tuple[str, ...] = (RUNTIME_CODEX, RUNTIME_OPENCODE, RUNTIME_CLAUDE_CODE)
+CLI_RUNTIMES: tuple[str, ...] = (
+    RUNTIME_CODEX,
+    RUNTIME_OPENCODE,
+    RUNTIME_CLAUDE_CODE,
+    *ACP_RUNTIMES,
+)
 
 #: 每个 runtime 是否原生逐 token 流式。
 #: True = 增量由 runtime 自己产出（DSH 走 LLM SSE 旁路 / codex 走 app-server delta /
@@ -43,6 +50,7 @@ RUNTIME_NATIVE_STREAMING: dict[str, bool] = {
     RUNTIME_CODEX: True,
     RUNTIME_OPENCODE: True,
     RUNTIME_CLAUDE_CODE: True,
+    **dict.fromkeys(ACP_RUNTIMES, True),
 }
 
 
@@ -90,6 +98,7 @@ RUNTIME_LIMITS: dict[str, RuntimeLimits] = {
     # Claude Code 一轮一个进程（`-p` 非交互 + stream-json 双向）：会话靠 --resume 续，
     # 不复用进程，也不走异步回合。
     RUNTIME_CLAUDE_CODE: RuntimeLimits(submit_timeout_seconds=60.0),
+    **dict.fromkeys(ACP_RUNTIMES, RuntimeLimits(submit_timeout_seconds=60.0)),
 }
 
 
@@ -126,10 +135,14 @@ class ModelChannel:
     provider: str
     base_url: str
     api_key: str
+    anthropic_base_url: str = ""
     wire_api: str = ""
     #: key 库条目的名称，用于 codex provider 块的展示名
     label: str = ""
     key_id: str = ""
+    account_home: Path | None = None
+    account_identity: str = ""
+    account_revision: int = 0
 
     def __repr__(self) -> str:  # 防止误把密钥打进日志/异常
         return (
@@ -145,7 +158,7 @@ class RuntimeLaunch:
     runtime_id: str
     run_id: str
     instruction: str
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     cwd: str = ""
     session_id: str = ""
     task_id: str | None = None
@@ -156,10 +169,15 @@ class RuntimeLaunch:
     run_dir: Path | None = None
     #: CLI runtime 专用：完整启动 argv
     argv: tuple[str, ...] = ()
+    acp_model_ids: tuple[str, ...] = ()
     #: Run 结束即撤销的一次性令牌（明文不落任何日志/证据）
     token_id: str | None = None
     #: 任务级模型通道（来自密钥库）；None = 用 runtime 原生模型配置
     channel: ModelChannel | None = None
+    #: 订阅通道（channel 为空）本轮注入的账号槽 UUID；鉴权失败时据此被动标记
+    subscription_account_id: str = ""
+    #: 密钥通道的探测配置版本（启动时快照）：Run 终态写首次探测结果时校验
+    key_generation: int | None = None
     #: 本轮权限模式快照（plan / normal / full）：Run 启动时从任务取值，切换模式下一轮才生效
     permission_mode: str = "normal"
     #: 本轮思考档位快照（none / low / medium / high）；空串 = 不启用档位参数

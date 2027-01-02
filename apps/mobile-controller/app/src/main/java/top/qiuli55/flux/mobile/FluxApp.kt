@@ -11,8 +11,21 @@ import top.qiuli55.flux.mobile.update.UpdateCenter
  * 避免"启动即请求"在还没配置服务器时刷一堆错误。
  */
 class FluxApp : Application() {
+    internal var recorder: LocalCrash? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        Thread.getDefaultUncaughtExceptionHandler()?.let { previous ->
+            runCatching {
+                val handler = LocalCrash(
+                    java.io.File(noBackupFilesDir, "last-crash.txt"), previous,
+                    BuildConfig.VERSION_CODE, android.os.Build.VERSION.SDK_INT,
+                )
+                Thread.setDefaultUncaughtExceptionHandler(handler)
+                recorder = handler
+            }
+        }
         FluxEnv.install(this)
         UpdateCenter.install(this)
     }

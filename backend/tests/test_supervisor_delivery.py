@@ -408,9 +408,11 @@ def _create_task(client: TestClient, description: str, *, origin: str = "chat", 
 
 def test_mcp_assistant_reads_all_conversations(mcp_client: TestClient) -> None:
     """助理能通读普通对话：列表默认排除助理自己的对话，展开单条能拿到消息与全文。"""
-    chat = _create_task(
-        mcp_client, "把登录页拆成三个组件", summary="前情：已完成设计稿", summary_from=None
+    chat = _create_task(mcp_client, "把登录页拆成三个组件")
+    response = mcp_client.post(
+        f"/api/v1/tasks/{chat['id']}/messages", json={"content": "已经完成设计稿"}
     )
+    assert response.status_code == 200, response.text
     other = _create_task(mcp_client, "给支付页加埋点")
     own = _create_task(mcp_client, "梳理一下项目进度", origin="assistant")
 
@@ -432,7 +434,7 @@ def test_mcp_assistant_reads_all_conversations(mcp_client: TestClient) -> None:
 
     detail = _mcp_call(mcp_client, token, "assistant.conversation", {"task_id": chat["id"]})
     assert detail["task"]["origin"] == "chat"
-    assert [message["kind"] for message in detail["messages"]] == ["summary"]
+    assert any(message["content"] == "已经完成设计稿" for message in detail["messages"])
     assert detail["has_more"] is False
 
     # 未知状态值在契约层就被拒绝，不会把整表当成无过滤条件读出

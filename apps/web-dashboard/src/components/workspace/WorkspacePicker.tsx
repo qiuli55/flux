@@ -1,13 +1,32 @@
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { platform } from "../../app/platform";
+import { useDesktopWorkspace } from "../../app/DesktopWorkspace";
 import { Icon } from "../../shell/Icon";
 import "./workspace-picker.css";
 
-export function WorkspacePicker() {
+export function WorkspacePicker({ onOverview }: { onOverview?: () => void }) {
   const [root, setRoot] = useState("");
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const workspace = useDesktopWorkspace();
+  const queryClient = useQueryClient();
+  const projectList = useQuery({ queryKey: ["workspace-projects"], queryFn: api.listProjects, enabled: Boolean(workspace) });
+  const createProject = useMutation({
+    mutationFn: () => api.createProject({ name: projectName.trim(), repository: null }),
+    onSuccess: (project) => {
+      queryClient.setQueryData<typeof projectList.data>(["workspace-projects"], (list) => [
+        ...(list ?? []).filter((item) => item.id !== project.id), project,
+      ]);
+      void queryClient.invalidateQueries({ queryKey: ["workspace-projects"] });
+      workspace?.selectProject(project.id);
+      setProjectName("");
+      setOpen(false);
+      trigger.current?.focus();
+    },
+  });
   const desktop = platform.desktop;
   const trigger = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
@@ -60,9 +79,10 @@ export function WorkspacePicker() {
     }
   };
 
-  const name = root
+  const directoryName = root
     ? (root.split(/[\\/]/).filter(Boolean).at(-1) ?? root)
     : "Workspace";
+  const name = projectList.data?.find((project) => project.id === workspace?.projectId)?.name ?? directoryName;
 
   return (
     <div className="flux-workspace-picker">
@@ -72,6 +92,7 @@ export function WorkspacePicker() {
         className="flux-workspace-trigger"
         onClick={() => setOpen((value) => !value)}
         title={root || "选择工作目录"}
+        aria-label={workspace ? `当前项目：${name}` : undefined}
         aria-expanded={open}
       >
         <Icon name="folder" />
@@ -97,6 +118,37 @@ export function WorkspacePicker() {
                 {error}
               </p>
             ) : null}
+            {workspace ? (
+              <>
+                <div className="flux-workspace-projects" aria-label="已登记项目">
+                  {projectList.isPending ? <p role="status">正在读取项目…</p> : null}
+                  {projectList.isError ? <button type="button" onClick={() => void projectList.refetch()}>重试读取项目</button> : null}
+                  {projectList.data?.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      className="flux-workspace-open"
+                      aria-pressed={workspace.projectId === project.id}
+                      onClick={() => {
+                        workspace.selectProject(project.id);
+                        setOpen(false);
+                        trigger.current?.focus();
+                      }}
+                    >
+                      {project.name}
+                    </button>
+                  ))}
+                </div>
+                <form className="flux-workspace-register" onSubmit={(event) => {
+                  event.preventDefault();
+                  if (projectName.trim() && !createProject.isPending) createProject.mutate();
+                }}>
+                  <input aria-label="项目名称" placeholder="项目名称" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
+                  <button type="submit" className="flux-workspace-open" disabled={!projectName.trim() || createProject.isPending}>登记项目</button>
+                  {createProject.isError ? <p role="alert">{createProject.error.message}</p> : null}
+                </form>
+              </>
+            ) : null}
             <button
               type="button"
               className="flux-workspace-open"
@@ -106,6 +158,12 @@ export function WorkspacePicker() {
               <span>▣</span>
               {busy ? "正在打开…" : "打开本地文件夹…"}
             </button>
+            {onOverview ? (
+              <button type="button" className="flux-workspace-open" onClick={() => {
+                setOpen(false);
+                onOverview();
+              }}>工作概览</button>
+            ) : null}
             {!desktop ? (
               <div className="flux-workspace-hint">
                 本地目录选择需要使用 Flux 桌面版

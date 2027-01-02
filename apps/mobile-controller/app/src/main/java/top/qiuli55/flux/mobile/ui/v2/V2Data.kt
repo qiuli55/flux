@@ -19,13 +19,17 @@ data class V2Agent(
     val nativeStreaming: Boolean = true,
     /** 执行该 Agent 的 runtime（dsh / codex / opencode / claude-code），用于匹配官方图标。 */
     val runtime: String = "",
+    val permissionModes: List<String> = emptyList(),
 )
 
-/** 一个可选模型：keyId 非空表示来自密钥库。 */
+/** 模型与来源一起标识可选项，防止不同账号的同名模型互相覆盖。 */
 data class V2ModelOption(
     val model: String,
     val label: String = model,
     val keyId: String? = null,
+    val sourceLabel: String = "默认通道",
+    val sourceKind: String = "",
+    val builtin: top.qiuli55.flux.mobile.data.BuiltinOffer? = null,
 )
 
 data class V2DeviceAgent(val agentId: String, val models: List<V2ModelOption>)
@@ -124,6 +128,8 @@ data class V2SecureInputCard(
     val stored: Boolean = false,
 )
 
+data class V2ConversationSource(val taskId: String, val title: String)
+
 data class V2Message(
     val role: V2MessageRole,
     val text: String,
@@ -132,7 +138,7 @@ data class V2Message(
     val createdAtEpoch: Long? = null,
     /** 服务端消息 id：LazyColumn 的稳定 key，流式刷新时不重建整列。空串时 UI 用下标兜底。 */
     val id: String = "",
-    /** text = 普通消息；summary = 前情摘要；attachments = 附件消息；design_card = 设计稿卡片；
+    /** text = 普通消息；handoff = 版本化 Agent 交接；attachments = 附件消息；design_card = 设计稿卡片；
      *  plan_card = 实施计划；artifact_card = 已发布的页面 / 文档；decision = 待审批；
      *  decision_result = 审批结果；secure_input = 安全输入卡片；secure_input_result = 密钥已保存回执。 */
     val kind: String = "text",
@@ -148,11 +154,19 @@ data class V2Message(
     val approvalCard: V2ApprovalCard? = null,
     /** kind = secure_input 时的安全输入卡片。 */
     val secureInputCard: V2SecureInputCard? = null,
+    /** kind = widget_card / generative_card 时的原生生成式 UI 卡片。 */
+    val widgetCard: V2GenerativeWidgetCard? = null,
     /** run_finished 关联的 Run：有值时答案上方显示「任务耗时」入口。 */
     val runId: String = "",
     /** kind = handoff 时的交接双方（平台自动生成的 Agent 交接卡）。 */
     val handoffFrom: String = "",
     val handoffTo: String = "",
+    val delegatedTaskId: String? = null,
+    val delegationError: String? = null,
+    val delegatedDescription: String? = null,
+    val delegatedAgent: String? = null,
+    val delegatedModel: String? = null,
+    val conversationSources: List<V2ConversationSource> = emptyList(),
 )
 
 /**
@@ -291,6 +305,9 @@ private fun globalModelOptions(): List<V2ModelOption> = V2Registry.models.map { 
 
 fun agentsForDevice(deviceName: String): List<V2AgentOption> {
     fun modelsOf(agentId: String, fallback: List<V2ModelOption>): List<V2ModelOption> =
+        if (demoAgent(agentId).permissionModes == listOf("plan")) {
+            V2Registry.agentModels[agentId].orEmpty()
+        } else
         V2Registry.agentModels[agentId]?.takeIf { it.isNotEmpty() }
             ?: fallback.takeIf { it.isNotEmpty() }
             ?: globalModelOptions()

@@ -19,6 +19,7 @@ fail-closed 比「按 normal 跑」安全。
 from __future__ import annotations
 
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     DEFAULT_RUNTIME,
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -39,6 +40,7 @@ RUNTIME_PERMISSION_MODES: dict[str, frozenset[str]] = {
     RUNTIME_CODEX: ALL_PERMISSION_MODES,
     RUNTIME_OPENCODE: ALL_PERMISSION_MODES,
     RUNTIME_CLAUDE_CODE: ALL_PERMISSION_MODES,
+    **dict.fromkeys(ACP_RUNTIMES, frozenset({PermissionMode.PLAN.value})),
 }
 
 _RUNTIME_LABELS: dict[str, str] = {
@@ -46,6 +48,11 @@ _RUNTIME_LABELS: dict[str, str] = {
     RUNTIME_CODEX: "Codex",
     RUNTIME_OPENCODE: "OpenCode",
     RUNTIME_CLAUDE_CODE: "Claude Code",
+    "cursor": "Cursor",
+    "antigravity": "Google Antigravity",
+    "kiro": "Kiro",
+    "copilot": "GitHub Copilot",
+    "gemini": "Gemini CLI",
 }
 
 
@@ -55,9 +62,17 @@ def runtime_label(runtime_id: str | None) -> str:
     return _RUNTIME_LABELS.get(value, value or "未知引擎")
 
 
-def supported_permission_modes(runtime_id: str | None) -> frozenset[str]:
+def supported_permission_modes(runtime_id: str | None, *, sdk_only: bool = False) -> frozenset[str]:
     """该 runtime 能以可验证方式执行的模式集合；未知 runtime 为空。"""
-    return RUNTIME_PERMISSION_MODES.get(str(runtime_id or DEFAULT_RUNTIME), frozenset())
+    runtime = str(runtime_id or DEFAULT_RUNTIME)
+    if sdk_only and runtime != RUNTIME_DSH:
+        from flux.core.agent_runtime.runtimes.routing import FULL_CAPABILITY_SDK_RUNTIMES
+        from flux.core.agent_runtime.runtimes.sdk import SDK_PROVIDERS
+
+        if runtime in FULL_CAPABILITY_SDK_RUNTIMES:
+            return ALL_PERMISSION_MODES
+        return frozenset({PermissionMode.PLAN.value}) if runtime in SDK_PROVIDERS else frozenset()
+    return RUNTIME_PERMISSION_MODES.get(runtime, frozenset())
 
 
 def supports_permission_mode(runtime_id: str | None, mode: str | None) -> bool:
@@ -70,6 +85,7 @@ def ensure_permission_mode_supported(
     mode: str | None,
     *,
     action: str = "setting",
+    sdk_only: bool = False,
 ) -> str:
     """校验并返回规范化后的模式；不支持时抛出中文 `ConflictError`。
 
@@ -77,7 +93,7 @@ def ensure_permission_mode_supported(
     自己拼错误信息，避免英文底层异常透给用户。
     """
     normalized = normalize_mode(mode)
-    supported = supported_permission_modes(runtime_id)
+    supported = supported_permission_modes(runtime_id, sdk_only=sdk_only)
     if normalized in supported:
         return normalized
 

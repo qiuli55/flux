@@ -1,6 +1,6 @@
 # Flux Electron 桌面端
 
-Windows、macOS、Linux 使用同一个 React 工作台。桌面壳管理窗口、原生目录选择和本地 Python 服务，工程业务继续位于 `backend/flux`。旧 Avalonia 客户端保留，便于逐步迁移；新桌面壳不会运行它。
+Windows、macOS、Linux 使用同一个 React 工作台。桌面壳管理窗口、原生目录选择和本地 Python 服务，工程业务继续位于 `backend/flux`。旧 Avalonia 客户端已逐步淘汰，仅作历史保留；新功能与界面演进全部以本 Electron 版本为准。
 
 ## 开发
 
@@ -38,6 +38,20 @@ npm --prefix apps/desktop start
 ```
 
 正式模式沿用账号云登录。在完全离线的本地开发/自动测试中可显式设置 `FLUX_CLOUD_LOGIN_REQUIRED=0`；默认不会替用户关闭登录。
+
+## Flux IDE 工作台
+
+IDE 模式顶栏右侧「外部工具」菜单里的「同窗 IDE」会在当前窗口打开完整的 Code - OSS 工作台（进入后顶栏显示「Flux 审核界面」一键返回）。左侧提供活动栏和文件树，底部可打开集成终端。带着任务进入时，右侧会打开该任务的 Flux 对话。从 Solo 的「在 IDE 审核」进入某条提案后再打开同窗 IDE，会直接带入这条提案的 Diff。切回 Solo 后可继续当前任务，输入草稿和同一目录的编辑器标签页会保留。
+
+Solo 和 IDE 按提案显示审核、落盘和验证状态。测试失败且工作区已恢复时，可在原 Solo 任务点「带着验证结果继续修复」。Flux 会把提案编号、测试输出、回滚结果和已确认条件带到下一轮。若要换执行者，先从该任务的「执行 Agent」菜单切换，再发起修复。IDE 的审核窗口可以退回范围外的提案，并填写原因。
+
+打包工作流将 [Code - OSS 托管脚本](../../scripts/build_flux_ide_web.sh) 准备好的运行时和 Flux 扩展一起装入 Electron。开发时可运行 `bash scripts/build_flux_ide_web.sh linux-x64`（按系统替换目标），或用 `FLUX_EMBEDDED_IDE_PATH` 指向已准备的运行时。首次打开目录时按 Code - OSS 的提示决定是否信任该目录。工作台使用独立配置和仅监听回环地址的本地扩展宿主。
+
+## 原生 Flux IDE
+
+IDE 模式顶栏右侧「外部工具」菜单里的「打开 Flux IDE」可把当前工作目录、项目和任务交给基于 VSCodium 的原生工作台。要在原生编辑器查看指定提案，从 Solo 进入这条提案的 Diff，再点「在 Flux IDE 查看 Diff」。原生窗口会打开只读的改前、改后虚拟文档，并在旁边显示该任务的 Flux 对话。
+
+使用 [Flux IDE 打包脚本](../../scripts/build_flux_ide.sh) 生成预装 Flux 扩展的独立工作台。打 Windows 包前先运行 `npm --prefix apps/desktop ci`，以便将 Flux 图标写入可执行文件。将解压后的 `flux-ide` 放到 `FLUX_DATA_DIR/ide/flux-ide`，或者将 `FLUX_IDE_PATH` 指向已装有 Flux 扩展的 `VSCodium.exe` 或 `codium`。开发版也能发现脚本生成的 `build/flux-ide-<平台>-<架构>/flux-ide`。Flux 启动的独立窗口使用自己的用户配置目录，并通过回环地址连接本次运行的本地后端。
 
 Windows 开发启动脚本会检查源码、配置和锁文件：缺少构建产物或源码更新时才构建；未改代码时直接启动 Electron，不再每次重新打包前端。手动执行 `npm --prefix apps/web-dashboard run build` / `npm --prefix apps/desktop run build` 仍可强制重建。旧的本机快捷方式如果显式写了 `FLUX_CLOUD_LOGIN_REQUIRED=0`，会继续跳过登录，需要改为 `1` 才能查看正式登录页。
 
@@ -95,6 +109,8 @@ node apps/desktop/test/smoke.mjs
 
 `smoke.mjs` 在临时数据目录中完成真实启动、健康检查、Solo/IDE 导航、原生目录桥接、页面刷新、诊断页和退出验证。目录对话框选择结果由驱动提供，后端请求是真实调用。截图在 `apps/desktop/artifacts/`。CI/headless Linux 可使用 `xvfb-run -a node apps/desktop/test/smoke.mjs`（需系统 Electron 运行依赖）。
 
+`node apps/desktop/test/embedded-ide-smoke.mjs` 验证同一窗口内打开工作区文件、右侧任务对话、底部集成终端、Solo 草稿恢复和 Flux PTY 的命令输出。Windows 打包流程将 `FLUX_SMOKE_EXECUTABLE` 指向解包目录中的 `Flux.exe` 运行这项检查。
+
 完整界面交互检查（先构建前端与桌面壳）：
 
 ```powershell
@@ -113,7 +129,7 @@ node apps/desktop/test/startup-smoke.mjs --label=current --runs=3
 
 `login-smoke.mjs` 使用隔离数据和模拟登录/兑换响应，覆盖真实窗口中的启动失败/恢复、安静动画、减少动态效果、Web/桌面表单、窄屏、密码失败/重试、Enter、密码显示、浏览器入口、过期回跳、原路由保留和保存会话后的刷新。不会向账号云提交真实或测试密码。`startup-smoke.mjs` 在一个新数据目录连续启动三次，报告首帧与工作台可交互耗时，计时 JSON 和截图位于 `artifacts/startup/`。
 
-此测试把数据、测试文件与截图隔离在 `apps/desktop/artifacts/interface/`，不使用默认 `~/.flux`。密钥表单只打开检查，不保存真实密钥；不调用付费模型。验证记录与已知平台限制见 [`docs/interface-coverage.md`](../../docs/interface-coverage.md)。目前 Windows Human Terminal PTY 后端尚未支持 ConPTY；Agent Terminal 的通过不能当作 PTY 通过。旧 Avalonia 的原生专属能力仍保留，尚未全部迁入新工作台。
+此测试把数据、测试文件与截图隔离在 `apps/desktop/artifacts/interface/`，不使用默认 `~/.flux`。密钥表单只打开检查，不保存真实密钥；不调用付费模型。Human Terminal 段会打开真实终端（Windows ConPTY / POSIX pty），执行命令并核对实际输出，再停止会话。验证记录与已知平台限制见 [`docs/interface-coverage.md`](../../docs/interface-coverage.md)。旧 Avalonia 的原生专属能力仍保留，尚未全部迁入新工作台。
 
 两个桌面脚本共用 `test/capture.mjs` 调用 Electron 原生页面捕获，避免 Windows 窗口遮挡使截图等待超时。建议实际窗口检查串行运行。`npm test` 中的两项原生配色一致性检查只读源文件，不能代替 Avalonia 的 .NET 编译和运行验收。
 

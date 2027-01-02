@@ -13,9 +13,12 @@ from flux.models.apply_batch import ApplyBatch
 from flux.models.artifact import Artifact, ArtifactAsset, ArtifactVersion
 from flux.models.automation import Automation, AutomationRun
 from flux.models.base import Base
+from flux.models.bot_link import FluxBotLink
 from flux.models.connector import ConnectorConfig, ConnectorLog
 from flux.models.context import ContextBlob, ContextStep, ContextStepToken
+from flux.models.context_delivery import ContextHandoffRef, ContextRunInput
 from flux.models.file_library import FileLibraryEntry
+from flux.models.git_review import GitCommitReceipt, GitReview
 from flux.models.group import (
     ChatGroup,
     ChatGroupEpoch,
@@ -26,7 +29,7 @@ from flux.models.group import (
 )
 from flux.models.imported_capability import ImportedCapability
 from flux.models.knowledge import KnowledgeChunk, KnowledgeDocument
-from flux.models.memory import MemoryEntry
+from flux.models.memory import MemoryEntry, ProjectMemoryNote
 from flux.models.project import Project, ProjectMemory
 from flux.models.run_trace import RunTraceItem
 from flux.models.runtime_session import TaskRuntimeSession
@@ -45,8 +48,9 @@ from flux.models.supervisor import (
     SupervisorTicket,
     SupervisorTrigger,
 )
-from flux.models.task import Task, TaskMessage
+from flux.models.task import Task, TaskMessage, TaskTurn, TurnInferenceRef
 from flux.models.task_memory import TaskMemoryCard
+from flux.models.team import TeamJob, TeamMessage, TeamSettings
 from flux.models.terminal import TerminalEvent, TerminalSession
 from flux.models.usage import UsageRecord, UsageSnapshot
 from flux.models.user import Organization, OrganizationMember, ProviderAccount, User
@@ -61,6 +65,7 @@ __all__ = [
     "AgentRun",
     "AgentSkill",
     "AgentToken",
+    "FluxBotLink",
     "ApiKey",
     "ApplyBatch",
     "Artifact",
@@ -78,7 +83,11 @@ __all__ = [
     "ConnectorConfig",
     "ConnectorLog",
     "FileLibraryEntry",
+    "GitCommitReceipt",
+    "GitReview",
     "ContextBlob",
+    "ContextHandoffRef",
+    "ContextRunInput",
     "ContextStep",
     "ContextStepToken",
     "ImportedCapability",
@@ -89,6 +98,7 @@ __all__ = [
     "OrganizationMember",
     "Project",
     "ProjectMemory",
+    "ProjectMemoryNote",
     "ProviderAccount",
     "RunTraceItem",
     "SupervisorAssignment",
@@ -105,8 +115,13 @@ __all__ = [
     "SupervisorTicket",
     "SupervisorTrigger",
     "Task",
+    "TeamJob",
+    "TeamMessage",
+    "TeamSettings",
     "TaskMemoryCard",
     "TaskMessage",
+    "TaskTurn",
+    "TurnInferenceRef",
     "TaskRuntimeSession",
     "TerminalEvent",
     "TerminalSession",

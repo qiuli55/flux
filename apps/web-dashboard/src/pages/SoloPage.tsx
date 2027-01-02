@@ -26,7 +26,10 @@ import type {
   ThinkingLevel,
 } from "../api/types";
 import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
-import { openCommandPalette } from "../app/commands";
+import { openCommandPalette, queueIdeIntent } from "../app/commands";
+import { useDesktopWorkspace } from "../app/DesktopWorkspace";
+import { isReviewableChange } from "../app/proposalReview";
+import type { View } from "../app/router";
 import { parseUnifiedDiff } from "../app/diff";
 import { setSoloIntentHandler } from "../app/soloIntent";
 import { toast } from "../app/toast";
@@ -37,17 +40,22 @@ import { CreateBotDialog } from "../components/group/CreateBotDialog";
 import { PermissionModeSelect } from "../components/permission/PermissionModeSelect";
 import { useTaskPermissionMode } from "../components/permission/useTaskPermissionMode";
 import { ThinkingLevelSelect } from "../components/thinking/ThinkingLevelSelect";
+import { ProposalVerification } from "../components/ide/ProposalVerification";
+import { ChangeMessageCards, MessageCard } from "../components/solo/MessageCards";
 import { SoloSidePanel, useSoloSideState } from "../components/side/SoloSidePanel";
 import { Drawer, Modal } from "../shell/Overlay";
 import { usePrefs } from "../shell/prefs";
+import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
+import { useTaskStream } from "../components/stream/useTaskStream";
+import { HandoffDialog } from "../components/solo/HandoffDialog";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
   running: "执行中",
   waiting_for_user_decision: "等待你的决策",
-  completed: "已完成",
+  completed: "Agent 已结束",
   failed: "失败",
   cancelled: "已取消",
 };
@@ -465,19 +473,33 @@ function AgentRoster({
   );
 }
 
-export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
+export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }: {
+  active?: boolean;
+  navigate: (view: View) => void;
+  onOpenWorkspace: () => void;
+}) {
+  const desktopWorkspace = useDesktopWorkspace();
+  const desktopMode = Boolean(desktopWorkspace);
+  const initializeProject = desktopWorkspace?.initializeProject;
+  const selectTask = desktopWorkspace?.selectTask;
+  const selectProject = desktopWorkspace?.selectProject;
   const sideState = useSoloSideState();
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState<string | null>(null);
+  const [localProjectId, setProjectId] = useState<string | null>(null);
+  const projectId = desktopWorkspace ? desktopWorkspace.projectId : localProjectId;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tasksLoading, setTasksLoading] = useState(true);
   const [tasksError, setTasksError] = useState<string | null>(null);
   // 深链 ?task=<id>：文件库「回到那次对话」与自动化运行历史都走这里。
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const deepTaskId = searchParams.get("task");
-  const [taskId, setTaskId] = useState<string | null>(deepTaskId);
+  const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
+  const taskId = desktopWorkspace ? (desktopWorkspace.taskId ?? deepTaskId) : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+
+  useEffect(() => setHandoffTaskId(null), [taskId, active]);
   /** 创建 Bot 弹窗（对话即 bot：名称 + 头像在创建时定） */
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [createBotSeed, setCreateBotSeed] = useState("");
@@ -508,12 +530,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   // 新任务的执行 Agent（null = 内置 DSH）；已建任务不可改，只在"新任务"态露出
   const [taskAgentId, setTaskAgentId] = useState<string | null>(null);
   const [engineOpen, setEngineOpen] = useState(false);
+  const [switchingAgent, setSwitchingAgent] = useState(false);
   const [engineDown, setEngineDown] = useState(false);
 
-  // 中栏模式：流水线（任务流编排）/ 单 Agent（一点一点改），全局切换、两种会话共存
-  const [soloMode, setSoloMode] = useState<"pipeline" | "agent">(() =>
-    window.localStorage.getItem("flux.solo.mode") === "agent" ? "agent" : "pipeline",
-  );
+  // 当前统一走单任务对话流，暂不开放多 Agent 流水线切换
+  const [soloMode] = useState<"pipeline" | "agent">("pipeline");
   // 单 Agent 模式的执行者（null = 内置 DSH）：与 IDE 右栏走同一套 DSH 通道
   const [agentPickId, setAgentPickId] = useState<string | null>(
     () => window.localStorage.getItem("flux.solo.agent.pick") || null,
@@ -550,6 +571,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [taskListOpen, setTaskListOpen] = useState(false);
+  const [taskDetail, setTaskDetail] = useState<"plan" | "log" | null>(null);
   const [projectListOpen, setProjectListOpen] = useState(false);
 
   // 需求确认（P0-06）：draft 是用户在面板里改的版本，保存/执行都以它为准
@@ -562,11 +584,14 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const [decisionNote, setDecisionNote] = useState("");
 
   // 移动端（≤860px）：底部 Tab 切屏；与桌面共用同一份真实数据
-  const isMobile = useMediaQuery(MOBILE_QUERY);
+  const mobileViewport = useMediaQuery(MOBILE_QUERY);
+  const isMobile = mobileViewport && !desktopMode;
   const [mScreen, setMScreen] = useState<MScreen>("hub");
   const [agentOpen, setAgentOpen] = useState(false);
 
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** 任务流事件到达时的数据刷新入口（由下方 SSE 效果注册） */
+  const streamRefreshRef = useRef<(() => void) | null>(null);
   const stratRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<HTMLDivElement>(null);
@@ -601,8 +626,10 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     return picked?.spec.runtime ?? "dsh";
   }, [task?.agent_id, taskAgentId, agents]);
   const thinkingModel = task?.model ?? "";
-  const pendingChanges = useMemo(() => changes.filter((c) => c.status === "pending"), [changes]);
-  const appliedChanges = useMemo(() => changes.filter((c) => c.status === "applied"), [changes]);
+  const taskChanges = useMemo(() => taskId ? changes.filter((change) => change.task_id === taskId) : [], [changes, taskId]);
+  const latestTaskChanges = useMemo(() => [...new Map(taskChanges.map((change) => [change.file_path, change])).values()], [taskChanges]);
+  const latestTaskChangeIds = useMemo(() => new Set(latestTaskChanges.map((change) => change.id)), [latestTaskChanges]);
+  const pendingChanges = useMemo(() => desktopMode ? taskChanges.filter(isReviewableChange) : changes.filter((c) => c.status === "pending"), [changes, desktopMode, taskChanges]);
   const reviewChange = useMemo(
     () => pendingChanges.find((c) => c.id === reviewId) ?? null,
     [pendingChanges, reviewId],
@@ -610,17 +637,23 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const pendingDecision = task?.pending_decision ?? null;
   /** 任务是否已开始执行：已起过 DSH Run 就不能再改确认卡或重复执行 */
   const taskStarted = Boolean(task?.run_id);
-  const taskFinal =
-    task?.status === "completed" || task?.status === "failed" || task?.status === "cancelled";
+  const finalStatus: "completed" | "failed" | "cancelled" | null =
+    task?.status === "completed" || task?.status === "failed" || task?.status === "cancelled"
+      ? task.status
+      : null;
+  const taskFinal = finalStatus !== null;
+  /** 任务是否正在执行（决定底部 Working 状态行的停止按钮能不能点） */
+  const taskRunning = task?.status === "running" || task?.status === "waiting_for_user_decision";
 
   /** 新任务执行 Agent 的显示名（null = 内置 DSH） */
   const engineLabel = useMemo(() => {
-    if (!taskAgentId) return "内置 DSH（默认）";
-    const picked = agents.find((agent) => agent.id === taskAgentId);
+    const agentId = desktopMode && task ? task.agent_id : taskAgentId;
+    if (!agentId) return "内置 DSH（默认）";
+    const picked = agents.find((agent) => agent.id === agentId);
     if (!picked) return "内置 DSH（默认）";
     const runtime = picked.spec.runtime ?? "dsh";
     return `${picked.spec.name} · ${RUNTIME_LABELS[runtime] ?? runtime}`;
-  }, [taskAgentId, agents]);
+  }, [taskAgentId, agents, desktopMode, task]);
   /** CLI runtime 是否已接入（内置 DSH 恒可用；未接入的选了也会在起 Run 时被拒） */
   const runtimeReady = (runtime: string) =>
     runtime === "dsh" ||
@@ -632,11 +665,12 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     try {
       const list = await api.listProjects();
       setProjects(list);
-      setProjectId((current) => current ?? list[0]?.id ?? null);
+      if (initializeProject && list[0]) initializeProject(list[0].id);
+      else setProjectId((current) => current ?? list[0]?.id ?? null);
     } catch (error) {
       toast(errorMessage(error), "error");
     }
-  }, []);
+  }, [initializeProject]);
 
   const loadAgents = useCallback(async () => {
     try {
@@ -673,7 +707,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         list = [selected, ...list];
       }
       setTasks(list);
-      setTaskId((current) =>
+      if (!desktopMode) setTaskId((current) =>
         requested ?? (current && list.some((item) => item.id === current) ? current : (list[0]?.id ?? null)),
       );
     } catch (error) {
@@ -681,7 +715,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     } finally {
       setTasksLoading(false);
     }
-  }, []);
+  }, [desktopMode]);
 
   useEffect(() => {
     void loadProjects();
@@ -723,10 +757,6 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       alive = false;
     };
   }, [thinkingRuntime, thinkingModel]);
-
-  useEffect(() => {
-    window.localStorage.setItem("flux.solo.mode", soloMode);
-  }, [soloMode]);
 
   useEffect(() => {
     window.localStorage.setItem(LS_THINKING_LEVEL, defaultThinkingLevel);
@@ -802,7 +832,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 
   // 点弹层外部关闭决策策略 / 执行 Agent
   useEffect(() => {
-    if (!stratOpen && !engineOpen) return;
+    if (!active || (!stratOpen && !engineOpen)) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (stratOpen && !popRef.current?.contains(target) && !stratRef.current?.contains(target)) {
@@ -835,7 +865,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     };
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
-  }, [stratOpen, engineOpen]);
+  }, [active, stratOpen, engineOpen]);
 
   // 重新拉取当前任务的消息（执行开始/阶段变化后把新消息显示出来）
   const reloadMessages = useCallback(async () => {
@@ -849,6 +879,91 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     }
   }, [taskId]);
 
+  useEffect(() => {
+    // 账号云中转只做请求-响应、承载不了 SSE：非桌面端继续走下方 3 秒轮询。
+    if (!desktopMode || !active || !taskId) return;
+    let alive = true;
+    let refreshing = false;
+    let again = false;
+    let scheduled: number | undefined;
+    const refresh = async () => {
+      if (!alive) return;
+      if (refreshing) { again = true; return; }
+      refreshing = true;
+      const [taskResult, messagesResult, changesResult] = await Promise.allSettled([
+        api.getTask(taskId), api.listTaskMessages(taskId, { limit: 30 }), api.listChanges(),
+      ]);
+      if (alive) {
+        if (taskResult.status === "fulfilled") {
+          const task = taskResult.value;
+          setTasks((previous) => previous.some((item) => item.id === taskId)
+            ? previous.map((item) => item.id === taskId ? task : item)
+            : [task, ...previous]);
+        }
+        if (messagesResult.status === "fulfilled") {
+          setMessages((previous) => {
+            const items = new Map(previous.filter((item) => item.task_id === taskId).map((item) => [item.seq, item]));
+            for (const message of messagesResult.value.items) items.set(message.seq, message);
+            return [...items.values()].sort((a, b) => a.seq - b.seq);
+          });
+        }
+        if (changesResult.status === "fulfilled") setChanges(changesResult.value);
+      }
+      refreshing = false;
+      if (again) { again = false; queueRefresh(); }
+    };
+    const queueRefresh = () => {
+      if (!alive || scheduled !== undefined) return;
+      scheduled = window.setTimeout(() => { scheduled = undefined; void refresh(); }, 150);
+    };
+    // 流式增量（assistant_delta / run_event）由 StreamTimeline 自己消费；
+    // 其它事件（消息落库、Run 收尾）才需要重拉数据。
+    streamRefreshRef.current = queueRefresh;
+    queueRefresh();
+    window.addEventListener("focus", queueRefresh);
+    return () => {
+      alive = false;
+      if (streamRefreshRef.current === queueRefresh) streamRefreshRef.current = null;
+      window.clearTimeout(scheduled);
+      window.removeEventListener("focus", queueRefresh);
+    };
+  }, [active, desktopMode, taskId]);
+
+  // 实时工作流：思考 / 命令 / stdout / 正文走同一条时间线，底部是 Working 状态行
+  // 事件流在 SSE 不可用时自动退化为 /events 轮询，所以 Web 与桌面都接同一条通道
+  const { snapshot: stream, stop: stopStream, settle: settleStream, reset: resetStream } = useTaskStream(
+    active ? taskId : null,
+    {
+      onEvent: (type) => {
+        if (!["run_event", "assistant_delta"].includes(type)) streamRefreshRef.current?.();
+      },
+    },
+  );
+  const streamLive = stream.live;
+  const [stopBusy, setStopBusy] = useState(false);
+  /** 停止本轮：Esc / 状态行按钮都走这里；先按 Esc 的口径收起时间线，再请求后端取消 */
+  const stopStreamRun = useCallback(async () => {
+    if (stopBusy) return;
+    stopStream();
+    if (!taskId || !taskRunning) return;
+    setStopBusy(true);
+    try {
+      const updated = await api.cancelTask(taskId);
+      setTasks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      toast("已停止本轮执行");
+      await reloadMessages();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setStopBusy(false);
+    }
+  }, [stopBusy, stopStream, taskId, taskRunning, reloadMessages]);
+  // 任务进入终态时收起还没落定的一轮：刷新可能早于 run_status 到达
+  useEffect(() => {
+    if (!streamLive || !finalStatus) return;
+    settleStream(finalStatus);
+  }, [streamLive, finalStatus, settleStream]);
+
   // 任务级决策策略是权威：切换任务时以任务上的 decision_mode 为准（本机偏好只服务新建任务）
   useEffect(() => {
     if (task) setStrategy(task.decision_mode);
@@ -860,9 +975,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     setConfirmDraft(items ? items.map((item) => ({ ...item })) : null);
   }, [task?.id, task?.confirmation?.updated_at]);
 
-  // 向全局外壳暴露「项目列表 / Agent 面板」两个独有工具（依赖 app/soloIntent 的队列协议）。
-  // 全局导航收敛成一套后，Solo 自带左栏被隐藏，这两个入口改由顶栏按钮触发。
   useEffect(() => {
+    if (!active) return;
     setSoloIntentHandler((intent) => {
       if (intent === "projects") setProjectListOpen(true);
       if (intent === "agents") setAgentOpen(true);
@@ -875,21 +989,22 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       if (intent.startsWith("open-task:")) {
         const id = intent.slice("open-task:".length);
         requestedTaskId.current = id;
-        setTaskId(id);
+        if (!desktopMode) setTaskId(id);
         setQuote(null);
         setMScreen("task");
         void api.getTask(id).then((selected) => {
           setTasks((previous) => [selected, ...previous.filter((item) => item.id !== id)]);
+          if (requestedTaskId.current === id) selectTask?.(selected);
         }).catch((error) => toast(errorMessage(error), "error"));
       }
     });
     return () => setSoloIntentHandler(null);
-  }, []);
+  }, [active, desktopMode, selectTask]);
 
   // 任务在跑或等人决策时轮询状态：进入终态/挂起后刷新消息与改动列表
   const activeStatus = task?.status;
   useEffect(() => {
-    if (!taskId) return;
+    if (!taskId || desktopMode) return;
     if (activeStatus !== "running" && activeStatus !== "waiting_for_user_decision") return;
     let alive = true;
     const timer = window.setInterval(() => {
@@ -909,7 +1024,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [taskId, activeStatus, loadChanges, reloadMessages]);
+  }, [taskId, activeStatus, desktopMode, loadChanges, reloadMessages]);
 
   // --- 操作 ---
 
@@ -932,9 +1047,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     }
     setSending(true);
     setDraft("");
+    // 新一轮开始：先清掉上一轮的过程行，避免旧时间线残留在新消息下面
+    resetStream();
     try {
-      const outcome = await api.sendTaskMessage(target, payload);
-      setMessages((prev) => [...prev, ...outcome.messages]);
+      const outcome = await (desktopMode && taskFinal ? api.continueTask : api.sendTaskMessage)(target, payload);
+      setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
       setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
       setQuote(null);
       toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
@@ -944,7 +1061,20 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     } finally {
       setSending(false);
     }
-  }, [draft, quote, sending, taskId]);
+  }, [draft, quote, sending, taskId, desktopMode, taskFinal, resetStream]);
+
+  const retryProposal = async (change: Change) => {
+    if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
+    setSending(true);
+    try {
+      const outcome = await api.continueTask(task.id, draft.trim(), change.id);
+      setTasks((previous) => previous.map((item) => item.id === task.id ? outcome.task : item));
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setSending(false);
+    }
+  };
 
   const runReview = useCallback(
     async (approved: boolean) => {
@@ -953,7 +1083,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       try {
         if (approved) {
           await api.apply([reviewChange.id]);
-          toast(`已批准并落盘 ${reviewChange.file_path} · 已运行项目测试`);
+          toast(`已落盘 ${reviewChange.file_path}`);
         } else {
           await api.reject([reviewChange.id], null);
           toast(`已拒绝 ${reviewChange.file_path} · 提案退回`);
@@ -975,7 +1105,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const autoAppliedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!taskId) return;
+    if (desktopMode || !taskId) return;
     const mine = pendingChanges.filter((change) => change.task_id === taskId);
     const todo = mine.filter((change) => !autoAppliedRef.current.has(change.id));
     if (todo.length === 0) return;
@@ -986,7 +1116,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       try {
         await api.apply(todo.map((change) => change.id));
         if (!alive) return;
-        toast(`已自动落盘 ${todo.length} 项改动 · 已运行项目测试`);
+        toast(`已自动落盘 ${todo.length} 项改动`);
       } catch (error) {
         if (!alive) return;
         toast(errorMessage(error), "error");
@@ -996,7 +1126,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       void loadTasks();
     })();
     return () => { alive = false; };
-  }, [pendingChanges, taskId, loadChanges, loadTasks]);
+  }, [desktopMode, pendingChanges, taskId, loadChanges, loadTasks]);
 
   /* ---------- 单 Agent 模式：一轮改动的汇总条 ---------- */
 
@@ -1028,15 +1158,17 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
           .map((change) => change.id);
         if (todo.length > 0) {
           await api.apply(todo);
-          toast(`已自动落盘本轮 ${todo.length} 项改动 · 已运行项目测试`);
+          toast(`已自动落盘本轮 ${todo.length} 项改动`);
           await refreshRound();
         }
       }
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     }
     void loadTasks();
-  }, [agentAutoApply, refreshRound, loadTasks]);
+  }, [agentAutoApply, refreshRound, loadChanges, loadTasks]);
 
   /** 全保留：本轮还挂着的提案全部落盘 */
   const keepRound = useCallback(async () => {
@@ -1048,15 +1180,17 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     setRoundBusy(true);
     try {
       await api.apply(pending);
-      toast(`已保留本轮 ${pending.length} 项改动 · 已运行项目测试`);
+      toast(`已落盘本轮 ${pending.length} 项改动`);
       await refreshRound();
       await loadTasks();
     } catch (error) {
       toast(errorMessage(error), "error");
+      setRoundOpen(true);
+      await loadChanges();
     } finally {
       setRoundBusy(false);
     }
-  }, [roundChanges, refreshRound, loadTasks]);
+  }, [roundChanges, refreshRound, loadChanges, loadTasks]);
 
   /** 全撤销：还挂着的提案退回；已经落盘的回滚 */
   const undoRound = useCallback(async () => {
@@ -1238,6 +1372,24 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     }
   };
 
+  /** 对话级团队模式：开启后主 Agent 才允许 team.spawn，把子任务派给团队池成员。 */
+  const [teamBusy, setTeamBusy] = useState(false);
+  const changeTeamMode = async (enabled: boolean) => {
+    if (!task || teamBusy) return;
+    setTeamBusy(true);
+    try {
+      const updated = await api.setTeamMode(task.id, enabled);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === task.id ? { ...item, team_mode: updated.team_mode } : item)),
+      );
+      toast(updated.team_mode ? "团队模式已开启：主 Agent 可派子任务协同" : "团队模式已关闭");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
   /** 选择新任务的执行 Agent（只在"新任务"态可选；已建任务的执行者由建档时的 agent_id 决定） */
   const pickEngine = (agentId: string | null) => {
     setTaskAgentId(agentId);
@@ -1249,6 +1401,22 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     const picked = agents.find((agent) => agent.id === agentId);
     const runtime = picked?.spec.runtime ?? "dsh";
     toast(`新任务的执行者：${picked?.spec.name ?? agentId}（${RUNTIME_LABELS[runtime] ?? runtime}）`);
+  };
+
+  const switchEngine = async (agentId: string) => {
+    if (!task || switchingAgent || task.agent_id === agentId || task.pending_agent_id === agentId) return;
+    setSwitchingAgent(true);
+    try {
+      const updated = await api.switchTaskAgent(task.id, agentId);
+      setTasks((previous) => previous.map((item) => item.id === task.id ? updated : item));
+      setEngineOpen(false);
+      toast(updated.queued ? `下一轮由 ${updated.target_agent} 接手` : `${updated.target_agent} 已接手当前任务`);
+      void reloadMessages();
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setSwitchingAgent(false);
+    }
   };
 
   /** 保存用户改后的需求确认（P0-06）：六维度必须都有内容，服务端会再校验一次 */
@@ -1263,7 +1431,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     try {
       const outcome = await api.updateTaskConfirmation(task.id, confirmDraft);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
-      setMessages((prev) => [...prev, outcome.message]);
+      if (outcome.message) setMessages((prev) => [...prev, outcome.message]);
       toast("需求确认已保存：之后开始执行将以这一版为准");
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -1283,10 +1451,11 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       }
     }
     setStartBusy(true);
+    // 新一轮执行：清掉上一轮的过程行，时间线从这次 Run 重新开始
+    resetStream();
     try {
       const outcome = await api.startTask(task.id, confirmDraft ?? undefined);
       setTasks((prev) => prev.map((item) => (item.id === outcome.task.id ? outcome.task : item)));
-      setMessages((prev) => [...prev, outcome.message]);
       toast(`已开始执行（Run ${outcome.run.run_id.slice(0, 8)}）`);
       await reloadMessages();
     } catch (error) {
@@ -1299,6 +1468,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   /** 取消执行（UI-405）：任务已开始、还没进终态时可以把执行停掉 */
   const cancelExecution = async () => {
     if (!task) return;
+    // 与状态行的「停止」同一口径：先把时间线收成「已停止」，再请求后端取消
+    stopStream();
     setCancelBusy(true);
     try {
       const updated = await api.cancelTask(task.id);
@@ -1378,11 +1549,18 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 
   const flow = useMemo<FlowStep[]>(() => {
     const hasTask = task !== null;
+    const changeCount = desktopMode ? taskChanges.length : changes.length;
     const running =
       task?.status === "running" || task?.status === "waiting_for_user_decision";
     const waiting = task?.status === "waiting_for_user_decision";
     const cancelled = task?.status === "cancelled";
     const failed = task?.status === "failed";
+    const applied = latestTaskChanges.filter((change) => change.status === "applied");
+    const verified = applied.filter((change) => change.verification?.status === "passed").length;
+    const testsFailed = latestTaskChanges.some((change) => change.verification?.status === "failed");
+    const awaitingReview = latestTaskChanges.some(isReviewableChange);
+    const applying = latestTaskChanges.some((change) => change.status === "applying");
+    const allVerified = verified > 0 && verified === applied.length && !awaitingReview && !applying && !testsFailed;
     return [
       {
         name: "需求确认",
@@ -1401,42 +1579,39 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       },
       {
         name: "执行中",
-        state: changes.length > 0 ? "done" : running ? "active" : "todo",
+        state: changeCount > 0 ? "done" : running ? "active" : "todo",
         note: waiting
           ? "等待你的决策"
           : running
             ? "进行中"
-            : changes.length > 0
-              ? `已产出 ${changes.length} 项改动`
+            : changeCount > 0
+              ? `已产出 ${changeCount} 项改动`
               : "待开始",
       },
       {
         name: "测试验证",
-        state: appliedChanges.length > 0 ? "done" : pendingChanges.length > 0 ? "active" : "todo",
-        note:
-          appliedChanges.length > 0
-            ? `${appliedChanges.length} 项已通过`
-            : pendingChanges.length > 0
-              ? "待落盘后运行"
-              : "待开始",
+        state: allVerified ? "done" : testsFailed || awaitingReview || applying ? "active" : "todo",
+        note: testsFailed ? "测试失败" : applying ? "等待验证结果" : awaitingReview ? "待审核后验证"
+          : verified > 0 ? `${verified} 项测试通过${allVerified ? "" : " · 还有提案无测试结果"}`
+            : applied.length > 0 ? "无测试通过记录" : "暂无验证结果",
       },
       {
-        name: "自动落盘",
-        state: pendingChanges.length > 0 ? "active" : changes.length > 0 ? "done" : "todo",
+        name: desktopMode ? "变更审核" : "自动落盘",
+        state: pendingChanges.length > 0 ? "active" : changeCount > 0 ? "done" : "todo",
         note:
           pendingChanges.length > 0
-            ? `${pendingChanges.length} 项落盘中`
-            : changes.length > 0
-              ? "已全部落盘"
+            ? `${pendingChanges.length} 项${desktopMode ? "待审核" : "落盘中"}`
+            : changeCount > 0
+              ? "查看提案状态"
               : "待开始",
       },
       {
-        name: "完成",
+        name: "Agent 运行",
         state: task?.status === "completed" ? "done" : "todo",
-        note: cancelled ? "已取消" : failed ? "已失败" : task?.status === "completed" ? "已完成" : "待完成",
+        note: cancelled ? "已取消" : failed ? "运行失败" : task?.status === "completed" ? "本轮已结束" : "待结束",
       },
     ];
-  }, [task, assistantTurns.length, planSteps.length, changes.length, pendingChanges.length, appliedChanges.length]);
+  }, [task, desktopMode, taskChanges.length, latestTaskChanges, assistantTurns.length, planSteps.length, changes.length, pendingChanges.length]);
 
   const currentStep = Math.max(
     1,
@@ -1467,8 +1642,10 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   }, [flow]);
 
   /** 进入某个任务详情（传 null 表示新建任务） */
-  const openTaskScreen = (id: string | null) => {
-    setTaskId(id);
+  const openTaskScreen = (selected: Task) => {
+    requestedTaskId.current = null;
+    if (selectTask) selectTask(selected);
+    else setTaskId(selected.id);
     setQuote(null);
     setMScreen("task");
   };
@@ -1483,7 +1660,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const handleBotCreated = useCallback(async (created: Task) => {
     setQuote(null);
     setTasks((prev) => [created, ...prev]);
-    setTaskId(created.id);
+    if (selectTask) selectTask(created);
+    else setTaskId(created.id);
     setMScreen("task");
     const pending = pendingSendRef.current;
     pendingSendRef.current = null;
@@ -1504,7 +1682,12 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
     } finally {
       setSending(false);
     }
-  }, []);
+  }, [selectTask]);
+
+  const openChangeInIde = (change: Change) => {
+    queueIdeIntent({ kind: "open-change", changeId: change.id });
+    onOpenWorkspace();
+  };
 
   const jumpToReview = () => {
     const first = pendingChanges[0];
@@ -1555,6 +1738,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                   <span className="ar-del">−{change.removed_lines}</span>
                   <span className="ar-state">{ROUND_STATUS_LABELS[change.status] ?? change.status}</span>
                 </div>
+                {change.verification || change.status === "failed" ? <ProposalVerification change={change} /> : null}
                 <div className="diff-view">
                   {parseUnifiedDiff(change.diff).map((row, index) => (
                     <div className={`dl ${row.kind}`} key={`${change.id}-${index}`}>
@@ -1583,6 +1767,15 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       >
         {agentAutoApply ? "不需要审核 · 自动落盘" : "默认需要审核"}
       </button>
+      {desktopMode ? (
+        <button
+          type="button"
+          className="strat-pill ar-tools-btn"
+          onClick={() => setToolsOpen(true)}
+        >
+          <Icon name="layers" /> 工具与上下文
+        </button>
+      ) : null}
     </div>
   );
 
@@ -1776,7 +1969,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     role="button"
                     tabIndex={0}
                     onKeyDown={activateFromKeyboard}
-                    onClick={() => openTaskScreen(item.id)}
+                    onClick={() => openTaskScreen(item)}
                   >
                     <span className={`m-tk-ic ${mark.cls}`}>{mark.mark}</span>
                     <div className="m-tk-main">
@@ -1913,20 +2106,26 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         style={sideWidth === null ? undefined : ({ "--side-w": `${sideWidth}px` } as CSSProperties)}
       >
         <nav className="s-nav">
-          <div className="s-nav-head">
+          {!desktopMode ? <div className="s-nav-head">
             <b>任务对话</b>
             <span>{tasks.length}</span>
-          </div>
+          </div> : null}
           <button
             type="button"
             className={`s-task-new${taskId === null ? " is-active" : ""}`}
             onClick={startNewTask}
           >
-            <span className="n-ic i-solo" />
-            新建 Bot
+            {desktopMode ? <Icon name="plus" /> : <span className="n-ic i-solo" />}
+            {desktopMode ? "新建对话" : "新建 Bot"}
           </button>
+          {desktopMode ? (
+            <div className="solo-nav-head">
+              <span>对话列表</span>
+              <small>{tasks.length}</small>
+            </div>
+          ) : null}
           {tasksLoading ? <div role="status" className="s-task-empty">正在读取任务…</div> : tasksError ? <div role="alert" className="s-task-empty">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
-            <div className="s-task-empty">还没有对话：点上方新建一个 Bot，或直接在下方写下需求</div>
+            <div className="s-task-empty">还没有对话：点上方新建对话，或直接在下方写下需求</div>
           ) : (
             <ul className="s-tasks">
               {tasks.map((item) => (
@@ -1934,7 +2133,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                   <button
                     type="button"
                     className={`s-task${item.id === taskId ? " is-active" : ""}`}
-                    onClick={() => setTaskId(item.id)}
+                    onClick={() => openTaskScreen(item)}
+                    aria-current={item.id === taskId ? "true" : undefined}
                     title={botTitle(item)}
                     style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
                   >
@@ -1958,7 +2158,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         </nav>
         <main className="s-main">
           <div className="s-crumb">
-            <button
+            {!desktopMode ? <><button
               type="button"
               className="icon-btn sm"
               onClick={() => (isMobile ? setMScreen("solo") : setTaskListOpen(true))}
@@ -1968,34 +2168,76 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             </button>
             <span className="c-dim">Solo</span>
             <span className="c-sep">/</span>
-            <span>{task ? "任务详情" : "新任务"}</span>
-            {!isMobile ? (
-              <div className="s-mode" role="tablist" aria-label="对话模式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={soloMode === "pipeline"}
-                  className={`s-mode-btn${soloMode === "pipeline" ? " is-active" : ""}`}
-                  onClick={() => setSoloMode("pipeline")}
-                  title="流水线模式：需求澄清 → 计划 → 执行 → 自动落盘，由平台编排"
-                >
-                  流水线
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={soloMode === "agent"}
-                  className={`s-mode-btn${soloMode === "agent" ? " is-active" : ""}`}
-                  onClick={() => setSoloMode("agent")}
-                  title="单 Agent 模式：直接和某一个 Agent 一点一点改"
-                >
-                  单 Agent
-                </button>
+            <span>{task ? "任务详情" : "新任务"}</span></> : (
+              <div className="solo-current-task">
+                <h1>{task ? botTitle(task) : "新建对话"}</h1>
+                {task ? <span className="solo-status-pill">{TASK_STATUS_LABELS[task.status]}</span> : null}
               </div>
-            ) : null}
+            )}
+            <div className="solo-crumb-actions">
+              {desktopMode && pendingChanges.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => {
+                    const change = pendingChanges[0];
+                    if (change) openChangeInIde(change);
+                    else {
+                      queueIdeIntent("changes");
+                      onOpenWorkspace();
+                    }
+                  }}
+                >
+                  去 IDE 审核 ({pendingChanges.length})
+                </button>
+              ) : null}
+              {desktopMode && task && taskStarted && !taskFinal ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs solo-cancel-btn"
+                  disabled={cancelBusy}
+                  onClick={() => void cancelExecution()}
+                >
+                  <Icon name="stop" />
+                  {cancelBusy ? "正在取消…" : "取消执行"}
+                </button>
+              ) : null}
+              {desktopMode && task && !taskFinal && !taskStarted && !confirmDraft ? (
+                <button type="button" className="btn btn-primary btn-xs" disabled={startBusy} onClick={() => void startExecution()}>
+                  {startBusy ? "正在开始…" : "开始执行"}
+                </button>
+              ) : null}
+              {desktopMode && task ? (
+                <details className="solo-task-details">
+                  <summary><Icon name="layers" /> 任务详情</summary>
+                  <div className="solo-workspace-links">
+                    <button type="button" onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      setTaskDetail("plan");
+                    }}>执行计划</button>
+                    <button type="button" onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      setTaskDetail("log");
+                    }}>任务日志</button>
+                    <button type="button" onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      const change = pendingChanges[0] ?? taskChanges[0];
+                      if (change) openChangeInIde(change);
+                      else { queueIdeIntent("changes"); onOpenWorkspace(); }
+                    }}>变更审核</button>
+                    {task.status !== "running" ? (
+                      <button type="button" onClick={(event) => {
+                        event.currentTarget.closest("details")?.removeAttribute("open");
+                        setHandoffTaskId(task.id);
+                      }}>新建并带上下文</button>
+                    ) : null}
+                  </div>
+                </details>
+              ) : null}
+            </div>
           </div>
 
-          {!isMobile ? (
+          {!isMobile && !desktopMode ? (
             <section className="s-head card">
               {task ? (
                 <BotAvatar
@@ -2139,7 +2381,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             </section>
             ) : null}
 
-            <section className="flow card">
+            {!desktopMode ? <section className="flow card">
               <ol className="flow-steps">
                 {flow.map((step) => (
                   <li
@@ -2155,7 +2397,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                   </li>
                 ))}
               </ol>
-            </section>
+            </section> : null}
 
             {task && confirmDraft ? (
               <section className="card cf-card">
@@ -2223,20 +2465,9 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             ) : null}
 
             {pendingDecision && task?.agent_capabilities?.pop_choices !== false ? (
-              <section className="card decision-card">
-                <div className="block-head">
-                  <span className="bh-ic warn">?</span>
-                  <div>
-                    <b>需要你决定：{pendingDecision.question}</b>
-                    <i>
-                      {pendingDecision.context ||
-                        "Agent 执行中遇到需要你拍板的选择，任务已暂停等你回答"}
-                      {pendingDecision.recommendation
-                        ? ` · AI 建议：${pendingDecision.recommendation}`
-                        : ""}
-                    </i>
-                  </div>
-                </div>
+              <MessageCard title={pendingDecision.question} icon="shield" tone="attention" status="等待决策">
+                {pendingDecision.context && <p>{pendingDecision.context}</p>}
+                {pendingDecision.recommendation && <p>推荐方案 · {pendingDecision.recommendation}</p>}
                 <ul className="pd-opts">
                   {pendingDecision.options.map((option) => (
                     <li key={option.label}>
@@ -2275,7 +2506,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     都不合适，请重新给方案
                   </button>
                 </div>
-              </section>
+              </MessageCard>
             ) : null}
 
             <section className="card block chat-block">
@@ -2286,22 +2517,15 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                   {pendingChanges.length === 0 && messages.length > 0 ? "✓" : "…"}
                 </span>
                 <div>
-                  <b>{pendingChanges.length > 0 ? "改动正在自动落盘" : "需求澄清与确认"}</b>
+                  <b>{pendingChanges.length > 0 ? (desktopMode ? "变更待审核" : "改动正在自动落盘") : "需求澄清与确认"}</b>
                   <i>
                     {pendingChanges.length > 0
-                      ? `${pendingChanges.length} 项改动正在自动落盘并运行项目测试`
+                      ? (desktopMode ? `${pendingChanges.length} 项改动可在 IDE 审核` : `${pendingChanges.length} 项改动正在自动落盘并运行项目测试`)
                       : messages.length > 0
                         ? `已落库 ${messages.length} 条消息${clarifyCount > 0 ? ` · 澄清结论 ${clarifyCount} 条` : ""}`
                         : "发送第一条需求，Flux 会先澄清再给计划"}
                   </i>
                 </div>
-                <button
-                  type="button"
-                  className="icon-btn sm more"
-                  onClick={() => toast(`任务消息共 ${messages.length} 条，全部来自后端落库记录`)}
-                >
-                  …
-                </button>
               </div>
               <SoloChat
                 taskId={taskId}
@@ -2316,11 +2540,20 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                     ? `模型 ${lastModel.provider} · ${lastModel.model} 正在处理`
                     : "正在调用平台助手"
                 }
+                stream={stream}
+                running={taskRunning}
+                onStop={() => void stopStreamRun()}
+                stopping={stopBusy}
                 onLoadOlder={() => void loadOlder()}
                 onCopy={(text) => void copyMessage(text)}
                 onQuote={quoteMessage}
               />
             </section>
+            {desktopMode && taskId && taskChanges.length > 0 ? (
+              <ChangeMessageCards taskId={taskId} changes={taskChanges} latestIds={latestTaskChangeIds}
+                canContinue={taskFinal} busy={sending || switchingAgent}
+                onReview={openChangeInIde} onRepair={change => void retryProposal(change)} />
+            ) : null}
           </div>
 
           {isMobile && pendingChanges.length > 0 ? (
@@ -2331,7 +2564,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
             </button>
           ) : null}
 
-          <div className="s-compose">
+          <div className="s-compose s-compose-card">
             {quote ? (
               <div className="compose-quote">
                 <span className="cq-ic">引用</span>
@@ -2341,181 +2574,190 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 </button>
               </div>
             ) : null}
-            <div className="strat-wrap" ref={stratRef}>
-              <button
-                type="button"
-                className={`strat-pill${stratOpen ? " is-open" : ""}`}
-                aria-haspopup="true"
-                aria-expanded={stratOpen}
-                onClick={() => {
-                  const next = !stratOpen;
-                  setStratOpen(next);
-                  if (next && stratRef.current) {
-                    // 弹层关闭时是 display:none，量它只能得到全 0 矩形（旧实现因此恒判"向下弹"，
-                    // 手机端选项被推出视口）。改量始终可见的锚点，并按弹层 CSS 高度上限估算上方空间：
-                    // 上方放不下 min(320px, 46vh) 时才翻到下方。
-                    const anchorTop = stratRef.current.getBoundingClientRect().top;
-                    const popMaxH = Math.min(320, window.innerHeight * 0.46);
-                    setStratDown(anchorTop < popMaxH + 16);
-                  }
-                }}
-              >
-                <span>决策策略 · {STRATEGY_LABELS[strategy]}</span>
-                <i className="sp-caret">⌄</i>
-              </button>
-              <div
-                className={`strategy-pop${stratOpen ? "" : " is-hidden"}${stratDown ? " is-down" : ""}`}
-                ref={popRef}
-                role="menu"
-              >
-                <div className="sp-head">执行决策策略（偏好保存在本机）</div>
-                <div className="strategy">
-                  <button
-                    type="button"
-                    className={`st-opt${strategy === "auto" ? " is-active" : ""}`}
-                    onClick={() => void pickStrategy("auto")}
-                  >
-                    <span className="st-ic">◉</span>
-                    <div>
-                      <b>使用 AI 默认方案</b>
-                      <i>遇到一般性问题时，AI 基于当前上下文自行判断并继续执行，不打扰你。</i>
-                    </div>
-                    <span className="st-badge">当前选择</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`st-opt${strategy === "manual" ? " is-active" : ""}`}
-                    onClick={() => void pickStrategy("manual")}
-                  >
-                    <span className="st-ic">◯</span>
-                    <div>
-                      <b>由我决定</b>
-                      <i>遇到关键问题时，AI 会暂停任务并把问题和建议方案发给你，由你决定下一步。</i>
-                    </div>
-                    <span className="st-badge">当前选择</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-            {!task ? (
-              <div className="strat-wrap" ref={engineRef}>
-                <button
-                  type="button"
-                  className={`strat-pill${engineOpen ? " is-open" : ""}`}
-                  aria-haspopup="true"
-                  aria-expanded={engineOpen}
-                  onClick={() => {
-                    const next = !engineOpen;
-                    setEngineOpen(next);
-                    if (next && engineRef.current) {
-                      const anchorTop = engineRef.current.getBoundingClientRect().top;
-                      const popMaxH = Math.min(320, window.innerHeight * 0.46);
-                      setEngineDown(anchorTop < popMaxH + 16);
-                    }
-                  }}
-                >
-                  <span>执行 Agent · {engineLabel}</span>
-                  <i className="sp-caret">⌄</i>
-                </button>
-                <div
-                  className={`strategy-pop${engineOpen ? "" : " is-hidden"}${engineDown ? " is-down" : ""}`}
-                  ref={enginePopRef}
-                  role="menu"
-                >
-                  <div className="sp-head">这个新任务由谁执行（建档时定，之后不可改）</div>
-                  <div className="strategy">
-                    <button
-                      type="button"
-                      className={`st-opt${taskAgentId === null ? " is-active" : ""}`}
-                      onClick={() => pickEngine(null)}
-                    >
-                      <span className="st-ic">◉</span>
-                      <div>
-                        <b>内置 DSH（默认）</b>
-                        <i>Flux 自带的执行引擎，不需要接入任何 CLI。</i>
-                      </div>
-                      <span className="st-badge">当前选择</span>
-                    </button>
-                    {agents.map((agent) => {
-                      const runtime = agent.spec.runtime ?? "dsh";
-                      const ready = runtimeReady(runtime);
-                      const active = taskAgentId === agent.id;
-                      return (
-                        <button
-                          key={agent.id}
-                          type="button"
-                          className={`st-opt${active ? " is-active" : ""}`}
-                          disabled={!ready}
-                          title={ready ? undefined : `${RUNTIME_LABELS[runtime] ?? runtime} 尚未接入：先在「Agent · 我的」里接入后再选`}
-                          onClick={() => pickEngine(agent.id)}
-                        >
-                          <span className="st-ic">{active ? "◉" : "◯"}</span>
-                          <div>
-                            <b>{agent.spec.name}</b>
-                            <i>
-                              {RUNTIME_LABELS[runtime] ?? runtime} ·{" "}
-                              {ROLE_LABELS[agent.spec.role] ?? agent.spec.role}
-                              {ready ? "" : " · 引擎未接入"}
-                            </i>
-                          </div>
-                          <span className="st-badge">当前选择</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {agents.length === 0 ? (
-                    <p className="ext-agent-note">
-                      还没有 Agent 档案：到「Agent · 我的」为已接入的 CLI 建一个，或一键装配内置团队。
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-            <ThinkingLevelSelect
-              value={thinkingLevel}
-              capability={thinkingCapability}
-              onChange={(next) => void changeThinkingLevel(next)}
-            />
-            <PermissionModeSelect
-              value={permissionMode}
-              onChange={(next) => void changePermissionMode(next)}
-              disabled={permissionBusy}
-            />
-            <input
+            <textarea
               ref={inputRef}
+              rows={2}
+              className="s-compose-input"
               aria-label="任务需求或补充说明"
               value={draft}
-              placeholder="有新的需求或补充说明吗？可以继续告诉我…"
+              placeholder="描述你的需求或补充说明…（Enter 发送，Shift+Enter 换行）"
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) void send();
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void send();
+                }
               }}
             />
-            <div className="compose-actions">
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="附件"
-                onClick={() => toast("附件上传尚未接入：当前任务以文字需求与代码上下文为准")}
-              >
-                📎
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                title="图片"
-                onClick={() => toast("图片上传尚未接入：当前任务以文字需求与代码上下文为准")}
-              >
-                🖼
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-send"
-                disabled={sending}
-                onClick={() => void send()}
-              >
-                ↑
-              </button>
+            <div className="s-compose-bar">
+              <div className="s-compose-tools">
+                {!task || desktopMode ? (
+                  <div className="strat-wrap" ref={engineRef}>
+                    <button
+                      type="button"
+                      className={`strat-pill${engineOpen ? " is-open" : ""}`}
+                      aria-haspopup="true"
+                      aria-expanded={engineOpen}
+                      onClick={() => {
+                        const next = !engineOpen;
+                        setEngineOpen(next);
+                        if (next && engineRef.current) {
+                          const anchorTop = engineRef.current.getBoundingClientRect().top;
+                          const popMaxH = Math.min(320, window.innerHeight * 0.46);
+                          setEngineDown(anchorTop < popMaxH + 16);
+                        }
+                      }}
+                    >
+                      <Icon name="bot" />
+                      <span>{engineLabel}{task?.pending_agent_id ? ` → ${agents.find((agent) => agent.id === task.pending_agent_id)?.spec.name ?? "切换 Agent"}` : ""}</span>
+                      <i className="sp-caret">⌄</i>
+                    </button>
+                    <div
+                      className={`strategy-pop${engineOpen ? "" : " is-hidden"}${engineDown ? " is-down" : ""}`}
+                      ref={enginePopRef}
+                      role="menu"
+                    >
+                      <div className="sp-head">{task ? "切换当前任务的 Agent" : "选择新任务的执行 Agent"}</div>
+                      <div className="strategy">
+                        {!task ? <button
+                          type="button"
+                          className={`st-opt${taskAgentId === null ? " is-active" : ""}`}
+                          onClick={() => pickEngine(null)}
+                        >
+                          <span className="st-ic">◉</span>
+                          <div>
+                            <b>内置 DSH（默认）</b>
+                            <i>Flux 自带的执行引擎，不需要接入任何 CLI。</i>
+                          </div>
+                          <span className="st-badge">当前选择</span>
+                        </button> : null}
+                        {agents.map((agent) => {
+                          const runtime = agent.spec.runtime ?? "dsh";
+                          const ready = runtimeReady(runtime);
+                          const active = (task ? task.agent_id : taskAgentId) === agent.id;
+                          const queued = task?.pending_agent_id === agent.id;
+                          return (
+                            <button
+                              key={agent.id}
+                              type="button"
+                              className={`st-opt${active ? " is-active" : ""}`}
+                              disabled={!ready || switchingAgent || Boolean(task && (active || queued))}
+                              title={ready ? undefined : `${RUNTIME_LABELS[runtime] ?? runtime} 尚未接入：先在「Agent · 我的」里接入后再选`}
+                              onClick={() => task ? void switchEngine(agent.id) : pickEngine(agent.id)}
+                            >
+                              <span className="st-ic">{active ? "◉" : "◯"}</span>
+                              <div>
+                                <b>{agent.spec.name}</b>
+                                <i>
+                                  {RUNTIME_LABELS[runtime] ?? runtime} ·{" "}
+                                  {ROLE_LABELS[agent.spec.role] ?? agent.spec.role}
+                                  {ready ? "" : " · 引擎未接入"}
+                                </i>
+                              </div>
+                              {active || queued ? <span className="st-badge">{queued ? "下一轮" : "当前选择"}</span> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {agents.length === 0 ? (
+                        <p className="ext-agent-note">
+                          当前使用内置 DSH；如需使用外部 CLI，可在「工具与上下文 → 连接器市场」接入。
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="strat-wrap" ref={stratRef}>
+                  <button
+                    type="button"
+                    className={`strat-pill${stratOpen ? " is-open" : ""}`}
+                    aria-haspopup="true"
+                    aria-expanded={stratOpen}
+                    onClick={() => {
+                      const next = !stratOpen;
+                      setStratOpen(next);
+                      if (next && stratRef.current) {
+                        const anchorTop = stratRef.current.getBoundingClientRect().top;
+                        const popMaxH = Math.min(320, window.innerHeight * 0.46);
+                        setStratDown(anchorTop < popMaxH + 16);
+                      }
+                    }}
+                  >
+                    <span>决策 · {STRATEGY_LABELS[strategy]}</span>
+                    <i className="sp-caret">⌄</i>
+                  </button>
+                  <div
+                    className={`strategy-pop${stratOpen ? "" : " is-hidden"}${stratDown ? " is-down" : ""}`}
+                    ref={popRef}
+                    role="menu"
+                  >
+                    <div className="sp-head">执行决策策略（偏好保存在本机）</div>
+                    <div className="strategy">
+                      <button
+                        type="button"
+                        className={`st-opt${strategy === "auto" ? " is-active" : ""}`}
+                        onClick={() => void pickStrategy("auto")}
+                      >
+                        <span className="st-ic">◉</span>
+                        <div>
+                          <b>使用 AI 默认方案</b>
+                          <i>遇到一般性问题时，AI 基于当前上下文自行判断并继续执行，不打扰你。</i>
+                        </div>
+                        <span className="st-badge">当前选择</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`st-opt${strategy === "manual" ? " is-active" : ""}`}
+                        onClick={() => void pickStrategy("manual")}
+                      >
+                        <span className="st-ic">◯</span>
+                        <div>
+                          <b>由我决定</b>
+                          <i>遇到关键问题时，AI 会暂停任务并把问题和建议方案发给你，由你决定下一步。</i>
+                        </div>
+                        <span className="st-badge">当前选择</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                {desktopMode ? (
+                  <button type="button" className="strat-pill" onClick={() => setToolsOpen(true)}>
+                    <Icon name="layers" /> 工具与上下文
+                  </button>
+                ) : null}
+                <ThinkingLevelSelect
+                  value={thinkingLevel}
+                  capability={thinkingCapability}
+                  onChange={(next) => void changeThinkingLevel(next)}
+                />
+                {task ? (
+                  <button
+                    type="button"
+                    className={`strat-pill tm-toggle${task.team_mode ? " is-on" : ""}`}
+                    title="团队模式：允许这个对话启动多个子 Agent 协同干活（成员在 设置 · 团队模式 里配置）"
+                    disabled={teamBusy}
+                    onClick={() => void changeTeamMode(!task.team_mode)}
+                  >
+                    <Icon name="users" /> 团队{task.team_mode ? "已开" : "关闭"}
+                  </button>
+                ) : null}
+                <PermissionModeSelect
+                  value={permissionMode}
+                  onChange={(next) => void changePermissionMode(next)}
+                  disabled={permissionBusy}
+                />
+              </div>
+              <div className="compose-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-send"
+                  disabled={sending}
+                  aria-label="发送"
+                  onClick={() => void send()}
+                >
+                  ↑
+                </button>
+              </div>
             </div>
           </div>
             </>
@@ -2542,11 +2784,47 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       </div>
 
       {/* 移动端底部 Tab（任务详情屏不显示，与设计稿一致） */}
-      <Drawer open={toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
+      <Drawer open={active && toolsOpen} title="工具与上下文" onClose={() => setToolsOpen(false)}>
         <SoloSidePanel state={sideState} installations={installations} installBusy={installBusy}
           onScan={() => void scanInstallations()} onConnect={(name) => void connectInstallation(name)}
           onRemove={(name) => void removeInstallation(name)} onCreateAgent={(runtime) => void createAgentForRuntime(runtime)} />
       </Drawer>
+      {active && task && handoffTaskId === task.id ? (
+        <HandoffDialog
+          task={task}
+          onClose={() => setHandoffTaskId(null)}
+          onCreated={(created) => {
+            setHandoffTaskId(null);
+            setDraft("");
+            setMessages([]);
+            setHasMore(false);
+            setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+            openTaskScreen(created);
+            if (deepTaskId) {
+              const next = new URLSearchParams(searchParams);
+              next.delete("task");
+              setSearchParams(next, { replace: true });
+            }
+          }}
+        />
+      ) : null}
+      {active && taskDetail === "plan" ? (
+        <Modal open title="执行计划" onClose={() => setTaskDetail(null)}>
+          <ol className="solo-task-detail-list">{flow.map((step) => <li key={step.name}><strong>{step.name}</strong> {step.note}</li>)}</ol>
+          {planSteps.length ? <ol className="solo-task-detail-list">{planSteps.map((step, index) => <li key={index}>{step}</li>)}</ol>
+            : <p className="rv-sub">这个任务还没有生成执行计划。</p>}
+        </Modal>
+      ) : null}
+      {active && taskDetail === "log" ? (
+        <Modal open large title="任务日志" onClose={() => setTaskDetail(null)}>
+          {task?.run_id ? <p className="rv-sub">Run {task.run_id}</p> : null}
+          {messages.some((message) => message.kind.startsWith("run_")) ? (
+            <ol className="solo-task-detail-list">{messages.filter((message) => message.kind.startsWith("run_")).map((message) => (
+              <li key={message.id}><time dateTime={message.created_at}>{clockOf(message.created_at)}</time> {message.content}</li>
+            ))}</ol>
+          ) : <p className="rv-sub">这个任务还没有执行记录。</p>}
+        </Modal>
+      ) : null}
       {isMobile && mScreen !== "task" ? (
         <nav className="m-tabbar" aria-label="主导航">
           {M_TABS.map((tab) => {
@@ -2566,7 +2844,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         </nav>
       ) : null}
 
-      {reviewChange ? (
+      {active && reviewChange ? (
         <Modal open large title="变更提案审核" onClose={() => setReviewId(null)}>
             <div className="rv-sub">
               {reviewChange.file_path} · +{reviewChange.added_lines} −{reviewChange.removed_lines} ——{" "}
@@ -2605,7 +2883,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         </Modal>
       ) : null}
 
-      {agentOpen ? (
+      {active && agentOpen ? (
         <Modal open large title="Agent 管理" onClose={() => setAgentOpen(false)}>
             <div className="rv-sub">
               内置角色档案与已装配 Agent；运行时状态来自 GET /agents，装配走 POST /agents
@@ -2626,7 +2904,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         </Modal>
       ) : null}
 
-      {taskListOpen ? (
+      {active && taskListOpen ? (
         <Modal open large title="任务列表" onClose={() => setTaskListOpen(false)}>
             <div className="rv-sub">
               共 {tasks.length} 个任务（按创建时间倒序）· 选中即可查看它的完整对话与改动
@@ -2644,7 +2922,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                       tabIndex={0}
                       onKeyDown={activateFromKeyboard}
                       onClick={() => {
-                        setTaskId(item.id);
+                        openTaskScreen(item);
                         setTaskListOpen(false);
                       }}
                     >
@@ -2681,7 +2959,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         </Modal>
       ) : null}
 
-      {projectListOpen ? (
+      {active && projectListOpen ? (
         <Modal open large title="项目" onClose={() => setProjectListOpen(false)}>
             <div className="rv-sub">
               工作区根目录由服务端 FLUX_WORKSPACE_ROOT 决定；新建任务会挂到你选中的项目下
@@ -2699,7 +2977,8 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                       tabIndex={0}
                       onKeyDown={activateFromKeyboard}
                       onClick={() => {
-                        setProjectId(project.id);
+                        if (selectProject) selectProject(project.id);
+                        else setProjectId(project.id);
                         setProjectListOpen(false);
                         toast(`已选择项目「${project.name}」，下一个新建任务会挂到它下面`);
                       }}
@@ -2718,7 +2997,7 @@ export function SoloPage({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       ) : null}
 
       <CreateBotDialog
-        open={createBotOpen}
+        open={active && createBotOpen}
         initialName={createBotSeed}
         projectId={projectId}
         decisionMode={strategy}

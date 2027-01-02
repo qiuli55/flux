@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import uuid
+from pathlib import PurePosixPath
 from typing import Any
 
 from flux.core.artifacts.content import TYPE_DESCRIPTIONS
@@ -30,6 +32,11 @@ from flux.core.mcp.tools.base import (
     require_str,
 )
 from flux.core.task_engine.repository import MessageDraft
+from flux.core.virtual_workspace.path_guard import (
+    ensure_not_flux_internal,
+    ensure_not_git_internal,
+    ensure_not_secret_path,
+)
 from flux.enums import Capability, TaskMessageRole
 from flux.errors import ConflictError, ValidationError
 
@@ -40,6 +47,7 @@ _PUBLISH_FIELDS = {
     "type",
     "title",
     "content",
+    "file_path",
     "artifact_id",
     "description",
     "icon",
@@ -67,13 +75,41 @@ def _content(params: dict[str, Any], *, required: bool) -> str | None:
     value = params.get("content")
     if value is None:
         if required:
-            raise ValidationError("content 不能为空", details={"param": "content"})
+            raise ValidationError("content 或 file_path 不能同时为空", details={"param": "content"})
         return None
     if not isinstance(value, str):
         raise ValidationError("content 必须是字符串", details={"param": "content"})
     if required and not value.strip():
         raise ValidationError("content 不能为空", details={"param": "content"})
     return value
+
+
+async def _resolve_content(
+    ctx: ToolContext, params: dict[str, Any], *, required: bool
+) -> str | None:
+    """解析正文：支持直接传 content，或传工作区相对路径 file_path 从磁盘读取大文件。"""
+    file_path = optional_str(params, "file_path")
+    has_content = params.get("content") is not None
+    if file_path is not None and has_content:
+        raise ValidationError(
+            "content 和 file_path 只能二选一",
+            details={"param": "file_path"},
+        )
+    if file_path is not None:
+        ensure_not_secret_path(file_path)
+        relative = PurePosixPath(file_path.replace("\\", "/"))
+        ensure_not_flux_internal(relative)
+        ensure_not_git_internal(relative)
+        file_obj = await asyncio.to_thread(ctx.container.files.read, path=file_path)
+        if file_obj.truncated:
+            raise ValidationError(
+                f"文件 {file_path} 过大已被截断，请精简后再发布",
+                details={"param": "file_path", "size": file_obj.size},
+            )
+        if required and not file_obj.content.strip():
+            raise ValidationError(f"文件 {file_path} 内容为空", details={"param": "file_path"})
+        return file_obj.content
+    return _content(params, required=required)
 
 
 def _optional_int(params: dict[str, Any], key: str) -> int | None:
@@ -226,7 +262,7 @@ async def artifact_publish(ctx: ToolContext, params: dict[str, Any]) -> dict[str
     if artifact_id is not None:
         if artifact_id.startswith("design:"):
             raise ValidationError("设计稿请用 design.share 发布", details={"param": "artifact_id"})
-        content = _content(params, required=False)
+        content = await _resolve_content(ctx, params, required=False)
         title = optional_str(params, "title")
         base_version = _optional_int(params, "base_version")
         force = _optional_bool(params, "force")
@@ -256,7 +292,7 @@ async def artifact_publish(ctx: ToolContext, params: dict[str, Any]) -> dict[str
         updated = True
     else:
         kind = _require_publish_type(params.get("type"))
-        content = _content(params, required=True) or ""
+        content = await _resolve_content(ctx, params, required=True) or ""
         # title 可省略：page 从 <title> 取，doc 从首个 Markdown 标题回退。
         title = optional_str(params, "title")
         artifact = await ctx.container.artifacts.create(
@@ -443,17 +479,21 @@ def artifact_tools() -> tuple[ToolSpec, ...]:
     return (
         ToolSpec(
             name="artifact.publish",
-            title="发布页面 / 文档产物",
+            title="发布交互页面 / 文档产物",
             description=(
-                "把完成的单文件页面（type=page，完整 HTML）或 Markdown 文档（type=doc）"
-                "发布成 Artifacts 里的成品，并在当前对话写一张可点开的卡片。"
-                "产物默认私有、只有用户能在 App 内查看：不要在回复正文里粘贴整段 HTML、"
+                "发布创作分区产物并在当前对话写一张可点开的卡片，严格分两类："
+                "① type=page（交互页面）：可运行的自包含单文件 HTML，适用于 3D / WebGL / "
+                "Three.js / Canvas / 动画 / 可交互网页 / 演示 / 小游戏 / 仪表盘 / 生成式交互组件；"
+                "这类需求禁止误用 design.*；"
+                "② type=doc（文档）：结构化 Markdown 报告 / 方案 / 规格 / 笔记。"
+                "产物默认私有、只有用户能在端内查看：不要在回复正文里粘贴整段 HTML、"
                 "文档全文或任何链接。改已有产物时传 artifact_id，并先 artifact.get 取当前"
                 "内容与 version；带 base_version 冲突时工具会把当前正文交回，请合并后重发，"
                 "只有用户明确要求丢弃新版本时才带 force=true。title 可省略：page 从正文"
                 "前 8KB 的 <title> 取，doc 从首个 Markdown 标题回退；有 <title> 时参数不覆盖。"
                 "capabilities 是运行时能力声明（空对象清空，省略沿用），contract 是运行时版本，"
-                "只存储声明、不执行。设计稿不要用本工具，仍用 design.share。"
+                "只存储声明、不执行。静态视觉设计稿 / 画板不要用本工具，"
+                "请走 design.* + design.share。"
             ),
             input_schema={
                 "type": "object",
@@ -466,7 +506,18 @@ def artifact_tools() -> tuple[ToolSpec, ...]:
                     "title": {"type": "string", "description": "产物标题（缺省从正文提取）"},
                     "content": {
                         "type": "string",
-                        "description": "完整内容：HTML 源码或 Markdown 正文（新建时必填）",
+                        "description": (
+                            "完整内容：HTML 源码或 Markdown 正文"
+                            "（与 file_path 二选一，新建时至少提供其一）"
+                        ),
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": (
+                            "工作区相对路径（如 demo/solar-3d.html 或 docs/spec.md）；"
+                            "适合大体积 3D / HTML / Markdown 文件直接从磁盘发布，"
+                            "免去把大段正文塞进 JSON；与 content 二选一"
+                        ),
                     },
                     "artifact_id": {
                         "type": "string",
@@ -567,8 +618,8 @@ def artifact_tools() -> tuple[ToolSpec, ...]:
             name="artifact.list_types",
             title="列出产物类型",
             description=(
-                "列出支持的产物类型：page=单文件 HTML，doc=Markdown，"
-                "design=Luma 设计稿投影（只读聚合，创建仍走设计工作室）。"
+                "列出创作三分区支持的产物类型：page=交互页面（可运行 HTML / 3D / 交互组件），"
+                "doc=文档（Markdown），design=设计稿 / 画布（静态视觉稿投影，创建仍走 design.*）。"
             ),
             input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             capability=Capability.FILE_READ,

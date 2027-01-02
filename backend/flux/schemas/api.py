@@ -5,8 +5,9 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
+from flux.core.key_vault.profiles import Profile
 from flux.enums import (
     AcceptMode,
     AgentRole,
@@ -35,7 +36,17 @@ class AgentCreateRequest(BaseModel):
     #: 执行该 Agent 的 runtime（P2-1 §6.2）：内置 DSH 默认，或本机 CLI
     #: （codex / opencode / claude-code）。
     #: 取值在边界即校验（非法 → 422），并由 AgentManager 再校验一次（内部调用方同样受约束）。
-    runtime: Literal["dsh", "codex", "opencode", "claude-code"] = "dsh"
+    runtime: Literal[
+        "dsh",
+        "codex",
+        "opencode",
+        "claude-code",
+        "cursor",
+        "antigravity",
+        "kiro",
+        "copilot",
+        "gemini",
+    ] = "dsh"
     #: 接入方式：local 由 Flux 执行并展示；external 只经 MCP 接入，不被 Flux 调用、不展示。
     kind: Literal["local", "external"] = "local"
 
@@ -67,10 +78,22 @@ class TaskCreateRequest(BaseModel):
     # 任务级模型选择：model + key_id。key_id 留空 = 原生模型；两者都留空 = Agent 默认。
     model: str | None = Field(default=None, max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
-    # 「上下文快满 → 新建对话带摘要」：旧对话的前情摘要随新任务一起落库，
-    # 既进入助手历史，也拼进 Agent 执行指令；summary_from 仅用于溯源旧对话。
-    summary: str | None = Field(default=None, max_length=8000)
-    summary_from: str | None = Field(default=None, max_length=64)
+    # --- 模型来源（内置模型实施单 §7.1）：native / byok / flux，三者互斥 ---
+    # 缺省时按原契约解释（有 key_id → byok，否则 native），历史请求行为不变。
+    model_source: Literal["native", "byok", "flux"] | None = None
+    # 内置商品与不可变报价版本；只有 flux 允许出现，其它来源带了就拒绝。
+    offer_id: str | None = Field(default=None, max_length=64)
+    price_version: str | None = Field(default=None, max_length=64)
+    # 新建任务从选择版本 1 开始；客户端可显式传，服务端以实际落库版本为准。
+    selection_revision: int | None = Field(default=None, ge=0)
+    # 本条发送授权（只在真正发送时出现；切换与草稿不得携带）。
+    grant_id: str | None = Field(default=None, max_length=128)
+    # 本条消息的业务 ID：重试与节点接收必须保持同一值。
+    client_message_id: str | None = Field(default=None, max_length=64)
+    # v2 continuation uses an opaque, server-issued reference. Legacy inputs raise an upgrade error.
+    source_ref: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=8000, deprecated=True, exclude=True)
+    summary_from: str | None = Field(default=None, max_length=64, deprecated=True, exclude=True)
     # 随首条消息一起发来的附件（先 POST /uploads 换 id，再在发送时带上）
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
     # 对话来源（2026-11-03）：助理页建的任务传 assistant，首页普通对话保持默认 chat。
@@ -82,6 +105,8 @@ class TaskCreateRequest(BaseModel):
     avatar_color: str | None = Field(default=None, max_length=32)
     # 建 bot 时先落一条空对话、不把它当成需求去跑 Agent；第一条消息再走正常对话链路。
     start: bool = True
+    # 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。
+    client_request_id: str | None = Field(default=None, max_length=64)
 
 
 class TaskMessageCreateRequest(BaseModel):
@@ -94,6 +119,14 @@ class TaskMessageCreateRequest(BaseModel):
 
     content: str = Field(default="", max_length=8000)
     attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+    failed_change_id: str | None = Field(default=None, max_length=64)
+    request_id: uuid.UUID | None = None
+    # --- 内置模型发送字段（§7.2 续聊示例）---
+    # 消息业务 ID 与 `request_id` 等价；两者同时出现时必须一致。
+    client_message_id: str | None = Field(default=None, max_length=64)
+    model_source: Literal["native", "byok", "flux"] | None = None
+    selection_revision: int | None = Field(default=None, ge=0)
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class SecureInputRequest(BaseModel):
@@ -156,20 +189,31 @@ class TaskAgentRequest(BaseModel):
 class TaskModelRequest(BaseModel):
     """切换任务的执行模型：必须是该 Agent runtime 支持的模型。
 
-    `key_id` 非空表示模型来自密钥库；留空 = 原生模型。
+    `key_id` 非空表示模型来自密钥库；两个字段都留空时使用 Agent 原生默认模型。
+    `model_source` 显式声明来源（native / byok / flux）；缺省时按原契约解释。
+    内置来源必须带商品与报价，且禁止携带 `key_id` 与授权字段。
     """
 
-    model: str = Field(min_length=1, max_length=128)
+    model: str = Field(max_length=128)
     key_id: str | None = Field(default=None, max_length=64)
+    model_source: Literal["native", "byok", "flux"] | None = None
+    offer_id: str | None = Field(default=None, max_length=64)
+    price_version: str | None = Field(default=None, max_length=64)
+    #: 客户端看到的旧版本；不一致时 409 `selection_changed` 并返回当前版本。
+    expected_selection_revision: int | None = Field(default=None, ge=0)
+    #: 授权字段在切换阶段一律拒绝（切换不冻结、不授权）。
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class ApiKeyCreateRequest(BaseModel):
     """在密钥库中登记一条 API Key。明文只在请求体里出现，落库即加密。"""
 
     name: str = Field(min_length=1, max_length=128)
-    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic"]
+    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic", "gemini"]
     base_url: str = Field(default="", max_length=256)
+    anthropic_base_url: str = Field(default="", max_length=256)
     api_key: str = Field(min_length=1, max_length=4096)
+    profiles: dict[str, Profile] = Field(default_factory=dict, max_length=128)
     models: list[str] = Field(default_factory=list)
     #: codex 的 wire_api：空 = 按供应商推导；兼容端点可选 chat / responses
     wire_api: str = Field(default="", max_length=16)
@@ -180,9 +224,13 @@ class ApiKeyUpdateRequest(BaseModel):
     """修改密钥库条目；未出现的字段保持不变，api_key 留空也表示不改。"""
 
     name: str | None = Field(default=None, max_length=128)
-    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic"] | None = None
+    provider: Literal["deepseek", "openai", "openai_compatible", "anthropic", "gemini"] | None = (
+        None
+    )
     base_url: str | None = Field(default=None, max_length=256)
+    anthropic_base_url: str | None = Field(default=None, max_length=256)
     api_key: str | None = Field(default=None, max_length=4096)
+    profiles: dict[str, Profile] | None = None
     models: list[str] | None = None
     wire_api: str | None = Field(default=None, max_length=16)
     enabled: bool | None = None
@@ -219,6 +267,9 @@ class TaskStartRequest(BaseModel):
     """开始执行（P0-05）。confirmation 留空表示直接使用任务上已保存的确认内容。"""
 
     confirmation: list[ConfirmationItem] | None = None
+    #: 已受理轮次的业务 ID；重复开始同一轮次拿回原结果，禁止无授权启动。
+    client_message_id: str | None = Field(default=None, max_length=64)
+    grant_id: str | None = Field(default=None, max_length=128)
 
 
 class ChangeIdsRequest(BaseModel):
@@ -411,6 +462,8 @@ class ConnectorExecuteRequest(BaseModel):
 
 class GitPathsRequest(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=200)
+    # 可选多仓库路由：缺省时操作服务端配置的当前工作区根
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitDiffRequest(BaseModel):
@@ -418,12 +471,14 @@ class GitDiffRequest(BaseModel):
 
     paths: list[str] = Field(default_factory=list)
     staged: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitCheckoutRequest(BaseModel):
     target: str = Field(min_length=1, max_length=255)
     # True = 新建并切换（git checkout -b），False = 切换到已有分支
     create: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class GitCommitRequest(BaseModel):
@@ -434,6 +489,54 @@ class GitCommitRequest(BaseModel):
     change_ids: list[str] = Field(default_factory=list)
     # 也可直接指定路径；与 change_ids 都为空时提交暂存区已有内容
     paths: list[str] = Field(default_factory=list)
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitReviewPreviewRequest(BaseModel):
+    """按审阅记录提交（G2）：为任务冻结一次不可变审阅。"""
+
+    task_id: str = Field(min_length=1, max_length=64)
+    # 接受但忽略：审阅根目录由任务所属项目冻结（保持 review 行为不变）
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitReviewCommitRequest(BaseModel):
+    """按审阅记录提交（G4/G5）：request_id 幂等，重复点击返回同一回执。"""
+
+    review_id: str = Field(min_length=1, max_length=64)
+    request_id: str = Field(min_length=1, max_length=64)
+    message: str = Field(min_length=1, max_length=2000)
+    # 接受但忽略：提交根目录使用审阅记录里冻结的 workspace_root
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitCloneRequest(BaseModel):
+    """把已绑定 GitHub 账号下的仓库克隆到工作区并登记为项目。"""
+
+    owner: str = Field(min_length=1, max_length=100)
+    repo: str = Field(min_length=1, max_length=100)
+    branch: str | None = Field(default=None, max_length=255)
+
+
+class GitBranchDeleteRequest(BaseModel):
+    """删除本地分支（当前分支与 main/master 会被拒绝）。"""
+
+    name: str = Field(min_length=1, max_length=255)
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitRemoteRequest(BaseModel):
+    """fetch / pull 的可选请求体（也可完全不带请求体）。"""
+
+    project_id: str | None = Field(default=None, max_length=64)
+
+
+class GitPushRequest(BaseModel):
+    """推送当前分支：必须显式 confirm=true；force 一律拒绝。"""
+
+    confirm: bool = False
+    force: bool = False
+    project_id: str | None = Field(default=None, max_length=64)
 
 
 class ProjectCreateRequest(BaseModel):
@@ -632,8 +735,57 @@ class ClaudeLoginCodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
 
 
+class SubscriptionAccountLoginRequest(BaseModel):
+    """多订阅账号登录：`account_id` 留空 = 新建一个账号槽，非空 = 重新登录该账号。"""
+
+    account_id: str | None = Field(default=None, max_length=64)
+
+
+class SubscriptionProfileCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    models: list[str] = Field(default_factory=list, max_length=64)
+
+
+class McpConnectorAuth(BaseModel):
+    """自定义连接器的认证方式（04 第 13.2 节）。
+
+    `secret` 只在请求里出现：服务端用密钥库主密钥加密落盘，响应只回显类型与掩码。
+    `type=none` 时不允许提供非空 `secret`（否则 422）；`type=bearer` 时必须提供非空 `secret`。
+    """
+
+    type: Literal["none", "bearer"] = "none"
+    secret: str | None = Field(
+        default=None,
+        max_length=4096,
+        description="Bearer 认证密钥；仅请求字段，响应不回显。",
+    )
+
+
 class McpConnectorCreateRequest(BaseModel):
-    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点。"""
+    """新增自定义 MCP 连接器：名称 + Streamable HTTP 端点（可选认证）。"""
 
     name: str = Field(min_length=1, max_length=64)
     url: str = Field(min_length=1, max_length=2048)
+    auth: McpConnectorAuth | None = Field(
+        default=None,
+        description="认证方式；缺省等价于 type=none（无需认证，不可携带密钥）。",
+    )
+
+
+class McpConnectorUpdateRequest(BaseModel):
+    """修改自定义连接器（04 第 13.4 节）。
+
+    `expected_version` 必填：与当前 `version` 不一致时返回 409，避免覆盖别人的修改。
+    其余字段可选；未出现的字段沿用旧值。`auth` 缺省表示保留旧认证，
+    `{"type": "none"}` 表示清除已保存的认证密钥。
+    """
+
+    expected_version: StrictInt = Field(
+        ge=1, description="客户端看到的连接器版本；不一致返回 409。"
+    )
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    auth: McpConnectorAuth | None = Field(
+        default=None,
+        description="认证方式；缺省保留旧认证，type=none 清除已保存密钥（不可携带密钥）。",
+    )

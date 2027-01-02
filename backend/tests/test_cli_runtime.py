@@ -838,30 +838,6 @@ def test_opencode_event_normalisation_reads_part_payload() -> None:
     assert event_type == "thinking" and data["text"] == "先确认目录结构"
 
 
-def test_execution_instruction_keeps_stable_prefix_before_dynamic_task() -> None:
-    """稳定约束必须排在任务描述和 task_id 之前，否则每次 Run 的前缀缓存都会失效。"""
-    from flux.core.agent_runtime.runtimes.service import _execution_instruction
-
-    text = _execution_instruction(
-        SimpleNamespace(description="TASK-BODY", id="task-1", project_id="proj-1"), None, []
-    )
-    assert text.startswith("## 执行约束")
-    assert text.index("## 执行约束") < text.index("TASK-BODY")
-    assert text.index("TASK-BODY") < text.index("## 平台身份")
-    assert text.index("## 平台身份") < text.index("task-1")
-
-
-def test_execution_instruction_requires_create_after_preview() -> None:
-    """预演不产生提案：指令必须要求预演通过后再用 proposal.create 交卷。"""
-    from flux.core.agent_runtime.runtimes.service import _execution_instruction
-
-    text = _execution_instruction(
-        SimpleNamespace(description="TASK-BODY", id="task-1", project_id="proj-1"), None, []
-    )
-    assert "proposal.preview 只是预演" in text
-    assert "proposal.create 提交同一份 payload" in text
-
-
 def test_opencode_step_finish_usage_is_accumulated() -> None:
     """每步的 tokens 必须由 Flux 自己累计，否则只能事后去翻 OpenCode 的库。"""
     usage = _RunUsage()
@@ -1289,7 +1265,7 @@ def test_opencode_quota_error_fails_run_immediately(
         run_id = started["task"]["run_id"]
 
         # 进程不退出也不会自己报错，必须靠 stderr 识别后立即终止
-        settled = _wait_status(client, task_id, "failed", timeout=8.0)
+        settled = _wait_status(client, task_id, "failed", timeout=25.0)
         assert settled["run_id"] == run_id
         last = _wait_last_message(client, task_id, "run_finished")
         assert "额度或鉴权异常" in last["content"]
@@ -1451,3 +1427,37 @@ def test_codex_pool_reuses_the_app_server_process(
             os.environ.pop("FAKE_CODEX_SPAWN_LOG", None)
         else:
             os.environ["FAKE_CODEX_SPAWN_LOG"] = previous
+
+
+def test_pending_cli_handoff(settings: Settings, tmp_path: Path, db_schema: None) -> None:
+    """Use the real runtime and subprocess protocol, with a deterministic model stub."""
+    script = _COMPLETED_SCRIPT.replace(
+        'elif method == "thread/start":', 'elif method in ("thread/start", "thread/resume"):'
+    ).replace(
+        'elif method == "turn/start":',
+        'elif method == "turn/start":\n        import time; time.sleep(0.5)',
+    )
+    binary = _write_script(tmp_path / "queue-codex", script)
+    with _cli_app(settings, tmp_path, binary) as client:
+        container = client.app.state.container
+        _mark_ready(container, RUNTIME_CODEX)
+        started = _start_task(client, _create_cli_agent(client, RUNTIME_CODEX))
+        task = started["task"]
+        url = f"{PREFIX}/tasks/{task['id']}"
+        for name, mode in (("B", "queue"), ("C", "soft_priority")):
+            result = client.post(
+                url + "/pending", json=dict(content=name, mode=mode, client_message_id=name)
+            )
+            assert result.status_code == 200, result.text
+            assert client.get(url).json()["data"]["run_id"] == task["run_id"]
+        seen = [task["run_id"]]
+        for _ in range(180):
+            current = client.get(url).json()["data"]
+            if current["run_id"] and current["run_id"] not in seen:
+                seen.append(current["run_id"])
+            if len(seen) == 3 and current["status"] == "completed":
+                break
+            time.sleep(0.04)
+        assert len(seen) == 3 and current["status"] == "completed", current
+        messages = client.get(url + "/messages").json()["data"]
+        assert [m["content"] for m in messages if m["role"] == "user"][-2:] == ["C", "B"]

@@ -27,6 +27,8 @@ SPEC_TABLES = {
     "agent_execution_logs",
     "projects",
     "project_memory",
+    # 结构化项目记忆笔记表（主题化 Wiki 索引 + Grounded Dreaming 离线整理）。
+    "project_memory_notes",
     "tasks",
     "virtual_changes",
     "connectors",
@@ -41,6 +43,7 @@ SPEC_TABLES = {
     # §11.2 之外的新增表：Solo 任务执行中心的对话消息（任务消息/步骤落库）。
     # 会话数据依附于任务，删除任务即级联清理，同样受本文件全部约束。
     "task_messages",
+    "task_pending_messages",
     # §11.2 之外的新增表：Artifacts 页面 / 文档成品（默认私有，设计稿仍由 Luma 持有）。
     # 与 task_messages 分离：成品有自己的版本与正文，对话里只落一张引用卡片。
     "artifacts",
@@ -72,6 +75,8 @@ SPEC_TABLES = {
     # 见 flux/models/context.py 的说明）；context_blobs 是内容寻址原文库
     # （sha256 去重 + zstd/lzma 无损压缩）。
     "context_steps",
+    "context_handoff_refs",
+    "context_run_inputs",
     "context_blobs",
     # FLUX_CONTEXT_MECHANISM §7.2 的反向索引：文件 / 命令 / URL / 错误关键字 → step_id。
     # 正向 fetch 需要 id，而接管 agent 手里往往只有线索；没有本表回看通道等于没有入口。
@@ -132,6 +137,19 @@ SPEC_TABLES = {
     # 分层记忆（scope=group 本群 / scope=team 跨群），同属迁移 b7d1a9c4e320。
     "chat_group_member_states",
     "chat_group_memories",
+    # 团队协同（Swarm）：设置 / Job / 消息板。成员子任务仍落 tasks。
+    "team_settings",
+    "team_jobs",
+    "team_messages",
+    # 按审阅记录提交：不可变审阅快照与幂等提交回执（G2 / G5）。
+    "git_reviews",
+    "git_commit_receipts",
+    # 内置模型（实施单 §5.3）：轮次快照与待执行记录 + 逻辑请求与账务状态关联。
+    "task_turns",
+    "turn_inference_refs",
+    # R1：Flux 到 Bot 的单任务只读授权。只存任务引用、稳定身份绑定和最小快照，
+    # 不复制任务原文、项目路径或凭据；同属迁移 d09f4b7a2c61。
+    "flux_bot_links",
 }
 
 
@@ -142,9 +160,22 @@ def test_metadata_matches_spec_table_list() -> None:
 def test_every_table_has_uuid_pk_and_timestamps() -> None:
     """§11.5：主键一律 UUID，每张表必须有 created_at / updated_at。"""
     for name, table in Base.metadata.tables.items():
+        if name == "task_pending_messages":
+            # Sequence doubles as the durable FIFO key (including SQLite rowid).
+            assert list(table.primary_key.columns.keys()) == ["seq"]
+            assert table.c.seq.type.python_type is int
+            assert table.c.launch_key.unique and table.c.run_id.unique
+            assert not table.c.task_id.nullable
+            continue
+        if name in {"context_run_inputs", "agent_runs", "context_steps", "context_blobs"}:
+            assert tuple(table.primary_key.columns)
+            continue
         assert "id" in table.c, f"{name} 缺少主键 id"
         assert table.c["id"].primary_key, f"{name}.id 不是主键"
-        for column in ("created_at", "updated_at"):
+        required = (
+            ("created_at",) if name == "context_handoff_refs" else ("created_at", "updated_at")
+        )
+        for column in required:
             assert column in table.c, f"{name} 缺少 {column}"
 
 

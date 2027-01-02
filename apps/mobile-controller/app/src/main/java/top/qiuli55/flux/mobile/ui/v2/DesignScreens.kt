@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -98,6 +100,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -706,7 +709,7 @@ internal fun DesignCoverPreview(
  * [cover] = false 时完整居中（工作室 / 对话卡片缩略图）；true 时按较大边缩放并居中裁切，
  * 让 Artifacts 卡片封面能填满区域、看出内容大概长什么样。
  */
-private fun DrawScope.drawDesignPreview(
+internal fun DrawScope.drawDesignPreview(
     preview: DesignPreview,
     resolved: List<ResolvedNode>,
     bg: Color,
@@ -721,16 +724,19 @@ private fun DrawScope.drawDesignPreview(
         (size.width - preview.w * scale) / 2f,
         (size.height - preview.h * scale) / 2f,
     )
-    translate(origin.x, origin.y) {
-        scale(scale, scale, pivot = Offset.Zero) {
-            with(DesignPainter) {
-                drawScreen(
-                    nodes = resolved,
-                    width = preview.w,
-                    height = preview.h,
-                    bg = bg,
-                    device = false,
-                )
+    // Cover mode can paint a tall or wide design beyond the measured preview.
+    clipRect {
+        translate(origin.x, origin.y) {
+            scale(scale, scale, pivot = Offset.Zero) {
+                with(DesignPainter) {
+                    drawScreen(
+                        nodes = resolved,
+                        width = preview.w,
+                        height = preview.h,
+                        bg = bg,
+                        device = false,
+                    )
+                }
             }
         }
     }
@@ -842,6 +848,8 @@ fun DesignCanvasScreen(
     onSetTextColor: (String) -> Unit,
     onSetRadius: (Float) -> Unit,
     onSetOpacity: (Float) -> Unit,
+    onSetFrame: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onSetImage: (String?, String?, Float?, Float?) -> Unit = { _, _, _, _ -> },
     onAskAi: (String) -> Unit,
     onDismissMessages: () -> Unit,
 ) {
@@ -853,7 +861,6 @@ fun DesignCanvasScreen(
     var pan by remember(document?.id, state.screenIndex) { mutableStateOf(Offset.Zero) }
     var viewSize by remember { mutableStateOf(Size.Zero) }
     var editOpen by remember { mutableStateOf(false) }
-    var aiOpen by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     // 演示预览：干净全屏、可点按钮切屏 / 拖滑杆 / 点开关，不含编辑网格与选中框
@@ -1286,6 +1293,9 @@ fun DesignCanvasScreen(
 
                     val selectedNodes = state.selectedNodes
                     if (selectedNodes.isNotEmpty()) {
+                        val single = selectedNodes.singleOrNull()
+                        val breadcrumb = single?.let { findNodeBreadcrumb(screen.nodes, it.id) }
+                        val gapSummary = single?.let { nearestNeighborGapSummary(it, screen.nodes) }
                         Row(
                             Modifier
                                 .align(Alignment.BottomCenter)
@@ -1297,10 +1307,10 @@ fun DesignCanvasScreen(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Label(
-                                    if (selectedNodes.size > 1) {
-                                        "已选 ${selectedNodes.size} 个图层"
-                                    } else {
-                                        selectedNodes.first().name.ifBlank { selectedNodes.first().type }
+                                    when {
+                                        selectedNodes.size > 1 -> "已选 ${selectedNodes.size} 个图层"
+                                        !breadcrumb.isNullOrBlank() -> breadcrumb
+                                        else -> selectedNodes.first().name.ifBlank { selectedNodes.first().type }
                                     },
                                     12f,
                                     V2Colors.ink(.88f),
@@ -1310,12 +1320,17 @@ fun DesignCanvasScreen(
                                 Spacer(Modifier.height(2.dp))
                                 Label(
                                     when {
-                                        state.multiSelect -> "多选模式 · 点画布可叠加或取消"
-                                        selectedNodes.size > 1 -> "多选 · 拖动已选图层可整体移动"
-                                        else -> "${selectedNodes.first().type} · 拖动已选图层移动，拖空白平移"
+                                        state.multiSelect -> "多选模式"
+                                        selectedNodes.size > 1 -> "多选 ${selectedNodes.size} 项"
+                                        single != null -> buildString {
+                                            append("${single.x.roundToInt()},${single.y.roundToInt()} · ${single.w.roundToInt()}×${single.h.roundToInt()}")
+                                            if (!gapSummary.isNullOrBlank()) append(" · $gapSummary")
+                                        }
+                                        else -> ""
                                     },
                                     9.5f,
-                                    V2Colors.ink(.36f),
+                                    V2Colors.ink(.44f),
+                                    mono = true,
                                     maxLines = 1,
                                 )
                             }
@@ -1328,25 +1343,6 @@ fun DesignCanvasScreen(
                             if (selectedNodes.size == 1) {
                                 Spacer(Modifier.width(8.dp))
                                 DockButton("编辑", Icons.Outlined.Tune) { editOpen = true }
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            DockButton("AI 改", Icons.Outlined.AutoAwesome, accent = true) {
-                                onSetAiScope("selection")
-                                aiOpen = true
-                            }
-                        }
-                    } else {
-                        // 什么都没选时也能直接对整屏下指令（加卡片、调整体层次等）
-                        Row(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .shadowedDock()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            DockButton("整屏 AI", Icons.Outlined.AutoAwesome, accent = true) {
-                                onSetAiScope("screen")
-                                aiOpen = true
                             }
                         }
                     }
@@ -1416,22 +1412,8 @@ fun DesignCanvasScreen(
                 onSetTextColor = onSetTextColor,
                 onSetRadius = onSetRadius,
                 onSetOpacity = onSetOpacity,
-            )
-        }
-        if (aiOpen && screen != null) {
-            DesignAiSheet(
-                scope = state.aiScope,
-                selectedCount = state.selectedNodes.size,
-                selectedName = state.selectedNode?.let { it.name.ifBlank { it.type } },
-                screenName = screen.name,
-                layerCount = screen.nodes.size,
-                asking = state.asking,
-                reply = state.aiReply,
-                canUndo = state.canUndo,
-                onScope = onSetAiScope,
-                onUndo = onUndo,
-                onDismiss = { aiOpen = false },
-                onAsk = onAskAi,
+                onSetFrame = onSetFrame,
+                onSetImage = onSetImage,
             )
         }
         if (historyOpen && document != null) {
@@ -1873,14 +1855,32 @@ private fun DesignEditSheet(
     onSetTextColor: (String) -> Unit,
     onSetRadius: (Float) -> Unit,
     onSetOpacity: (Float) -> Unit,
+    onSetFrame: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onSetImage: (String?, String?, Float?, Float?) -> Unit = { _, _, _, _ -> },
 ) {
     var text by remember(node.id) { mutableStateOf(node.text.orEmpty()) }
+    var xText by remember(node.id, node.x) { mutableStateOf(node.x.roundToInt().toString()) }
+    var yText by remember(node.id, node.y) { mutableStateOf(node.y.roundToInt().toString()) }
+    var wText by remember(node.id, node.w) { mutableStateOf(node.w.roundToInt().toString()) }
+    var hText by remember(node.id, node.h) { mutableStateOf(node.h.roundToInt().toString()) }
+    var imgSrc by remember(node.id) { mutableStateOf(node.src.orEmpty()) }
+    var imgFit by remember(node.id) { mutableStateOf(node.fit ?: "cover") }
+    var focusX by remember(node.id) { mutableFloatStateOf(node.focusX ?: 0.5f) }
+    var focusY by remember(node.id) { mutableFloatStateOf(node.focusY ?: 0.5f) }
     var radius by remember(node.id) {
         mutableFloatStateOf(node.radius?.tl ?: DesignSpec.radiusOf(node))
     }
     var opacity by remember(node.id) { mutableFloatStateOf(node.opacity ?: 1f) }
 
-    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .78f) {
+    fun applyFrameInputs() {
+        val nx = xText.toFloatOrNull() ?: node.x
+        val ny = yText.toFloatOrNull() ?: node.y
+        val nw = wText.toFloatOrNull() ?: node.w
+        val nh = hText.toFloatOrNull() ?: node.h
+        onSetFrame(nx, ny, nw, nh)
+    }
+
+    SheetFrame(onDismiss = onDismiss, maxHeightFraction = .84f) {
         SheetHeader(
             title = "轻编辑",
             subtitle = "${node.name.ifBlank { node.type }} · ${node.type}",
@@ -1889,9 +1889,116 @@ private fun DesignEditSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .imePadding(),
         ) {
+            DesignFieldTitle("位置与尺寸 (px)")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    DesignInput(
+                        value = xText,
+                        placeholder = "X",
+                        onValueChange = {
+                            xText = it
+                            it.toFloatOrNull()?.let { nx -> onSetFrame(nx, yText.toFloatOrNull() ?: node.y, wText.toFloatOrNull() ?: node.w, hText.toFloatOrNull() ?: node.h) }
+                        },
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    DesignInput(
+                        value = yText,
+                        placeholder = "Y",
+                        onValueChange = {
+                            yText = it
+                            it.toFloatOrNull()?.let { ny -> onSetFrame(xText.toFloatOrNull() ?: node.x, ny, wText.toFloatOrNull() ?: node.w, hText.toFloatOrNull() ?: node.h) }
+                        },
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    DesignInput(
+                        value = wText,
+                        placeholder = "W",
+                        onValueChange = {
+                            wText = it
+                            it.toFloatOrNull()?.let { nw -> onSetFrame(xText.toFloatOrNull() ?: node.x, yText.toFloatOrNull() ?: node.y, nw, hText.toFloatOrNull() ?: node.h) }
+                        },
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    DesignInput(
+                        value = hText,
+                        placeholder = "H",
+                        onValueChange = {
+                            hText = it
+                            it.toFloatOrNull()?.let { nh -> onSetFrame(xText.toFloatOrNull() ?: node.x, yText.toFloatOrNull() ?: node.y, wText.toFloatOrNull() ?: node.w, nh) }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            if (node.type == "image" || node.type == "avatar" || !node.src.isNullOrBlank()) {
+                DesignFieldTitle("图片与裁切焦点")
+                DesignInput(
+                    value = imgSrc,
+                    placeholder = "https://... 图片地址",
+                    onValueChange = {
+                        imgSrc = it
+                        onSetImage(it, imgFit, focusX, focusY)
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("cover" to "裁切填满", "contain" to "完整适应").forEach { (key, label) ->
+                        val active = imgFit == key
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) V2Colors.cyan700.copy(alpha = .14f) else V2Colors.surface(.72f))
+                                .border(1.dp, if (active) V2Colors.cyan700.copy(alpha = .45f) else V2Colors.line, RoundedCornerShape(999.dp))
+                                .clickable {
+                                    imgFit = key
+                                    onSetImage(imgSrc, key, focusX, focusY)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Label(label, 10f, if (active) V2Colors.cyan800 else V2Colors.ink(.60f), FontWeight.Medium)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                DesignFieldTitle("水平焦点  ${(focusX * 100).roundToInt()}%")
+                Slider(
+                    value = focusX,
+                    onValueChange = {
+                        focusX = it
+                        onSetImage(imgSrc, imgFit, it, focusY)
+                    },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = V2Colors.accent,
+                        activeTrackColor = V2Colors.accent.copy(alpha = .55f),
+                        inactiveTrackColor = V2Colors.line,
+                    ),
+                )
+                DesignFieldTitle("垂直焦点  ${(focusY * 100).roundToInt()}%")
+                Slider(
+                    value = focusY,
+                    onValueChange = {
+                        focusY = it
+                        onSetImage(imgSrc, imgFit, focusX, it)
+                    },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = V2Colors.accent,
+                        activeTrackColor = V2Colors.accent.copy(alpha = .55f),
+                        inactiveTrackColor = V2Colors.line,
+                    ),
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+
             if (!node.text.isNullOrEmpty() || node.type == "text") {
                 DesignFieldTitle("文案")
                 DesignInput(
@@ -1964,7 +2071,62 @@ private fun DesignEditSheet(
     }
 }
 
-private val fillTypes = setOf("button", "card", "pill", "input", "rect", "circle", "decor", "nav", "switch", "slider")
+private val fillTypes = setOf("button", "card", "pill", "input", "rect", "circle", "decor", "nav", "switch", "slider", "image")
+
+/** 返回嵌套图层的父级路径（如「卡片1 › 封面图」），点选深层元素时一目了然。 */
+internal fun findNodeBreadcrumb(nodes: List<DesignNode>, targetId: String): String? {
+    for (node in nodes) {
+        val selfLabel = node.name.ifBlank { node.type }
+        if (node.id == targetId) return selfLabel
+        if (node.children.isNotEmpty()) {
+            val sub = findNodeBreadcrumb(node.children, targetId)
+            if (sub != null) return "$selfLabel › $sub"
+        }
+    }
+    return null
+}
+
+/** 计算选中元素与同级相邻元素的精确像素间距（上/下/左/右），供手动精修对齐。 */
+internal fun nearestNeighborGapSummary(selected: DesignNode, roots: List<DesignNode>): String? {
+    val siblings = findSiblingList(roots, selected.id) ?: roots
+    var topGap: Int? = null
+    var bottomGap: Int? = null
+    var leftGap: Int? = null
+    var rightGap: Int? = null
+    for (peer in siblings) {
+        if (peer.id == selected.id || peer.hidden == true) continue
+        val overlapX = minOf(selected.x + selected.w, peer.x + peer.w) - maxOf(selected.x, peer.x)
+        if (overlapX > 0f) {
+            val above = (selected.y - (peer.y + peer.h)).roundToInt()
+            if (above in 0..240 && (topGap == null || above < topGap)) topGap = above
+            val below = (peer.y - (selected.y + selected.h)).roundToInt()
+            if (below in 0..240 && (bottomGap == null || below < bottomGap)) bottomGap = below
+        }
+        val overlapY = minOf(selected.y + selected.h, peer.y + peer.h) - maxOf(selected.y, peer.y)
+        if (overlapY > 0f) {
+            val left = (selected.x - (peer.x + peer.w)).roundToInt()
+            if (left in 0..240 && (leftGap == null || left < leftGap)) leftGap = left
+            val right = (peer.x - (selected.x + selected.w)).roundToInt()
+            if (right in 0..240 && (rightGap == null || right < rightGap)) rightGap = right
+        }
+    }
+    val parts = buildList {
+        topGap?.let { add("上 ${it}px") }
+        bottomGap?.let { add("下 ${it}px") }
+        leftGap?.let { add("左 ${it}px") }
+        rightGap?.let { add("右 ${it}px") }
+    }
+    return parts.take(2).joinToString(" · ").takeIf { it.isNotEmpty() }
+}
+
+private fun findSiblingList(nodes: List<DesignNode>, targetId: String): List<DesignNode>? {
+    if (nodes.any { it.id == targetId }) return nodes
+    for (node in nodes) {
+        val hit = findSiblingList(node.children, targetId)
+        if (hit != null) return hit
+    }
+    return null
+}
 
 private val fillSwatches = listOf(
     "#FFFFFF", "#F8FAFC", "#0891B2", "#22D3EE", "#0F172A",
@@ -2295,14 +2457,29 @@ private fun LayerSheet(
     onRename: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val rows = remember(nodes) { flattenLayers(nodes) }
+    var query by remember { mutableStateOf("") }
+    val allRows = remember(nodes) { flattenLayers(nodes) }
+    val rows = remember(allRows, query) {
+        val key = query.trim()
+        if (key.isEmpty()) allRows else allRows.filter { row ->
+            with(row.node) {
+                name.contains(key, true) || type.contains(key, true) || text.orEmpty().contains(key, true)
+            }
+        }
+    }
     val selectedRow = rows.firstOrNull { it.node.id == selectedId }
     var renamingId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     val targetId = renamingId
 
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .72f) {
-        SheetHeader("图层", "${rows.size} 个图层 · 越靠上越顶层", onClose = onDismiss)
+        SheetHeader("图层", "${rows.size} / ${allRows.size} · 越靠上越顶层", onClose = onDismiss)
+        if (targetId == null) {
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                DesignInput(value = query, placeholder = "搜索图层名称、类型或文字", onValueChange = { query = it })
+            }
+            if (rows.isEmpty()) Label("没有匹配的图层", 12f, V2Colors.ink(.55f), modifier = Modifier.padding(20.dp))
+        }
 
         when {
             targetId != null -> Column(
