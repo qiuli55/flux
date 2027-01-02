@@ -1,10 +1,11 @@
-import java.util.Properties
-
 // app 模块：Flux 手机端（原生 Android，Kotlin + Jetpack Compose）。
 //
 // 版本说明见根 build.gradle.kts 注释；所有版本号都是固定值，不用动态版本（+）。
 plugins {
     alias(libs.plugins.android.application)
+    // FE-20 / FE-00-c：官方 keystore 签名门禁（build-logic 约定插件）。
+    // release 固定使用官方 jks，绝不回落 debug 签名；只跑 debug/测试时不触发。
+    id("flux.android.application")
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
@@ -29,78 +30,27 @@ android {
         buildConfig = true
     }
 
-    // 固定的分发签名：历史 APK（含 vc57 / 0.9.0）全部用 A 机的 debug keystore
-    // （证书 SHA-256 ec560d8d…）签名，若不固定，各机器会用各自的 ~/.android/debug.keystore，
-    // 导致 OTA 升级时报签名冲突。
-    //
-    // 解析顺序（前者优先）：
-    //   1. 环境变量 FLUX_KEYSTORE_PATH / FLUX_KEYSTORE_PASSWORD / FLUX_KEY_ALIAS / FLUX_KEY_PASSWORD
-    //      （CI 由 secrets 注入）
-    //   2. 本地 gitignored 的 signing.properties（storeFile / storePassword / keyAlias / keyPassword），
-    //      路径可用 FLUX_SIGNING_PROPERTIES 覆盖；该文件永不入库
-    //   3. keystore/flux-release.jks + 历史默认口令（仅当文件存在时生效）
-    // keystore 本身不进仓库（*.jks 已忽略）；CI 通过 FLUX_KEYSTORE_BASE64 还原到 keystore/flux-release.jks。
-    // 找不到分发 keystore 时明确告警并回落 AGP 默认 debug 签名（仅编译验证，不可用于分发/OTA），
-    // 绝不静默换签名。
-    val signingPropertiesFile = rootProject.file(
-        System.getenv("FLUX_SIGNING_PROPERTIES")?.takeIf { it.isNotBlank() } ?: "signing.properties"
-    )
-    val signingProperties = Properties().apply {
-        if (signingPropertiesFile.isFile) {
-            signingPropertiesFile.inputStream().use { load(it) }
-            logger.lifecycle("[FluxUx] loaded signing config from ${signingPropertiesFile.absolutePath}")
-        }
-    }
-
-    fun signingValue(envName: String, propertyName: String, fallback: String): String =
-        System.getenv(envName)?.takeIf { it.isNotBlank() }
-            ?: signingProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
-            ?: fallback
-
-    val defaultKeystore = rootProject.file("keystore/flux-release.jks")
-    val releaseKeystore = rootProject.file(
-        signingValue("FLUX_KEYSTORE_PATH", "storeFile", defaultKeystore.path)
-    )
-    val releaseKeyAlias = signingValue("FLUX_KEY_ALIAS", "keyAlias", "androiddebugkey")
-    val releaseStorePassword = signingValue("FLUX_KEYSTORE_PASSWORD", "storePassword", "android")
-    val releaseKeyPassword = signingValue("FLUX_KEY_PASSWORD", "keyPassword", "android")
-
-    signingConfigs {
-        create("flux") {
-            if (releaseKeystore.isFile) {
-                storeFile = releaseKeystore
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
-        }
-    }
-    val distributionSigning =
-        if (releaseKeystore.isFile) signingConfigs.getByName("flux") else null
-    if (distributionSigning != null) {
-        logger.lifecycle(
-            "[FluxUx] distribution signing enabled: keystore=${releaseKeystore.absolutePath} " +
-                "alias=${releaseKeyAlias}"
-        )
-    } else {
-        logger.warn(
-            "[FluxUx] distribution signing DISABLED: keystore not found at " +
-                "${releaseKeystore.absolutePath}. Falling back to the AGP default debug keystore " +
-                "(usually ~/.android/debug.keystore, generated on demand); such an APK can NOT " +
-                "install as an in-place OTA update. Provide signing.properties or FLUX_KEYSTORE_* " +
-                "env vars to sign with the historically distributed certificate."
-        )
-    }
-
+    // 签名由约定插件 `flux.android.application` 统一处理（FE-20 / FE-00-c）：
+    //   * release 固定 signingConfigs.fluxRelease，只用官方 keystore（默认
+    //     /home/box/.secrets/flux-dist/flux-a-release.jks，可用 FLUX_KEYSTORE_PATH 覆盖）；
+    //   * 口令/别名只从 FLUX_KEYSTORE_PASSWORD / FLUX_KEY_ALIAS / FLUX_KEY_PASSWORD 或
+    //     gitignored 的 signing.properties 读取；
+    //   * release assemble/bundle/package/sign 任务在 keystore 缺失或口令缺失时构建失败，
+    //     绝不回落 debug 签名；debug / 测试 / minifyReleaseWithR8 不触发门禁。
     buildTypes {
         debug {
             isMinifyEnabled = false
-            signingConfig = distributionSigning ?: signingConfigs.getByName("debug")
+            // 沿用约定插件指派的 AGP debug 签名；仅本地/CI 使用，不对外分发。
         }
         release {
-            isMinifyEnabled = false
+            // FE-20：release 开 R8 混淆 + 资源裁剪。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = distributionSigning ?: signingConfigs.getByName("debug")
+            // ENGINEERING 5.7：release 只出 arm64-v8a；只影响 release，debug 与测试不受限。
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
     }
 

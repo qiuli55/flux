@@ -14,4 +14,7 @@ dependencies {
     implementation(libs.compose.compiler.gradlePlugin)
     implementation(libs.ksp.gradlePlugin)
     implementation(libs.hilt.gradlePlugin)
+
+    // FE-20：签名门禁纯函数的 JVM 单测（./gradlew -p build-logic test）。
+    testImplementation(libs.junit)
 }
