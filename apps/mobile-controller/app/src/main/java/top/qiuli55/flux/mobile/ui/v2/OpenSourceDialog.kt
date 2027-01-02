@@ -40,11 +40,12 @@ internal fun OpenSourceDialog(onClose: () -> Unit) {
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
     val asset = selection?.let { notices[it] }
     val colors = FluxTheme.colors
-    fun back() {
-        if (asset == null) onClose() else selection = null
+    // 同一个按钮在列表和正文之间复用，点击时再判断当前层级。
+    val back: () -> Unit = {
+        if (selection == null) onClose() else selection = null
     }
     AlertDialog(
-        onDismissRequest = ::back,
+        onDismissRequest = back,
         containerColor = colors.surface,
         title = { Text(selection ?: "开源许可", style = FluxTheme.type.titleL, color = colors.ink) },
         text = {
@@ -85,6 +86,6 @@ internal fun OpenSourceDialog(onClose: () -> Unit) {
                 }
             }
         },
-        confirmButton = { FluxTextButton(if (asset == null) "关闭" else "返回", ::back) },
+        confirmButton = { FluxTextButton(if (asset == null) "关闭" else "返回", back) },
     )
 }
