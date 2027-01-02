@@ -525,14 +525,18 @@ def test_preview_cache_key_uses_version_then_content(tmp_path) -> None:
 
     a = _cache_path(tmp_path, versioned, meta, 2.0, "<p>one</p>")
     b = _cache_path(tmp_path, versioned, meta, 2.0, "<p>two</p>")
-    # 有版本号时文件名只认版本，内容不同也复用同一张
-    assert a.name == "d1-v7-home-x2.png"
-    assert a == b
+    # 有版本号时文件名以版本号开头，**同时**混入内容摘要：同版本号下只换了
+    # image.src / 间距也必须换缓存文件（44c2a625 修的就是这个），所以内容不同不再复用。
+    assert a.name.startswith("d1-v7-")
+    assert a.name.endswith("-home-x2.png")
+    assert a != b
     c = _cache_path(tmp_path, unversioned, meta, 2.0, "<p>one</p>")
     d = _cache_path(tmp_path, unversioned, meta, 2.0, "<p>two</p>")
-    # 没有版本号时用内容摘要兜底，改稿后不会命中旧图
+    # 没有版本号时只有内容摘要兜底，改稿后不会命中旧图
     assert c != d
     assert c.name.startswith("d1-h")
+    # 内容与版本都相同 ⇒ 同一张
+    assert a == _cache_path(tmp_path, versioned, meta, 2.0, "<p>one</p>")
 
 
 def test_prune_cache_drops_expired_and_overflow(tmp_path) -> None:

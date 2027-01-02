@@ -1,5 +1,7 @@
 package top.qiuli55.flux.mobile.core.network.sse
 
+import java.util.concurrent.atomic.AtomicLong
+
 /**
  * SSE 心跳看门狗（02 第 6.3 节）。
  *
@@ -7,22 +9,24 @@ package top.qiuli55.flux.mobile.core.network.sse
  * 判定连接已断开并重连。
  */
 class SseHeartbeatMonitor(
-    private var lastActivityMillis: Long,
+    lastActivityMillis: Long,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
 ) {
 
+    private val lastActivity = AtomicLong(lastActivityMillis)
+
     /** 收到任意一行（含注释心跳）时调用。 */
     fun onActivity(nowMillis: Long) {
-        lastActivityMillis = nowMillis
+        lastActivity.set(nowMillis)
     }
 
     /** 是否已超过 [timeoutMillis] 没有任何活动。 */
     fun isStalled(nowMillis: Long): Boolean =
-        nowMillis - lastActivityMillis >= timeoutMillis
+        nowMillis - lastActivity.get() >= timeoutMillis
 
     /** 距离判定断开还剩多少毫秒。 */
     fun millisUntilTimeout(nowMillis: Long): Long =
-        (lastActivityMillis + timeoutMillis - nowMillis).coerceAtLeast(0)
+        (lastActivity.get() + timeoutMillis - nowMillis).coerceAtLeast(0)
 
     companion object {
         /** 45 秒无心跳判定断开。 */

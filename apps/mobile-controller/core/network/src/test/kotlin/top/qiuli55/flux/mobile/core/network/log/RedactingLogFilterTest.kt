@@ -107,4 +107,40 @@ class RedactingLogFilterTest {
         assertFalse(output.contains("123456"))
         assertTrue(output.contains("true"))
     }
+
+    @Test
+    fun `PKCE code_verifier 与 authorization_code 会被打码`() {
+        assertTrue(RedactingLogFilter.isSensitiveKey("code_verifier"))
+        assertTrue(RedactingLogFilter.isSensitiveKey("code-verifier"))
+        assertTrue(RedactingLogFilter.isSensitiveKey("authorization_code"))
+        assertTrue(RedactingLogFilter.isSensitiveKey("authorization-code"))
+
+        val jsonOut = filter.redactJson(
+            """{"code_verifier":"pkce-secret-val","authorization_code":"auth-code-val","grant_type":"authorization_code"}""",
+        )
+        assertFalse(jsonOut.contains("pkce-secret-val"))
+        assertFalse(jsonOut.contains("auth-code-val"))
+        assertTrue(jsonOut.contains("grant_type"))
+
+        val queryOut = filter.filter(
+            "POST /oauth/token?code_verifier=pkce123&authorization_code=auth456&scope=read",
+        )
+        assertFalse(queryOut.contains("pkce123"))
+        assertFalse(queryOut.contains("auth456"))
+        assertTrue(queryOut.contains("scope=read"))
+    }
+
+    @Test
+    fun `日志正文中的 code 与 state 子串不被误伤而标准敏感请求头仍打码`() {
+        val normalLog = "Task state: running, error status_code: 500, code: E_TIMEOUT"
+        assertEquals(normalLog, filter.filter(normalLog))
+
+        val headerLines = "Authorization: Bearer secret.jwt.token\nX-Api-Key: k-999\nAccept: application/json"
+        val redacted = filter.filter(headerLines)
+        assertFalse(redacted.contains("secret.jwt.token"))
+        assertFalse(redacted.contains("k-999"))
+        assertTrue(redacted.contains("Authorization: Bearer ***"))
+        assertTrue(redacted.contains("X-Api-Key: ***"))
+        assertTrue(redacted.contains("Accept: application/json"))
+    }
 }

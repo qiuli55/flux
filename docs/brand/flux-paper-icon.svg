@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 108 108">
+  <title>Flux Android 图标</title>
+  <rect width="108" height="108" rx="24" fill="#AE4535" />
+  <g transform="translate(19 19) scale(1.09375)">
+    <path fill="#F8EEE3" d="M9,53 L17,21 C18.5,15 23.4,11 29.8,11 H55 L49,23 H30.4 C28.1,23 26.2,24.5 25.6,26.8 L21,45 C19.8,49.8 15.6,53 10.7,53 Z M31.4,29 H46 L40,41 H28.4 Z" />
+    <path fill="#E8AF9B" d="M47,11 H55 L49,23 H41 Z" />
+  </g>
+</svg>

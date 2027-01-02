@@ -130,13 +130,12 @@ class AuthInterceptor(
 
     private fun attachToken(request: Request): Request {
         val token = tokenProvider.current()
-        val builder = request.newBuilder()
         if (token == null || token.value.isBlank()) {
-            builder.removeHeader("Authorization")
-        } else {
-            builder.header("Authorization", "Bearer ${token.value}")
+            return request
         }
-        return builder.build()
+        return request.newBuilder()
+            .header("Authorization", "Bearer ${token.value}")
+            .build()
     }
 
     /**

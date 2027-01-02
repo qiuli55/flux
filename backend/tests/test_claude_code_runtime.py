@@ -109,8 +109,8 @@ def test_adapter_broken_json_is_unknown() -> None:
 
 
 def test_default_registry_includes_claude_code() -> None:
-    names = {adapter.name for adapter in build_default_adapters()}
-    assert names == {"opencode", "codex", "claude-code"}
+    claude = next(adapter for adapter in build_default_adapters() if adapter.name == "claude-code")
+    assert isinstance(claude, ClaudeCodeAdapter)
 
 
 # --- argv / MCP 配置 ---

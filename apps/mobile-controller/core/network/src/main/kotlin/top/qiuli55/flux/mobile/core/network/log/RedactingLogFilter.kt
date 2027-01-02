@@ -24,9 +24,10 @@ class RedactingLogFilter(
         var result = line
 
         result = HEADER_PAIR.replace(result) { match ->
-            val name = match.groupValues[1]
-            val value = match.groupValues[2]
-            "$name: ${maskHeaderValue(name, value)}"
+            val prefix = match.groupValues[1]
+            val name = match.groupValues[2]
+            val value = match.groupValues[3]
+            "$prefix$name: ${maskHeaderValue(name, value)}"
         }
         result = BEARER_TOKEN.replace(result, "$1$mask")
         result = JSON_STRING_PAIR.replace(result) { match ->
@@ -93,6 +94,8 @@ class RedactingLogFilter(
             "refresh_token",
             "id_token",
             "code",
+            "code_verifier",
+            "authorization_code",
             "state",
             "password",
             "new_password",
@@ -108,13 +111,16 @@ class RedactingLogFilter(
         private val SENSITIVE_SUFFIXES = listOf("_token", "_secret", "_password")
 
         private const val NAME =
-            "(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|" +
+            "(?:authorization[_-]?code|authorization|proxy-authorization|cookie|set-cookie|x-api-key|" +
                 "api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|" +
-                "code|state|password|new[_-]?password|current[_-]?password|" +
+                "code[_-]?verifier|code|state|password|new[_-]?password|current[_-]?password|" +
                 "client[_-]?secret|secret|private[_-]?key)"
 
+        private const val HEADER_NAME =
+            "(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key)"
+
         private val HEADER_PAIR = Regex(
-            "(?i)($NAME)\\s*:\\s*([^\\r\\n]+)",
+            "(?im)(^\\s*)($HEADER_NAME)\\s*:\\s*([^\\r\\n]+)",
         )
         private val BEARER_TOKEN = Regex("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+")
         private val JSON_STRING_PAIR = Regex(

@@ -1,26 +1,36 @@
 package top.qiuli55.flux.mobile.ui.v2
 
+import android.content.ClipboardManager
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import top.qiuli55.flux.mobile.data.TaskRunSummary
 
@@ -65,7 +75,7 @@ class V2StreamUiTest {
         active: Boolean = true,
         revision: Int = 1,
     ) = StreamUiSnapshot(
-        stages = listOf(StreamTextStage(id = "text-1", text = text)),
+        stages = listOf(StreamTextStage(id = "text-1", text = text, phase = StreamTextPhase.FINAL_ANSWER)),
         liveActive = active,
         runStartedAtMs = 1_000L,
         revision = revision,
@@ -85,16 +95,158 @@ class V2StreamUiTest {
         category = "command",
     )
 
+    @Composable
+    private fun StreamStagesColumn(stream: StreamUiSnapshot) {
+        LazyColumn {
+            item(key = "timeline") {
+                StreamTimeline(
+                    rows = stream.stages.timelineRows(),
+                    errorLines = stream.errorLines,
+                    currentStageId = stream.stages.lastOrNull()?.id?.takeIf { stream.liveActive },
+                )
+            }
+            if (!stream.liveActive) item(key = "footer") { StreamRunFooter(stream) }
+        }
+    }
+
+    // ------------------------------------------------------------ 动效 / 结构
+
+    @Test
+    fun `stage rows stagger by order and cap at 240ms`() {
+        assertEquals(0, streamRowEnterDelayMs(0))
+        assertEquals(35, streamRowEnterDelayMs(1))
+        assertEquals(70, streamRowEnterDelayMs(2))
+        assertEquals(240, streamRowEnterDelayMs(7))
+        assertEquals(240, streamRowEnterDelayMs(100))
+        assertEquals(0, streamRowEnterDelayMs(-1))
+    }
+
+    @Test
+    fun `timeline draws a spine with a status node per row`() {
+        val ended = System.currentTimeMillis()
+        rule.setContent {
+            StreamStagesColumn(
+                StreamUiSnapshot(
+                    stages = listOf(
+                        StreamThoughtStage(
+                            id = "thought-1",
+                            text = "先确认目录。",
+                            startedAtMs = ended - 3_000L,
+                            active = true,
+                        ),
+                        StreamTextStage(id = "text-1", text = "先看一下项目结构。"),
+                        StreamToolGroupStage(
+                            id = "group-1",
+                            type = StreamStageType.COMMAND,
+                            steps = listOf(
+                                commandStep("c1", "ls apps/", StreamToolStatus.RUNNING),
+                            ),
+                            startedAtMs = ended - 1_000L,
+                            open = true,
+                        ),
+                    ),
+                    liveActive = true,
+                    runStartedAtMs = ended - 3_000L,
+                ),
+            )
+        }
+
+        rule.onNodeWithTag(V2StreamTags.TIMELINE).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.TIMELINE_SPINE).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("thought-1")).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("text-1")).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.row("group-1")).assertIsDisplayed()
+    }
+
+    @Test
+    fun `empty timeline while loading shows skeleton placeholders`() {
+        rule.setContent {
+            StreamTimeline(
+                rows = emptyList(),
+                errorLines = emptyList(),
+                currentStageId = null,
+            )
+        }
+        rule.onNodeWithTag(V2StreamTags.TIMELINE_SKELETON).assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("加载中").assertCountEquals(3)
+    }
+
+    @Test
+    fun `working bar shows token ticker alongside shimmer label`() {
+        rule.setContent {
+            StreamWorkingBar(
+                stream = StreamUiSnapshot(
+                    liveActive = true,
+                    runStartedAtMs = System.currentTimeMillis() - 4_000L,
+                ),
+                running = true,
+                stopping = false,
+                onStop = {},
+                tokens = 1_234L,
+            )
+        }
+        rule.onNodeWithTag(V2StreamTags.WORKING_LABEL).assertIsDisplayed()
+        rule.onNodeWithContentDescription("1234 tokens").assertIsDisplayed()
+    }
+
+    @Test
+    fun `running command stdout follows incremental output lines`() {
+        var snapshot by mutableStateOf(
+            StreamUiSnapshot(
+                stages = listOf(
+                    StreamToolGroupStage(
+                        id = "group-1",
+                        type = StreamStageType.COMMAND,
+                        steps = listOf(
+                            commandStep("c1", "npm run dev", StreamToolStatus.RUNNING, output = "starting"),
+                        ),
+                        startedAtMs = System.currentTimeMillis(),
+                        open = true,
+                    ),
+                ),
+                liveActive = true,
+                runStartedAtMs = System.currentTimeMillis(),
+                revision = 1,
+            ),
+        )
+        rule.setContent { StreamStagesColumn(snapshot) }
+        rule.onNodeWithText("starting").assertIsDisplayed()
+
+        rule.runOnIdle {
+            snapshot = snapshot.copy(
+                stages = listOf(
+                    StreamToolGroupStage(
+                        id = "group-1",
+                        type = StreamStageType.COMMAND,
+                        steps = listOf(
+                            commandStep(
+                                "c1",
+                                "npm run dev",
+                                StreamToolStatus.RUNNING,
+                                output = "starting\nready in 320ms\nlistening on :3000",
+                            ),
+                        ),
+                        startedAtMs = snapshot.runStartedAtMs,
+                        open = true,
+                    ),
+                ),
+                revision = 2,
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("listening on :3000").assertIsDisplayed()
+    }
+
     // ------------------------------------------------------------ 思考
 
     @Test
-    fun `thinking streams expanded with shimmer then collapses after it finishes`() {
+    fun `thinking is a single italic line that fades when it finishes`() {
         var snapshot by mutableStateOf(
             StreamUiSnapshot(
                 stages = listOf(
                     StreamThoughtStage(
                         id = "thought-1",
-                        text = "先看构建日志，再定位失败的模块。",
+                        text = "先看构建日志，\n再定位失败的模块。",
                         startedAtMs = System.currentTimeMillis(),
                         active = true,
                     ),
@@ -106,18 +258,21 @@ class V2StreamUiTest {
         )
         rule.setContent { StreamStagesColumn(snapshot) }
 
-        // 进行中：灯泡 + 扫光标题（标题与底部状态各一处）+ 正文默认展开
-        rule.onAllNodesWithText("思考中…").assertCountEquals(2)
+        // 进行中：只有一行（最后一句），没有边框、没有展开按钮、没有标题
+        rule.onNodeWithTag(V2StreamTags.REASONING).assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.REASONING_BODY).assertIsDisplayed()
-        rule.onNodeWithText("先看构建日志", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("再定位失败的模块。").assertIsDisplayed()
+        rule.onNodeWithText("思考中…").assertDoesNotExist()
+        rule.onNodeWithText("思考过程").assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.REASONING_FULL).assertDoesNotExist()
 
-        // 结束后：标题改成「思考过程」，取消扫光并自动收起
+        // 结束后：仍然是一行（第一句摘要），变灰淡化；点一下才展开全文
         rule.runOnIdle {
             snapshot = snapshot.copy(
                 stages = listOf(
                     StreamThoughtStage(
                         id = "thought-1",
-                        text = "先看构建日志，再定位失败的模块。",
+                        text = "先看构建日志，\n再定位失败的模块。",
                         startedAtMs = snapshot.runStartedAtMs,
                         endedAtMs = snapshot.runStartedAtMs + 3_000L,
                         active = false,
@@ -129,12 +284,12 @@ class V2StreamUiTest {
             )
         }
         rule.waitForIdle()
-        rule.onNodeWithText("思考过程").assertIsDisplayed()
-        rule.onNodeWithTag(V2StreamTags.REASONING_BODY).assertDoesNotExist()
+        rule.onNodeWithText("先看构建日志，").assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.REASONING_FULL).assertDoesNotExist()
 
-        // 手动重新展开仍可回看
-        rule.onNodeWithTag(V2StreamTags.REASONING).performClick()
-        rule.onNodeWithTag(V2StreamTags.REASONING_BODY).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.REASONING_BODY).performClick()
+        rule.onNodeWithTag(V2StreamTags.REASONING_FULL).assertIsDisplayed()
+        rule.onNodeWithText("再定位失败的模块。", substring = true).assertIsDisplayed()
     }
 
     // ------------------------------------------------------------ 文案（纯函数）
@@ -153,13 +308,7 @@ class V2StreamUiTest {
     }
 
     @Test
-    fun `activity label and group title follow stage state`() {
-        val thought = StreamUiSnapshot(
-            stages = listOf(StreamThoughtStage(id = "t", startedAtMs = 1_000L, active = true)),
-            liveActive = true,
-        )
-        assertEquals("思考中", streamActivityLabel(thought))
-
+    fun `group title follows stage state`() {
         val runningGroup = StreamToolGroupStage(
             id = "g",
             type = StreamStageType.COMMAND,
@@ -167,8 +316,6 @@ class V2StreamUiTest {
             startedAtMs = 1_000L,
             open = true,
         )
-        val running = StreamUiSnapshot(stages = listOf(runningGroup), liveActive = true)
-        assertEquals("正在运行命令", streamActivityLabel(running))
         assertEquals("正在运行命令 · 3秒", toolGroupTitle(runningGroup, 4_000L))
 
         val finishedGroup = runningGroup.copy(
@@ -177,13 +324,28 @@ class V2StreamUiTest {
             endedAtMs = 4_000L,
         )
         assertEquals("运行了 1 条命令", toolGroupTitle(finishedGroup, 9_000L))
-        assertNull(streamActivityLabel(StreamUiSnapshot(stages = listOf(finishedGroup), liveActive = false)))
+    }
+
+    @Test
+    fun `tool step title and subtitle split name from detail`() {
+        val command = commandStep("c1", "npm run build", StreamToolStatus.RUNNING)
+        assertEquals("npm run build", toolStepTitle(command))
+        assertEquals("", toolStepSubtitle(command, "npm run build"))
+
+        val tool = StreamToolStep(
+            id = "t1",
+            name = "read_file",
+            detail = "{\"file_path\":\"src/a.ts\"}",
+            category = "read",
+        )
+        assertEquals("read_file", toolStepTitle(tool))
+        assertEquals("{\"file_path\":\"src/a.ts\"}", toolStepSubtitle(tool, "read_file"))
     }
 
     // ------------------------------------------------------------ 命令 / 工具组
 
     @Test
-    fun `running command group is expanded and shows elapsed time and status dots`() {
+    fun `running command group is one line per command with live stdout tail`() {
         rule.setContent {
             StreamStagesColumn(
                 StreamUiSnapshot(
@@ -193,7 +355,12 @@ class V2StreamUiTest {
                             type = StreamStageType.COMMAND,
                             steps = listOf(
                                 commandStep("c1", "npm install", StreamToolStatus.RUNNING),
-                                commandStep("c2", "npm run dev", StreamToolStatus.RUNNING),
+                                commandStep(
+                                    "c2",
+                                    "npm run dev",
+                                    StreamToolStatus.RUNNING,
+                                    output = "starting\nready in 320ms\nlistening on :3000",
+                                ),
                             ),
                             startedAtMs = System.currentTimeMillis(),
                             open = true,
@@ -205,17 +372,22 @@ class V2StreamUiTest {
             )
         }
 
-        // 组标题与底部状态各出现一次「正在运行命令」
-        rule.onAllNodesWithText("正在运行命令", substring = true).assertCountEquals(2)
-        // 组内两条都在进行中：行可见，但输出还没展开
+        // 组头一行 + 两条命令各一行；没有卡片边框、没有「运行/调用」前缀
+        rule.onAllNodesWithText("正在运行命令", substring = true).assertCountEquals(1)
         rule.onNodeWithTag(V2StreamTags.tool("c1")).assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.tool("c2")).assertIsDisplayed()
-        rule.onNodeWithTag(V2StreamTags.toolBody("c1")).assertDoesNotExist()
         rule.onNodeWithText("npm install").assertIsDisplayed()
+        rule.onNodeWithText("运行").assertDoesNotExist()
+        rule.onNodeWithTag(V2StreamTags.toolBody("c1")).assertDoesNotExist()
+
+        // stdout 逐行跟进：运行中显示最后几行
+        rule.onNodeWithTag(V2StreamTags.toolOutputTail("c2")).assertIsDisplayed()
+        rule.onNodeWithText("listening on :3000").assertIsDisplayed()
+        rule.onNodeWithText("ready in 320ms").assertIsDisplayed()
     }
 
     @Test
-    fun `finished command group collapses to count and can be expanded again`() {
+    fun `finished command keeps only the last stdout line and expands on tap`() {
         val ended = System.currentTimeMillis()
         rule.setContent {
             StreamStagesColumn(
@@ -225,7 +397,12 @@ class V2StreamUiTest {
                             id = "group-1",
                             type = StreamStageType.COMMAND,
                             steps = listOf(
-                                commandStep("c1", "ls", StreamToolStatus.DONE, output = "a.txt"),
+                                commandStep(
+                                    "c1",
+                                    "npm run build",
+                                    StreamToolStatus.DONE,
+                                    output = "vite v5.0\ntransforming\nbuilt in 1.2s",
+                                ),
                                 commandStep("c2", "cat package.json", StreamToolStatus.DONE),
                             ),
                             startedAtMs = ended - 3_000L,
@@ -240,19 +417,22 @@ class V2StreamUiTest {
             )
         }
 
-        // 全部结束后自动收起：只剩一行「运行了 2 条命令」
+        // 结束后组收起成一行「运行了 2 条命令」
         rule.onNodeWithText("运行了 2 条命令").assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.tool("c1")).assertDoesNotExist()
 
-        // 展开父级 → 看到两行（但每行输出仍隐藏）
+        // 展开父级 → 每条只留最后一行 stdout
         rule.onNodeWithTag(V2StreamTags.groupToggle("group-1")).performClick()
         rule.onNodeWithTag(V2StreamTags.tool("c1")).assertIsDisplayed()
+        rule.onNodeWithText("built in 1.2s").assertIsDisplayed()
+        rule.onNodeWithText("vite v5.0").assertDoesNotExist()
+        rule.onNodeWithText("transforming").assertDoesNotExist()
         rule.onNodeWithTag(V2StreamTags.toolBody("c1")).assertDoesNotExist()
 
-        // 再展开单条 → 输出出现（深色等宽块）
+        // 再点单条 → 完整输出（深色等宽块）
         rule.onNodeWithTag(V2StreamTags.tool("c1")).performClick()
         rule.onNodeWithTag(V2StreamTags.toolBody("c1")).assertIsDisplayed()
-        rule.onNodeWithText("a.txt").assertIsDisplayed()
+        rule.onNodeWithText("vite v5.0", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -288,14 +468,16 @@ class V2StreamUiTest {
 
         rule.onNodeWithText("调用了 1 个工具").assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.groupToggle("group-t")).performClick()
-        rule.onNodeWithText("调用").assertIsDisplayed()
+        // 一行 `read_file src/api.ts`，不再有「调用」前缀
         rule.onNodeWithText("read_file").assertIsDisplayed()
+        rule.onNodeWithText("src/api.ts").assertIsDisplayed()
+        rule.onNodeWithText("调用").assertDoesNotExist()
     }
 
     // ------------------------------------------------------------ 阶段交替 / 状态
 
     @Test
-    fun `thought text command and text stages render interleaved in order`() {
+    fun `thought text command and text stages form one continuous timeline`() {
         val ended = System.currentTimeMillis()
         rule.setContent {
             StreamStagesColumn(
@@ -326,17 +508,27 @@ class V2StreamUiTest {
             )
         }
 
-        rule.onNodeWithText("思考过程").assertIsDisplayed()
+        // 没有「执行过程」折叠块：思考行、正文、命令组、正文依次排在同一条时间线上
+        rule.onNodeWithText("执行过程").assertDoesNotExist()
+        rule.onNodeWithText("先确认目录。").assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.text("text-1")).assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.group("group-1")).assertIsDisplayed()
         rule.onNodeWithTag(V2StreamTags.text("text-2")).assertIsDisplayed()
         rule.onNodeWithText("先看一下项目结构。").assertIsDisplayed()
         rule.onNodeWithText("前端在", substring = true).assertIsDisplayed()
         rule.onNodeWithText("运行了 1 条命令").assertIsDisplayed()
+
+        val thoughtTop = rule.onNodeWithTag(V2StreamTags.REASONING).fetchSemanticsNode().boundsInRoot.top
+        val midTop = rule.onNodeWithTag(V2StreamTags.text("text-1")).fetchSemanticsNode().boundsInRoot.top
+        val groupTop = rule.onNodeWithTag(V2StreamTags.group("group-1")).fetchSemanticsNode().boundsInRoot.top
+        val finalTop = rule.onNodeWithTag(V2StreamTags.text("text-2")).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(thoughtTop < midTop)
+        assertTrue(midTop < groupTop)
+        assertTrue(groupTop < finalTop)
     }
 
     @Test
-    fun `status footer shows the current action and keeps total duration when done`() {
+    fun `status footer keeps total duration after the run ends`() {
         var snapshot by mutableStateOf(
             StreamUiSnapshot(
                 stages = listOf(
@@ -356,8 +548,8 @@ class V2StreamUiTest {
         )
         rule.setContent { StreamStagesColumn(snapshot) }
 
-        rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER).assertIsDisplayed()
-        rule.onNodeWithText("正在调用工具…").assertIsDisplayed()
+        // 进行中不占列表底部：状态在输入框上方的 Working 行
+        rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER).assertDoesNotExist()
 
         rule.runOnIdle {
             val ended = snapshot.runStartedAtMs + 12_000L
@@ -389,7 +581,87 @@ class V2StreamUiTest {
         rule.onNodeWithText("共用时 12秒").assertIsDisplayed()
     }
 
+    // ------------------------------------------------------------ Working 状态行
+
+    @Test
+    fun `working bar shows shimmer elapsed and stop while running then disappears`() {
+        var snapshot by mutableStateOf(
+            StreamUiSnapshot(
+                stages = listOf(StreamThoughtStage(id = "t1", startedAtMs = 1_000L, active = true)),
+                liveActive = true,
+                runStartedAtMs = System.currentTimeMillis() - 4_000L,
+            ),
+        )
+        var stops = 0
+        rule.setContent {
+            StreamWorkingBar(
+                stream = snapshot,
+                running = snapshot.liveActive,
+                stopping = false,
+                onStop = { stops++ },
+            )
+        }
+
+        rule.onNodeWithTag(V2StreamTags.WORKING_BAR).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.WORKING_LABEL).assertIsDisplayed()
+        rule.onNodeWithText("Working…").assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.WORKING_STOP).performClick()
+        rule.runOnIdle { assertEquals(1, stops) }
+
+        // 运行结束：状态行立即消失
+        rule.runOnIdle {
+            snapshot = snapshot.copy(
+                stages = listOf(StreamThoughtStage(id = "t1", startedAtMs = 1_000L, active = false)),
+                liveActive = false,
+                runEndedAtMs = System.currentTimeMillis(),
+            )
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag(V2StreamTags.WORKING_BAR).assertDoesNotExist()
+    }
+
+    @Test
+    fun `working bar reflects stopping state without a second stop button`() {
+        rule.setContent {
+            StreamWorkingBar(
+                stream = StreamUiSnapshot(liveActive = true, runStartedAtMs = 1_000L),
+                running = true,
+                stopping = true,
+                onStop = {},
+            )
+        }
+
+        rule.onNodeWithText("正在停止…").assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.WORKING_STOP).assertDoesNotExist()
+    }
+
     // ------------------------------------------------------------ 收尾 / 崩溃回归
+
+    @Test
+    fun `automatic continuation leaves no event bubble in restored history`() {
+        val messages = listOf("text", "team_report", "wake_event", "run_started", "text").mapIndexedNotNull { index, kind ->
+            top.qiuli55.flux.mobile.data.TaskMessage(
+                id = "message-$index", seq = index + 1, role = "assistant",
+                kind = kind, content = "会话进度$index",
+            ).toV2Message()
+        }
+        assertEquals(listOf("会话进度0", "会话进度4"), messages.map { it.text })
+        rule.setContent {
+            V2ChatScreen(
+                chat = chatState(),
+                messages = messages,
+                extraTop = 0.dp,
+                showBack = false,
+                onBack = {},
+                onDelete = {},
+                onOpenAgentPicker = {},
+                onSend = {},
+            )
+        }
+
+        rule.onNodeWithText("会话进度4").assertExists()
+        (1..3).forEach { rule.onNodeWithText("会话进度$it").assertDoesNotExist() }
+    }
 
     @Test
     fun `duplicate message ids do not crash the lazy list`() {
@@ -460,15 +732,16 @@ class V2StreamUiTest {
         assertTrue(midTop < groupTop)
         assertTrue(groupTop < finalTop)
 
-        // 过程保持收起；结束后只剩一行用时
-        rule.onNodeWithText("思考过程").assertIsDisplayed()
+        // 过程保持一行：思考摘要、命令组计数、结束时一行总用时
+        rule.onNodeWithText("先确认目录。").assertIsDisplayed()
         rule.onNodeWithText("运行了 1 条命令").assertIsDisplayed()
         rule.onNodeWithText("共用时 9秒").assertIsDisplayed()
     }
 
     @Test
-    fun `completed answer follows process timeline once with a single duration`() {
-        val finalAnswer = "最终答复：前端已启动，状态码 200。"
+    fun `chat folds adjacent activity while keeping progress and one settled answer`() {
+        val finalAnswer = "前端已启动，状态码 200。"
+        val progress = "先看一下项目结构。"
         val user = V2Message(
             role = V2MessageRole.USER,
             text = "你现在是 opencode 吗",
@@ -478,47 +751,70 @@ class V2StreamUiTest {
         // 真实任务跑完时最终答复落库的 kind 是 run_finished，正文就是 Agent 的最终回复原文
         val agent = V2Message(
             role = V2MessageRole.AGENT,
-            text = finalAnswer,
+            text = "先看一下项目 结构。\n\n$finalAnswer",
             time = "11:35",
             id = "m-final",
             kind = "run_finished",
             runId = "run-1",
         )
-        val stream = StreamUiSnapshot(
+        val started = System.currentTimeMillis() - 12_000L
+        val finished = StreamUiSnapshot(
             stages = listOf(
                 StreamThoughtStage(
                     id = "thought-1",
                     text = "先确认目录。",
-                    startedAtMs = 1_000L,
-                    endedAtMs = 3_000L,
+                    startedAtMs = started,
+                    endedAtMs = started + 2_000L,
                     active = false,
                 ),
-                StreamTextStage(id = "text-1", text = "先看一下项目结构。"),
+                StreamTextStage(id = "text-1", text = progress),
+                StreamThoughtStage(id = "thought-2", text = "用命令确认。", active = false),
                 StreamToolGroupStage(
                     id = "group-1",
                     type = StreamStageType.COMMAND,
                     steps = listOf(commandStep("c1", "ls apps/", StreamToolStatus.DONE, output = "web")),
-                    startedAtMs = 4_000L,
-                    endedAtMs = 5_000L,
+                    startedAtMs = started + 3_000L,
+                    endedAtMs = started + 4_000L,
                     open = false,
                 ),
                 StreamTextStage(id = "text-2", text = finalAnswer),
             ),
             liveActive = false,
-            runStartedAtMs = 1_000L,
-            runEndedAtMs = 13_000L,
+            runStartedAtMs = started,
+            runEndedAtMs = started + 12_000L,
             revision = 5,
+            runId = "run-1",
+            resultMessageId = "m-final",
         )
+        val group = finished.toolGroups.single()
+        var stream by mutableStateOf(
+            finished.copy(
+                stages = listOf(
+                    finished.stages[0],
+                    finished.stages[1],
+                    finished.stages[2],
+                    group.copy(
+                        open = true,
+                        endedAtMs = null,
+                        steps = listOf(commandStep("c1", "ls apps/", StreamToolStatus.RUNNING)),
+                    ),
+                ),
+                liveActive = true,
+                runEndedAtMs = null,
+                resultMessageId = "",
+            ),
+        )
+        var messages by mutableStateOf(listOf(user))
         val run = TaskRunSummary(
             runId = "run-1",
             status = "finished",
-            durationMs = 29 * 60_000L + 51_000L,
+            durationMs = 12_000L,
             commands = 45,
         )
         rule.setContent {
             V2ChatScreen(
                 chat = chatState(),
-                messages = listOf(user, agent),
+                messages = messages,
                 extraTop = 0.dp,
                 showBack = false,
                 onBack = {},
@@ -527,33 +823,56 @@ class V2StreamUiTest {
                 onSend = {},
                 stream = stream,
                 runSummaries = mapOf("run-1" to run),
-                pendingChangeCount = 7,
+                pendingChangeCount = if (stream.liveActive) 0 else 7,
                 pendingChangeAdded = 629,
                 pendingChangeRemoved = 0,
                 onOpenChanges = {},
             )
         }
 
-        // 同一段最终答复只出现一次：不再既在历史气泡里、又在时间线里各画一遍
-        rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
+        val command = rule.onNodeWithTag(V2StreamTags.tool("c1"), useUnmergedTree = true)
+        val progressNode = rule.onNodeWithText(progress, useUnmergedTree = true)
+        val thoughts = rule.onAllNodesWithTag(V2StreamTags.REASONING, useUnmergedTree = true)
+        progressNode.assertIsDisplayed()
+        // 聚合模式只显示当前操作，手动展开后可查看原来的思考和命令卡片。
+        thoughts.assertCountEquals(0)
+        command.assertDoesNotExist()
+        val phase = rule.onNodeWithTag("phase-thought-2", useUnmergedTree = true)
+        rule.onNodeWithText("正在运行", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag(V2StreamTags.STATUS_FOOTER, useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top <
+            phase.fetchSemanticsNode().boundsInRoot.top)
+        phase.performSemanticsAction(SemanticsActions.OnClick)
+        command.assertIsDisplayed()
+        rule.onAllNodesWithTag(V2StreamTags.REASONING, useUnmergedTree = true).assertCountEquals(1)
+        phase.performSemanticsAction(SemanticsActions.OnClick)
+        command.assertDoesNotExist()
 
-        // 顺序：中途正文 → 命令组 → 最终答复 → 文件审核卡。
-        // 整页消息列表带 clickable 会合并语义，这里必须查未合并树才能定位内部节点。
-        val midTop = rule.onNodeWithTag(V2StreamTags.text("text-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
-        val groupTop = rule.onNodeWithTag(V2StreamTags.group("group-1"), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.top
+        rule.runOnIdle {
+            messages = listOf(user, agent)
+            stream = finished.copy(revision = 6)
+        }
+        command.assertDoesNotExist()
+        // 收尾后阶段正文继续可见，用户可以切换到详细模式回看原始顺序。
+        rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertDoesNotExist()
+        progressNode.assertIsDisplayed()
+        rule.onNodeWithText("详细").performSemanticsAction(SemanticsActions.OnClick)
+        // 展开后内容变高，先滚回列表底部，让最终答复回到改动卡片上方。
+        rule.onNodeWithTag(V2ChatTags.MESSAGE_LIST).performTouchInput { swipeUp() }
+        rule.onNodeWithText("用命令确认。", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithText(progress, useUnmergedTree = true).assertCountEquals(1)
+        rule.onAllNodesWithText(finalAnswer, useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("最终回复", useUnmergedTree = true).assertDoesNotExist()
         val answerTop = rule.onNodeWithText(finalAnswer, useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
         val cardTop = rule.onNodeWithText("7 个文件改动待审核", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.top
-        assertTrue(midTop < groupTop)
-        assertTrue(groupTop < answerTop)
+        assertTrue(progressNode.fetchSemanticsNode().boundsInRoot.top < answerTop)
         assertTrue(answerTop < cardTop)
-
-        // 只有底部一处用时，顶部「已执行 N 步 · 用时 …」不再和它对不上
-        rule.onAllNodesWithText("共用时", substring = true, useUnmergedTree = true).assertCountEquals(1)
-        rule.onAllNodesWithText("已执行", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        rule.onAllNodesWithText("12秒", substring = true, useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("复制正文", useUnmergedTree = true).performClick()
+        val clipboard = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java)
+        assertEquals(finalAnswer, clipboard.primaryClip?.getItemAt(0)?.text)
     }
 
     // ------------------------------------------------------------ 连接状态

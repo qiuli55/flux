@@ -77,6 +77,7 @@ data class AgentSpec(
     val runtime: String = "",
     /** 是否原生逐 token 流式；false 时界面标注「非逐字流式」（Agent 仍可正常使用）。 */
     @SerialName("native_streaming") val nativeStreaming: Boolean = true,
+    @SerialName("permission_modes") val permissionModes: List<String> = emptyList(),
     /** 该 runtime 的默认模型；任务未覆盖时实际用它。 */
     val model: String = "",
     /** 该 runtime 支持的模型（移动端「切换模型」下拉的数据源）。 */
@@ -140,6 +141,10 @@ data class TaskMessage(
 
 @Serializable
 data class Task(
+    @SerialName("model_source") val modelSource: String? = null,
+    @SerialName("offer_id") val offerId: String? = null,
+    @SerialName("price_version") val priceVersion: String? = null,
+    @SerialName("selection_revision") val selectionRevision: Int? = null,
     val id: String = "",
     val description: String = "",
     val status: String = "",
@@ -169,6 +174,8 @@ data class Task(
     @SerialName("avatar_shape") val avatarShape: String = "circle",
     /** bot 头像颜色（12 选一，顺序与后端 avatar.py 一致）。 */
     @SerialName("avatar_color") val avatarColor: String = "violet",
+    /** 对话级团队模式：开启后主 Agent 可用 team.spawn 派子任务协同。 */
+    @SerialName("team_mode") val teamMode: Boolean = false,
 ) {
     /** 对话列表里展示的 bot 名称（历史数据可能带 bot_name）。 */
     val displayName: String
@@ -186,11 +193,30 @@ data class SecureInputOutcome(
 
 /** 密钥库条目（GET /keys）：只有掩码，没有明文/密文。 */
 @Serializable
+data class ModelProfile(
+    @SerialName("context_tokens") val contextTokens: Int? = null,
+    val thinking: String = "",
+    val inputs: List<String> = emptyList(),
+    val tokenizer: String = "auto",
+)
+
+@Serializable
+data class ModelInfo(
+    @SerialName("max_tokens") val maxTokens: Int? = null,
+    val inputs: List<String> = emptyList(),
+    val thinking: Boolean? = null,
+    val levels: List<String> = emptyList(),
+)
+
+@Serializable
 data class ApiKeyEntry(
+    val profiles: Map<String, ModelProfile> = emptyMap(),
+    val catalog: Map<String, ModelInfo> = emptyMap(),
     val id: String = "",
     val name: String = "",
     val provider: String = "",
     @SerialName("base_url") val baseUrl: String = "",
+    @SerialName("anthropic_base_url") val anthropicBaseUrl: String = "",
     @SerialName("wire_api") val wireApi: String = "",
     val models: List<String> = emptyList(),
     @SerialName("key_hint") val keyHint: String = "",
@@ -294,6 +320,7 @@ data class Change(
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("expired_reason") val expiredReason: String? = null,
     @SerialName("recovery_resolution") val recoveryResolution: String? = null,
+    val verification: ChangeVerification? = null,
 ) {
     val kindLabel: String
         get() = when (kind) {
@@ -304,14 +331,27 @@ data class Change(
         }
 }
 
-/** 已上传的聊天附件：id 用于发送消息时回传，path 是服务端给 Agent 读的绝对路径。 */
+/** 文件变更接口的验证结果；早期后端可能不提供。 */
+@Serializable
+data class ChangeVerification(
+    @SerialName("batch_id") val batchId: String? = null,
+    val status: String? = null,
+    val command: String? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    @SerialName("timed_out") val timedOut: Boolean? = null,
+    val output: String? = null,
+    @SerialName("output_truncated") val outputTruncated: Boolean = false,
+    val rollback: String? = null,
+    val note: String? = null,
+)
+
+/** 已上传的聊天附件：id 用于发送消息时回传；服务端不再返回服务器路径。 */
 @Serializable
 data class UploadedAttachment(
     val id: String = "",
     val name: String = "",
     val size: Long = 0,
     val mime: String = "",
-    val path: String = "",
 ) {
     companion object {
         /** 单个附件上限，与服务端一致。 */
@@ -389,23 +429,36 @@ data class TaskContextUsage(
     @SerialName("message_count") val messageCount: Int = 0,
     @SerialName("used_messages") val usedMessages: Int = 0,
     @SerialName("used_chars") val usedChars: Int = 0,
+    @SerialName("instruction_chars") val instructionChars: Int = 0,
     @SerialName("budget_chars") val budgetChars: Int = 0,
     val ratio: Double = 0.0,
     val percent: Int = 0,
     /** normal / warning / full */
     val level: String = "normal",
+    @SerialName("used_tokens") val usedTokens: Int = 0,
+    @SerialName("window_tokens") val windowTokens: Int = 0,
+    @SerialName("input_limit") val inputLimit: Int = 0,
+    @SerialName("last_runtime_tokens") val lastRuntimeTokens: Int = 0,
+    @SerialName("last_runtime") val lastRuntime: String = "",
+    @SerialName("window_source") val windowSource: String = "",
+    val estimated: Boolean = false,
     @SerialName("message_chars") val messageChars: Int = 0,
 )
 
-/** 旧对话的前情摘要：新建对话时随首条消息带给后端。 */
+/** 已授权的交接引用与服务端渲染的只读预览。 */
 @Serializable
-data class HandoffSummary(
-    val summary: String = "",
-    @SerialName("from_task_id") val fromTaskId: String = "",
-    val provider: String = "",
-    val model: String = "",
-    @SerialName("source_messages") val sourceMessages: Int = 0,
-    val truncated: Boolean = false,
+data class TaskHandoff(
+    @SerialName("schema_version") val schemaVersion: Int = 0,
+    @SerialName("package") val contextPackage: HandoffContextPackage? = null,
+    @SerialName("source_ref") val sourceRef: String = "",
+    val preview: String = "",
+)
+
+@Serializable
+data class HandoffContextPackage(
+    @SerialName("schema_version") val schemaVersion: Int = 0,
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("source_revision") val sourceRevision: String = "",
 )
 
 @Serializable
@@ -563,6 +616,11 @@ data class DesignNode(
     val active: Int? = null,
     /** 隐藏图层不参与渲染（与后端编译层的 `hidden` 剔除一致）。 */
     val hidden: Boolean? = null,
+    /** 图片素材地址与裁切焦点（与后端 design_compile.py 对齐）。 */
+    val src: String? = null,
+    val fit: String? = null,
+    val focusX: Float? = null,
+    val focusY: Float? = null,
     val children: List<DesignNode> = emptyList(),
 )
 
@@ -818,6 +876,19 @@ data class CodexAccountStatus(
     @SerialName("pending_login") val pendingLogin: CodexLoginSession? = null,
 )
 
+@Serializable
+data class SubscriptionProfile(
+    val id: String = "",
+    val name: String = "",
+    val models: List<String> = emptyList(),
+    @SerialName("logged_in") val loggedIn: Boolean = false,
+)
+
+enum class SubscriptionRuntime(val path: String) {
+    CODEX("codex-account"),
+    CLAUDE("claude-account"),
+}
+
 /** 设备码登录会话：url + code 给用户授权，status 供轮询。 */
 @Serializable
 data class CodexLoginSession(
@@ -960,3 +1031,80 @@ class FluxApiException(
     val code: String,
     override val message: String,
 ) : Exception(message)
+
+/** 团队模式子 Agent 配置（GET/PUT /team/settings 的 members 项）。 */
+@Serializable
+data class TeamMember(
+    @SerialName("agent_id") val agentId: String = "",
+    val model: String = "",
+    @SerialName("key_id") val keyId: String = "",
+    val label: String = "",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class TeamSettings(
+    val members: List<TeamMember> = emptyList(),
+    @SerialName("max_parallel") val maxParallel: Int = 5,
+)
+
+@Serializable
+data class TeamModeOutcome(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("team_mode") val teamMode: Boolean = false,
+)
+
+/** 一次团队协同里的子任务快照（team.spawn 时写入）。 */
+@Serializable
+data class TeamJobMember(
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    val model: String = "",
+    val label: String = "",
+    val title: String = "",
+)
+
+@Serializable
+data class TeamJob(
+    val id: String = "",
+    @SerialName("parent_task_id") val parentTaskId: String = "",
+    val status: String = "",
+    val members: List<TeamJobMember> = emptyList(),
+    val summary: String? = null,
+    /** 汇总前是否追加 verifier 校验。 */
+    val verify: Boolean = false,
+    /** 验证者结论原文；否定结论会把 job 标为 failed。 */
+    val verdict: String? = null,
+)
+
+/** Swarm 消息板消息（GET /team/jobs/{id}/messages）。 */
+@Serializable
+data class TeamMessage(
+    val id: String = "",
+    @SerialName("job_id") val jobId: String = "",
+    val author: String = "coordinator",
+    val target: String = "all",
+    val body: String = "",
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class TeamSteerOutcome(
+    val resumed: List<String> = emptyList(),
+    @SerialName("already_running") val alreadyRunning: List<String> = emptyList(),
+)
+
+@Serializable
+data class WakeStatus(
+    val delegation: Boolean = false,
+    val enabled: Boolean = false,
+    val supported: Boolean = false,
+    val count: Int = 0,
+    val signal: String = "",
+    @SerialName("analyze_events") val analyzeEvents: Boolean = false,
+    @SerialName("file_signal") val fileSignal: Boolean = false,
+    val error: String = "",
+    val token: String? = null,
+) {
+    override fun toString() = "WakeStatus(enabled=$enabled, count=$count)"
+}

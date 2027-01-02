@@ -34,6 +34,7 @@ internal object V2ComposerTags {
     const val MODEL_MENU = "v2_composer_model_menu"
     /** 小窗里的单行：前缀 + agentId / model（含 keyId 时可再拼 keyId）。 */
     const val AGENT_MENU_ROW_PREFIX = "v2_composer_agent_menu_row_"
+    const val MODEL_SEARCH = "v2_composer_model_search"
     const val MODEL_MENU_ROW_PREFIX = "v2_composer_model_menu_row_"
 }
 

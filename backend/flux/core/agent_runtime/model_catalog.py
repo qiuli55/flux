@@ -10,7 +10,7 @@
      （用户配置的 Zen 免费模型因此能在手机/桌面端直接选）；
    - `claude-code`：优先 `FLUX_CLAUDE_CODE_MODEL`；否则读 Claude Code 自己的
      `~/.claude/settings.json` 顶层 `model` / `env.ANTHROPIC_MODEL`（只读模型 id，不读密钥）；
-   - 其它 runtime：空列表（前端只显示当前模型，不提供切换）。
+   - ACP：使用工作节点管理员配置的原生模型 id，执行前由 CLI 会话确认。
 2. 密钥库（`api_keys`）里登记的 key + 模型；按 runtime 的协议兼容性过滤。
 
 `POST /tasks/{id}/model`、`POST /tasks` 与 `POST /dsh/runs` 都用同一份目录做校验，
@@ -28,6 +28,7 @@ from typing import Any
 
 from flux.config import Settings
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     DEFAULT_RUNTIME,
     RUNTIME_CLAUDE_CODE,
     RUNTIME_CODEX,
@@ -40,11 +41,19 @@ PROVIDER_DEEPSEEK = "deepseek"
 PROVIDER_OPENAI = "openai"
 PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
 PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_GEMINI = "gemini"
+PROVIDER_CODEX_SUBSCRIPTION = "codex_subscription"
+PROVIDER_CLAUDE_SUBSCRIPTION = "claude_subscription"
+SUBSCRIPTION_RUNTIMES = {
+    PROVIDER_CODEX_SUBSCRIPTION: RUNTIME_CODEX,
+    PROVIDER_CLAUDE_SUBSCRIPTION: RUNTIME_CLAUDE_CODE,
+}
 KEY_PROVIDERS: tuple[str, ...] = (
     PROVIDER_DEEPSEEK,
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_ANTHROPIC,
+    PROVIDER_GEMINI,
 )
 
 PROVIDER_TITLES: dict[str, str] = {
@@ -52,18 +61,32 @@ PROVIDER_TITLES: dict[str, str] = {
     PROVIDER_OPENAI: "OpenAI",
     PROVIDER_OPENAI_COMPATIBLE: "OpenAI 兼容",
     PROVIDER_ANTHROPIC: "Anthropic",
+    PROVIDER_GEMINI: "Gemini",
+    PROVIDER_CODEX_SUBSCRIPTION: "Codex 订阅",
+    PROVIDER_CLAUDE_SUBSCRIPTION: "Claude 订阅",
 }
 
 #: 各 runtime 能吃哪些供应商协议的 key。协议层不兼容的一律不展示、不接收。
 _RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
-    # dsh 的模型通道是 DeepSeekHarness（DEEPSEEK_BASE_URL / DEEPSEEK_API_KEY）
-    RUNTIME_DSH: frozenset({PROVIDER_DEEPSEEK}),
+    # dsh 的模型通道是 DeepSeekHarness（OpenAI 兼容协议：DEEPSEEK_BASE_URL / base_url + api_key）
+    RUNTIME_DSH: frozenset({PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE}),
     # codex 的第三方供应商块只讲 OpenAI wire api（responses / chat）
     RUNTIME_CODEX: frozenset({PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE}),
     # opencode 原生支持多家供应商
-    RUNTIME_OPENCODE: frozenset(KEY_PROVIDERS),
+    RUNTIME_OPENCODE: frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
     # claude-code 只讲 Anthropic 协议（ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL）
     RUNTIME_CLAUDE_CODE: frozenset({PROVIDER_ANTHROPIC}),
+    "antigravity": frozenset({PROVIDER_GEMINI}),
+    "cursor": frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
+    "copilot": frozenset(
+        {PROVIDER_DEEPSEEK, PROVIDER_OPENAI, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_ANTHROPIC}
+    ),
+    "gemini": frozenset({PROVIDER_GEMINI, PROVIDER_OPENAI_COMPATIBLE}),
+    "kiro": frozenset({PROVIDER_ANTHROPIC, PROVIDER_OPENAI_COMPATIBLE}),
 }
 
 #: dsh 内部 provider 标识：只有 DeepSeek 官方协议走这个入口
@@ -82,6 +105,9 @@ class KeyEntry:
     models: tuple[str, ...]
     key_hint: str
     enabled: bool
+    #: 最近一次连通性探测结果（None = 从未检查 / 修改后已作废）
+    last_probe: dict[str, Any] | None = None
+    anthropic_base_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,10 +116,12 @@ class KeyEntry:
             "provider": self.provider,
             "provider_title": PROVIDER_TITLES.get(self.provider, self.provider),
             "base_url": self.base_url,
+            "anthropic_base_url": self.anthropic_base_url,
             "wire_api": self.wire_api,
             "models": list(self.models),
             "key_hint": self.key_hint,
             "enabled": self.enabled,
+            "last_probe": dict(self.last_probe) if self.last_probe else None,
         }
 
 
@@ -204,6 +232,10 @@ def models_for_runtime(settings: Settings, runtime: str | None) -> list[str]:
             return [configured, *(m for m in catalog if m != configured)]
         return catalog
     if name == RUNTIME_OPENCODE:
+        if settings.agent_sdk_only:
+            model = os.environ.get("FLUX_OPENCODE_GO_MODEL", "").strip()
+            has_key = bool(os.environ.get("FLUX_OPENCODE_GO_API_KEY", "").strip())
+            return [model] if model and has_key else []
         # 模型清单由 opencode 全局配置持有；列表首项 = 它的默认模型。
         return _opencode_model_ids(settings.opencode_config_file)
     if name == RUNTIME_CLAUDE_CODE:
@@ -212,6 +244,9 @@ def models_for_runtime(settings: Settings, runtime: str | None) -> list[str]:
             return [configured]
         model = _claude_settings_model()
         return [model] if model else []
+    if name in ACP_RUNTIMES:
+        configured = settings.acp_native_models.get(name, [])
+        return list(dict.fromkeys(model.strip() for model in configured if model.strip()))
     return []
 
 
@@ -227,7 +262,7 @@ def default_model_for_runtime(settings: Settings, runtime: str | None) -> str:
         catalog = _catalog_slugs(settings.codex_model_catalog)
         return catalog[0] if catalog else ""
     if name == RUNTIME_OPENCODE:
-        models = _opencode_model_ids(settings.opencode_config_file)
+        models = models_for_runtime(settings, name)
         return models[0] if models else ""
     if name == RUNTIME_CLAUDE_CODE:
         return (settings.claude_code_model or "").strip() or _claude_settings_model()
@@ -237,6 +272,49 @@ def default_model_for_runtime(settings: Settings, runtime: str | None) -> str:
 def supports_provider(runtime: str | None, provider: str) -> bool:
     """该 runtime 的协议层能否使用这个供应商的 key。"""
     name = (runtime or DEFAULT_RUNTIME).strip().lower()
+    if provider in SUBSCRIPTION_RUNTIMES:
+        return SUBSCRIPTION_RUNTIMES[provider] == name
+    return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
+
+
+def supports_key(
+    runtime: str | None,
+    provider: str,
+    *,
+    base_url: str = "",
+    anthropic_base_url: str = "",
+) -> bool:
+    """按 runtime + 供应商 + 双端点（OpenAI / AC）判断该密钥是否可用于此 Agent。
+
+    - Claude Code 等仅支持 AC 格式的 Agent：provider=anthropic 或填了 anthropic_base_url 即支持；
+    - Codex 等仅支持 OpenAI 格式的 Agent：兼容端点必须填了 OpenAI 格式 base_url；
+    - 其他多协议 Agent（opencode / copilot）：填了任一可用端点或原生供应商即支持。
+    """
+    name = (runtime or DEFAULT_RUNTIME).strip().lower()
+    if provider in SUBSCRIPTION_RUNTIMES:
+        return SUBSCRIPTION_RUNTIMES[provider] == name
+    has_openai = bool((base_url or "").strip())
+    has_ac = bool((anthropic_base_url or "").strip())
+    if name == RUNTIME_DSH:
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai
+    if name == RUNTIME_CLAUDE_CODE:
+        return provider == PROVIDER_ANTHROPIC or has_ac
+    if name == RUNTIME_CODEX:
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai
+        if provider == PROVIDER_ANTHROPIC:
+            return has_openai
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
+    if name in (RUNTIME_OPENCODE, "copilot", "cursor"):
+        if provider == PROVIDER_OPENAI_COMPATIBLE:
+            return has_openai or has_ac
+        return provider in _RUNTIME_PROVIDERS.get(name, frozenset()) or has_openai or has_ac
+    if name == "gemini":
+        return provider == PROVIDER_GEMINI or has_openai
+    if name == "kiro":
+        return provider == PROVIDER_ANTHROPIC or has_ac or has_openai
     return provider in _RUNTIME_PROVIDERS.get(name, frozenset())
 
 
@@ -253,6 +331,8 @@ def default_base_url(settings: Settings, provider: str) -> str:
         return (settings.openai_base_url or "").strip()
     if provider == PROVIDER_ANTHROPIC:
         return (settings.anthropic_base_url or "").strip()
+    if provider == PROVIDER_GEMINI:
+        return "https://generativelanguage.googleapis.com"
     return ""
 
 
@@ -267,7 +347,12 @@ def vault_models_for_runtime(
     for entry in entries:
         if enabled_only and not entry.enabled:
             continue
-        if not supports_provider(runtime, entry.provider):
+        if not supports_key(
+            runtime,
+            entry.provider,
+            base_url=entry.base_url,
+            anthropic_base_url=entry.anthropic_base_url,
+        ):
             continue
         for model in entry.models:
             options.append(
@@ -285,6 +370,7 @@ __all__ = [
     "KEY_PROVIDERS",
     "PROVIDER_ANTHROPIC",
     "PROVIDER_DEEPSEEK",
+    "PROVIDER_GEMINI",
     "PROVIDER_OPENAI",
     "PROVIDER_OPENAI_COMPATIBLE",
     "PROVIDER_TITLES",
@@ -294,6 +380,7 @@ __all__ = [
     "default_model_for_runtime",
     "dsh_provider_for",
     "models_for_runtime",
+    "supports_key",
     "supports_provider",
     "vault_models_for_runtime",
 ]

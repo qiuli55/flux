@@ -153,7 +153,7 @@ def _applied_payload(project_id, *, batch_id: str = "batch-1") -> dict:
     }
 
 
-async def test_applied_batch_is_sedimented_once_with_real_test_result() -> None:
+async def test_applied_batch_creates_no_derived_project_notes() -> None:
     """整批落盘写一条沉淀：含文件清单与真实测试结果；同一 batch_id 重投只写一次。"""
     clock, brain, project = _Clock(), _Brain(), uuid.uuid4()
     bus, _ = _build(
@@ -164,16 +164,10 @@ async def test_applied_batch_is_sedimented_once_with_real_test_result() -> None:
     await bus.publish(Events.WORKSPACE_APPLIED, payload)
     await bus.publish(Events.WORKSPACE_APPLIED, payload)
 
-    assert len(brain.writes) == 1
-    written_project, section, text, meta = brain.writes[0]
-    assert written_project == str(project)
-    assert section == "agent_notes"
-    assert "a.py" in text and "b.py" in text
-    assert "pytest -q" in text and "通过" in text
-    assert meta["batch_id"] == "batch-1"
+    assert brain.writes == []
 
 
-async def test_applied_batch_without_project_falls_back_to_its_task() -> None:
+async def test_applied_batch_without_project_creates_no_derived_project_notes() -> None:
     """批次事件只带 task_id 时，沿任务找回项目归属，不能因为缺 project_id 就丢沉淀。"""
     clock, brain, project = _Clock(), _Brain(), uuid.uuid4()
     bus, _ = _build(
@@ -184,4 +178,4 @@ async def test_applied_batch_without_project_falls_back_to_its_task() -> None:
     payload["project_id"] = None
     await bus.publish(Events.WORKSPACE_APPLIED, payload)
 
-    assert [item[0] for item in brain.writes] == [str(project)]
+    assert brain.writes == []

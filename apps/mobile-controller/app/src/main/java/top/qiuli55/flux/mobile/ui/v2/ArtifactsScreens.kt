@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -80,6 +79,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxButton
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxButtonVariant
+import top.qiuli55.flux.mobile.core.designsystem.component.button.FluxTextButton
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxEmptyIllustration
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxEmptyIllustrationVariant
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxNote
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxWorkCardDoc
+import top.qiuli55.flux.mobile.core.designsystem.component.card.FluxWorkCardThumbnail
+import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxChipTone
+import top.qiuli55.flux.mobile.core.designsystem.component.chip.FluxSegmentedFilter
+import top.qiuli55.flux.mobile.core.designsystem.component.feedback.FluxSkeletonBlock
+import top.qiuli55.flux.mobile.core.designsystem.component.header.FluxRootHeader
+import top.qiuli55.flux.mobile.core.designsystem.component.input.FluxTextField
+import top.qiuli55.flux.mobile.core.designsystem.icon.FluxIcons
+import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 import top.qiuli55.flux.mobile.data.Artifact
 
 private const val FILTER_ALL = ""
@@ -88,11 +102,11 @@ private const val FILTER_PAGE = "page"
 private const val FILTER_DOC = "doc"
 
 private fun artifactTypeLabel(type: String): String = when (type) {
-    "design" -> "设计"
+    "design" -> "设计稿 / 画布"
     "doc" -> "文档"
-    "page" -> "页面"
+    "page" -> "交互页面"
     // 后端将来新增类型时不要崩，也不要误标成「页面」：用通用标签兜底。
-    else -> "产物"
+    else -> "创作"
 }
 
 private fun artifactTypeIcon(type: String): ImageVector = when (type) {
@@ -107,12 +121,7 @@ private fun prettyTime(raw: String): String {
     return raw.replace('T', ' ').take(16)
 }
 
-/**
- * Artifacts 一级页面：设计稿、页面、文档放在同一个卡片网格里。
- *
- * 设计卡点开进原生画布；页面 / 文档点开详情预览与编辑。「设计工作室」作为设计类
- * 的二级管理页（新建 / 导入 / 重命名 / 删除 / 导出），从筛选行右侧进入。
- */
+/** 对话生成和手动建立的作品使用同一个后端列表。 */
 @Composable
 fun ArtifactsScreen(
     state: ArtifactsState,
@@ -128,190 +137,209 @@ fun ArtifactsScreen(
     onDismissMessages: () -> Unit,
 ) {
     var newOpen by remember { mutableStateOf(false) }
-    val visible = state.visible
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val matching = remember(state.artifacts, query) { searchCreations(state.artifacts, query) }
+    val visible = if (state.filter.isBlank()) matching else matching.filter { it.type == state.filter }
+    val colors = FluxTheme.colors
+    val filters = listOf(FILTER_ALL, FILTER_PAGE, FILTER_DESIGN, FILTER_DOC)
+    val pageCount = matching.count { it.type == FILTER_PAGE }
+    val designCount = matching.count { it.type == FILTER_DESIGN }
+    val docCount = matching.count { it.type == FILTER_DOC }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            V2PageTitle(
-                title = "Artifacts",
-                modifier = Modifier.padding(top = extraTop),
-                subtitle = when {
-                    state.loading && state.artifacts.isEmpty() -> "正在读取产物…"
-                    state.artifacts.isEmpty() -> "对话里产出的成品会出现在这里"
-                    else -> "${state.artifacts.size} 个产物 · 设计、页面与文档"
-                },
-                trailing = {
-                    if (showBack) {
-                        RoundIconButton(
-                            Icons.Outlined.ArrowBack,
-                            onBack,
-                            size = 34.dp,
-                            iconSize = 16.dp,
-                            contentDescription = "返回",
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    RoundIconButton(
-                        Icons.Outlined.DesignServices,
-                        onClick = onOpenDesignStudio,
-                        size = 34.dp,
-                        iconSize = 17.dp,
-                        contentDescription = "设计工作室",
-                    )
-                },
-            )
-
-            ArtifactFlash(state.error ?: state.notice, state.error != null, onDismissMessages)
-
-            LazyRow(
-                Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    ArtifactFilterChip(
-                        "全部",
-                        state.countOf(FILTER_ALL),
-                        state.filter == FILTER_ALL,
-                    ) { onFilter(FILTER_ALL) }
-                }
-                item {
-                    ArtifactFilterChip(
-                        "设计",
-                        state.countOf(FILTER_DESIGN),
-                        state.filter == FILTER_DESIGN,
-                    ) { onFilter(FILTER_DESIGN) }
-                }
-                item {
-                    ArtifactFilterChip(
-                        "页面",
-                        state.countOf(FILTER_PAGE),
-                        state.filter == FILTER_PAGE,
-                    ) { onFilter(FILTER_PAGE) }
-                }
-                item {
-                    ArtifactFilterChip(
-                        "文档",
-                        state.countOf(FILTER_DOC),
-                        state.filter == FILTER_DOC,
-                    ) { onFilter(FILTER_DOC) }
-                }
+    V2PullRefresh(
+        modifier = Modifier.fillMaxSize().padding(top = extraTop),
+        onRefresh = {
+            onReload()
+            kotlinx.coroutines.delay(500)
+        },
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (showBack) {
+                item(span = { GridItemSpan(maxLineSpan) }) { FluxTextButton("返回", onBack) }
             }
-
-            when {
-                state.loading && state.artifacts.isEmpty() ->
-                    ArtifactEmpty("正在读取产物…") {}
-                visible.isEmpty() -> ArtifactEmpty(
-                    when (state.filter) {
-                        FILTER_DESIGN -> "还没有设计稿\n进设计工作室新建或导入一份"
-                        FILTER_PAGE -> "还没有页面\n点右下角 + 新建一个"
-                        FILTER_DOC -> "还没有文档\n点右下角 + 新建一篇"
-                        else -> "还没有产物\n点右下角 + 新建页面或文档"
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                // RootHeader supplies its own side gutters. The grid owns the remaining ones.
+                FluxRootHeader(
+                    title = "创作",
+                    subtitle = if (visible.isEmpty()) "让一段对话，有一个落点。" else "把片刻灵感，留成作品。",
+                    actionIcon = FluxIcons.plus,
+                    actionDescription = "新建创作",
+                    onAction = {
+                        onDismissMessages()
+                        newOpen = true
                     },
-                    onReload,
+                    horizontalPadding = 0.dp,
                 )
-                else -> V2PullRefresh(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    onRefresh = {
-                        onReload()
-                        kotlinx.coroutines.delay(500)
-                    },
-                ) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                FluxSegmentedFilter(
+                    items = listOf(
+                        "全部",
+                        "交互页面 $pageCount",
+                        "设计稿 $designCount",
+                        "文档 $docCount",
+                    ),
+                    selectedIndex = filters.indexOf(state.filter).coerceAtLeast(0),
+                    onSelected = { onFilter(filters[it]) },
+                )
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                CreationSearch(query) { query = it }
+                if (query.isBlank() && state.artifacts.isEmpty()) ZoneResponsibilityBanner(state.filter)
+            }
+
+            if (state.error != null || state.notice != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    ArtifactFlash(state.error ?: state.notice, state.error != null, onDismissMessages)
+                }
+            }
+            if (state.filter == FILTER_DESIGN) {
+                item(span = { GridItemSpan(maxLineSpan) }) { DesignStudioEntry(onOpenDesignStudio) }
+            }
+            when {
+                state.loading && visible.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FluxSkeletonBlock(.85f, height = 20.dp)
+                        FluxSkeletonBlock(.6f, height = 16.dp)
+                    }
+                }
+                visible.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (state.filter == FILTER_DESIGN) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                DesignStudioEntry(onClick = onOpenDesignStudio)
-                            }
+                        if (state.error == null) {
+                            FluxEmptyIllustration(FluxEmptyIllustrationVariant.Paper)
+                            Text(if (query.isBlank()) "这里还没有创作" else "没有匹配的作品", style = FluxTheme.type.serifHeadline, color = colors.ink)
+                            Text(if (query.isBlank()) "从对话整理内容，或在这里新建。" else "换个关键词，或切换到全部。", style = FluxTheme.type.caption, color = colors.secondary)
                         }
-                        items(visible, key = { it.id }) { artifact ->
-                            ArtifactGridCard(artifact) {
-                                val designId = artifact.designId
-                                if (designId != null) onOpenDesign(designId)
-                                else onOpenArtifact(artifact.id)
+                        if (state.error != null) {
+                            FluxButton("重新加载", onReload, variant = FluxButtonVariant.Secondary)
+                        }
+                    }
+                }
+                state.filter == FILTER_ALL -> {
+                    val zoneOrder = listOf(
+                        Triple(FILTER_PAGE, "交互页面", "可运行 HTML / 3D / WebGL / 交互组件"),
+                        Triple(FILTER_DESIGN, "设计稿 / 画布", "静态视觉稿与多屏画板"),
+                        Triple(FILTER_DOC, "文档", "Markdown 报告与方案"),
+                    )
+                    zoneOrder.forEach { (zoneType, zoneTitle, zoneDesc) ->
+                        val group = visible.filter { it.type == zoneType }
+                        if (group.isNotEmpty()) {
+                            item(
+                                key = "header:$zoneType",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                ZoneSectionHeader(
+                                    title = "$zoneTitle（${group.size}）",
+                                    subtitle = zoneDesc,
+                                )
+                            }
+                            items(
+                                group,
+                                key = { it.id },
+                                span = { item -> GridItemSpan(if (item.type == FILTER_DOC) maxLineSpan else 1) },
+                            ) { artifact ->
+                                PaperWorkCard(artifact) {
+                                    val designId = artifact.designId
+                                    if (designId != null) onOpenDesign(designId) else onOpenArtifact(artifact.id)
+                                }
                             }
                         }
                     }
                 }
+                else -> items(
+                    visible,
+                    key = { it.id },
+                    span = { item -> GridItemSpan(if (item.type == FILTER_DOC) maxLineSpan else 1) },
+                ) { artifact ->
+                    PaperWorkCard(artifact) {
+                        val designId = artifact.designId
+                        if (designId != null) onOpenDesign(designId) else onOpenArtifact(artifact.id)
+                    }
+                }
             }
         }
-
-        V2Fab(
-            onClick = { newOpen = true },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 24.dp),
-            contentDescription = "新建产物",
+    }
+    if (newOpen) {
+        ArtifactCreateSheet(
+            creating = state.creating,
+            error = state.error,
+            onDismiss = { newOpen = false },
+            onCreate = onCreate,
+            onOpenDesignStudio = {
+                newOpen = false
+                onOpenDesignStudio()
+            },
         )
-
-        if (newOpen) {
-            ArtifactCreateSheet(
-                creating = state.creating,
-                onDismiss = { newOpen = false },
-                onCreate = { type, title ->
-                    onCreate(type, title)
-                    newOpen = false
-                },
-            )
-        }
     }
 }
 
 @Composable
-private fun ArtifactFilterChip(text: String, count: Int, active: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(999.dp)
+private fun ZoneResponsibilityBanner(filter: String) {
+    val (title, body) = when (filter) {
+        FILTER_PAGE -> "交互页面区 · 可运行" to
+            "存放可运行的单文件网页、3D / WebGL / Three.js / Canvas、动画与生成式交互组件（点开直接运行）。"
+        FILTER_DESIGN -> "设计稿 / 画布区 · 静态视觉稿" to
+            "存放 Luma 设计工作室的静态 UI 视觉稿、线框图与多屏画板，不与可运行网页混放。"
+        FILTER_DOC -> "文档区 · Markdown" to
+            "存放技术方案、分析报告、规格说明与复盘笔记，专注长文结构化阅读。"
+        else -> "创作三分区 · 各司其职" to
+            "交互页面（可运行 HTML / 3D）、设计稿 / 画布（静态视觉稿）、文档（Markdown）按区分组展示，互不串区。"
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(V2Colors.ink(.035f))
+            .border(1.dp, V2Colors.ink(.07f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Label(title, 11.5f, V2Colors.ink(.86f), FontWeight.SemiBold)
+        Spacer(Modifier.height(3.dp))
+        Label(body, 10f, V2Colors.ink(.50f), maxLines = 3)
+    }
+}
+
+@Composable
+private fun ZoneSectionHeader(title: String, subtitle: String) {
     Row(
         Modifier
-            .clip(shape)
-            .background(if (active) V2Colors.accent else V2Colors.surface)
-            .border(1.dp, if (active) Color.Transparent else V2Colors.lineSoft, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp),
+            .fillMaxWidth()
+            .padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label(
-            text,
-            11.5f,
-            if (active) V2Colors.actionInk else V2Colors.ink(.66f),
-            if (active) FontWeight.SemiBold else FontWeight.Medium,
-        )
-        Spacer(Modifier.width(5.dp))
-        Label(
-            "$count",
-            10f,
-            if (active) V2Colors.actionInk.copy(alpha = .62f) else V2Colors.ink(.34f),
-        )
+        Label(title, 12.5f, V2Colors.ink(.88f), FontWeight.SemiBold)
+        Spacer(Modifier.width(8.dp))
+        Label(subtitle, 10f, V2Colors.ink(.42f), maxLines = 1)
     }
 }
 
 @Composable
-private fun ArtifactGridCard(artifact: Artifact, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
-    WhiteCard(
-        Modifier
-            .clip(shape)
-            .clickable(onClick = onClick),
-    ) {
-        ArtifactCover(artifact)
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Label(
-                artifact.title.ifBlank { "未命名产物" },
-                12.5f,
-                V2Colors.ink(.92f),
-                FontWeight.SemiBold,
-                maxLines = 2,
-            )
-            Spacer(Modifier.height(4.dp))
-            Label(artifactMeta(artifact), 9f, V2Colors.ink(.38f), maxLines = 1)
-            if (artifact.summary.isBlank() && artifact.description.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
-                Label(artifact.description, 8.5f, V2Colors.ink(.34f), maxLines = 1)
-            }
+private fun PaperWorkCard(artifact: Artifact, onClick: () -> Unit) {
+    val title = artifact.title.ifBlank { "未命名创作" }
+    val type = (if (artifact.pinned) "置顶 · " else "") + artifactTypeLabel(artifact.type) +
+        if (artifact.type == FILTER_DESIGN) " · ${artifact.screenCount} 屏" else if (artifact.version > 0) " · v${artifact.version}" else ""
+    if (artifact.type == FILTER_DOC) {
+        FluxWorkCardDoc(
+            typeLabel = type,
+            title = title,
+            summary = artifactCoverText(artifact).joinToString(" ").ifBlank { artifact.description },
+            meta = listOfNotNull(prettyTime(artifact.updatedAt).takeIf { it.isNotBlank() },
+                "来自对话".takeIf { artifact.sourceTaskId != null }).joinToString(" · "),
+            onClick = onClick,
+        )
+    } else {
+        FluxWorkCardThumbnail(type, title, onClick) {
+            ArtifactCover(artifact)
         }
     }
 }
@@ -402,8 +430,7 @@ private fun ArtifactCover(artifact: Artifact) {
     val type = artifact.type
     Box(
         Modifier
-            .fillMaxWidth()
-            .height(112.dp)
+            .fillMaxSize()
             .background(
                 Brush.linearGradient(
                     listOf(
@@ -630,28 +657,10 @@ private fun ArtifactCoverTypeBadge(type: String, modifier: Modifier = Modifier) 
     }
 }
 
-private fun artifactMeta(artifact: Artifact): String {
-    val type = artifactTypeLabel(artifact.type)
-    val time = prettyTime(artifact.updatedAt)
-    return when {
-        artifact.type == "design" && time.isNotBlank() -> "$type · $time"
-        artifact.type == "design" -> "$type · v${artifact.version}"
-        time.isNotBlank() -> "$type · $time"
-        else -> "$type · v${artifact.version}"
-    }
-}
-
 @Composable
-private fun ArtifactEmpty(text: String, onReload: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Label(text, 12.5f, V2Colors.ink(.40f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Spacer(Modifier.height(14.dp))
-        GhostButton("刷新", onReload)
-        Spacer(Modifier.height(90.dp))
+private fun ArtifactEmpty(text: String) {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = FluxTheme.type.body, color = FluxTheme.colors.secondary)
     }
 }
 
@@ -681,55 +690,48 @@ private fun DesignStudioEntry(onClick: () -> Unit) {
 @Composable
 private fun ArtifactCreateSheet(
     creating: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onCreate: (String, String) -> Unit,
+    onOpenDesignStudio: () -> Unit,
 ) {
     var type by remember { mutableStateOf("page") }
     var title by remember { mutableStateOf("") }
     SheetFrame(onDismiss = onDismiss, maxHeightFraction = .58f) {
         SheetHeader(
-            "新建产物",
-            "页面是单文件 HTML；文档是 Markdown。设计稿请进设计工作室。",
+            "新建创作",
+            "按分区选择产物类型：交互页面放可运行网页 / 3D；设计稿走设计工作室；文档放 Markdown。",
             onClose = onDismiss,
         )
         Column(Modifier.padding(horizontal = 20.dp).imePadding()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArtifactTypeOption(
-                    "页面", Icons.Outlined.Language, type == "page", Modifier.weight(1f),
+                    "交互页面", Icons.Outlined.Language, type == "page", Modifier.weight(1f),
                 ) { type = "page" }
                 ArtifactTypeOption(
                     "文档", Icons.Outlined.Description, type == "doc", Modifier.weight(1f),
                 ) { type = "doc" }
             }
-            Spacer(Modifier.height(14.dp))
-            Label("标题", 10f, V2Colors.ink(.42f), FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(V2Colors.ink(.05f))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                BasicTextField(
-                    value = title,
-                    onValueChange = { if (it.length <= 60) title = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = V2Colors.ink(.92f),
-                        fontSize = 13.sp,
-                    ),
-                    cursorBrush = SolidColor(V2Colors.ink(.72f)),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        if (title.isEmpty()) {
-                            Label("例如：产品落地页 / 发布说明", 12.5f, V2Colors.ink(.28f))
-                        }
-                        inner()
-                    },
-                )
-            }
+            Label(
+                if (type == "page") {
+                    "交互页面区：适合可运行 HTML、3D / WebGL / Canvas、交互演示与生成式组件。"
+                } else {
+                    "文档区：适合 Markdown 方案、技术报告、规格说明与复盘笔记。"
+                },
+                10f,
+                V2Colors.ink(.45f),
+            )
+            Spacer(Modifier.height(14.dp))
+            FluxTextField(
+                value = title,
+                onValueChange = { if (it.length <= 60) title = it },
+                label = "标题",
+                placeholder = "输入作品标题",
+                enabled = !creating,
+            )
+            if (error != null) FluxNote(FluxChipTone.Error, "创建失败", error, Modifier.padding(top = 8.dp))
+            FluxTextButton("前往设计工作室（新建静态设计稿 / 画布）", onOpenDesignStudio, enabled = !creating)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GhostButton("取消", onDismiss, Modifier.weight(1f))
@@ -802,6 +804,43 @@ fun ArtifactDetailScreen(
         content = loaded.content.orEmpty()
     }
 
+    var confirmDiscard by remember(artifactId) { mutableStateOf(false) }
+    var confirmReplace by remember(artifactId) { mutableStateOf(false) }
+    val dirty = artifact != null && (title != artifact.title || content != artifact.content.orEmpty())
+    fun goBack() { if (dirty || state.saving) confirmDiscard = true else onBack() }
+    fun saveDraft() {
+        if (!state.saving) {
+            if (state.conflictVersion != null && dirty) confirmReplace = true else onSave(title, content)
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = dirty || state.saving) { goBack() }
+    if (confirmDiscard || confirmReplace) {
+        val replace = confirmReplace
+        fun dismiss() { confirmDiscard = false; confirmReplace = false }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { dismiss() },
+            title = { Text(if (replace) "服务器已有更新" else "尚未保存") },
+            text = { Text(if (replace) "当前草稿与 v${state.conflictVersion} 不同。覆盖会替换服务器的标题和正文，使用新版会放弃当前草稿。" else "离开会丢失尚未保存的修改。") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(enabled = !state.saving, onClick = {
+                    dismiss()
+                    if (replace) onSave(title, content) else onBack()
+                }) { Text(if (replace) "用草稿覆盖" else "放弃修改") }
+            },
+            dismissButton = {
+                Row {
+                    if (replace && artifact != null) androidx.compose.material3.TextButton(onClick = {
+                        title = artifact.title
+                        content = artifact.content.orEmpty()
+                        onDismissMessages()
+                        dismiss()
+                    }) { Text("使用新版") }
+                    androidx.compose.material3.TextButton(onClick = { dismiss() }) { Text("继续编辑") }
+                }
+            },
+        )
+    }
+
     fun shareArtifact() {
         val current = artifact ?: return
         val doc = current.type == "doc"
@@ -818,7 +857,7 @@ fun ArtifactDetailScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             V2PageTitle(
-                title = artifact?.title?.ifBlank { "未命名产物" } ?: "产物详情",
+                title = artifact?.title?.ifBlank { "未命名创作" } ?: "产物详情",
                 modifier = Modifier.padding(top = extraTop),
                 subtitle = artifact?.let {
                     if (it.summary.isBlank() && it.description.isNotBlank()) {
@@ -831,7 +870,7 @@ fun ArtifactDetailScreen(
                     if (showBack) {
                         RoundIconButton(
                             Icons.Outlined.ArrowBack,
-                            onBack,
+                            { goBack() },
                             size = 34.dp,
                             iconSize = 16.dp,
                             contentDescription = "返回",
@@ -861,7 +900,7 @@ fun ArtifactDetailScreen(
                         Spacer(Modifier.width(8.dp))
                         RoundIconButton(
                             Icons.Outlined.Save,
-                            onClick = { onSave(title, content) },
+                            onClick = { saveDraft() },
                             size = 34.dp,
                             iconSize = 16.dp,
                             contentDescription = if (state.saving) "正在保存" else "保存",
@@ -874,11 +913,11 @@ fun ArtifactDetailScreen(
 
             when {
                 artifact == null && state.detailLoading ->
-                    ArtifactEmpty("正在读取产物…") {}
-                artifact == null -> ArtifactEmpty("产物不存在或已被删除", {})
+                    ArtifactEmpty("正在读取创作…")
+                artifact == null -> ArtifactEmpty("创作不存在或已被删除")
                 else -> Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     ArtifactModeSwitch(
-                        typeLabel = artifactTypeLabel(artifact.type),
+                        typeLabel = (if (artifact.type == "doc") "文档 · ${content.length} 字符" else "页面 · v${artifact.version}") + if (dirty) " · 未保存" else "",
                         editing = editing,
                         onToggle = { editing = !editing },
                     )
@@ -890,7 +929,7 @@ fun ArtifactDetailScreen(
                             Spacer(Modifier.weight(1f))
                             GhostButton(
                                 if (state.saving) "正在重试…" else "重试保存",
-                                onClick = { if (!state.saving) onSave(title, content) },
+                                onClick = { saveDraft() },
                             )
                         }
                     }
@@ -964,9 +1003,9 @@ private fun ArtifactModeSwitch(typeLabel: String, editing: Boolean, onToggle: ()
     ) {
         Label(typeLabel, 10f, V2Colors.ink(.36f), modifier = Modifier.padding(horizontal = 8.dp))
         Spacer(Modifier.weight(1f))
-        ArtifactModeButton("预览", !editing, onToggle)
+        ArtifactModeButton("预览", !editing) { if (editing) onToggle() }
         Spacer(Modifier.width(4.dp))
-        ArtifactModeButton("源码", editing, onToggle)
+        ArtifactModeButton("源码", editing) { if (!editing) onToggle() }
     }
 }
 
@@ -990,6 +1029,8 @@ private fun ArtifactModeButton(text: String, active: Boolean, onClick: () -> Uni
 
 @Composable
 private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modifier = Modifier) {
+    var attempt by remember(versionKey) { mutableStateOf(0) }
+    var problem by remember(versionKey) { mutableStateOf<String?>(null) }
     Box(
         modifier
             .fillMaxWidth()
@@ -1013,9 +1054,19 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                         setSupportZoom(true)
                         builtInZoomControls = true
                         displayZoomControls = false
+                        mediaPlaybackRequiresUserGesture = false
+                        javaScriptCanOpenWindowsAutomatically = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
                         allowContentAccess = false
+                    }
+                    webChromeClient = object : android.webkit.WebChromeClient() {
+                        override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                            if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR && problem == null) {
+                                problem = "第 ${message.lineNumber()} 行 · ${message.message().take(180)}"
+                            }
+                            return true
+                        }
                     }
                     // 成品预览是同机离线渲染：使用独立的 flux-artifact.local origin，
                     // 且不带第三方 cookie，避免读到内置浏览器里的站点登录态。
@@ -1025,8 +1076,8 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                 }
             },
             update = { web ->
-                if (web.tag != versionKey) {
-                    web.tag = versionKey
+                if (web.tag != (versionKey to attempt)) {
+                    web.tag = versionKey to attempt
                     web.loadDataWithBaseURL(
                         "https://flux-artifact.local/",
                         html.ifBlank { "<html><body></body></html>" },
@@ -1037,6 +1088,15 @@ private fun ArtifactHtmlPreview(html: String, versionKey: String, modifier: Modi
                 }
             },
         )
+        problem?.let { detail ->
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(V2Colors.surface).padding(12.dp)) {
+                Text(detail, color = V2Colors.rose, maxLines = 4)
+                Row {
+                    GhostButton("重新运行", onClick = { problem = null; attempt++ })
+                    GhostButton("收起", onClick = { problem = null })
+                }
+            }
+        }
     }
 }
 
@@ -1090,6 +1150,9 @@ private fun ArtifactDocPreview(content: String, modifier: Modifier = Modifier) {
                         weight = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(5.dp))
+                }
+                trimmed.take(6).lowercase() in listOf("- [ ] ", "- [x] ", "* [ ] ", "* [x] ") -> {
+                    MarkdownListRow(if (trimmed[3] == ' ') "☐" else "☑", trimmed.drop(6))
                 }
                 Regex("^[-*+]\\s+").containsMatchIn(trimmed) -> {
                     MarkdownListRow(
@@ -1362,4 +1425,19 @@ private fun AccentButton(text: String, enabled: Boolean, onClick: () -> Unit) {
             FontWeight.SemiBold,
         )
     }
+}
+
+@Composable
+internal fun CreationSearch(query: String, change: (String) -> Unit) {
+    androidx.compose.material3.OutlinedTextField(
+        value = query,
+        onValueChange = change,
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        placeholder = { Text("搜索标题、摘要或标签", color = V2Colors.ink(.48f)) },
+        trailingIcon = {
+            if (query.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { change("") }) { Text("清空") }
+        },
+    )
 }

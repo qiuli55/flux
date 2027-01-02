@@ -37,6 +37,22 @@ class StreamReducerTest {
 
     private fun delta(seq: Int, text: String) = event(seq, "assistant_delta", "text" to text)
 
+    @Test
+    fun phasesRemainSeparateWhenDeltasAndRunStartArriveTogether() {
+        reducer.apply(event(1, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "commentary", "text" to "先检查。"))
+        reducer.apply(event(2, "run_started", "run_id" to "run-1"))
+        reducer.apply(event(3, "run_event", "run_id" to "run-1", "kind" to "text",
+            "phase" to "final_answer", "text" to "修好了。"))
+
+        val output = reducer.flush().turnOutput()
+
+        assertEquals(listOf("先检查。"), output.process.textStages.map { it.text })
+        assertEquals("修好了。", output.answer?.text)
+        assertTrue(output.process.liveActive)
+        assertEquals("run-1", output.process.runId)
+    }
+
     private fun thinking(seq: Int, text: String) =
         event(seq, "run_event", "kind" to "thinking", "text" to text)
 
@@ -202,6 +218,123 @@ class StreamReducerTest {
         assertEquals(StreamToolStatus.FAILED, reducer.snapshot().tools[0].status)
     }
 
+    // ------------------------------------------------------------ stdout 增量
+
+    @Test
+    fun `streamed command output appends line by line and is batched until flush`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run dev"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "starting\n"))
+        reducer.apply(event(3, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "ready in 320ms\n"))
+
+        // 增量只进缓冲：flush 前快照不变，避免一行一次重组
+        assertEquals(StreamApply.BUFFERED, reducer.apply(
+            event(4, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "listening on :3000\n"),
+        ))
+        assertEquals("", reducer.snapshot().tools.single().output)
+
+        val snapshot = reducer.flush()
+        val step = snapshot.tools.single()
+        assertEquals("starting\nready in 320ms\nlistening on :3000\n", step.output)
+        assertEquals("listening on :3000", step.lastOutputLine)
+        assertEquals(3, step.outputLineCount)
+        assertEquals(
+            listOf("starting", "ready in 320ms", "listening on :3000"),
+            step.outputTail(3),
+        )
+        assertEquals(StreamToolStatus.RUNNING, step.status)
+    }
+
+    @Test
+    fun `backend tool_output events with status running append by call id`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run dev"))
+        // 后端 task_engine 的增量事件形态：kind=tool, status=running, 只有 call_id + output
+        reducer.apply(
+            event(
+                2,
+                "run_event",
+                "event_type" to "tool_output",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "status" to "running",
+                "output" to "starting\n",
+            ),
+        )
+        reducer.apply(
+            event(
+                3,
+                "run_event",
+                "event_type" to "tool_output",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "status" to "running",
+                "output" to "ready in 320ms\n",
+            ),
+        )
+        assertEquals("", reducer.snapshot().tools.single().output)
+
+        val step = reducer.flush().tools.single()
+        assertEquals("starting\nready in 320ms\n", step.output)
+        assertEquals("ready in 320ms", step.lastOutputLine)
+    }
+
+    @Test
+    fun `completion event merges snapshot output without duplicating stdout`() {
+        reducer.apply(tool(1, "c1", "running", detail = "npm run build"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "vite v5.0\n"))
+        reducer.flush()
+        // 收尾事件带的是完整输出（以已有增量开头）：按快照替换，不能拼两遍
+        reducer.apply(tool(3, "c1", "completed", output = "vite v5.0\nbuilt in 1.2s"))
+
+        val step = reducer.snapshot().tools.single()
+        assertEquals(StreamToolStatus.DONE, step.status)
+        assertEquals("vite v5.0\nbuilt in 1.2s", step.output)
+        assertEquals("built in 1.2s", step.lastOutputLine)
+    }
+
+    @Test
+    fun `explicit output delta is appended even when it repeats previous text`() {
+        reducer.apply(tool(1, "c1", "running", detail = "printf x"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "ok"))
+        reducer.flush()
+        reducer.apply(
+            event(
+                3,
+                "run_event",
+                "kind" to "tool",
+                "call_id" to "c1",
+                "output" to "ok",
+                "output_delta" to "true",
+            ),
+        )
+        assertEquals("okok", reducer.flush().tools.single().output)
+    }
+
+    @Test
+    fun `output tail is bounded so a chatty command cannot grow the snapshot`() {
+        reducer.apply(tool(1, "c1", "running", detail = "yes"))
+        var seq = 2
+        repeat(40) {
+            reducer.apply(
+                event(seq++, "run_event", "kind" to "tool", "call_id" to "c1", "output" to "${"x".repeat(500)}\n"),
+            )
+            reducer.flush()
+        }
+        val output = reducer.snapshot().tools.single().output
+        assertEquals(STREAM_TOOL_OUTPUT_LIMIT, output.length)
+        assertTrue(output.endsWith("\n"))
+    }
+
+    @Test
+    fun `stdout for an unknown call id is dropped instead of opening a step`() {
+        reducer.apply(tool(1, "c1", "running", detail = "ls"))
+        reducer.apply(event(2, "run_event", "kind" to "tool", "call_id" to "ghost", "output" to "orphan\n"))
+        reducer.flush()
+        val snapshot = reducer.snapshot()
+        assertEquals(1, snapshot.tools.size)
+        assertEquals("c1", snapshot.tools.single().id)
+        assertEquals("", snapshot.tools.single().output)
+    }
+
     @Test
     fun `command batches and tool batches form separate groups`() {
         reducer.apply(tool(1, "c1", "running", detail = "ls"))
@@ -364,7 +497,7 @@ class StreamReducerTest {
         reducer.apply(text(1, "中途小结"))
         reducer.flush()
         reducer.apply(tool(2, "call-3", "running", detail = "make"))
-        reducer.apply(event(3, "run_finished"))
+        reducer.apply(event(3, "run_finished", "status" to "completed"))
 
         val snapshot = reducer.snapshot()
         assertFalse(snapshot.liveActive)
@@ -381,7 +514,7 @@ class StreamReducerTest {
     fun `late deltas after run terminal are ignored and do not resurrect the bubble`() {
         reducer.apply(text(1, "最终答案"))
         reducer.flush()
-        reducer.apply(event(2, "run_finished"))
+        reducer.apply(event(2, "run_finished", "status" to "completed"))
         assertEquals(StreamApply.IGNORED, reducer.apply(delta(3, "迟到的增量")))
         reducer.flush()
 
@@ -435,7 +568,7 @@ class StreamReducerTest {
         reducer.apply(tool(4, "c1", "completed", output = "web"))
         reducer.apply(text(5, "## 结果\n\n前端已启动。"))
         reducer.flush()
-        reducer.apply(event(6, "run_finished"))
+        reducer.apply(event(6, "run_finished", "status" to "completed"))
 
         val snapshot = reducer.snapshot()
         assertEquals(
@@ -457,7 +590,7 @@ class StreamReducerTest {
 
     @Test
     fun `settle after terminal tolerates late tool events`() {
-        reducer.apply(event(1, "run_finished"))
+        reducer.apply(event(1, "run_finished", "status" to "completed"))
         // 收尾后仍有工具补发：不崩、不重新点亮运行条
         reducer.apply(tool(2, "c1", "completed", output = "late"))
         reducer.settleFinished()
@@ -489,12 +622,34 @@ class StreamReducerTest {
 
         assertEquals("部分内容", snapshot.liveText)
         assertEquals(StreamConnection.FAILED, snapshot.connection)
-        assertEquals("实时连接失败，请重试", snapshot.terminalError)
-        assertEquals(StreamToolStatus.FAILED, snapshot.tools[0].status)
+        assertEquals("实时连接失败，请重试", snapshot.connectionError)
+        assertNull(snapshot.terminalError)
+        assertNull(snapshot.runEndedAtMs)
+        assertEquals(StreamToolStatus.RUNNING, snapshot.tools[0].status)
 
         val retried = reducer.retry()
-        assertNull(retried.terminalError)
+        assertNull(retried.connectionError)
         assertEquals(StreamConnection.CONNECTING, retried.connection)
+        reducer.onOpen()
+        reducer.apply(tool(3, "call-5", "completed"))
+        reducer.apply(text(4, "重连后继续"))
+        assertTrue(reducer.flush().liveText.contains("重连后继续"))
+    }
+
+    @Test
+    fun `run timeout keeps partial text and never completes unfinished tool`() {
+        reducer.apply(delta(1, "部分内容"))
+        reducer.apply(tool(2, "call-timeout", "running"))
+        assertEquals(StreamApply.IGNORED, reducer.apply(event(3, "run_status", "status" to "running")))
+        assertTrue(reducer.snapshot().liveActive)
+        reducer.apply(event(4, "run_status", "status" to "timeout", "finish_reason" to "truncated"))
+        reducer.apply(event(5, "run_finished", "status" to "failed", "finish_reason" to "truncated"))
+        val timeout = reducer.snapshot()
+        assertEquals("部分内容", timeout.liveText)
+        assertEquals("执行超时", timeout.terminalError)
+        assertEquals(StreamToolStatus.FAILED, timeout.tools.single().status)
+        assertFalse(timeout.liveActive)
+        assertFalse(timeout.cancelled)
     }
 
     @Test
@@ -508,7 +663,7 @@ class StreamReducerTest {
         assertFalse(snapshot.liveActive)
         assertNull(snapshot.terminalError)
         assertEquals("正在生成的正文", snapshot.liveText)
-        assertEquals(StreamToolStatus.DONE, snapshot.tools[0].status)
+        assertEquals(StreamToolStatus.STOPPED, snapshot.tools[0].status)
     }
 
     @Test
@@ -550,7 +705,13 @@ class StreamReducerTest {
     fun `text is trimmed to the tail to bound memory`() {
         val chunk = "x".repeat(1_000)
         var seq = 1
+        reducer.apply(delta(seq++, "开头"))
         repeat(5) {
+            reducer.apply(delta(seq++, chunk))
+            reducer.flush()
+        }
+        assertTrue(reducer.snapshot().liveText.startsWith("开头"))
+        repeat(24) {
             reducer.apply(delta(seq++, chunk))
             reducer.flush()
         }
@@ -580,7 +741,7 @@ class StreamReducerTest {
 
         now = 31_000L
         reducer.apply(tool(2, "call-8", "completed"))
-        reducer.apply(event(3, "run_finished"))
+        reducer.apply(event(3, "run_finished", "status" to "completed"))
         val snapshot = reducer.snapshot()
         assertEquals(10_000L, snapshot.runStartedAtMs)
         assertEquals(31_000L, snapshot.runEndedAtMs)

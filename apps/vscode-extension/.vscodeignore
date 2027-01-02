@@ -1,8 +1,10 @@
 src/**
-test/**
+tests/**
+.test-dist/**
 release/**
 .gitkeep
 *.vsix
 tsconfig.json
+tsconfig.test.json
 node_modules/**
 *.map

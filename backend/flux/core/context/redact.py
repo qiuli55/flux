@@ -75,6 +75,40 @@ _ENGLISH_VOWELS = frozenset("aeiou")
 #: 三段都要求 ≥ 8 字符，先挡掉 `a.b.c` / 语义版本号 / 普通带点文件名；命中后再校验
 #: header 是否真是 JSON（见 `_looks_like_jwt`），不做"看起来像就换"的猜测。
 _JWT_RE = re.compile(r"\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+#: 字段赋值形态的敏感键名（`access_token=…` / `"api_key": "…"` / `Authorization: …`）。
+#: 键名本身就是强信号，故值不看熵、短值也挡；只换值、保留键名与分隔符。
+#: 前缀段（`OPENAI_API_KEY` / `csrf_token` / `client_secret`）靠「键名前一字符不是
+#: 字母数字」放行（下划线 / 连字符可以），而 `token_count=5`（键名后还有 `_count`）、
+#: `secretary`（键名后还有字母）因分隔符不紧跟键名而自然不命中。
+_FIELD_KEY = (
+    r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token"
+    r"|access[_-]?key|api[_-]?key|apikey|secret[_-]?key|private[_-]?key"
+    r"|client[_-]?secret|secret|password|passwd|authorization|token)"
+)
+#: 字段赋值：键名（可带引号，JSON / Python dict 形态）+ `:` / `=` / `:=` + 值。
+#: 值分三形：双引号、单引号（引号内可含空格，如口令短语）、裸值（到空白或常见
+#: 分隔符为止，`&` 让 URL query 里的后续参数保留）。
+_FIELD_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?P<prefix>[\"']?" + _FIELD_KEY + r"[\"']?\s*(?::=|[:=])\s*)"
+    r"(?:\"(?P<dq>[^\"\r\n]*)\"|'(?P<sq>[^'\r\n]*)'"
+    r"|(?P<bare>[^\s,;&}\]\)>\"'`]+))",
+    re.IGNORECASE,
+)
+#: `Authorization:` 头的非 Bearer 形态：裸令牌，或 `Basic` / `Token` 等方案词 + 令牌
+#: （只换第一词会把方案后的真令牌漏出，故方案词与令牌一起算值）。Bearer 形态已由
+#: `_TOKEN_RE` 先行处理，这里只补其余形态。引号形态由 `_FIELD_RE` 覆盖。
+_AUTH_HEADER_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?P<prefix>[\"']?authorization[\"']?\s*(?::=|[:=])\s*)"
+    r"(?P<value>(?:(?:basic|token|digest|apikey|api-key|oauth)\s+)?"
+    r"[^\s,;&}\]\)>\"'`]+)",
+    re.IGNORECASE,
+)
+#: 字段值是这些字面量时不是秘密（空值 / 布尔 / 空引用），不换。
+_NON_SECRET_FIELD_VALUES = frozenset(
+    {"null", "none", "nil", "true", "false", "undefined", "redacted", "empty"}
+)
 #: `user:pass@host`：只打码认证段，保留 `@host`
 _CRED_RE = re.compile(r"(?P<cred>[A-Za-z0-9._%+\-]+:[^\s:@/]+)(?P<host>@[A-Za-z0-9.\-]+(?::\d+)?)")
 #: 熵检测候选：无前缀 token（hex / base64 / urlsafe），含路径分隔符 `/` 与 `\`，
@@ -201,7 +235,7 @@ class RedactionResult:
 def redact(text: str, *, literals: Sequence[str] | None = None) -> RedactionResult:
     """把文本里的密钥 / 令牌 / 凭证打码成占位符，返回结果与替换清单（§10.1）。
 
-    替换顺序即优先级：KEY → PEM → TOKEN →（无 Bearer 的）JWT → CRED → 熵检测兜底 →
+    替换顺序即优先级：KEY → PEM → TOKEN →（无 Bearer 的）JWT → 字段赋值 → CRED → 熵检测兜底 →
     配置字面量。同一类别里的**同一原文**复用同一占位符（映射因此始终 1:1）；不同原文
     按类递增编号。
 
@@ -257,6 +291,62 @@ def redact(text: str, *, literals: Sequence[str] | None = None) -> RedactionResu
             return token
         return placeholder_for(RedactionKind.TOKEN, token)
 
+    def _field_sub(match: re.Match[str]) -> str:
+        quoted = match.group("dq")
+        quote = '"'
+        if quoted is None:
+            quoted = match.group("sq")
+            quote = "'"
+        if quoted is not None:
+            value, suffix = quoted, quote
+            trailing = ""
+        else:
+            value = match.group("bare")
+            suffix = ""
+            # 句末标点不是值的一部分（`password=abc123.` 的句号保留在正文里）
+            stripped = value.rstrip(".,;:!?")
+            trailing = value[len(stripped) :]
+            value = stripped
+        if not _is_field_secret_value(value):
+            return match.group(0)
+        # token / authorization 类归 TOKEN，其余（api_key / secret / password）归 KEY
+        key = match.group("prefix").lower()
+        # `Authorization: Basic` 只有方案词没有令牌；`secret= other=1` 是空赋值后跟
+        # 下一个赋值，两者都不是值本身，不换（原文原样返回，含被吞的下一赋值）。
+        if "authorization" in key and value.lower() in {
+            "basic",
+            "token",
+            "digest",
+            "apikey",
+            "api-key",
+            "oauth",
+        }:
+            return match.group(0)
+        if (
+            quoted is None
+            and match.group("prefix")[-1:].isspace()
+            and re.match(r"[A-Za-z_][A-Za-z0-9_-]*=", value)
+        ):
+            return match.group(0)
+        kind = (
+            RedactionKind.TOKEN if ("token" in key or "authorization" in key) else RedactionKind.KEY
+        )
+        opening = quote if quoted is not None else ""
+        return f"{match.group('prefix')}{opening}{placeholder_for(kind, value)}{suffix}{trailing}"
+
+    def _auth_header_sub(match: re.Match[str]) -> str:
+        value = match.group("value")
+        stripped = value.rstrip(".,;:!?")
+        trailing = value[len(stripped) :]
+        value = stripped
+        # 只有方案词、没有令牌（`Authorization: Basic` 的散文提及）不换
+        if value.lower() in {"basic", "token", "digest", "apikey", "api-key", "oauth"}:
+            return match.group(0)
+        if not _is_field_secret_value(value):
+            return match.group(0)
+        placeholder = placeholder_for(RedactionKind.TOKEN, value)
+        return f"{match.group('prefix')}{placeholder}{trailing}"
+
     def _token_sub(match: re.Match[str]) -> str:
         if not _is_bearer_token_match(match):
             # 普通英语短语（`bearer tokenization`）：原样保留，位置与长度都不变，
@@ -270,6 +360,10 @@ def redact(text: str, *, literals: Sequence[str] | None = None) -> RedactionResu
     # 也避免先换 JWT 后留下一个没有前缀归属的 `Bearer [REDACTED:token]`。
     text = _TOKEN_RE.sub(_token_sub, text)
     text = _JWT_RE.sub(_jwt_sub, text)
+    # 字段赋值在熵检测 / 连接串之前：键名已确认敏感，短值低熵也挡，且保留键名；
+    # Bearer / JWT / sk- 已先换成占位符，字段规则不会对占位符二次下手。
+    text = _AUTH_HEADER_RE.sub(_auth_header_sub, text)
+    text = _FIELD_RE.sub(_field_sub, text)
     text = _CRED_RE.sub(_cred_sub, text)
     text = _CANDIDATE_RE.sub(_entropy_sub, text)
     # 可控字面量最后应用：前缀密钥 / 连接串已先按更精确的规则处理；
@@ -317,6 +411,28 @@ def redact_bearer_tokens(text: str) -> str:
         ),
         text,
     )
+
+
+def _is_field_secret_value(value: str) -> bool:
+    """字段赋值的值是否值得打码：键名已是强信号，只排除明显不是秘密的形态。
+
+    空值、`null` / `true` 等字面量、纯数字短值（计数 / 状态码形态）、模板引用
+    （`${API_KEY}` / `{{token}}` / `<your-key>`）与全掩码串（`****`）不换；
+    其余一律换——包括 `access_token=abc123def456` 这类短而低熵的真令牌。
+    """
+    text = value.strip()
+    if len(text) < 3:
+        return False
+    lowered = text.lower()
+    if lowered in _NON_SECRET_FIELD_VALUES:
+        return False
+    if text.isdigit() and len(text) < 8:
+        return False
+    if text.startswith(("${", "{{", "[REDACTED")):
+        return False
+    if text.startswith("<") and text.endswith(">"):
+        return False
+    return not (len(set(text)) == 1 and text[0] in "*xX")
 
 
 def _is_bearer_token_match(match: re.Match[str]) -> bool:

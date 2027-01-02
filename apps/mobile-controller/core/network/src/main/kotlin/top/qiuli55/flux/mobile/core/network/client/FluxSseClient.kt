@@ -1,6 +1,7 @@
 package top.qiuli55.flux.mobile.core.network.client
 
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -112,16 +113,17 @@ class FluxSseClient(
             val call = callFactory.newCall(request)
             activeCall.set(call)
             val monitor = SseHeartbeatMonitor(clock.nowEpochMillis(), heartbeatTimeoutMillis)
-            var stalled = false
+            val stalled = AtomicBoolean(false)
             var receivedFrame = false
             var lastCause: Throwable? = null
+            var retryAfterMillis: Long? = null
             val openedAt = clock.nowEpochMillis()
 
             val watchdog = scope.launch {
                 while (isActive) {
                     delay(watchdogIntervalMillis)
                     if (monitor.isStalled(clock.nowEpochMillis())) {
-                        stalled = true
+                        stalled.set(true)
                         call.cancel()
                         return@launch
                     }
@@ -133,16 +135,22 @@ class FluxSseClient(
                 response = call.execute()
                 if (!response.isSuccessful) {
                     val body = response.body?.string().orEmpty()
+                    val retryAfterHeader = response.header("Retry-After")
                     val error = FluxErrorMapper.fromHttp(
                         status = response.code,
                         body = body,
-                        retryAfterHeader = response.header("Retry-After"),
+                        retryAfterHeader = retryAfterHeader,
                     )
-                    if (response.code in 400..499) {
+                    if (response.code in 400..499 && response.code != 408 && response.code != 429) {
                         // 401 已经过鉴权拦截器；到这里说明续期也失败，属于不可重试。
+                        // 408（请求超时）与 429（限流）属于可重试状态，需按退避/Retry-After 重连。
                         listener.onClosed(SseCloseReason.Fatal(error))
                         return
                     }
+                    retryAfterMillis = (error as? FluxError.RateLimited)
+                        ?.retryAfterSeconds
+                        ?.times(1_000L)
+                        ?: FluxErrorMapper.parseRetryAfterSeconds(retryAfterHeader)?.times(1_000L)
                     throw IOException(error.message)
                 }
 
@@ -160,7 +168,7 @@ class FluxSseClient(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                lastCause = if (stalled) SseHeartbeatTimeoutException() else error
+                lastCause = if (stalled.get()) SseHeartbeatTimeoutException() else error
             } finally {
                 watchdog.cancel()
                 response?.close()
@@ -174,11 +182,12 @@ class FluxSseClient(
                 attempt = 0
             }
             attempt++
-            val delayMillis = SseBackoff.delayMillis(attempt)
-            if (delayMillis == null) {
+            val backoffDelayMillis = SseBackoff.delayMillis(attempt)
+            if (backoffDelayMillis == null) {
                 listener.onClosed(SseCloseReason.RetriesExhausted)
                 return
             }
+            val delayMillis = maxOf(backoffDelayMillis, retryAfterMillis ?: 0L)
             listener.onReconnecting(attempt, delayMillis, lastCause)
             delay(delayMillis)
         }

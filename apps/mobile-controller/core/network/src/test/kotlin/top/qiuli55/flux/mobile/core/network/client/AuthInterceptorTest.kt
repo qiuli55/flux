@@ -253,6 +253,42 @@ class AuthInterceptorTest {
         assertEquals("Bearer new-token", server.takeRequest().getHeader("Authorization"))
     }
 
+    @Test
+    fun `令牌提供方返回空或空白时保留调用方自带的 Authorization 请求头`() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("""{"success":true,"data":{}}""")
+        }
+        val nullProvider = FakeTokenProvider(initial = null, clock = clock)
+        val clientWithNull = fluxClient(nullProvider)
+
+        clientWithNull.execute(
+            clientWithNull.request("/api/v1/health")
+                .header("Authorization", "Bearer caller-token")
+                .get()
+                .build(),
+        ).use {
+            assertEquals(200, it.code)
+        }
+        assertEquals("Bearer caller-token", server.takeRequest().getHeader("Authorization"))
+
+        val blankProvider = FakeTokenProvider(
+            initial = AuthToken("   ", clock.nowEpochMillis() + 1_800_000),
+            clock = clock,
+        )
+        val clientWithBlank = fluxClient(blankProvider)
+
+        clientWithBlank.execute(
+            clientWithBlank.request("/api/v1/health")
+                .header("Authorization", "Bearer caller-token-2")
+                .get()
+                .build(),
+        ).use {
+            assertEquals(200, it.code)
+        }
+        assertEquals("Bearer caller-token-2", server.takeRequest().getHeader("Authorization"))
+    }
+
     private class FakeTokenProvider(
         initial: AuthToken?,
         private val clock: Clock,

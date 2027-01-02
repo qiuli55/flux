@@ -27,6 +27,7 @@ from flux.core.mcp.tools.preview_tools import preview_tools
 from flux.core.mcp.tools.read_tools import read_tools
 from flux.core.mcp.tools.runtime_tools import runtime_tools
 from flux.core.mcp.tools.supervisor_tools import supervisor_tools
+from flux.core.mcp.tools.team_tools import team_tools
 from flux.core.mcp.tools.terminal_tools import terminal_tools
 from flux.core.mcp.tools.write_tools import write_tools
 
@@ -42,6 +43,7 @@ ALL_TOOLS: tuple[ToolSpec, ...] = (
     *delivery_tools(),
     *plan_tools(),
     *supervisor_tools(),
+    *team_tools(),
     *knowledge_tools(),
     *github_tools(),
     *capability_tools(),

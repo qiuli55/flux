@@ -18,16 +18,27 @@ from flux.core.agent_runtime.installer import (
     LifecycleError,
     LifecycleJob,
 )
-from flux.errors import BadRequestError, NotFoundError
+from flux.errors import BadRequestError, ConflictError, NotFoundError
 from flux.schemas.api import AgentUninstallRequest
 
 router = APIRouter(prefix="/agent-lifecycle", tags=["agent-lifecycle"])
 
 
-def _require_desktop(container: Container, x_flux_desktop: str | None) -> None:
-    """安装 / 升级 / 卸载只允许本机桌面端；Web 给出可读中文说明。"""
+#: 不同动作给用户下一步的指引不同：安装 / 升级 / 卸载分别说明。
+_DESKTOP_ONLY_HINTS: dict[str, str] = {
+    "install": "请在桌面端安装",
+    "upgrade": "请在桌面端升级",
+    "uninstall": "请在桌面端卸载",
+}
+
+
+def _require_desktop(container: Container, x_flux_desktop: str | None, action: str) -> None:
+    """安装 / 升级 / 卸载只允许本机桌面端；按动作给出可读中文说明。"""
     if container.settings.env != "local" or x_flux_desktop != "1":
-        raise HTTPException(status_code=403, detail="请在桌面端安装")
+        raise HTTPException(
+            status_code=403,
+            detail=_DESKTOP_ONLY_HINTS.get(action, "请在桌面端操作"),
+        )
 
 
 def _service(container: Container) -> AgentLifecycleService:
@@ -41,7 +52,7 @@ async def install_agent(
     x_flux_desktop: str | None = Header(default=None),
 ) -> dict[str, object]:
     """通过该 Agent 的官方安装器安装（仅桌面端）；返回可轮询的 job。"""
-    _require_desktop(container, x_flux_desktop)
+    _require_desktop(container, x_flux_desktop, "install")
     return ok(await _start(container, agent, "install"))
 
 
@@ -52,7 +63,7 @@ async def upgrade_agent(
     x_flux_desktop: str | None = Header(default=None),
 ) -> dict[str, object]:
     """通过该 Agent 的官方升级方式升级（仅桌面端）；返回可轮询的 job。"""
-    _require_desktop(container, x_flux_desktop)
+    _require_desktop(container, x_flux_desktop, "upgrade")
     return ok(await _start(container, agent, "upgrade"))
 
 
@@ -64,7 +75,7 @@ async def uninstall_agent(
     x_flux_desktop: str | None = Header(default=None),
 ) -> dict[str, object]:
     """确认后通过官方方式卸载（仅桌面端）；成功后登记同步清除。"""
-    _require_desktop(container, x_flux_desktop)
+    _require_desktop(container, x_flux_desktop, "uninstall")
     if not payload.confirm:
         raise BadRequestError("卸载需要确认，请明确选择「确认卸载」", details={"agent": agent})
     return ok(await _start(container, agent, "uninstall"))
@@ -83,6 +94,8 @@ async def get_job(
 
 
 async def _start(container: Container, agent: str, action: str) -> dict[str, object]:
+    if container.settings.agent_sdk_only:
+        raise ConflictError("此节点使用官方 SDK，请通过节点依赖管理安装 SDK", code="sdk_only")
     try:
         job = await _service(container).start(agent, action)
     except LifecycleError as exc:

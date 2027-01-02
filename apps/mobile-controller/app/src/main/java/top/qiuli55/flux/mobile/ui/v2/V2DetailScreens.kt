@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,6 +65,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -74,18 +77,22 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import top.qiuli55.flux.mobile.data.Artifact
 import top.qiuli55.flux.mobile.data.Change
+import top.qiuli55.flux.mobile.data.DraftScope
+import top.qiuli55.flux.mobile.data.DraftStore
 import top.qiuli55.flux.mobile.data.DesignPreview
 import top.qiuli55.flux.mobile.data.DesignSummary
 import top.qiuli55.flux.mobile.data.ConfirmationItem
 import top.qiuli55.flux.mobile.data.Decision
-import top.qiuli55.flux.mobile.data.HandoffSummary
+import top.qiuli55.flux.mobile.data.TaskHandoff
 import top.qiuli55.flux.mobile.data.Run
 import top.qiuli55.flux.mobile.data.Task
 import top.qiuli55.flux.mobile.data.TaskMessage
 import top.qiuli55.flux.mobile.data.TerminalSession
 import top.qiuli55.flux.mobile.data.UploadedAttachment
 import top.qiuli55.flux.mobile.ui.changes.ChangeViewModel
+import top.qiuli55.flux.mobile.ui.changes.formatChangeStatusChip
 import top.qiuli55.flux.mobile.ui.tasks.TaskDetailViewModel
 import top.qiuli55.flux.mobile.ui.tasks.canSwitchTaskAgent
 import top.qiuli55.flux.mobile.ui.tasks.canSwitchTaskModel
@@ -320,6 +327,14 @@ fun V2TaskDetailScreen(
     var expanded by remember(taskId) { mutableStateOf(false) }
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
@@ -514,6 +529,8 @@ private fun TaskActions(
 
 // ================================================================== 任务对话
 
+data class V2AssistantPrompt(val text: String, val files: List<UploadedAttachment>)
+
 @Composable
 fun V2TaskChatScreen(
     taskId: String,
@@ -521,8 +538,8 @@ fun V2TaskChatScreen(
     showBack: Boolean = true,
     onBack: () -> Unit,
     onRequestDelete: () -> Unit,
-    /** 上下文快满时选择「新建并带摘要」：把旧对话摘要交给外层去开一段新对话。 */
-    onHandoffReady: (HandoffSummary) -> Unit = {},
+    /** 将服务端签发的交接和预览交给新对话草稿。 */
+    onHandoffReady: (TaskHandoff) -> Unit = {},
     /** 设计稿卡片点开：外层切到原生画布。 */
     onOpenDesign: (String) -> Unit = {},
     /** 已发布的页面 / 文档卡片点开：外层切到产物详情。 */
@@ -534,20 +551,48 @@ fun V2TaskChatScreen(
     designsLoading: Boolean = false,
     /** 打开设计稿选择面板前刷新一次列表。 */
     onRequestDesigns: () -> Unit = {},
+    creationOptions: List<Artifact>? = null,
+    creationsLoading: Boolean = false,
+    onRequestCreations: () -> Unit = {},
+    forwardTaskOptions: List<Task>? = null,
     /** 助理对话标题栏的「助理进度」入口；null 表示不显示。 */
     onOpenAssistantBoard: (() -> Unit)? = null,
     /** 对话末尾待审核卡：跳到本次任务的文件改动列表。 */
     onOpenChanges: () -> Unit = {},
+    initialAssistantPrompt: V2AssistantPrompt? = null,
+    onInitialAssistantPromptSent: () -> Unit = {},
+    onOpenAssistantSettings: (() -> Unit)? = null,
+    onOpenDelegatedTask: (String) -> Unit = {},
+    onOpenConversationSource: (String) -> Unit = {},
+    draftAccountKey: String = "local",
+    draftNodeKey: String = "default",
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
     val task = state.task
     val context = LocalContext.current
+    val draftStore = remember(context) { DraftStore(context) }
+    val draftScope = remember(draftAccountKey, draftNodeKey, taskId) {
+        DraftScope(draftAccountKey, draftNodeKey, taskId)
+    }
+
+    LaunchedEffect(draftScope) {
+        vm.bindDraftScope(draftStore, draftScope)
+    }
 
     LaunchedEffect(taskId) {
         // 「已开始执行」之类的提示只属于任务详情页，进入对话页不该再看到。
         vm.dismissNotice()
         vm.refresh(quiet = true)
+    }
+
+    val chatLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(chatLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        chatLifecycle.lifecycle.addObserver(observer)
+        onDispose { chatLifecycle.lifecycle.removeObserver(observer) }
     }
 
     // 只在对话页保持实时流：页面退出即断开，避免任务多了以后连接常驻。
@@ -565,7 +610,7 @@ fun V2TaskChatScreen(
     // 避免把旧 Agent 的模型带进新 Agent 的下拉（真正切换后后端会清掉模型覆盖）。
     val effectiveAgentId = task?.pendingAgentId ?: agentId
     // 任务级模型覆盖优先（带 key 归属）；没有覆盖时用该 Agent 的第一个可用模型。
-    val currentKeyId = task?.apiKeyId?.takeIf { it.isNotBlank() }
+    val currentKeyId = if (task?.modelSource == "flux") "flux:newapi" else task?.apiKeyId?.takeIf { it.isNotBlank() }
     val selectedModel = task?.model?.takeIf { it.isNotBlank() }?.let { modelId ->
         models.firstOrNull { it.model == modelId && it.keyId == currentKeyId }
             ?: V2ModelOption(modelId, modelId, currentKeyId)
@@ -578,6 +623,7 @@ fun V2TaskChatScreen(
         model = selectedModel?.model ?: "默认模型",
         modelKeyId = selectedModel?.keyId,
         permissionMode = task?.permissionMode ?: "normal",
+        permissionModes = option?.agent?.permissionModes.orEmpty(),
         isAssistant = task?.origin == "assistant",
     )
     val messages = remember(state.messages, task?.id, task?.decisions) {
@@ -646,8 +692,9 @@ fun V2TaskChatScreen(
     // 只在任务还没加载出来时锁输入；已结束的对话可以继续发消息（后端会把任务重开并起新一轮）。
     val locked = task == null
     // 执行中也能切换 Agent：排队到本轮结束后生效；模型仍只在非执行中可换。
-    val canSwitchAgent = canSwitchTaskAgent(task)
-    val canSwitchModel = canSwitchTaskModel(task)
+    val canSwitchAgent = !chat.isAssistant && canSwitchTaskAgent(task)
+    val canSwitchModel = !chat.isAssistant && canSwitchTaskModel(task) &&
+        state.busyAction == null && !state.sending
     // 已排队的切换目标：标题栏显示「A → B · 本轮结束后切换」，下拉里也标出来源
     val pendingAgentId = task?.pendingAgentId
     val pendingAgentLabel = pendingAgentId?.let { id ->
@@ -656,8 +703,11 @@ fun V2TaskChatScreen(
     // run_id → 该轮的耗时与概览：答案气泡上方的「任务耗时」入口按它渲染
     val runSummaries = remember(state.runs) { state.runs.associateBy { it.runId } }
     // 上下文占用：同一等级点过「继续聊」就不再打扰，涨到 full 会再提醒一次。
-    val usage = state.contextUsage
+    val usage = state.contextUsage.takeUnless { chat.isAssistant }
     val contextPromptVisible = shouldPromptContext(usage, state.contextDismissedLevel)
+    val proposalCards = remember(task, state.changes) {
+        task?.let { proposalResultCards(it, state.changes) }.orEmpty()
+    }
 
     Box(Modifier.fillMaxSize()) {
         V2ChatScreen(
@@ -691,10 +741,21 @@ fun V2TaskChatScreen(
             designsLoading = designsLoading,
             onRequestDesigns = onRequestDesigns,
             onPickDesign = { design -> vm.attachDesign(design.id, design.name) },
+            creationOptions = creationOptions,
+            creationsLoading = creationsLoading,
+            onRequestCreations = onRequestCreations,
+            onPickCreation = { vm.attachCreation(it) },
+            forwardTaskOptions = forwardTaskOptions,
+            onPickForwardTask = { vm.attachForwardedTask(it.id) },
+            queue = state.queue,
+            onEnqueue = vm::enqueue,
+            onChangeQueue = vm::changeQueue,
             sending = state.sending,
+            sendBlocked = state.busyAction != null,
             stream = state.stream,
             onRetryStream = { vm.retryStream() },
             runSummaries = runSummaries,
+            currentRunId = task?.runId,
             onOpenRunTrace = { vm.openRunTrace(it) },
             locked = locked,
             showDelete = true,
@@ -702,9 +763,8 @@ fun V2TaskChatScreen(
             canSwitchModel = canSwitchModel,
             pendingAgentId = pendingAgentId,
             pendingAgentLabel = pendingAgentLabel,
-            notice = state.error?.let { it } ?: state.notice,
-            // 清空草稿只看真正的发送失败；「任务已取消」等状态提示不能算失败。
-            sendError = state.error,
+            notice = state.sendError ?: state.error ?: state.notice,
+            sendError = state.sendError,
             // X 关掉会话提示（已切换模型 / 已排队切换 Agent 等）：清掉 error/notice，
             // 后续轮询只更新任务数据，不会把同一条提示写回来。
             onDismissNotice = { vm.dismissNotice() },
@@ -714,14 +774,15 @@ fun V2TaskChatScreen(
             agentOptions = if (canSwitchAgent) agentOptionsForChat else emptyList(),
             onSwitchAgent = { vm.switchAgent(it) },
             // 当前 Agent 支持的模型下拉（原生模型 + 密钥库模型），跟随待切换 Agent。
-            modelOptions = if (canSwitchModel) modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
-            onSwitchModel = { vm.switchModel(it.model, it.keyId) },
+            modelOptions = if (canSwitchModel) personalModelChoices(effectiveAgentId, chat.permissionMode,
+                task?.pendingAgentId == null, taskId, device) + modelsForAgent(agentOptionsForChat, effectiveAgentId) else emptyList(),
+            onSwitchModel = { vm.switchModel(it.model, it.keyId.takeIf { _ -> it.builtin == null }, it.builtin) },
             contextUsage = usage,
             contextPromptVisible = contextPromptVisible,
             onContinueContext = { vm.continueInCurrentChat() },
             onStartNewWithSummary = {
                 // 失败只会在当前页提示，不会把用户踢出这段对话
-                vm.createHandoff { summary -> onHandoffReady(summary) }
+                vm.createHandoff(onHandoffReady)
             },
             handoffBusy = state.handoffBusy,
             onOpenUrl = onOpenUrl,
@@ -742,17 +803,38 @@ fun V2TaskChatScreen(
             secureInputBusy = state.busyAction == "secure-input",
             // 下拉刷新：重新拉任务与历史消息（真实数据，不是假骨架）
             onRefresh = { vm.refresh(quiet = true) },
-            onOpenAssistantBoard = onOpenAssistantBoard?.takeIf { task?.origin == "assistant" },
+            onOpenAssistantBoard = onOpenAssistantBoard?.takeIf { chat.isAssistant },
+            onOpenAssistantSettings = onOpenAssistantSettings?.takeIf { chat.isAssistant },
+            onOpenDelegatedTask = onOpenDelegatedTask,
+            onOpenConversationSource = onOpenConversationSource,
+            initialMessage = initialAssistantPrompt?.text,
+            onInitialMessageSent = {
+                initialAssistantPrompt?.let { vm.setInitialAttachments(it.files) }
+                onInitialAssistantPromptSent()
+            },
             // 标题副标题：任务状态 + 最近一条消息时间（与设计稿一致）
             headerStatus = task?.let { t ->
-                "${t.status.toV2TaskStatus().label} · " +
-                    (messages.lastOrNull()?.time?.takeIf { it.isNotBlank() } ?: clockLabel(t.createdAt))
+                val run = state.run?.takeIf { it.runId == t.runId }
+                when {
+                    state.sending -> "正在发送…"
+                    state.sendError != null -> "本轮发送未确认"
+                    run?.status == "timeout" || run?.timeoutKind != null -> "执行超时"
+                    run?.status == "interrupted" || run?.finishReason == "truncated" -> "执行已中断"
+                    else -> "${t.status.toV2TaskStatus().label} · " +
+                        (messages.lastOrNull()?.time?.takeIf { it.isNotBlank() } ?: clockLabel(t.createdAt))
+                }
             },
             // 待审核卡：只算还没处理的改动，点一下进文件改动页
             pendingChangeCount = state.changes.count { it.status == "pending" },
             pendingChangeAdded = state.changes.filter { it.status == "pending" }.sumOf { it.addedLines },
             pendingChangeRemoved = state.changes.filter { it.status == "pending" }.sumOf { it.removedLines },
             onOpenChanges = onOpenChanges,
+            proposalCards = proposalCards,
+            onRepairProposal = if (task?.isFinished == true && !chat.isAssistant) vm::repairProposal else null,
+            repairingProposal = state.busyAction == "repair-proposal",
+            draftScopeKey = draftScope.storageKey(),
+            initialDraft = state.draft,
+            onDraftChange = { vm.onDraftChange(it) },
         )
         // 执行详情弹层：概览 → 思考过程 → 命令与输出（与内容平级叠放，避免拿不到高度）
         val traceRunId = state.traceRunId
@@ -767,7 +849,8 @@ fun V2TaskChatScreen(
     }
 }
 
-private fun TaskMessage.toV2Message(): V2Message? {
+internal fun TaskMessage.toV2Message(): V2Message? {
+    if (kind in setOf("summary", "team_report", "wake_event")) return null
     // 「已开始执行」气泡已经下线：旧对话里残留的同 kind 消息不再展示
     if (kind == "run_started") return null
     // 密钥保存回执只用来把对应卡片切成「已存储」，本身不占一条气泡
@@ -788,6 +871,12 @@ private fun TaskMessage.toV2Message(): V2Message? {
     if (kind == "artifact_card") {
         parseArtifactCard(payload)?.let { card ->
             return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, artifactCard = card)
+        }
+    }
+    // 生成式 UI 组件卡片（指标卡 / 柱状图 / 表格 / 交互清单 / 规格确认网格）
+    if (kind == "widget_card" || kind == "generative_card") {
+        parseGenerativeWidgetCard(payload)?.let { card ->
+            return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, widgetCard = card)
         }
     }
     // Plan 模式产出的计划卡：标题 + 步骤 + 涉及文件 + 计划文档路径
@@ -825,19 +914,8 @@ private fun TaskMessage.toV2Message(): V2Message? {
             )
         }
     }
-    // Agent 交接卡：平台在切换生效时自动落库，标题展示「原 Agent → 新 Agent」
-    if (kind == "handoff") {
-        val root = payload as? JsonObject
-        return V2Message(
-            mapped,
-            text,
-            clockLabel(createdAt),
-            createdAtEpoch = parseEpochSeconds(createdAt),
-            kind = kind,
-            handoffFrom = root?.stringField("from_agent").orEmpty(),
-            handoffTo = root?.stringField("to_agent").orEmpty(),
-        )
-    }
+    // Agent 交接卡仅用于后端上下文交接，不在前端展示
+    if (kind == "handoff") return null
     // 附件消息的 content 可能是空的：先按 payload.files 转成文件 chip，不要被空文本过滤掉。
     if (kind == "attachments") {
         val files = parseAttachmentFiles(payload)
@@ -848,7 +926,23 @@ private fun TaskMessage.toV2Message(): V2Message? {
     if (text.isEmpty()) return null
     // run_finished 携带 run_id：答案气泡上方据此显示「任务耗时」入口
     val runId = if (kind == "run_finished") payloadRunId(payload) else ""
-    return V2Message(mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind, runId = runId)
+    val root = payload as? JsonObject
+    val delegated = root?.get("delegated_task") as? JsonObject
+    return V2Message(
+        mapped, text, clockLabel(createdAt), createdAtEpoch = parseEpochSeconds(createdAt), kind = kind,
+        runId = runId,
+        delegatedTaskId = (delegated?.get("task_id") as? JsonPrimitive)?.contentOrNull,
+        delegationError = root?.stringField("delegation_error"),
+        delegatedDescription = delegated?.stringField("description"),
+        delegatedAgent = delegated?.stringField("agent"),
+        delegatedModel = delegated?.stringField("model"),
+        conversationSources = (root?.get("conversation_sources") as? JsonArray).orEmpty()
+            .mapNotNull { item ->
+                val source = item as? JsonObject ?: return@mapNotNull null
+                val id = source.stringField("task_id") ?: return@mapNotNull null
+                V2ConversationSource(id, source.stringField("title").orEmpty())
+            }.distinctBy { it.taskId }.take(5),
+    )
 }
 
 /** 从消息 payload 里取 run_id（run_finished 才有）。 */
@@ -1004,6 +1098,14 @@ fun V2ConfirmationScreen(
     val task = state.task
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
@@ -1363,6 +1465,14 @@ fun V2DiffScreen(
     var tab by remember(changeId) { mutableIntStateOf(0) }
     var confirmAction by remember(changeId) { mutableStateOf<String?>(null) }
     val change = state.change
+    val diffLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(diffLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileIfPending()
+        }
+        diffLifecycle.lifecycle.addObserver(observer)
+        onDispose { diffLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -1383,7 +1493,20 @@ fun V2DiffScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val error = state.error
-            if (error != null) item { V2Banner(error, V2Colors.rose) }
+            if (error != null) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        V2Banner(error, V2Colors.rose)
+                        if (state.pendingVerifyAction != null) {
+                            GhostButton(
+                                text = "查看进度",
+                                onClick = { vm.refresh(fromReconcile = true) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
             val notice = state.notice
             if (notice != null) item { V2Banner(notice, V2Colors.emerald700) }
 
@@ -1478,7 +1601,8 @@ fun V2DiffScreen(
 
 @Composable
 private fun DiffSummaryCard(change: Change) {
-    val (label, color) = changeStatusLabel(change.status)
+    val (_, color) = changeStatusLabel(change.status)
+    val label = formatChangeStatusChip(change)
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -1640,6 +1764,14 @@ fun V2RunScreen(
     val run = state.run
 
     LaunchedEffect(taskId) { vm.refresh(quiet = true) }
+    val detailLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(detailLifecycle, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.reconcileOnResume()
+        }
+        detailLifecycle.lifecycle.addObserver(observer)
+        onDispose { detailLifecycle.lifecycle.removeObserver(observer) }
+    }
 
     Column(Modifier.fillMaxSize()) {
         DetailHeader(

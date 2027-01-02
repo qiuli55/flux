@@ -44,6 +44,9 @@ const app = await _electron.launch({
     FLUX_DATA_DIR: dataDir,
     FLUX_CLOUD_LOGIN_REQUIRED: "0",
     FLUX_LOG_LEVEL: "WARNING",
+    // Windows 的默认 shell 是 PowerShell：PSReadLine 会把交互输入写进开发者真实的
+    // ConsoleHost_history.txt。测试改用 cmd，既不污染本机历史，输出也更稳定。
+    ...(process.platform === "win32" ? { FLUX_HUMAN_TERMINAL_SHELL: "cmd.exe" } : {}),
   },
   timeout: 60_000,
 });
@@ -60,6 +63,8 @@ try {
   await page.emulateMedia({ reducedMotion: "reduce" });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("response", (response) => {
+    // This smoke workspace starts as a plain folder, so Git reports no repository.
+    if (response.status() === 409 && new URL(response.url()).pathname === "/api/v1/git/status") return;
     if (response.status() >= 400)
       responses.push(`${response.status()} ${response.url()}`);
   });
@@ -68,9 +73,9 @@ try {
   await page.locator(".fx-root").waitFor({ timeout: 120_000 });
   const origin = new URL(page.url()).origin;
   const ready = async () => {
-    await page.locator(".fx-view-enter").waitFor();
+    await page.locator(".fx-view-enter:visible").waitFor();
     await page.waitForFunction(() => {
-      const content = document.querySelector(".fx-view-enter");
+      const content = [...document.querySelectorAll(".fx-view-enter")].find((item) => item.getClientRects().length > 0);
       return (
         content &&
         getComputedStyle(content).opacity === "1" &&
@@ -101,16 +106,27 @@ try {
   await ready();
   await page.getByRole("heading", { name: description, exact: true }).waitFor();
   await captureDesktop(app, join(artifacts, "execution.png"));
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  const openTools = () => page.getByRole("button", { name: "工具与上下文", exact: true }).click();
+  await openTools();
   const tools = page.getByRole("dialog", { name: "工具与上下文" });
   await tools.waitFor();
   await tools.getByRole("button", { name: /插件市场/ }).click();
   await tools.getByText("还没有导入任何插件能力。", { exact: false }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await openTools();
   await tools.getByText("还没有导入任何插件能力。", { exact: false }).waitFor();
   await page.keyboard.press("Escape");
+  const mode = page.getByRole("navigation", { name: "工作模式" });
+  const draft = page.getByRole("textbox", { name: "任务需求或补充说明" });
+  await draft.fill("切回 Solo 时保留的草稿");
+  await mode.getByRole("button", { name: "IDE" }).click();
+  await page.waitForURL(/\/ide$/);
+  await page.getByRole("navigation", { name: "IDE 工具" }).waitFor();
+  assert.equal(await page.locator(".flx-topbar").getByText("终端", { exact: true }).count(), 0);
+  await mode.getByRole("button", { name: "Solo" }).click();
+  await page.getByRole("heading", { name: description, exact: true }).waitFor();
+  assert.equal(await draft.inputValue(), "切回 Solo 时保留的草稿");
   await visit("tasks", "tasks");
   await page.getByRole("button", { name: "新建任务", exact: true }).click();
   await page.getByRole("dialog", { name: "创建新 Bot" }).waitFor();
@@ -203,9 +219,8 @@ try {
   await page.locator(".flux-workspace-trigger").click();
   await page.getByRole("button", { name: /打开本地文件夹/ }).waitFor();
   await page.keyboard.press("Escape");
-  await page
-    .getByRole("button", { name: "打开 Agent 终端", exact: true })
-    .click();
+  await page.locator(".human-terminal-trigger").click();
+  await page.getByRole("button", { name: "Agent 终端", exact: true }).click();
   const terminal = page.getByRole("dialog", {
     name: "Agent Terminal",
     exact: true,
@@ -230,15 +245,52 @@ try {
   await captureDesktop(app, join(artifacts, "agent-terminal.png"));
   await page.keyboard.press("Escape");
   await terminal.waitFor({ state: "hidden" });
+
+  // Human Terminal：真实 OS 伪终端（Windows ConPTY / POSIX pty），经 Electron 的 WS 代理。
+  // 命令串里没有完整的 marker——断言命中说明命令真的被执行了，而不是只被回显。
+  const humanMarker = "flux-human-pty-check";
+  await page.locator(".human-terminal.is-active").waitFor();
+  await page
+    .locator(".human-terminal .ht-statusbar .is-connected")
+    .waitFor({ timeout: 30_000 });
+  const paneRows = page.locator(".ht-pane.is-focused .xterm-rows");
+  // 等提示符出现再输入：shell 启动前的按键可能被 PSReadLine 之类的前台程序吞掉。
+  await paneRows.filter({ hasText: process.platform === "win32" ? ">" : /[$#%>]/ }).waitFor({ timeout: 30_000 });
+  await page.locator(".ht-pane.is-focused .xterm-helper-textarea").focus();
+  await page.keyboard.insertText(
+    process.platform === "win32"
+      ? "echo flux-human-pty-che^ck"
+      : "echo flux-human-pty-che''ck",
+  );
+  await page.keyboard.press("Enter");
+  await paneRows.filter({ hasText: humanMarker }).waitFor({ timeout: 30_000 });
+  await captureDesktop(app, join(artifacts, "human-terminal.png"));
+  await page
+    .locator(".human-terminal")
+    .getByRole("button", { name: "停止", exact: true })
+    .click();
+  await page
+    .locator(".human-terminal .ht-statusbar")
+    .filter({ hasText: "未连接" })
+    .waitFor({ timeout: 20_000 });
+
   await page.getByRole("button", { name: "搜索页面或命令" }).click();
   await page.getByRole("dialog", { name: "命令面板" }).waitFor();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 960, height: 760 });
   await visit("solo", "execution-narrow");
-  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await openTools();
   await page.getByRole("dialog", { name: "工具与上下文" }).waitFor();
   await captureDesktop(app, join(artifacts, "tools-narrow.png"));
   await page.keyboard.press("Escape");
+  await mode.getByRole("button", { name: "IDE" }).click();
+  const aiToggle = page.getByRole("button", { name: "Flux AI 对话", exact: true });
+  await aiToggle.waitFor();
+  assert.equal(await aiToggle.getAttribute("aria-pressed"), "false");
+  await aiToggle.click();
+  await page.getByRole("textbox", { name: "Agent 指令" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await aiToggle.getAttribute("aria-pressed"), "false");
   await page.setViewportSize({ width: 600, height: 820 });
   await visit("overview", "overview-narrow");
   await page.getByRole("button", { name: "打开导航", exact: true }).click();
