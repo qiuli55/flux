@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import java.text.BreakIterator
 import kotlinx.coroutines.delay
 
@@ -222,7 +224,11 @@ internal fun KeyboardDictationDialog(
             }
         }
     }
+    // The focused text field must not renegotiate the platform dialog's
+    // intrinsic width on every IME / cursor layout pass.
     AlertDialog(
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 460.dp).fillMaxWidth(),
         onDismissRequest = onDismiss,
         containerColor = V2Colors.surface,
         title = { Label(if (trial) "用键盘试说" else "键盘听写", 17f, V2Colors.ink, FontWeight.SemiBold) },
