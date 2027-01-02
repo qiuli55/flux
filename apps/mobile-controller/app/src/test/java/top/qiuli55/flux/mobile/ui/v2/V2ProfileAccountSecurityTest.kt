@@ -58,7 +58,9 @@ class V2ProfileAccountSecurityTest {
         rule.onNodeWithText("更多设置").performClick()
         rule.onNodeWithText("开源许可").performScrollTo().performClick()
         val documents = mapOf(
+            "Android 依赖清单" to "androidx.datastore:datastore-preferences-external-protobuf:",
             "Android 依赖 · Apache 2.0" to "END OF TERMS AND CONDITIONS",
+            "Protobuf · BSD 三条款" to "Copyright 2008 Google Inc.",
             "Noto Serif CJK SC · OFL 1.1" to "SIL OPEN FONT LICENSE",
             "Agent 图标来源" to "ic_agent_codex.xml",
             "OpenCode · MIT" to "Copyright (c) 2025 opencode",

@@ -83,7 +83,7 @@ jobs:
       - name: Run JVM tests
         env:
           ROBOLECTRIC_REPOSITORY: https://repo.maven.apache.org/maven2
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: ./gradlew :app:verifyRuntimeLicenses testDebugUnitTest --no-daemon
 
       # FE-20 / BAN-LOCATION：合并后的 Manifest 不得含位置权限。
       - name: Check merged manifest permissions

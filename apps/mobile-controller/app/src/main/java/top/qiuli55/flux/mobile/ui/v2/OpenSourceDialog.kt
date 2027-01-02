@@ -28,7 +28,9 @@ import top.qiuli55.flux.mobile.core.designsystem.theme.FluxTheme
 
 private val notices = mapOf(
     "Flux · MIT" to "licenses/Flux-MIT.txt",
+    "Android 依赖清单" to "licenses/Android-dependencies.txt",
     "Android 依赖 · Apache 2.0" to "licenses/Apache-2.0.txt",
+    "Protobuf · BSD 三条款" to "licenses/protobuf-BSD-3-Clause.txt",
     "Noto Serif CJK SC · OFL 1.1" to "licenses/noto-serif-sc-OFL.txt",
     "Agent 图标来源" to "AGENT_ICONS_ATTRIBUTION.md",
     "OpenCode · MIT" to "licenses/opencode-MIT.txt",

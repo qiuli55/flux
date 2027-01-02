@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,6 +81,7 @@ import top.qiuli55.flux.mobile.ui.setup.SetupViewModel
  *
  * OAuth 完成后浏览器回跳 `flux://auth?code=...`，由 MainActivity 投递到 [CloudAuthBus]。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun V2LoginScreen(
     onSignedIn: (AccountSession) -> Unit,
@@ -185,7 +188,10 @@ fun V2LoginScreen(
                         }
                     }
                 }
-                Row(Modifier.align(Alignment.CenterHorizontally)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
                     if (onCheckUpdate != null) FluxTextButton("检查更新", onCheckUpdate)
                     FluxTextButton("开源许可", { licensesOpen = true })
                 }

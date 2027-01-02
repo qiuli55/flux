@@ -76,6 +76,7 @@ jobs:
 
       - name: 校验 Web 构建产物的许可和依赖声明
         run: |
+          node --test ../../scripts/collect_node_licenses.test.mjs
           cmp ../../LICENSE dist/LICENSE.txt
           test -s dist/THIRD_PARTY_NOTICES.txt
           grep -q '^react@' dist/THIRD_PARTY_NOTICES.txt

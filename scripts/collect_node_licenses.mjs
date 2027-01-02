@@ -27,7 +27,7 @@ for (const [dir, entry] of Object.entries(packages)) {
     if (pkg.name !== "react-remove-scroll-bar" || pkg.version !== "2.3.8") {
       throw new Error(`Missing license for ${pkg.name}@${pkg.version}`);
     }
-    texts.push(read("licenses/react-remove-scroll-bar.txt"));
+    texts.push(read(new URL("../apps/web-dashboard/licenses/react-remove-scroll-bar.txt", import.meta.url)));
   }
   if (texts.some(text => !text)) {
     throw new Error(`Missing third-party notice for ${pkg.name}@${pkg.version}`);

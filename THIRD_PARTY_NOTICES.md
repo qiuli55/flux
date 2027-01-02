@@ -16,7 +16,8 @@ Android 中的 Claude Code 和 Codex 使用 [Flux 自绘的运行时标记](apps
 
 在桌面安装目录内阅读时，可打开[仓库中的完整声明](https://github.com/qiuli55/flux/blob/main/THIRD_PARTY_NOTICES.md)访问源码链接。
 
-- Android 使用 AndroidX、Jetpack Compose、Kotlin、kotlinx 和 OkHttp 等组件。主要版本见[版本目录](apps/mobile-controller/gradle/libs.versions.toml)，[Apache 2.0 全文](apps/mobile-controller/app/src/main/assets/licenses/Apache-2.0.txt)随 APK 提供。可在登录页或「我的 → 更多设置 → 开源许可」查看。
+- Android 的[正式版依赖清单](apps/mobile-controller/app/src/main/assets/licenses/Android-dependencies.txt)记录 Gradle 选定的模块、版本和许可，包含传递依赖和 BOM。AndroidX、Kotlin、kotlinx 和 OkHttp 等组件的 [Apache 2.0 全文](apps/mobile-controller/app/src/main/assets/licenses/Apache-2.0.txt)随 APK 提供。可在登录页或「我的 → 更多设置 → 开源许可」查看。
+- [DataStore Preferences](https://developer.android.com/jetpack/androidx/releases/datastore#1.1.7) 重新打包的 Protocol Buffers 适用 BSD 三条款许可。APK 随附 [Google 的版权及许可原文](apps/mobile-controller/app/src/main/assets/licenses/protobuf-BSD-3-Clause.txt)，来源为 [Protocol Buffers 上游](https://github.com/protocolbuffers/protobuf/blob/v25.5/LICENSE)。
 - OkHttp 所带的 [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat) 数据适用 [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)。原说明位于 APK 的 `okhttp3/internal/publicsuffix/NOTICE`。
 - 桌面端构建会引入 [Electron](https://github.com/electron/electron)、Chromium 和 [VSCodium](https://github.com/VSCodium/vscodium) 等。桌面包中的运行时、扩展及对应许可和通知文件应一并保留。Flux 自身的 MIT 文本另存于 `resources/licenses/Flux-MIT.txt`。
 - Web、VS Code 扩展和后端各有独立的依赖清单。请以实际构建版本随附的许可、版权和通知文件为准。具体依赖可从 [Web 锁文件](apps/web-dashboard/package-lock.json)、[扩展锁文件](apps/vscode-extension/package-lock.json)和[后端项目清单](backend/pyproject.toml)核对。

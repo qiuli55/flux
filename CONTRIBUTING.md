@@ -18,6 +18,8 @@
 | Electron 桌面端 | `npm --prefix apps/desktop ci`，再执行 `npm --prefix apps/desktop test` |
 | Android | 在 `apps/mobile-controller` 下运行 `./gradlew testDebugUnitTest assembleDebug`。Windows 使用 `gradlew.bat` |
 
+升级 Android 依赖时，请用 `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` 查看直接与传递依赖，按实际发布物及其上游许可更新[正式版依赖清单](apps/mobile-controller/app/src/main/assets/licenses/Android-dependencies.txt)。在 `apps/mobile-controller` 下运行 `./gradlew :app:verifyRuntimeLicenses` 可检查模块和版本是否与清单一致。引入其他许可时，请一并添加原文、阅读入口和相应的打包检查。
+
 若接口变化，请用 `make openapi` 同步生成的契约，确认 `make openapi-check` 通过。在 PR 中说明用户能观察到的变化、实际运行的检查和未验证的部分。界面改动可附脱敏截图。
 
 ## 许可与第三方资源

@@ -28,6 +28,8 @@ PACKAGES = (
 NOTICES = {
     "licenses/Flux-MIT.txt": APP,
     "licenses/Apache-2.0.txt": APP,
+    "licenses/Android-dependencies.txt": APP,
+    "licenses/protobuf-BSD-3-Clause.txt": APP,
     "licenses/opencode-MIT.txt": APP,
     "licenses/noto-serif-sc-OFL.txt": DESIGN,
     "AGENT_ICONS_ATTRIBUTION.md": APP,
