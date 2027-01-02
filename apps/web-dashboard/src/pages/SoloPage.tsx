@@ -530,7 +530,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const desktopMode = Boolean(desktopWorkspace);
   const initializeProject = desktopWorkspace?.initializeProject;
   const selectTask = desktopWorkspace?.selectTask;
-  const clearTask = desktopWorkspace?.clearTask;
   const selectProject = desktopWorkspace?.selectProject;
   const sideState = useSoloSideState();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -2178,6 +2177,28 @@ ${content}` : content;
     </div>
   );
 
+  const isStop = currentComposerAction === "stop" || currentComposerAction === "stopping";
+  const busy = ["stopping", "uploading", "creating"].includes(currentComposerAction);
+  const composerLabel = {
+    send: "发送", disabled: "发送", stop: "停止", stopping: "正在停止", uploading: "附件上传中", creating: "正在创建对话",
+  }[currentComposerAction];
+  const composerButton = (
+    <div className="compose-actions s-compose-send">
+      <button
+        type="button"
+        className={`btn btn-primary btn-send${isStop ? " is-stop" : ""}`}
+        disabled={currentComposerAction !== "send" && currentComposerAction !== "stop"}
+        aria-label={composerLabel}
+        onClick={() => {
+          if (currentComposerAction === "stop") void stopStreamRun();
+          else if (currentComposerAction === "send") void send();
+        }}
+      >
+        {busy ? <Spinner /> : isStop ? "■" : "↑"}
+      </button>
+    </div>
+  );
+
   return (
     <div className="view view-solo">
       {isMobile ? (
@@ -3074,20 +3095,7 @@ ${content}` : content;
                   </select>
                 ) : null}
               </div>
-              <div className="compose-actions s-compose-send">
-              <button
-                type="button"
-                className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
-                disabled={composerAction === "disabled" || composerAction === "stopping"}
-                aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
-                onClick={() => {
-                  if (composerAction === "stop") void stopStreamRun();
-                  else if (composerAction === "send") void send();
-                }}
-              >
-                {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
-              </button>
-              </div>
+              {composerButton}
             </div> : null}
             {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
@@ -3284,20 +3292,7 @@ ${content}` : content;
                   disabled={permissionBusy}
                 /> : null}
               </div>
-              <div className="compose-actions s-compose-send">
-                <button
-                  type="button"
-                  className={`btn btn-primary btn-send${currentComposerAction === "stop" || currentComposerAction === "stopping" ? " is-stop" : ""}`}
-                  disabled={currentComposerAction !== "send" && currentComposerAction !== "stop"}
-                  aria-label={currentComposerAction === "stop" ? "停止" : currentComposerAction === "stopping" ? "正在停止" : currentComposerAction === "uploading" ? "附件上传中" : currentComposerAction === "creating" ? "正在创建对话" : "发送"}
-                  onClick={() => {
-                    if (currentComposerAction === "stop") void stopStreamRun();
-                    else if (currentComposerAction === "send") void send();
-                  }}
-                >
-                  {["stopping", "uploading", "creating"].includes(currentComposerAction) ? <Spinner /> : currentComposerAction === "stop" ? "■" : "↑"}
-                </button>
-              </div>
+              {composerButton}
             </div> : null}
           </div>
             </>

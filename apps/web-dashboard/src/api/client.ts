@@ -305,9 +305,7 @@ export const api = {
     offer_id?: string;
     price_version?: string;
     selection_revision?: number;
-    client_message_id?: string;
     grant_id?: string;
-    attachment_ids?: string[];
     key_id?: string | null;
     source_ref?: string;
     attachment_ids?: string[];

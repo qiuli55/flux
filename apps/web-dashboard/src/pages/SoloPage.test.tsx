@@ -230,6 +230,56 @@ it("sends attachment-only drafts without inventing a text-only send", async () =
   ));
 });
 
+it.each(["desktop", "web"])("routes the %s composer to send, queue or stop as the draft changes", async (surface) => {
+  const existing = task("active-task", "继续工作", "pending");
+  if (surface === "desktop") {
+    vi.mocked(useDesktopWorkspace).mockReturnValue({
+      taskId: existing.id, projectId: project.id, initializeProject: vi.fn(),
+    } as unknown as ReturnType<typeof useDesktopWorkspace>);
+  }
+  const stopped = deferred<Task>();
+  // Desktop also fetches the current task in the background. Reflect the
+  // accepted send and cancellation there, just like the task endpoint.
+  let snapshot = existing;
+  vi.mocked(api.listTasks).mockResolvedValue([existing]);
+  vi.mocked(api.getTask).mockImplementation(async () => snapshot);
+  vi.mocked(api.sendTaskMessage).mockImplementationOnce(async (id, content) => {
+    snapshot = { ...existing, status: "running" };
+    return { task: snapshot, messages: [message("sent", id, content)] };
+  });
+  vi.mocked(api.getTaskQueue).mockResolvedValue({ supported: true, items: [] });
+  vi.mocked(api.enqueueTaskMessage).mockResolvedValue({ seq: 1 });
+  vi.mocked(api.cancelTask).mockReturnValue(stopped.promise);
+  renderPage();
+  await screen.findByRole("heading", { name: existing.description });
+  expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
+  compose("开始检查");
+  await clickSend();
+  await screen.findByRole("button", { name: "停止" });
+  expect(api.sendTaskMessage).toHaveBeenCalledTimes(1);
+  compose("补充要求");
+  await waitFor(() => expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(false));
+  await clickSend();
+  await waitFor(() => expect(api.enqueueTaskMessage).toHaveBeenCalledWith(
+    existing.id, "补充要求", "queue", expect.any(String), [],
+  ));
+  expect(api.cancelTask).not.toHaveBeenCalled();
+  compose("还没想好");
+  expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
+  compose("   ");
+  fireEvent.click(screen.getByRole("button", { name: "停止" }));
+  const busy = await screen.findByRole("button", { name: "正在停止" });
+  expect((busy as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(busy);
+  await waitFor(() => expect(api.cancelTask).toHaveBeenCalledWith(existing.id));
+  snapshot = { ...existing, status: "cancelled" };
+  stopped.resolve(snapshot);
+  await screen.findByRole("button", { name: "发送" });
+  expect(api.cancelTask).toHaveBeenCalledTimes(1);
+  expect(api.sendTaskMessage).toHaveBeenCalledTimes(1);
+  expect(api.enqueueTaskMessage).toHaveBeenCalledTimes(1);
+});
+
 it("does not turn attachment uploading into task cancellation", async () => {
   const existing = task("task-1", "已有对话", "running");
   const upload = deferred<{ id: string; name: string; size: number; mime: string }>();
