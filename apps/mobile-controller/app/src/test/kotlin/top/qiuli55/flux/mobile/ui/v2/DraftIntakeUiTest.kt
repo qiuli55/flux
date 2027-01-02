@@ -119,6 +119,11 @@ class DraftIntakeUiTest {
         rule.waitForIdle()
     }
 
+    private fun enterDictation(value: String) {
+        rule.onNodeWithTag("keyboard_dictation_input").performTextReplacement(value)
+        rule.onNodeWithTag("keyboard_dictation_confirm").performClick()
+    }
+
     private fun respond(result: Int, vararg texts: String, scores: FloatArray? = null) = rule.runOnIdle {
         val intent = Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(*texts))
         if (scores != null) intent.putExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES, scores)
@@ -518,7 +523,10 @@ class DraftIntakeUiTest {
         termField("term_spelling").performTextReplacement("Supabase")
         missing = true
         trial.performClick()
-        rule.onNodeWithText("系统语音识别不可用，请手动填写").assertIsDisplayed()
+        rule.onNodeWithText("用键盘试说").assertIsDisplayed()
+        rule.onNodeWithTag("keyboard_dictation_confirm").assertIsNotEnabled()
+        rule.onNodeWithTag("keyboard_dictation_cancel").performClick()
+        termField("term_spelling").assertTextEquals("Supabase")
         missing = false
         for (value in listOf("咳咳", "取消", "不要发送", "不准部署", "sk-secret-demo", "太长".repeat(50))) {
             trial.performClick()
@@ -538,6 +546,32 @@ class DraftIntakeUiTest {
         rule.onNodeWithTag("term_use_trial").assertIsDisplayed()
         rule.onNodeWithText("取消").performClick()
         assertEquals(DictationOptions(), active.options)
+    }
+
+    @Test fun keyboardTrialIgnoresNoiseAndSecretsAndNeedsConfirmationToFillAnAlias() {
+        val active = DictationProfile()
+        renderGlossary(active)
+        missing = true
+        termField("term_spelling").performTextReplacement("Supabase")
+        val trial = rule.onNodeWithTag("term_trial")
+        trial.performClick()
+        enterDictation("咳咳")
+        rule.onNodeWithText("没有可用文字，请再试一次").assertIsDisplayed()
+        enterDictation("太长".repeat(50))
+        rule.onNodeWithText("请只说一个名称").assertIsDisplayed()
+        enterDictation("sk-secret-demo")
+        rule.onNodeWithText("sk-secret-demo", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("这段文字可能含有密钥或个人信息，已忽略").assertIsDisplayed()
+        rule.onNodeWithTag("term_use_trial").assertDoesNotExist()
+        trial.performClick()
+        enterDictation("苏帕贝斯。")
+        rule.onNodeWithText("输入法原文「苏帕贝斯。」").assertIsDisplayed()
+        termField("term_heard").assertTextEquals("")
+        rule.onNodeWithTag("term_use_trial").performClick()
+        termField("term_heard").assertTextEquals("苏帕贝斯")
+        rule.onNodeWithText("取消").performClick()
+        assertEquals(DictationOptions(), active.options)
+        assertNull(request)
     }
 
     @Test fun changingProfileDuringTrialCannotImportAnOldRecognition() {
@@ -636,11 +670,75 @@ class DraftIntakeUiTest {
         render()
         missing = true
         dictate()
+        rule.onNodeWithText("键盘听写").assertIsDisplayed()
+        rule.onNodeWithTag("keyboard_dictation_confirm").assertIsNotEnabled()
+        rule.onNodeWithTag("keyboard_dictation_input").performTextReplacement("不要发送")
+        rule.onNodeWithTag("keyboard_dictation_cancel").performClick()
+        assertTrue(edits.isEmpty())
         rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextEquals("原草稿").performTextInput("继续")
         rule.onNodeWithTag(V2ComposerTags.ATTACH).performClick()
         rule.onNodeWithText("系统语音输入").assertIsDisplayed()
         rule.onNodeWithText("图片").assertIsDisplayed()
         rule.onNodeWithText("文件").assertIsDisplayed()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun keyboardSpeechLetsMeChooseAndUndoEnglishSpellingsWithoutSending() {
+        render()
+        missing = true
+        val raw = "让 claude code 用 M C P 查 git hub"
+        val standard = "让 Claude Code 用 MCP 查 GitHub"
+        val field = rule.onNodeWithTag(V2ComposerTags.INPUT)
+        dictate()
+        enterDictation(raw)
+        rule.onNodeWithText("输入法原文").assertIsDisplayed()
+        field.assertTextEquals("原草稿")
+        assertTrue(edits.isEmpty())
+        rule.onNodeWithText(standard).performClick()
+        field.assertTextEquals("原草稿\n$standard")
+        rule.onNodeWithTag(V2ComposerTags.ATTACH).performClick()
+        rule.onNodeWithText("撤销上次听写").performClick()
+        field.assertTextEquals("原草稿")
+        dictate()
+        enterDictation(raw)
+        rule.onNodeWithText("重新说").performClick()
+        rule.onNodeWithTag("keyboard_dictation_confirm").assertIsNotEnabled()
+        enterDictation(raw)
+        rule.onNodeWithText(raw).performClick()
+        field.assertTextEquals("原草稿\n$raw")
+        assertTrue(sent.isEmpty())
+        assertNull(request)
+    }
+
+    @Test fun pendingKeyboardDictationCannotFollowADifferentAccountOrConversation() {
+        profile = DictationProfile(DictationOptions(listOf(DictationTerm("Supabase", "苏帕贝斯"))))
+        render()
+        missing = true
+        dictate()
+        enterDictation("检查苏帕贝斯")
+        rule.onNodeWithText("检查Supabase").assertIsDisplayed()
+        rule.runOnIdle { profile = DictationProfile() }
+        rule.onNodeWithText("检查Supabase").assertDoesNotExist()
+        dictate()
+        rule.onNodeWithTag("keyboard_dictation_input").performTextReplacement("只给当前对话")
+        rule.runOnIdle { key = "tomorrow" }
+        rule.onNodeWithTag("keyboard_dictation_input").assertDoesNotExist()
+        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextEquals("另一个对话")
+        assertTrue(edits.isEmpty())
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun keyboardDictationKeepsOversizeTextEditableAndAppendsPlainTextOnlyOnce() {
+        render()
+        missing = true
+        dictate()
+        enterDictation("x".repeat(MAX_IMPORTED_DRAFT))
+        rule.onNodeWithText("加入后超过 8000 字，请先缩短文字").assertIsDisplayed()
+        assertTrue(edits.isEmpty())
+        enterDictation("先读一下日志")
+        rule.onNodeWithTag(V2ComposerTags.INPUT).assertTextEquals("原草稿\n先读一下日志")
+        rule.onNodeWithTag("keyboard_dictation_input").assertDoesNotExist()
+        assertEquals(listOf("原草稿\n先读一下日志"), edits)
         assertTrue(sent.isEmpty())
     }
 

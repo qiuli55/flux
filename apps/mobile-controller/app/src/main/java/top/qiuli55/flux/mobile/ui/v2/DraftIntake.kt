@@ -335,15 +335,20 @@ internal class SystemDictation(
                 }
             }
 
+    // Some devices expose a voice keyboard but no speech activity. Apply the
+    // same local glossary and noise rules to text from either source.
+    fun interpret(candidates: List<String?>, scores: FloatArray? = null): DictationResult? {
+        val result = dictationResult(candidates, scores, lexicon) ?: return null
+        return result.takeUnless { termTrial && it.candidates.first().isBareCough() }
+    }
+
     override fun parseResult(resultCode: Int, intent: Intent?): DictationResult? {
         if (resultCode != Activity.RESULT_OK || intent == null) return null
         return runCatching {
-            val result = dictationResult(
+            interpret(
                 intent.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty(),
                 intent.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES),
-                lexicon,
             )
-            if (termTrial && result?.candidates?.firstOrNull()?.isBareCough() == true) null else result
         }.getOrNull()
     }
 }
