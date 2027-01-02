@@ -688,6 +688,15 @@ export interface TaskReplyOutcome {
   messages: TaskMessage[];
 }
 
+/** 已上传、可随下一条消息发送的附件。 */
+export interface UploadedAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mime?: string;
+  path?: string;
+}
+
 export type RunningMessageStrategy = "queue" | "soft_priority";
 
 export interface AssistantPreferences {

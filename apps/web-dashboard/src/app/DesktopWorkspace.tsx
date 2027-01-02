@@ -25,6 +25,7 @@ interface DesktopWorkspace extends Selection {
   initializeProject: (id: string) => void;
   selectProject: (id: string) => void;
   selectTask: (task: Task) => void;
+  clearTask: () => void;
   startNewConversation: () => void;
   ideLayout: IdeLayoutState;
   syncIdeLayout: (next: IdeLayoutState) => void;
@@ -64,6 +65,7 @@ export function DesktopWorkspaceProvider({ children }: { children: ReactNode }) 
   const startNewConversation = useCallback(() => {
     setSelection((current) => ({ projectId: current.projectId, taskId: null }));
   }, []);
+  const clearTask = startNewConversation;
   const syncIdeLayout = useCallback((next: IdeLayoutState) => {
     setIdeLayout((prev) =>
       prev.leftOpen === next.leftOpen &&
@@ -90,6 +92,7 @@ export function DesktopWorkspaceProvider({ children }: { children: ReactNode }) 
     initializeProject,
     selectProject,
     selectTask,
+    clearTask,
     startNewConversation,
     ideLayout,
     syncIdeLayout,
@@ -102,6 +105,7 @@ export function DesktopWorkspaceProvider({ children }: { children: ReactNode }) 
     initializeProject,
     selectProject,
     selectTask,
+    clearTask,
     startNewConversation,
     ideLayout,
     syncIdeLayout,

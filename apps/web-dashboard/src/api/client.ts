@@ -39,7 +39,9 @@ import type {
   AssistantPreferences, AssistantSettings, ConversationQueue, RunningMessageStrategy,
   TeamJob, TeamMember, TeamMessage, TeamSettings,
   TerminalEvent, TerminalSession,
+  UploadedAttachment,
 } from "./types";
+import type { BotLink, FluxResolvedTask, PairedBotTarget } from "./botLinks";
 
 export { API_BASE } from "./base";
 
@@ -142,10 +144,24 @@ function query(params: Record<string, string | undefined>): string {
 }
 
 export type SubscriptionProfile = { id: string; name: string; logged_in: boolean; models: string[] };
+export type PaidMessageAuth = { grantId: string; clientMessageId: string; selectionRevision: number };
 const profileQuery = (id?: string) => id ? "?profile_id=" + encodeURIComponent(id) : "";
 
 export const api = {
-  uploadAttachment: (file: File) => getData<{ id: string; name: string; size: number; path: string }>("POST", `/uploads?name=${encodeURIComponent(file.name)}&mime=${encodeURIComponent(file.type)}`, undefined, file),
+  listBotLinkTargets: () => getData<PairedBotTarget[]>("GET", "/bot-links/targets"),
+  createBotLink: (body: { task_id: string; target_id: string; fields: string[]; expires_in: number; client_request_id: string }) =>
+    getData<BotLink>("POST", "/bot-links", body),
+  deleteBotLink: (linkRef: string) => getData<{ revoked: boolean }>("DELETE", `/bot-links/${encodeURIComponent(linkRef)}`),
+  resolveBotLink: (openRef: string) => getData<FluxResolvedTask>("POST", "/bot-links/resolve", { ref: openRef }),
+  uploadAttachment: (file: Blob, name?: string) => {
+    const fileName = name || ("name" in file && typeof (file as File).name === "string" ? (file as File).name : "") || "file";
+    return getData<UploadedAttachment>(
+      "POST",
+      `/uploads${query({ name: fileName, mime: file.type || undefined })}`,
+      undefined,
+      file,
+    );
+  },
   health: () => getData<HealthData>("GET", "/health"),
   ready: () => getData<ReadyData>("GET", "/health/ready"),
   /** 统一 LLM 接口（主规格 §12.6）：未配置任何供应商时后端返回 ProviderNotConfiguredError */
@@ -294,6 +310,9 @@ export const api = {
     attachment_ids?: string[];
     key_id?: string | null;
     source_ref?: string;
+    attachment_ids?: string[];
+    client_request_id?: string;
+    client_message_id?: string;
     /** bot 自定义名称（对话即 bot） */
     bot_name?: string | null;
     avatar_shape?: string;
@@ -422,25 +441,52 @@ export const api = {
     const envelope = await request<TaskMessage[]>("GET", `/tasks/${taskId}/messages${query({ limit: options?.limit?.toString(), before: options?.before?.toString() })}`);
     return { items: envelope.data, hasMore: Boolean(envelope.metadata?.has_more) };
   },
-  sendTaskMessage: (taskId: string, content: string, paid?: { grantId: string; clientMessageId: string; selectionRevision: number }, attachmentIds: string[] = []) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
+  sendTaskMessage: (
+    taskId: string,
+    content: string,
+    paidOrAttachments?: PaidMessageAuth | string[],
+    attachmentsOrClientId?: string[] | string,
+    clientMessageId?: string,
+  ) => {
+    const isAttachmentArg = Array.isArray(paidOrAttachments);
+    const paid = isAttachmentArg ? undefined : paidOrAttachments;
+    const attachmentIds = isAttachmentArg
+      ? paidOrAttachments
+      : (Array.isArray(attachmentsOrClientId) ? attachmentsOrClientId : []);
+    const resolvedClientMessageId = isAttachmentArg
+      ? (typeof attachmentsOrClientId === "string" ? attachmentsOrClientId : undefined)
+      : (paid?.clientMessageId ?? clientMessageId);
+    return getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/messages`, {
       content,
       attachment_ids: attachmentIds,
-      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
-    }),
+      ...(resolvedClientMessageId ? { client_message_id: resolvedClientMessageId } : {}),
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, selection_revision: paid.selectionRevision } : {}),
+    });
+  },
   continueTask: (
     taskId: string,
     content: string,
     failedChangeId?: string,
-    paid?: { grantId: string; clientMessageId: string; selectionRevision: number },
-    attachmentIds: string[] = [],
-  ) =>
-    getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
+    paidOrAttachments?: PaidMessageAuth | string[],
+    attachmentsOrClientId?: string[] | string,
+    clientMessageId?: string,
+  ) => {
+    const isAttachmentArg = Array.isArray(paidOrAttachments);
+    const paid = isAttachmentArg ? undefined : paidOrAttachments;
+    const attachmentIds = isAttachmentArg
+      ? paidOrAttachments
+      : (Array.isArray(attachmentsOrClientId) ? attachmentsOrClientId : []);
+    const resolvedClientMessageId = isAttachmentArg
+      ? (typeof attachmentsOrClientId === "string" ? attachmentsOrClientId : undefined)
+      : (paid?.clientMessageId ?? clientMessageId);
+    return getData<TaskReplyOutcome>("POST", `/tasks/${taskId}/continue`, {
       content,
       failed_change_id: failedChangeId,
       attachment_ids: attachmentIds,
-      ...(paid ? { model_source: "flux", grant_id: paid.grantId, client_message_id: paid.clientMessageId, selection_revision: paid.selectionRevision } : {}),
-    }),
+      ...(resolvedClientMessageId ? { client_message_id: resolvedClientMessageId } : {}),
+      ...(paid ? { model_source: "flux", grant_id: paid.grantId, selection_revision: paid.selectionRevision } : {}),
+    });
+  },
   getAssistantSettings: () => getData<AssistantSettings>("GET", "/tasks/assistant-settings"),
   updateAssistantSettings: (preferences: AssistantPreferences) =>
     getData<AssistantSettings>("PUT", "/tasks/assistant-settings", preferences),
@@ -450,10 +496,12 @@ export const api = {
     content: string,
     mode: RunningMessageStrategy,
     clientMessageId: string,
+    attachmentIds: string[] = [],
   ) => getData<{ seq: number }>("POST", `/tasks/${taskId}/pending`, {
     content,
     mode,
     client_message_id: clientMessageId,
+    attachment_ids: attachmentIds,
   }),
   withdrawTaskMessage: (taskId: string, seq: number) =>
     getData<unknown>("DELETE", `/tasks/${taskId}/pending/${seq}`),

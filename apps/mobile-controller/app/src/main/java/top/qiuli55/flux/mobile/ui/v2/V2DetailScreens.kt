@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -320,6 +321,7 @@ fun V2TaskDetailScreen(
     onOpenChat: () -> Unit,
     onOpenChanges: () -> Unit,
     onOpenRun: () -> Unit,
+    onFollowBot: () -> Unit,
 ) {
     val vm = taskViewModel(taskId)
     val state by vm.state.collectAsState()
@@ -375,6 +377,14 @@ fun V2TaskDetailScreen(
 
             item {
                 TaskSummaryCard(task = task, expanded = expanded, onToggle = { expanded = !expanded })
+            }
+            item {
+                EntryRow(
+                    icon = Icons.Outlined.SmartToy,
+                    title = "让 Bot 跟进",
+                    subtitle = "分享状态与验收，回到原任务只读查看",
+                    onClick = onFollowBot,
+                )
             }
             item {
                 TaskActions(

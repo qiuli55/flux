@@ -12,6 +12,7 @@ import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
+import { ApiError } from "../api/client";
 import { buildLoginUrl, getAuth } from "../api/auth";
 import type {
   AgentHandle,
@@ -26,6 +27,7 @@ import type {
   TaskStatus,
   ThinkingCapability,
   ThinkingLevel,
+  UploadedAttachment,
 } from "../api/types";
 import { THINKING_LEVEL_LABELS, isThinkingLevel } from "../api/types";
 import { openCommandPalette, queueIdeIntent } from "../app/commands";
@@ -50,10 +52,12 @@ import { Icon } from "../shell/Icon";
 import { SoloChat, clockOf } from "../components/solo/SoloChat";
 import { useTaskStream } from "../components/stream/useTaskStream";
 import { HandoffDialog } from "../components/solo/HandoffDialog";
+import { BotFollowDialog } from "../components/solo/BotFollowDialog";
+import { composerAction } from "../components/solo/composerState";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 import { agentDisplayName } from "../utils/agentDisplayName";
 import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
-import { ComposerAttachmentMenu, type AttachmentItem } from "../components/solo/ComposerAttachmentMenu";
+import { ComposerAttachmentMenu } from "../components/solo/ComposerAttachmentMenu";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -94,6 +98,9 @@ const LS_THINKING_LEVEL = "flux.solo.thinking";
 
 /** 右栏宽度的本机留存与合法区间（null = 用户没拖过，交给 CSS 的默认值） */
 const LS_SIDE_WIDTH = "flux.solo.sideWidth";
+const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const MAX_ATTACHMENTS = 5;
+const DRAFT_STORAGE_PREFIX = "flux.solo.draft.v1";
 const SIDE_W_MIN = 260;
 /** 绝对上限：量不到容器宽度时的兜底。正常拖拽上限由 maxSideWidth() 按容器换算 */
 const SIDE_W_MAX = 1600;
@@ -129,7 +136,49 @@ function taskTitle(description: string): string {
 
 /** Solo 是普通对话；bot_name 等字段只属于 Flux Bot 项目。 */
 function botTitle(task: Task): string {
-  return taskTitle(task.description);
+  return (task.bot_name ?? "").trim() || taskTitle(task.description);
+}
+
+function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface SavedDraft {
+  text: string;
+  attachments: UploadedAttachment[];
+}
+
+/** Uploaded metadata is restorable; raw files and attachment bytes are never persisted here. */
+function draftStorageKey(taskId: string | null, projectId: string | null = null): string {
+  const user = getAuth()?.user;
+  const account = user?.id || user?.username || "local";
+  return `${DRAFT_STORAGE_PREFIX}.${encodeURIComponent(account)}.${taskId ? `task.${encodeURIComponent(taskId)}` : `new.${encodeURIComponent(projectId ?? "default")}`}`;
+}
+
+function readDraft(taskId: string | null, projectId: string | null = null): SavedDraft {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(draftStorageKey(taskId, projectId)) ?? "null") as Partial<SavedDraft> | null;
+    return {
+      text: typeof value?.text === "string" ? value.text : "",
+      attachments: Array.isArray(value?.attachments) ? value.attachments.filter((item) =>
+        item && typeof item.id === "string" && typeof item.name === "string"
+        && typeof item.size === "number") : [],
+    };
+  } catch {
+    return { text: "", attachments: [] };
+  }
+}
+
+function saveDraft(taskId: string | null, projectId: string | null, draft: SavedDraft): void {
+  try {
+    const key = draftStorageKey(taskId, projectId);
+    if (!draft.text && draft.attachments.length === 0) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(draft));
+  } catch {
+    /* Storage may be unavailable. Keep the in-memory composer usable. */
+  }
 }
 
 type StepState = "done" | "active" | "todo";
@@ -481,6 +530,7 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const desktopMode = Boolean(desktopWorkspace);
   const initializeProject = desktopWorkspace?.initializeProject;
   const selectTask = desktopWorkspace?.selectTask;
+  const clearTask = desktopWorkspace?.clearTask;
   const selectProject = desktopWorkspace?.selectProject;
   const sideState = useSoloSideState();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -496,13 +546,10 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
+  const [botFollowTaskId, setBotFollowTaskId] = useState<string | null>(null);
 
   useEffect(() => setHandoffTaskId(null), [taskId, active]);
-  /** 首条需求先创建普通对话，再沿正常消息链发送。 */
-  const pendingSendRef = useRef<{ content: string; payload: string; attachments: string[] } | null>(null);
-
   const [messages, setMessages] = useState<TaskMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [msgLoading, setMsgLoading] = useState(false);
@@ -517,9 +564,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [assembling, setAssembling] = useState(false);
 
   const [draft, setDraft] = useState(() => {
+    const saved = readDraft(deepTaskId).text;
+    if (saved) return saved;
     try { return window.sessionStorage.getItem("flux.solo.login-draft") ?? ""; }
     catch { return ""; }
   });
+  const [attachments, setAttachments] = useState<UploadedAttachment[]>(() => readDraft(deepTaskId).attachments);
   useEffect(() => {
     try {
       if (getAuth()) window.sessionStorage.removeItem("flux.solo.login-draft");
@@ -531,6 +581,23 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
       else window.sessionStorage.removeItem("flux.solo.login-draft");
     } catch { /* Storage may be unavailable. */ }
   }, [draft]);
+  const [uploading, setUploading] = useState(false);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const createRetryRef = useRef<{ content: string; payload: string; projectId: string | null; attachmentIds: string[]; id: string } | null>(null);
+  const messageRetryRef = useRef<{
+    target: string;
+    content: string;
+    continuation: boolean;
+    failedChangeId?: string;
+    attachmentIds: string[];
+    id: string;
+  } | null>(null);
+  const messageLoadRequestRef = useRef(0);
+  const taskListRequestRef = useRef(0);
+  const taskCreationRevisionRef = useRef(0);
+  const createdTasksRef = useRef(new Map<string, { task: Task; revision: number }>());
+  const openTaskScreenRef = useRef<(selected: Task) => void>(() => undefined);
   const [sending, setSending] = useState(false);
   const [stopBusy, setStopBusy] = useState(false);
   const [queue, setQueue] = useState<ConversationQueue>({ supported: false, items: [] });
@@ -540,11 +607,18 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const sendOperationsRef = useRef(new Set<Promise<void>>());
   const cancelRequestedRef = useRef(false);
   const draftRevisionRef = useRef(0);
+  const draftScopeRef = useRef<string | null>(null);
+  const activeTaskIdRef = useRef<string | null>(taskId);
+  activeTaskIdRef.current = taskId;
+  const draftSnapshotRef = useRef({ text: draft, attachments });
+  draftSnapshotRef.current = { text: draft, attachments };
+  const draftContextRef = useRef({ taskId, projectId });
   const queueRetryRef = useRef<{
     target: string;
     content: string;
     mode: "queue" | "soft_priority";
     id: string;
+    attachmentIds: string[];
   } | null>(null);
   const queueRequestRef = useRef(0);
   const [quote, setQuote] = useState<string | null>(null);
@@ -727,23 +801,32 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   }, []);
 
   const loadTasks = useCallback(async () => {
+    const request = ++taskListRequestRef.current;
+    const creationRevision = taskCreationRevisionRef.current;
     setTasksLoading(true);
     setTasksError(null);
     try {
       let list = await api.listTasks({ limit: 50 });
+      if (request !== taskListRequestRef.current) return;
       const requested = requestedTaskId.current;
       if (requested && !list.some((item) => item.id === requested)) {
         const selected = await api.getTask(requested);
+        if (request !== taskListRequestRef.current) return;
         list = [selected, ...list];
       }
+      const createdDuringRequest = [...createdTasksRef.current.values()]
+        .filter((entry) => entry.revision > creationRevision && !list.some((item) => item.id === entry.task.id))
+        .map((entry) => entry.task);
+      list = [...createdDuringRequest, ...list];
       setTasks(list);
       if (!desktopMode) setTaskId((current) =>
         requested ?? (current && list.some((item) => item.id === current) ? current : (list[0]?.id ?? null)),
       );
     } catch (error) {
+      if (request !== taskListRequestRef.current) return;
       setTasksError(errorMessage(error));
     } finally {
-      setTasksLoading(false);
+      if (request === taskListRequestRef.current) setTasksLoading(false);
     }
   }, [desktopMode]);
 
@@ -821,37 +904,58 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     roundBaseRef.current = new Set();
   }, [taskId, agentPickId]);
 
-  // 切换任务：拉取最近 30 条消息（向上再翻用 seq 游标）
-  useEffect(() => {
+  const loadRecentMessages = useCallback(async () => {
+    const request = ++messageLoadRequestRef.current;
     if (!taskId) {
       setMessages([]);
       setHasMore(false);
       setMsgError(null);
       return;
     }
-    let alive = true;
     setMsgLoading(true);
     setMsgError(null);
-    api
-      .listTaskMessages(taskId, { limit: 30 })
-      .then((page) => {
-        if (!alive) return;
-        setMessages(page.items);
-        setHasMore(page.hasMore);
-      })
-      .catch((error) => {
-        if (!alive) return;
-        setMessages([]);
-        setHasMore(false);
-        setMsgError(errorMessage(error));
-      })
-      .finally(() => {
-        if (alive) setMsgLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
+    try {
+      const page = await api.listTaskMessages(taskId, { limit: 30 });
+      if (request !== messageLoadRequestRef.current) return;
+      setMessages(page.items);
+      setHasMore(page.hasMore);
+    } catch (error) {
+      if (request !== messageLoadRequestRef.current) return;
+      setMessages([]);
+      setHasMore(false);
+      setMsgError(errorMessage(error));
+      throw error;
+    } finally {
+      if (request === messageLoadRequestRef.current) setMsgLoading(false);
+    }
   }, [taskId]);
+
+  // 切换任务：拉取最近 30 条消息（向上再翻用 seq 游标）
+  useEffect(() => {
+    void loadRecentMessages().catch(() => undefined);
+  }, [loadRecentMessages]);
+
+  useEffect(() => () => {
+    messageLoadRequestRef.current += 1;
+    queueRequestRef.current += 1;
+  }, []);
+
+  // A locator or task switch must not expose another account/task's draft.
+  useEffect(() => {
+    const scope = draftStorageKey(taskId, projectId);
+    if (draftScopeRef.current === scope) {
+      saveDraft(taskId, projectId, { text: draft, attachments });
+      return;
+    }
+    saveDraft(draftContextRef.current.taskId, draftContextRef.current.projectId, draftSnapshotRef.current);
+    draftContextRef.current = { taskId, projectId };
+    draftScopeRef.current = scope;
+    const saved = readDraft(taskId, projectId);
+    draftRevisionRef.current += 1;
+    setDraft(saved.text);
+    setAttachments(saved.attachments);
+    setUploading(false);
+  }, [taskId, projectId, draft, attachments]);
 
   const reloadQueue = useCallback(async () => {
     const target = taskId;
@@ -943,13 +1047,11 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const reloadMessages = useCallback(async () => {
     if (!taskId) return;
     try {
-      const page = await api.listTaskMessages(taskId, { limit: 30 });
-      setMessages(page.items);
-      setHasMore(page.hasMore);
+      await loadRecentMessages();
     } catch {
       // 静默：消息刷新失败不该打断用户正在做的操作
     }
-  }, [taskId]);
+  }, [taskId, loadRecentMessages]);
 
   useEffect(() => {
     // 账号云中转只做请求-响应、承载不了 SSE：非桌面端继续走下方 3 秒轮询。
@@ -1014,16 +1116,17 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   );
   const streamLive = stream.live;
   const effectiveRunning = sending || taskRunning;
-  const hasDraft = draft.trim().length > 0;
+  const hasDraft = draft.trim().length > 0 || attachments.length > 0;
   const canQueue = queue.supported && effectiveRunning && pendingDecision === null && task?.model_source !== "flux";
-  const sendEnabled = hasDraft && !stopBusy && (!effectiveRunning || canQueue);
-  const composerAction = stopBusy
-    ? "stopping"
-    : effectiveRunning && !hasDraft
-      ? "stop"
-      : sendEnabled
-        ? "send"
-        : "disabled";
+  const sendEnabled = hasDraft && !stopBusy && !uploading && !creatingTask && (!effectiveRunning || canQueue);
+  const currentComposerAction = composerAction({
+    hasContent: hasDraft,
+    sendEnabled,
+    canStop: Boolean(taskId) && effectiveRunning && !creatingTask,
+    stopBusy,
+    uploading,
+    creating: creatingTask,
+  });
   /** 停止保留已生成正文和执行记录，并忽略取消前发送请求的迟到回执。 */
   const stopStreamRun = useCallback(async () => {
     if (stopBusy || !taskId || !effectiveRunning) return;
@@ -1062,31 +1165,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setConfirmDraft(items ? items.map((item) => ({ ...item })) : null);
   }, [task?.id, task?.confirmation?.updated_at]);
 
-  useEffect(() => {
-    if (!active) return;
-    setSoloIntentHandler((intent) => {
-      if (intent === "projects") setProjectListOpen(true);
-      if (intent === "agents") setAgentOpen(true);
-      if (intent === "tools") setToolsOpen(true);
-      if (intent === "new-task") {
-        pendingSendRef.current = null;
-        setDraft("");
-        startNewTask();
-      }
-      if (intent.startsWith("open-task:")) {
-        const id = intent.slice("open-task:".length);
-        requestedTaskId.current = id;
-        if (!desktopMode) setTaskId(id);
-        setQuote(null);
-        setMScreen("task");
-        void api.getTask(id).then((selected) => {
-          setTasks((previous) => [selected, ...previous.filter((item) => item.id !== id)]);
-          if (requestedTaskId.current === id) selectTask?.(selected);
-        }).catch((error) => toast(errorMessage(error), "error"));
-      }
-    });
-    return () => setSoloIntentHandler(null);
-  }, [active, desktopMode, selectTask]);
 
   // 任务在跑或等人决策时轮询状态：进入终态/挂起后刷新消息与改动列表
   const activeStatus = task?.status;
@@ -1123,93 +1201,131 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     setQuote(null);
     setMScreen("task");
   }, [selectTask]);
+  openTaskScreenRef.current = openTaskScreen;
 
   const send = useCallback(async () => {
     const content = draft.trim();
-    if (!content || stopBusy) return;
     if (attachments.some((item) => !item.id)) {
       toast("附件仍在上传，请完成后再发送；失败附件可先移除。", "error");
       return;
     }
-    const attachmentIds = attachments.filter((item) => item.id).map((item) => item.id);
+    const sentAttachments = attachments;
+    const attachmentIds = sentAttachments.map((attachment) => attachment.id);
+    if ((!content && attachmentIds.length === 0) || stopBusy || uploading || creatingTask) return;
     const target = taskId ?? "";
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」
 
 ${content}` : content;
-    const handleConversationCreated = async () => {
-      // 首条需求直接创建普通对话，不经过 Flux Bot 的名称和头像流程。
-      pendingSendRef.current = { content, payload, attachments: attachmentIds };
-      setSending(true);
-      try {
-        const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
-        const supportedThinkingLevel =
-          thinkingCapability?.supported &&
-          (thinkingCapability.levels.length === 0 ||
-            thinkingCapability.levels.some((opt) => opt.value === thinkingLevel && opt.available))
-            ? thinkingLevel
-            : undefined;
-        const created = await api.createTask({
-          description: content,
-          project_id: projectId,
-          ...(taskAgentId ? { agent_id: taskAgentId } : {}),
-          ...(supportedThinkingLevel ? { thinking_level: supportedThinkingLevel } : {}),
-          ...(builtin.selectedOffer ? {
-            model: builtin.selectedOffer.model,
-            model_source: "flux",
-            offer_id: builtin.selectedOffer.offerId,
-            price_version: builtin.selectedOffer.priceVersion,
-            grant_id: authorization?.grantId,
-            client_message_id: authorization?.clientMessageId,
-          } : {}),
-          decision_mode: strategy,
-          permission_mode: permissionMode,
-          attachment_ids: attachmentIds,
-        });
-        setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
-        setAttachments([]);
-        openTaskScreen(created);
-        pendingSendRef.current = null;
-        setDraft("");
-        await Promise.all([loadTasks(), reloadMessages()]);
-      } catch (error) {
-        pendingSendRef.current = null;
-        toast(errorMessage(error), "error");
-      } finally {
-        setSending(false);
-      }
-    };
-    if (!target) {
-      if (sending || sendPromiseRef.current) return;
-      const operation = handleConversationCreated();
-      sendPromiseRef.current = operation;
-      try {
-        await operation;
-      } finally {
-        if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
-      }
-      return;
-    }
-
+    const targetProject = target ? (task?.project_id ?? null) : projectId;
     const draftRevision = draftRevisionRef.current;
     const restoreDraft = () => {
-      if (draftRevisionRef.current === draftRevision) setDraft(content);
+      const scope = draftStorageKey(target || null, targetProject);
+      if (draftScopeRef.current !== scope) {
+        const saved = readDraft(target || null, targetProject);
+        const existing = new Set(saved.attachments.map((attachment) => attachment.id));
+        saveDraft(target || null, targetProject, {
+          text: saved.text || content,
+          attachments: [...sentAttachments.filter((attachment) => !existing.has(attachment.id)), ...saved.attachments],
+        });
+        return;
+      }
+      if (draftRevisionRef.current === draftRevision) {
+        draftRevisionRef.current += 1;
+        setDraft(content);
+      }
+      setAttachments((current) => {
+        const existing = new Set(current.map((attachment) => attachment.id));
+        return [...sentAttachments.filter((attachment) => !existing.has(attachment.id)), ...current];
+      });
     };
     const finishOperation = () => {
       activeSendOperationsRef.current = Math.max(0, activeSendOperationsRef.current - 1);
       if (activeSendOperationsRef.current === 0) setSending(false);
     };
 
+    if (!target) {
+      if (sendPromiseRef.current) return;
+      const retry = createRetryRef.current;
+      const request = retry?.content === content && retry.payload === payload && retry.projectId === projectId
+        && retry.attachmentIds.join(",") === attachmentIds.join(",")
+        ? retry
+        : { content, payload, projectId, attachmentIds, id: window.crypto.randomUUID() };
+      createRetryRef.current = request;
+      activeSendOperationsRef.current += 1;
+      setSending(true);
+      setCreatingTask(true);
+      setDraft("");
+      setAttachments([]);
+      resetStream();
+      const handleConversationCreated = async () => {
+        let created: Task;
+        try {
+          const authorization = builtin.selectedOffer ? await builtin.authorize() : null;
+          const supportedThinkingLevel =
+            thinkingCapability?.supported &&
+            (thinkingCapability.levels.length === 0 ||
+              thinkingCapability.levels.some((opt) => opt.value === thinkingLevel && opt.available))
+              ? thinkingLevel
+              : undefined;
+          created = await api.createTask({
+            description: content || `附件：${sentAttachments.map((attachment) => attachment.name).join("、")}`,
+            project_id: projectId,
+            decision_mode: strategy,
+            permission_mode: permissionMode,
+            thinking_level: supportedThinkingLevel,
+            agent_id: taskAgentId,
+            ...(builtin.selectedOffer ? {
+              model: builtin.selectedOffer.model,
+              model_source: "flux",
+              offer_id: builtin.selectedOffer.offerId,
+              price_version: builtin.selectedOffer.priceVersion,
+              grant_id: authorization?.grantId,
+              client_message_id: authorization?.clientMessageId ?? request.id,
+            } : {
+              client_message_id: request.id,
+            }),
+            attachment_ids: attachmentIds,
+            client_request_id: request.id,
+            start: true,
+          });
+        } catch (error) {
+          if (error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status)
+            && createRetryRef.current?.id === request.id) createRetryRef.current = null;
+          toast(errorMessage(error), "error");
+          restoreDraft();
+          return;
+        }
+        createRetryRef.current = null;
+        createdTasksRef.current.set(created.id, { task: created, revision: ++taskCreationRevisionRef.current });
+        setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
+        openTaskScreenRef.current(created);
+        setQuote(null);
+      };
+      const operation = handleConversationCreated();
+      sendPromiseRef.current = operation;
+      try {
+        await operation;
+      } finally {
+        if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
+        setCreatingTask(false);
+        finishOperation();
+      }
+      return;
+    }
+
     if (canQueue) {
       cancelRequestedRef.current = false;
       const mode = prefs.runningMessageStrategy;
       const retry = queueRetryRef.current;
       const request = retry?.target === target && retry.content === payload && retry.mode === mode
+        && retry.attachmentIds.join(",") === attachmentIds.join(",")
         ? retry
-        : { target, content: payload, mode, id: window.crypto.randomUUID() };
+        : { target, content: payload, mode, id: window.crypto.randomUUID(), attachmentIds };
       queueRetryRef.current = request;
       activeSendOperationsRef.current += 1;
       setSending(true);
       setDraft("");
+      setAttachments([]);
       const operation = (async () => {
         try {
           const initialSend = sendPromiseRef.current;
@@ -1218,7 +1334,7 @@ ${content}` : content;
             restoreDraft();
             return;
           }
-          await api.enqueueTaskMessage(target, request.content, mode, request.id);
+          await api.enqueueTaskMessage(target, request.content, mode, request.id, request.attachmentIds);
           queueRetryRef.current = null;
           setQuote(null);
           await reloadQueue();
@@ -1243,7 +1359,16 @@ ${content}` : content;
     activeSendOperationsRef.current += 1;
     setSending(true);
     setDraft("");
+    setAttachments([]);
     resetStream();
+    const continuation = desktopMode && taskFinal;
+    const retry = messageRetryRef.current;
+    const request = retry?.target === target && retry.content === payload && retry.continuation === continuation
+      && retry.failedChangeId === undefined
+      && retry.attachmentIds.join(",") === attachmentIds.join(",")
+      ? retry
+      : { target, content: payload, continuation, attachmentIds, id: window.crypto.randomUUID() };
+    messageRetryRef.current = request;
     const operation = (async () => {
       try {
         if (builtin.selectedOffer && task?.model_source !== "flux") throw new Error("请先创建使用内置模型的对话，再发送这条消息");
@@ -1251,16 +1376,25 @@ ${content}` : content;
         const paid = authorization && task?.model_source === "flux"
           ? { ...authorization, selectionRevision: task.selection_revision ?? 1 }
           : null;
-        const outcome = desktopMode && taskFinal
-          ? await api.continueTask(target, payload, undefined, paid ?? undefined, attachmentIds)
-          : await api.sendTaskMessage(target, payload, paid ?? undefined, attachmentIds);
+        const outcome = request.continuation
+          ? (paid
+            ? await api.continueTask(target, payload, undefined, paid, attachmentIds)
+            : await api.continueTask(target, payload, undefined, attachmentIds, request.id))
+          : (paid
+            ? await api.sendTaskMessage(target, payload, paid, attachmentIds)
+            : await api.sendTaskMessage(target, payload, attachmentIds, request.id));
+        if (messageRetryRef.current?.id === request.id) messageRetryRef.current = null;
         if (cancelRequestedRef.current) return;
-        setAttachments([]);
-        setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
+        if (activeTaskIdRef.current === target) {
+          setMessages((prev) => [...prev, ...outcome.messages.filter((message) => !prev.some((item) => item.id === message.id))]);
+        }
         setTasks((prev) => prev.map((item) => (item.id === target ? outcome.task : item)));
         setQuote(null);
         toast(`已发送 · ${outcome.messages.length} 条消息已落库`);
       } catch (error) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status)) {
+          if (messageRetryRef.current?.id === request.id) messageRetryRef.current = null;
+        }
         if (!cancelRequestedRef.current) {
           toast(errorMessage(error), "error");
           restoreDraft();
@@ -1277,21 +1411,40 @@ ${content}` : content;
     } finally {
       if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
-  }, [draft, quote, stopBusy, attachments, taskId, sending, projectId, taskAgentId,
-    thinkingCapability, thinkingLevel, strategy, permissionMode, openTaskScreen,
-    loadTasks, reloadMessages, canQueue, effectiveRunning, prefs.runningMessageStrategy,
-    desktopMode, taskFinal, resetStream, reloadQueue, builtin, task]);
+  }, [draft, attachments, quote, stopBusy, uploading, creatingTask, taskId, canQueue, effectiveRunning,
+    prefs.runningMessageStrategy, desktopMode, taskFinal, resetStream, reloadQueue, projectId, strategy,
+    permissionMode, thinkingCapability, thinkingLevel, taskAgentId, builtin, task]);
 
   const retryProposal = async (change: Change) => {
-    if (!task || !taskFinal || sending || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
+    if (!task || !taskFinal || sending || sendPromiseRef.current || change.task_id !== task.id || change.verification?.rollback !== "restored") return;
+    const target = task.id;
+    const content = draft.trim();
+    activeSendOperationsRef.current += 1;
     setSending(true);
+    const retry = messageRetryRef.current;
+    const request = retry?.target === target && retry.content === content && retry.continuation
+      && retry.failedChangeId === change.id && retry.attachmentIds.length === 0
+      ? retry
+      : { target, content, continuation: true, failedChangeId: change.id, attachmentIds: [], id: window.crypto.randomUUID() };
+    messageRetryRef.current = request;
+    const operation = (async () => {
+      try {
+        const outcome = await api.continueTask(target, content, change.id, [], request.id);
+        if (messageRetryRef.current?.id === request.id) messageRetryRef.current = null;
+        setTasks((previous) => previous.map((item) => item.id === target ? outcome.task : item));
+      } catch (error) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && ![408, 409, 429].includes(error.status)
+          && messageRetryRef.current?.id === request.id) messageRetryRef.current = null;
+        toast(errorMessage(error), "error");
+      }
+    })();
+    sendPromiseRef.current = operation;
     try {
-      const outcome = await api.continueTask(task.id, draft.trim(), change.id);
-      setTasks((previous) => previous.map((item) => item.id === task.id ? outcome.task : item));
-    } catch (error) {
-      toast(errorMessage(error), "error");
+      await operation;
     } finally {
-      setSending(false);
+      if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
+      activeSendOperationsRef.current = Math.max(0, activeSendOperationsRef.current - 1);
+      if (activeSendOperationsRef.current === 0) setSending(false);
     }
   };
 
@@ -1854,7 +2007,6 @@ ${content}` : content;
   }, [flow]);
 
   const startNewTask = useCallback(() => {
-    pendingSendRef.current = null;
     requestedTaskId.current = null;
     if (desktopWorkspace) desktopWorkspace.startNewConversation();
     else setTaskId(null);
@@ -1863,10 +2015,73 @@ ${content}` : content;
       next.delete("task");
       setSearchParams(next, { replace: true });
     }
+    setMessages([]);
+    setHasMore(false);
     setQuote(null);
-    setDraft("");
-    setMScreen("solo");
-  }, [deepTaskId, desktopWorkspace, searchParams, setSearchParams]);
+    setQueue({ supported: false, items: [] });
+    setMScreen("task");
+    window.setTimeout(() => inputRef.current?.focus(), 120);
+  }, [desktopWorkspace, deepTaskId, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!active) return;
+    setSoloIntentHandler((intent) => {
+      if (intent === "projects") setProjectListOpen(true);
+      if (intent === "agents") setAgentOpen(true);
+      if (intent === "tools") setToolsOpen(true);
+      if (intent === "new-task") startNewTask();
+      if (intent.startsWith("open-task:")) {
+        const id = intent.slice("open-task:".length);
+        requestedTaskId.current = id;
+        if (!desktopMode) setTaskId(id);
+        setQuote(null);
+        setMScreen("task");
+        void api.getTask(id).then((selected) => {
+          setTasks((previous) => [selected, ...previous.filter((item) => item.id !== id)]);
+          if (requestedTaskId.current === id) selectTask?.(selected);
+        }).catch((error) => toast(errorMessage(error), "error"));
+      }
+    });
+    return () => setSoloIntentHandler(null);
+  }, [active, desktopMode, selectTask, startNewTask]);
+
+  const addAttachments = useCallback(async (files: File[]) => {
+    if (uploading || files.length === 0) return;
+    const remaining = MAX_ATTACHMENTS - attachments.length;
+    if (remaining <= 0) {
+      toast(`一条消息最多带 ${MAX_ATTACHMENTS} 个附件`, "error");
+      return;
+    }
+    const accepted = files.slice(0, remaining);
+    const oversized = accepted.find((file) => file.size > MAX_ATTACHMENT_BYTES);
+    if (oversized) {
+      toast(`「${oversized.name}」超过 50 MB，未添加`, "error");
+      return;
+    }
+    if (files.length > remaining) toast(`最多再添加 ${remaining} 个附件`, "error");
+    const target = taskId;
+    const targetProject = projectId;
+    const scope = draftStorageKey(target, targetProject);
+    setUploading(true);
+    let added = 0;
+    try {
+      for (const file of accepted) {
+        const uploaded = await api.uploadAttachment(file, file.name);
+        if (draftScopeRef.current === scope) {
+          setAttachments((current) => [...current, uploaded]);
+        } else {
+          const saved = readDraft(target, targetProject);
+          saveDraft(target, targetProject, { ...saved, attachments: [...saved.attachments, uploaded] });
+        }
+        added += 1;
+      }
+    } catch (error) {
+      toast(`${errorMessage(error)}${added > 0 ? `；已上传的 ${added} 个附件已保留` : ""}`, "error");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }, [attachments.length, uploading, taskId, projectId]);
 
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });
@@ -2398,10 +2613,14 @@ ${content}` : content;
                   {startBusy ? "正在开始…" : "开始执行"}
                 </button>
               ) : null}
-              {desktopMode && task ? (
+              {task ? (
                 <details className="solo-task-details">
                   <summary><Icon name="layers" /> 任务详情</summary>
                   <div className="solo-workspace-links">
+                    <button type="button" onClick={(event) => {
+                      event.currentTarget.closest("details")?.removeAttribute("open");
+                      setBotFollowTaskId(task.id);
+                    }}>让 Bot 跟进</button>
                     <button type="button" onClick={(event) => {
                       event.currentTarget.closest("details")?.removeAttribute("open");
                       setTaskDetail("plan");
@@ -2430,7 +2649,7 @@ ${content}` : content;
 
           {!isMobile && !desktopMode ? (
             <section className="s-head card">
-              <h1>{task ? botTitle(task) : "新建任务"}</h1>
+              <h1>{task ? botTitle(task) : "新建对话"}</h1>
               <span className="chip chip-dim">
                 {projects.find((project) => project.id === (task?.project_id ?? projectId))?.name ??
                   "未选择项目"}
@@ -2499,7 +2718,7 @@ ${content}` : content;
                 </svg>
               </div>
               <div className="th-body">
-                <h1>{task ? botTitle(task) : "新建任务"}</h1>
+                <h1>{task ? botTitle(task) : "新建对话"}</h1>
                 <p>
                   {task
                     ? task.description
@@ -2722,6 +2941,7 @@ ${content}` : content;
                 stream={stream}
                 running={effectiveRunning}
                 onLoadOlder={() => void loadOlder()}
+                onRetry={reloadMessages}
                 onCopy={(text) => void copyMessage(text)}
                 onQuote={quoteMessage}
               />
@@ -2760,6 +2980,14 @@ ${content}` : content;
           ) : null}
 
           <div className="s-compose s-compose-card">
+            <input
+              ref={fileInputRef}
+              className="solo-file-input"
+              type="file"
+              multiple
+              aria-label="选择附件"
+              onChange={(event) => void addAttachments(Array.from(event.target.files ?? []))}
+            />
             {quote ? (
               <div className="compose-quote">
                 <span className="cq-ic">引用</span>
@@ -2767,6 +2995,23 @@ ${content}` : content;
                 <button type="button" className="cq-x" title="取消引用" onClick={() => setQuote(null)}>
                   ×
                 </button>
+              </div>
+            ) : null}
+            {attachments.length > 0 || uploading ? (
+              <div className="solo-attachment-list" aria-label="待发送附件">
+                {attachments.map((attachment) => (
+                  <span className="solo-attachment" key={attachment.id}>
+                    <Icon name="file" />
+                    <span>{attachment.name}</span>
+                    <small>{formatAttachmentSize(attachment.size)}</small>
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${attachment.name}`}
+                      onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+                    >×</button>
+                  </span>
+                ))}
+                {uploading ? <span className="solo-attachment is-uploading"><Spinner />正在上传附件…</span> : null}
               </div>
             ) : null}
             <textarea
@@ -2846,6 +3091,15 @@ ${content}` : content;
             </div> : null}
             {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
+                <button
+                  type="button"
+                  className="strat-pill"
+                  title="添加附件，最多 5 个，每个不超过 50 MB"
+                  disabled={uploading || creatingTask || attachments.length >= MAX_ATTACHMENTS}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="plus" /> 附件
+                </button>
                 {!task || desktopMode ? (
                   <div className="strat-wrap" ref={engineRef}>
                     <button
@@ -3033,15 +3287,15 @@ ${content}` : content;
               <div className="compose-actions s-compose-send">
                 <button
                   type="button"
-                  className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
-                  disabled={composerAction === "disabled" || composerAction === "stopping"}
-                  aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
+                  className={`btn btn-primary btn-send${currentComposerAction === "stop" || currentComposerAction === "stopping" ? " is-stop" : ""}`}
+                  disabled={currentComposerAction !== "send" && currentComposerAction !== "stop"}
+                  aria-label={currentComposerAction === "stop" ? "停止" : currentComposerAction === "stopping" ? "正在停止" : currentComposerAction === "uploading" ? "附件上传中" : currentComposerAction === "creating" ? "正在创建对话" : "发送"}
                   onClick={() => {
-                    if (composerAction === "stop") void stopStreamRun();
-                    else if (composerAction === "send") void send();
+                    if (currentComposerAction === "stop") void stopStreamRun();
+                    else if (currentComposerAction === "send") void send();
                   }}
                 >
-                  {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
+                  {["stopping", "uploading", "creating"].includes(currentComposerAction) ? <Spinner /> : currentComposerAction === "stop" ? "■" : "↑"}
                 </button>
               </div>
             </div> : null}
@@ -3197,7 +3451,7 @@ ${content}` : content;
             </div>
             <div className="dialog-body">
               {tasksLoading ? <div role="status" className="empty-note">正在读取任务…</div> : tasksError ? <div role="alert" className="empty-note">{tasksError}<button type="button" className="link" onClick={() => void loadTasks()}>重试</button></div> : tasks.length === 0 ? (
-                <div className="empty-note wide">还没有对话：点上方「新建对话」创建一个。</div>
+              <div className="empty-note wide">还没有对话，点上方「新建对话」开始。</div>
               ) : (
                 <ul className="tasks">
                   {tasks.map((item) => (
@@ -3276,6 +3530,7 @@ ${content}` : content;
         </Modal>
       ) : null}
 
+      {botFollowTaskId ? <BotFollowDialog taskId={botFollowTaskId} onClose={() => setBotFollowTaskId(null)} /> : null}
     </div>
   );
 }

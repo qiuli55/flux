@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { api } from "../../api/client";
 import { toast } from "../../app/toast";
 
-export interface AttachmentItem { id: string; name: string; size: number; path: string }
+export interface AttachmentItem { id: string; name: string; size: number; path?: string; mime?: string }
 
 export function ComposerAttachmentMenu({ attachments, onChange, onOpenTools, modelSelect }: {
   attachments: AttachmentItem[];
@@ -30,7 +30,7 @@ export function ComposerAttachmentMenu({ attachments, onChange, onOpenTools, mod
           const uploaded: AttachmentItem[] = [];
           for (const file of files.slice(0, Math.max(0, 5 - attachments.length))) {
             const result = await api.uploadAttachment(file);
-            uploaded.push({ id: result.id, name: result.name, size: result.size, path: result.path });
+            uploaded.push({ id: result.id, name: result.name, size: result.size, path: result.path, mime: result.mime ?? file.type });
           }
           onChange([...attachments, ...uploaded]);
         } catch (error) {
