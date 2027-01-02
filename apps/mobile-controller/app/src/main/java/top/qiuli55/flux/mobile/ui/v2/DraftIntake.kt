@@ -236,10 +236,28 @@ private fun String.comparisonText() = trimEnd('。', '！', '!').replaceFirst(po
 private val latinPart = Regex("""[a-zA-Zａ-ｚＡ-Ｚ][a-zA-Zａ-ｚＡ-Ｚ0-9０-９_#+./-]*""")
 private fun String.latinParts() = latinPart.findAll(this).map { it.value.trimEnd('.') }.toList()
 
+// In English, comparing every word would interrupt ordinary speech. Look for
+// initials, identifiers and names capitalized beyond the start of a sentence.
+private fun List<String>.nameHints(): List<String> = filterIndexed { index, word ->
+    if (word.length == 1) {
+        // Spelled-out initials such as "R P C", but not the pronoun "I".
+        word[0].isUpperCase() && (getOrNull(index - 1)?.singleOrNull()?.isUpperCase() == true ||
+            getOrNull(index + 1)?.singleOrNull()?.isUpperCase() == true)
+    } else {
+        (index > 0 && word.first().isUpperCase()) || word.drop(1).any { !it.isLowerCase() }
+    }
+}
+
 private fun differentNames(first: String, other: String): Boolean {
     val mixed = first.any { it in '\u4e00'..'\u9fff' } || other.any { it in '\u4e00'..'\u9fff' }
-    if (!mixed && !(latinPart.matches(first) && latinPart.matches(other))) return false
-    return first.latinParts() != other.latinParts()
+    val left = first.latinParts()
+    val right = other.latinParts()
+    if (left == right) return false
+    if (mixed || (latinPart.matches(first) && latinPart.matches(other))) return true
+    // Use the same hints for both options. A name may move to the front when
+    // the recognizer drops a lead-in. Keep order and repeated names significant.
+    val names = (left.nameHints() + right.nameHints()).toHashSet()
+    return names.isNotEmpty() && left.filter { it in names } != right.filter { it in names }
 }
 
 private fun needsChoice(first: String, other: String): Boolean {
@@ -317,15 +335,20 @@ internal class SystemDictation(
                 }
             }
 
+    // Some devices expose a voice keyboard but no speech activity. Apply the
+    // same local glossary and noise rules to text from either source.
+    fun interpret(candidates: List<String?>, scores: FloatArray? = null): DictationResult? {
+        val result = dictationResult(candidates, scores, lexicon) ?: return null
+        return result.takeUnless { termTrial && it.candidates.first().isBareCough() }
+    }
+
     override fun parseResult(resultCode: Int, intent: Intent?): DictationResult? {
         if (resultCode != Activity.RESULT_OK || intent == null) return null
         return runCatching {
-            val result = dictationResult(
+            interpret(
                 intent.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty(),
                 intent.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES),
-                lexicon,
             )
-            if (termTrial && result?.candidates?.firstOrNull()?.isBareCough() == true) null else result
         }.getOrNull()
     }
 }

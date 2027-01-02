@@ -1,5 +1,5 @@
 import { API_BASE, CLOUD_BASE_URL } from "./base";
-import { getAuth, refreshAuth } from "./auth";
+import { getAuth, refreshAuth, sameAccount } from "./auth";
 import { api } from "./client";
 
 export type BuiltinModelState = "pending" | "retrying" | "ready" | "zero_balance" | "rate_limited" | "blocked" | "disabled" | "unavailable" | "failed";
@@ -155,14 +155,15 @@ export async function fetchBuiltinModelStatus(): Promise<BuiltinModelStatus> {
   try {
     let response = await requestStatus(auth.accessToken, controller.signal);
     if (response.status === 401) {
-      const refreshed = await refreshAuth();
-      if (!refreshed) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
+      const refreshed = await refreshAuth(auth);
+      if (!refreshed || getAuth()?.refreshToken !== refreshed.refreshToken) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
       response = await requestStatus(refreshed.accessToken, controller.signal);
     }
     if (response.status === 401 || response.status === 403) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
     if (response.status === 404 || response.status === 405 || response.status === 501) throw new BuiltinModelsError("当前账号云暂未提供内置模型服务", response.status);
     if (!response.ok) throw new BuiltinModelsError("内置模型状态暂时不可用，请稍后重试", response.status);
     const body = await response.json().catch(() => null) as { data?: unknown } | null;
+    if (!sameAccount(auth, getAuth())) throw new BuiltinModelsError("账号已切换，请重新查询", 401);
     return parseBuiltinModelStatus(body && typeof body === "object" && "data" in body ? body.data : body);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw new BuiltinModelsError("查询内置模型状态超时，请稍后重试");
@@ -185,14 +186,16 @@ async function cloudRequest(path: string, init: RequestInit = {}): Promise<unkno
   }).catch(() => { throw new BuiltinModelsError("无法连接 Flux 账号云，请检查网络后重试"); });
   let response = await send(auth.accessToken);
   if (response.status === 401) {
-    const refreshed = await refreshAuth();
-    if (!refreshed) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
+    const refreshed = await refreshAuth(auth);
+    if (!refreshed || getAuth()?.refreshToken !== refreshed.refreshToken) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
     response = await send(refreshed.accessToken);
   }
   if (response.status === 401 || response.status === 403) throw new BuiltinModelsError("登录已过期，请重新登录", 401);
   if (response.status === 404 || response.status === 405 || response.status === 501) throw new BuiltinModelsError("当前账号云暂未提供内置模型服务", response.status);
   if (!response.ok) throw new BuiltinModelsError("内置模型请求未完成，请检查余额、设备和模型权限", response.status);
-  return response.json().catch(() => { throw new BuiltinModelsError("账号云返回了无法解析的响应", 502); });
+  const result = await response.json().catch(() => { throw new BuiltinModelsError("账号云返回了无法解析的响应", 502); });
+  if (!sameAccount(auth, getAuth())) throw new BuiltinModelsError("账号已切换，请重试", 401);
+  return result;
 }
 
 export async function fetchBuiltinOffers(runtime: string): Promise<BuiltinOffer[]> {

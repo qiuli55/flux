@@ -61,19 +61,25 @@ private fun DictationTermEditor(profile: DictationProfile, dismiss: () -> Unit) 
     // Trial results live only in this editor. Never route them to a draft or
     // include the user's spellings in a speech request.
     var listening by remember { mutableStateOf(false) }
+    var keyboard by remember { mutableStateOf(false) }
     var sample by remember { mutableStateOf<String?>(null) }
+    var fromKeyboard by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val contract = remember(bilingual) { SystemDictation(switchLanguages = bilingual, termTrial = true) }
+    fun showTrial(result: DictationResult?, keyboardInput: Boolean = false) {
+        fromKeyboard = keyboardInput
+        val raw = result?.candidates?.firstOrNull()
+        when {
+            raw.isNullOrBlank() -> notice = "没有收到可用文字，可以重试或手动填写"
+            raw.length > 80 -> notice = "请只说一个名称"
+            raw.looksLikePrivateTerm() -> notice = "这段文字可能含有密钥或个人信息，已忽略"
+            else -> sample = raw
+        }
+    }
     val trial = rememberLauncherForActivityResult(contract) { result ->
         if (listening) {
             listening = false
-            val raw = result?.candidates?.firstOrNull()
-            when {
-                raw.isNullOrBlank() -> notice = "没有收到可用文字，可以重试或手动填写"
-                raw.length > 80 -> notice = "请只说一个名称"
-                raw.looksLikePrivateTerm() -> notice = "这段文字可能含有密钥或个人信息，已忽略"
-                else -> sample = raw
-            }
+            showTrial(result)
         }
     }
     LaunchedEffect(sample, notice) {
@@ -88,7 +94,7 @@ private fun DictationTermEditor(profile: DictationProfile, dismiss: () -> Unit) 
             trial.launch(Unit)
         } catch (_: RuntimeException) {
             listening = false
-            notice = "系统语音识别不可用，请手动填写"
+            keyboard = true
         }
     }
     fun save() {
@@ -134,7 +140,7 @@ private fun DictationTermEditor(profile: DictationProfile, dismiss: () -> Unit) 
                 if (raw == null) {
                     Label(notice ?: "已内置 Codex、GitHub、MCP 等。试说一个名称，结果不会发到对话。", 13f, V2Colors.ink(.78f))
                 } else {
-                    TrialFeedback(raw, spelling.trim(), heard.trim(), terms) {
+                    TrialFeedback(raw, spelling.trim(), heard.trim(), terms, fromKeyboard) {
                         heard = it
                         sample = null
                         error = null
@@ -184,6 +190,18 @@ private fun DictationTermEditor(profile: DictationProfile, dismiss: () -> Unit) 
         confirmButton = { TextButton(onClick = ::save, enabled = !listening) { Label("保存", 14f, V2Colors.accent) } },
         dismissButton = { TextButton(onClick = dismiss) { Label("取消", 14f, V2Colors.ink(.75f)) } },
     )
+    if (keyboard) {
+        KeyboardDictationDialog(
+            contract = contract,
+            onDismiss = { keyboard = false },
+            onConfirm = { result ->
+                if (keyboard) {
+                    keyboard = false
+                    showTrial(result, keyboardInput = true)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -192,6 +210,7 @@ private fun TrialFeedback(
     spelling: String,
     heard: String,
     terms: List<DictationTerm>,
+    fromKeyboard: Boolean,
     fill: (String) -> Unit,
 ) {
     val word = raw.trimEnd('。', '，', ',', '.', '！', '!', '?', '？').trim()
@@ -201,7 +220,7 @@ private fun TrialFeedback(
     }
     val problem = DictationTerm(spelling, word).errorWith(terms)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Label("系统听到「$raw」", 14f, weight = FontWeight.Medium)
+        Label(if (fromKeyboard) "输入法原文「$raw」" else "系统听到「$raw」", 14f, weight = FontWeight.Medium)
         if (suggested != null) Label("听写会建议「$suggested」", 13f, V2Colors.accent)
         when {
             spelling.isEmpty() -> Label("填写英文名称后，可以选用听错的词。", 12f, V2Colors.ink(.68f))

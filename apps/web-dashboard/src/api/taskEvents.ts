@@ -1,4 +1,4 @@
-import { getAccessToken, getAuth, refreshAuth } from "./auth";
+import { type CloudAuth, getAuth, refreshAuth, sameAccount } from "./auth";
 import { API_BASE } from "./base";
 
 /** 一条任务增量事件（SSE 帧 data / 轮询数组元素同构）。 */
@@ -13,16 +13,22 @@ const POLL_LIMIT = 200;
 /** 轮询间隔：账号云中转只做请求-响应，只能靠它把增量拉回来。 */
 const POLL_INTERVAL_MS = 800;
 
-function authHeaders(): Record<string, string> {
-  const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+/** Keep each retry tied to the credentials that opened the stream. */
+async function connectEvents(url: string, accept: string, signal: AbortSignal): Promise<Response> {
+  const auth = getAuth();
+  const connect = (token?: string) => fetch(url, {
+    headers: { Accept: accept, ...(token ? { Authorization: "Bearer " + token } : {}) }, signal,
+  });
+  const response = await connect(auth?.accessToken);
+  if (response.status !== 401 || !auth || signal.aborted) return response;
+  const renewed = await refreshAuth(auth);
+  if (!renewed || signal.aborted || getAuth()?.refreshToken !== renewed.refreshToken) return response;
+  return connect(renewed.accessToken);
 }
 
 async function pollOnce(taskId: string, afterSeq: number, signal: AbortSignal): Promise<TaskStreamEvent[]> {
   const url = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/events?after_seq=${afterSeq}`;
-  const connect = () => fetch(url, { headers: { Accept: "application/json", ...authHeaders() }, signal });
-  let response = await connect();
-  if (response.status === 401 && getAuth() && (await refreshAuth())) response = await connect();
+  const response = await connectEvents(url, "application/json", signal);
   if (!response.ok) throw new Error("任务事件轮询不可用");
   const body = (await response.json()) as { data?: unknown };
   const items = Array.isArray(body.data) ? body.data : [];
@@ -40,16 +46,18 @@ async function pollTaskEvents(
   taskId: string,
   signal: AbortSignal,
   afterSeq: number,
+  owner: CloudAuth | null,
   onEvent: (type: string, event: TaskStreamEvent) => void,
 ) {
   let cursor = afterSeq;
-  while (!signal.aborted) {
+  while (!signal.aborted && sameAccount(owner, getAuth())) {
     let events: TaskStreamEvent[] = [];
     try {
       events = await pollOnce(taskId, cursor, signal);
     } catch {
       if (signal.aborted) return;
     }
+    if (signal.aborted || !sameAccount(owner, getAuth())) return;
     for (const event of events) {
       if (event.seq <= cursor) continue;
       cursor = event.seq;
@@ -95,14 +103,14 @@ export async function streamTaskEvents(
   afterSeq = 0,
 ) {
   const url = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/stream?after_seq=${Math.max(0, afterSeq)}`;
-  const connect = () => {
-    const token = getAccessToken();
-    return fetch(url, { headers: { Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal });
-  };
-  let response = await connect();
-  if (response.status === 401 && getAuth() && await refreshAuth()) response = await connect();
+  const owner = getAuth();
+  const response = await connectEvents(url, "text/event-stream", signal);
+  if (!sameAccount(owner, getAuth())) {
+    await response.body?.cancel();
+    return;
+  }
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
-    await pollTaskEvents(taskId, signal, afterSeq, (type, event) => onEvent(type, event));
+    await pollTaskEvents(taskId, signal, afterSeq, owner, onEvent);
     return;
   }
   const reader = response.body.getReader();
@@ -112,6 +120,10 @@ export async function streamTaskEvents(
     while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (done) return;
+      if (!sameAccount(owner, getAuth())) {
+        await reader.cancel();
+        return;
+      }
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? "";

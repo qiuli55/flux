@@ -1,8 +1,34 @@
 import { useRef, useState } from "react";
+import { getAuth, sameAccount } from "../../api/auth";
 import { api } from "../../api/client";
 import { toast } from "../../app/toast";
 
 export interface AttachmentItem { id: string; name: string; size: number; path?: string; mime?: string }
+
+/** Menu only. Let each composer own its single input, upload state and attachment list. */
+export function ComposerMenu({ busy, disabled, onPick, onOpenTools }: {
+  busy: boolean;
+  disabled?: boolean;
+  onPick: () => void;
+  onOpenTools: () => void;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const select = (action: () => void) => {
+    if (menu.current) menu.current.open = false;
+    action();
+  };
+  return (
+    <details ref={menu} className="s-compose-menu">
+      <summary aria-label="添加附件或工具">+</summary>
+      <div className="s-compose-menu-popover">
+        <button type="button" disabled={busy || disabled} onClick={() => select(onPick)}>
+          {busy ? "正在上传…" : "添加附件"}
+        </button>
+        <button type="button" onClick={() => select(onOpenTools)}>工具与上下文</button>
+      </div>
+    </details>
+  );
+}
 
 export function ComposerAttachmentMenu({ attachments, onChange, onOpenTools, modelSelect }: {
   attachments: AttachmentItem[];
@@ -14,25 +40,21 @@ export function ComposerAttachmentMenu({ attachments, onChange, onOpenTools, mod
   const [busy, setBusy] = useState(false);
   return (
     <div className="s-compose-attachments">
-      <details className="s-compose-menu">
-        <summary aria-label="添加附件或工具">+</summary>
-        <div className="s-compose-menu-popover">
-          <button type="button" disabled={busy} onClick={() => inputRef.current?.click()}>{busy ? "正在上传…" : "添加附件"}</button>
-          <button type="button" onClick={onOpenTools}>工具与上下文</button>
-        </div>
-      </details>
+      <ComposerMenu busy={busy} onPick={() => inputRef.current?.click()} onOpenTools={onOpenTools} />
       <input ref={inputRef} type="file" multiple hidden onChange={async (event) => {
         const files = [...(event.target.files ?? [])];
         event.target.value = "";
         if (!files.length) return;
+        const owner = getAuth();
         setBusy(true);
         try {
           const uploaded: AttachmentItem[] = [];
           for (const file of files.slice(0, Math.max(0, 5 - attachments.length))) {
+            if (!sameAccount(owner, getAuth())) return;
             const result = await api.uploadAttachment(file);
             uploaded.push({ id: result.id, name: result.name, size: result.size, path: result.path, mime: result.mime ?? file.type });
           }
-          onChange([...attachments, ...uploaded]);
+          if (sameAccount(owner, getAuth())) onChange([...attachments, ...uploaded]);
         } catch (error) {
           toast(error instanceof Error ? error.message : "附件上传失败", "error");
         } finally { setBusy(false); }

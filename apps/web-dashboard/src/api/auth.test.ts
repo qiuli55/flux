@@ -129,3 +129,43 @@ it("accepts explicit no-cloud configuration but rejects malformed session respon
   expect(await bootstrapAuth()).toBe("no-cloud");
   await expect(bootstrapAuth(true)).rejects.toThrow("登录状态");
 });
+
+it.each([200, 401, 403])("ignores a stale refresh response (%i) after switching accounts", async (status) => {
+  const { setAuth, getAuth, refreshAuth } = await import("./auth");
+  const next = { accessToken: "next", refreshToken: "another", expiresAt: Date.now() + 30_000, user: { id: "2", username: "two" } };
+  const first = { ...next, refreshToken: "original", user: { id: "1", username: "one" } };
+  setAuth(first);
+  const send = vi.fn(async () => Response.json({ success: status === 200, data: {
+    access_token: "renewed", refresh_token: "rotated", user: first.user,
+  } }, { status }));
+  vi.stubGlobal("fetch", send);
+  const pending = refreshAuth();
+  setAuth(next);
+  await expect(pending).resolves.toBeNull();
+  expect(getAuth()).toEqual(next);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("coalesces only within a session and keeps an old refresh from signing a logged-out user back in", async () => {
+  const { setAuth, clearAuth, getAuth, refreshAuth } = await import("./auth");
+  const first = { accessToken: "one", refreshToken: "old", expiresAt: Date.now() - 1, user: { id: "1", username: "one" } };
+  const second = { ...first, refreshToken: "other", user: { id: "2", username: "two" } };
+  const renewed = (user: typeof first.user) => Response.json({
+    success: true, data: { access_token: "renewed", refresh_token: "next-" + user.id, user },
+  });
+  const send = vi.fn().mockResolvedValueOnce(renewed(first.user)).mockResolvedValueOnce(renewed(second.user))
+    .mockResolvedValueOnce(renewed(second.user));
+  vi.stubGlobal("fetch", send);
+  setAuth(first);
+  const stale = refreshAuth();
+  setAuth(second);
+  const active = Promise.all([refreshAuth(), refreshAuth()]);
+  expect(await stale).toBeNull();
+  expect((await active).map((session) => session?.user)).toEqual([second.user, second.user]);
+  expect(getAuth()?.refreshToken).toBe("next-2");
+  expect(send).toHaveBeenCalledTimes(2);
+  const last = refreshAuth();
+  clearAuth();
+  expect(await last).toBeNull();
+  expect(getAuth()).toBeNull();
+});

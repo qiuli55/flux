@@ -1582,6 +1582,33 @@ def test_get_session_never_overwrites_existing_owner_binding(
         assert configured.cloud_owner_path.read_bytes() == owner_bytes_before
 
 
+def test_logout_replace_denied_preserves_previous_marker(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flux.api.v1.cloud import _has_logged_out, _mark_logged_out
+    from flux.errors import AIOSError
+
+    configured = _cloud_settings(settings)
+    _mark_logged_out(configured)
+    marker = _logout_path(configured)
+    previous = marker.read_bytes()
+
+    def deny_replace(src: Path, dst: Path) -> None:
+        assert src.parent == marker.parent and src != marker and src.is_file()
+        assert dst == marker
+        raise PermissionError("access denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", deny_replace)
+        with pytest.raises(AIOSError) as failed:
+            _mark_logged_out(configured)
+    assert failed.value.code == "logout_marker_write_failed"
+    assert _has_logged_out(configured)
+    assert marker.read_bytes() == previous
+    assert not list(marker.parent.glob(f".{marker.name}.*.tmp"))
+    _mark_logged_out(configured)  # A failed replacement must release the lock.
+
+
 def test_mark_logged_out_concurrent_atomic_unique_temp_files(settings: Settings) -> None:
     """并发调用 _mark_logged_out 使用唯一临时文件，不会因固定 .tmp 名冲突而报 500。"""
     from concurrent.futures import ThreadPoolExecutor

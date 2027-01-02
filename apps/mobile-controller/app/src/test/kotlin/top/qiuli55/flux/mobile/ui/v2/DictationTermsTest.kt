@@ -129,6 +129,48 @@ class DictationTermsTest {
         }
     }
 
+    @Test fun englishPhrasesFlagLostOrConflictingNamesWithoutGuessingASpelling() {
+        for ((a, b) in listOf(
+            "Check Supabase" to "Check Superbase",
+            "Compare Dify and Coze" to "Compare Coze and Dify",
+            "Compare Vite and Vitest" to "Compare Vite and Vite",
+            "Check GraphQL" to "Check Graph Q L",
+            "GraphQL schema" to "Graph Q L schema",
+            "Try Pinecone" to "Try",
+            "Look up foo_id" to "Look up foo_tid",
+            "Use RelayX" to "Use RelayZ",
+            "Check build.yaml" to "Check build.yml",
+            "Read RFC" to "Read RSC",
+            "check gRPC" to "check grpc",
+            "Check Ｖｉｔｅ" to "Check Ｖｉｔｅｓｔ",
+            "check R S C" to "check R P C",
+            "check Q star" to "check Q S",
+        )) {
+            for (pair in listOf(listOf(a, b), listOf(b, a))) {
+                assertEquals(pair.toString(), DictationResult(pair, true), dictationResult(pair, scores))
+            }
+        }
+    }
+
+    @Test fun englishFillerAndSentenceCapitalizationDoNotInterruptAnUnchangedName() {
+        for ((a, b) in listOf(
+            "Check Supabase" to "Please check Supabase.",
+            "Check GraphQL now" to "Look at GraphQL now",
+            "GraphQL response" to "a GraphQL response.",
+            "Pinecone status" to "check Pinecone status",
+            "Check Dify now." to "Check Dify now",
+            "How is your day" to "how was your day",
+            "Try the new tool" to "Try a new tool",
+            "I think so" to "we think so",
+            "How do I do this" to "How do we do this",
+            "I am here" to "I am near",
+        )) {
+            for (pair in listOf(listOf(a, b), listOf(b, a))) {
+                assertEquals(pair.toString(), DictationResult(pair, false), dictationResult(pair, scores))
+            }
+        }
+    }
+
     @Test fun surroundingWordsDoNotForceReviewWhenTheUnlistedNameIsUnchanged() {
         for ((a, b) in listOf(
             "查下Vite" to "查一下Vite", "我用Coze" to "我用 Coze。",

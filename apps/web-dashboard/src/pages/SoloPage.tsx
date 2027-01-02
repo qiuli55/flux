@@ -7,13 +7,13 @@
  *
  * 不显示完成百分比：阶段内剩余工作量无法测量，只报事实（第几步 / 共几步）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { ApiError } from "../api/client";
-import { buildLoginUrl, getAuth } from "../api/auth";
+import { buildLoginUrl, getAuth, sameAccount } from "../api/auth";
 import type {
   AgentHandle,
   Change,
@@ -57,7 +57,7 @@ import { composerAction } from "../components/solo/composerState";
 import { BUILTIN_ROLES, ROLE_LABELS, STATE_LABELS, toCreateRequest } from "../data/team";
 import { agentDisplayName } from "../utils/agentDisplayName";
 import { useBuiltinModelSelection } from "../components/solo/useBuiltinModelSelection";
-import { ComposerAttachmentMenu } from "../components/solo/ComposerAttachmentMenu";
+import { ComposerMenu } from "../components/solo/ComposerAttachmentMenu";
 
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   pending: "待执行",
@@ -157,9 +157,9 @@ function draftStorageKey(taskId: string | null, projectId: string | null = null)
   return `${DRAFT_STORAGE_PREFIX}.${encodeURIComponent(account)}.${taskId ? `task.${encodeURIComponent(taskId)}` : `new.${encodeURIComponent(projectId ?? "default")}`}`;
 }
 
-function readDraft(taskId: string | null, projectId: string | null = null): SavedDraft {
+function readDraft(key: string): SavedDraft {
   try {
-    const value = JSON.parse(window.localStorage.getItem(draftStorageKey(taskId, projectId)) ?? "null") as Partial<SavedDraft> | null;
+    const value = JSON.parse(window.localStorage.getItem(key) ?? "null") as Partial<SavedDraft> | null;
     return {
       text: typeof value?.text === "string" ? value.text : "",
       attachments: Array.isArray(value?.attachments) ? value.attachments.filter((item) =>
@@ -171,9 +171,8 @@ function readDraft(taskId: string | null, projectId: string | null = null): Save
   }
 }
 
-function saveDraft(taskId: string | null, projectId: string | null, draft: SavedDraft): void {
+function saveDraft(key: string, draft: SavedDraft): void {
   try {
-    const key = draftStorageKey(taskId, projectId);
     if (!draft.text && draft.attachments.length === 0) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, JSON.stringify(draft));
   } catch {
@@ -530,7 +529,6 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const desktopMode = Boolean(desktopWorkspace);
   const initializeProject = desktopWorkspace?.initializeProject;
   const selectTask = desktopWorkspace?.selectTask;
-  const clearTask = desktopWorkspace?.clearTask;
   const selectProject = desktopWorkspace?.selectProject;
   const sideState = useSoloSideState();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -541,10 +539,17 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [tasksError, setTasksError] = useState<string | null>(null);
   // 深链 ?task=<id>：文件库「回到那次对话」与自动化运行历史都走这里。
   const [searchParams, setSearchParams] = useSearchParams();
-  const deepTaskId = searchParams.get("task");
+  const deepTaskId = active ? searchParams.get("task") : null;
   const [localTaskId, setTaskId] = useState<string | null>(deepTaskId);
   const taskId = desktopWorkspace ? desktopWorkspace.taskId : localTaskId;
   const requestedTaskId = useRef<string | null>(deepTaskId);
+  const locatingDesktopTask = desktopMode && Boolean(deepTaskId && deepTaskId !== taskId);
+  const clearTaskLocator = useCallback(() => {
+    if (!deepTaskId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("task");
+    setSearchParams(next, { replace: true });
+  }, [deepTaskId, searchParams, setSearchParams]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
   const [botFollowTaskId, setBotFollowTaskId] = useState<string | null>(null);
@@ -563,25 +568,26 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const [changes, setChanges] = useState<Change[]>([]);
   const [assembling, setAssembling] = useState(false);
 
+  const draftScope = draftStorageKey(taskId, projectId);
   const [draft, setDraft] = useState(() => {
-    const saved = readDraft(deepTaskId).text;
-    if (saved) return saved;
-    try { return window.sessionStorage.getItem("flux.solo.login-draft") ?? ""; }
-    catch { return ""; }
+    // Use the actual selection until the desktop workspace resolves the link.
+    // Never persist a linked task's draft under the previous or new task key.
+    const saved = readDraft(draftScope).text;
+    if (saved || desktopMode || !getAuth()) return saved;
+    try {
+      const transfer = JSON.parse(window.sessionStorage.getItem("flux.solo.login-draft") ?? "null") as
+        { taskId?: unknown; text?: unknown } | null;
+      return transfer?.taskId === taskId && typeof transfer.text === "string" ? transfer.text : "";
+    } catch { return ""; }
   });
-  const [attachments, setAttachments] = useState<UploadedAttachment[]>(() => readDraft(deepTaskId).attachments);
+  const [attachments, setAttachments] = useState<UploadedAttachment[]>(() => readDraft(draftScope).attachments);
   useEffect(() => {
     try {
       if (getAuth()) window.sessionStorage.removeItem("flux.solo.login-draft");
     } catch { /* Memory is enough. */ }
   }, []);
-  useEffect(() => {
-    try {
-      if (draft) window.sessionStorage.setItem("flux.solo.login-draft", draft);
-      else window.sessionStorage.removeItem("flux.solo.login-draft");
-    } catch { /* Storage may be unavailable. */ }
-  }, [draft]);
-  const [uploading, setUploading] = useState(false);
+  const [uploadScopes, setUploadScopes] = useState(() => new Set<string>());
+  const uploading = uploadScopes.has(draftScope);
   const [creatingTask, setCreatingTask] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const createRetryRef = useRef<{ content: string; payload: string; projectId: string | null; attachmentIds: string[]; id: string } | null>(null);
@@ -607,12 +613,9 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const sendOperationsRef = useRef(new Set<Promise<void>>());
   const cancelRequestedRef = useRef(false);
   const draftRevisionRef = useRef(0);
-  const draftScopeRef = useRef<string | null>(null);
+  const draftScopeRef = useRef(draftScope);
   const activeTaskIdRef = useRef<string | null>(taskId);
   activeTaskIdRef.current = taskId;
-  const draftSnapshotRef = useRef({ text: draft, attachments });
-  draftSnapshotRef.current = { text: draft, attachments };
-  const draftContextRef = useRef({ taskId, projectId });
   const queueRetryRef = useRef<{
     target: string;
     content: string;
@@ -803,15 +806,16 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   const loadTasks = useCallback(async () => {
     const request = ++taskListRequestRef.current;
     const creationRevision = taskCreationRevisionRef.current;
+    const requested = requestedTaskId.current;
     setTasksLoading(true);
     setTasksError(null);
     try {
       let list = await api.listTasks({ limit: 50 });
       if (request !== taskListRequestRef.current) return;
-      const requested = requestedTaskId.current;
       if (requested && !list.some((item) => item.id === requested)) {
         const selected = await api.getTask(requested);
         if (request !== taskListRequestRef.current) return;
+        if (selected.id !== requested) throw new Error("未找到目标对话");
         list = [selected, ...list];
       }
       const createdDuringRequest = [...createdTasksRef.current.values()]
@@ -819,11 +823,17 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
         .map((entry) => entry.task);
       list = [...createdDuringRequest, ...list];
       setTasks(list);
+      if (requested !== requestedTaskId.current) return;
+      if (desktopMode && requested) {
+        const linked = list.find((item) => item.id === requested);
+        if (!linked) throw new Error("未找到目标对话");
+        openTaskScreenRef.current(linked);
+      }
       if (!desktopMode) setTaskId((current) =>
         requested ?? (current && list.some((item) => item.id === current) ? current : (list[0]?.id ?? null)),
       );
     } catch (error) {
-      if (request !== taskListRequestRef.current) return;
+      if (request !== taskListRequestRef.current || requested !== requestedTaskId.current) return;
       setTasksError(errorMessage(error));
     } finally {
       if (request === taskListRequestRef.current) setTasksLoading(false);
@@ -848,11 +858,15 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
 
   // 深链 ?task=<id>：页面已挂载时再次带入新任务也要切换过去。
   useEffect(() => {
-    if (!deepTaskId) return;
+    if (!deepTaskId) {
+      requestedTaskId.current = null;
+      return;
+    }
+    if (requestedTaskId.current === deepTaskId) return;
     requestedTaskId.current = deepTaskId;
-    setTaskId(deepTaskId);
+    if (!desktopMode) setTaskId(deepTaskId);
     void loadTasks();
-  }, [deepTaskId, loadTasks]);
+  }, [deepTaskId, desktopMode, loadTasks]);
 
   // 单 Agent 模式依赖 DSH 运行时：取一次状态（未启用时输入框禁用）
   useEffect(() => {
@@ -940,22 +954,20 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     queueRequestRef.current += 1;
   }, []);
 
-  // A locator or task switch must not expose another account/task's draft.
-  useEffect(() => {
-    const scope = draftStorageKey(taskId, projectId);
-    if (draftScopeRef.current === scope) {
-      saveDraft(taskId, projectId, { text: draft, attachments });
+  // Switch before paint. Async uploads and failed sends keep the original
+  // storage key even if another account or conversation is now active.
+  useLayoutEffect(() => {
+    if (draftScopeRef.current === draftScope) {
+      saveDraft(draftScope, { text: draft, attachments });
       return;
     }
-    saveDraft(draftContextRef.current.taskId, draftContextRef.current.projectId, draftSnapshotRef.current);
-    draftContextRef.current = { taskId, projectId };
-    draftScopeRef.current = scope;
-    const saved = readDraft(taskId, projectId);
+    draftScopeRef.current = draftScope;
+    const saved = readDraft(draftScope);
     draftRevisionRef.current += 1;
     setDraft(saved.text);
     setAttachments(saved.attachments);
-    setUploading(false);
-  }, [taskId, projectId, draft, attachments]);
+    setQuote(null);
+  }, [draftScope, draft, attachments]);
 
   const reloadQueue = useCallback(async () => {
     const target = taskId;
@@ -1196,11 +1208,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
   /** 进入某个任务详情（传 null 表示新建任务） */
   const openTaskScreen = useCallback((selected: Task) => {
     requestedTaskId.current = null;
+    clearTaskLocator();
     if (selectTask) selectTask(selected);
     else setTaskId(selected.id);
     setQuote(null);
     setMScreen("task");
-  }, [selectTask]);
+  }, [selectTask, clearTaskLocator]);
   openTaskScreenRef.current = openTaskScreen;
 
   const send = useCallback(async () => {
@@ -1216,14 +1229,12 @@ export function SoloPage({ active = true, navigate: _navigate, onOpenWorkspace }
     const payload = quote ? `${QUOTE_PREFIX}「${quote}」
 
 ${content}` : content;
-    const targetProject = target ? (task?.project_id ?? null) : projectId;
     const draftRevision = draftRevisionRef.current;
     const restoreDraft = () => {
-      const scope = draftStorageKey(target || null, targetProject);
-      if (draftScopeRef.current !== scope) {
-        const saved = readDraft(target || null, targetProject);
+      if (draftScopeRef.current !== draftScope) {
+        const saved = readDraft(draftScope);
         const existing = new Set(saved.attachments.map((attachment) => attachment.id));
-        saveDraft(target || null, targetProject, {
+        saveDraft(draftScope, {
           text: saved.text || content,
           attachments: [...sentAttachments.filter((attachment) => !existing.has(attachment.id)), ...saved.attachments],
         });
@@ -1411,7 +1422,7 @@ ${content}` : content;
     } finally {
       if (sendPromiseRef.current === operation) sendPromiseRef.current = null;
     }
-  }, [draft, attachments, quote, stopBusy, uploading, creatingTask, taskId, canQueue, effectiveRunning,
+  }, [draftScope, draft, attachments, quote, stopBusy, uploading, creatingTask, taskId, canQueue, effectiveRunning,
     prefs.runningMessageStrategy, desktopMode, taskFinal, resetStream, reloadQueue, projectId, strategy,
     permissionMode, thinkingCapability, thinkingLevel, taskAgentId, builtin, task]);
 
@@ -2010,18 +2021,14 @@ ${content}` : content;
     requestedTaskId.current = null;
     if (desktopWorkspace) desktopWorkspace.startNewConversation();
     else setTaskId(null);
-    if (deepTaskId) {
-      const next = new URLSearchParams(searchParams);
-      next.delete("task");
-      setSearchParams(next, { replace: true });
-    }
+    clearTaskLocator();
     setMessages([]);
     setHasMore(false);
     setQuote(null);
     setQueue({ supported: false, items: [] });
     setMScreen("task");
     window.setTimeout(() => inputRef.current?.focus(), 120);
-  }, [desktopWorkspace, deepTaskId, searchParams, setSearchParams]);
+  }, [desktopWorkspace, clearTaskLocator]);
 
   useEffect(() => {
     if (!active) return;
@@ -2032,18 +2039,17 @@ ${content}` : content;
       if (intent === "new-task") startNewTask();
       if (intent.startsWith("open-task:")) {
         const id = intent.slice("open-task:".length);
-        requestedTaskId.current = id;
-        if (!desktopMode) setTaskId(id);
+        if (!id) return;
+        // Overview, board, library and automations share one guarded locator.
+        const next = new URLSearchParams(searchParams);
+        next.set("task", id);
+        setSearchParams(next, { replace: true });
         setQuote(null);
         setMScreen("task");
-        void api.getTask(id).then((selected) => {
-          setTasks((previous) => [selected, ...previous.filter((item) => item.id !== id)]);
-          if (requestedTaskId.current === id) selectTask?.(selected);
-        }).catch((error) => toast(errorMessage(error), "error"));
       }
     });
     return () => setSoloIntentHandler(null);
-  }, [active, desktopMode, selectTask, startNewTask]);
+  }, [active, searchParams, setSearchParams, startNewTask]);
 
   const addAttachments = useCallback(async (files: File[]) => {
     if (uploading || files.length === 0) return;
@@ -2059,29 +2065,33 @@ ${content}` : content;
       return;
     }
     if (files.length > remaining) toast(`最多再添加 ${remaining} 个附件`, "error");
-    const target = taskId;
-    const targetProject = projectId;
-    const scope = draftStorageKey(target, targetProject);
-    setUploading(true);
+    const owner = getAuth();
+    if (draftStorageKey(taskId, projectId) !== draftScope) return;
+    setUploadScopes((current) => new Set(current).add(draftScope));
     let added = 0;
     try {
       for (const file of accepted) {
+        // Switching conversations can finish this batch. Switching accounts cannot.
+        if (!sameAccount(owner, getAuth())) break;
         const uploaded = await api.uploadAttachment(file, file.name);
-        if (draftScopeRef.current === scope) {
+        if (draftScopeRef.current === draftScope && sameAccount(owner, getAuth())) {
           setAttachments((current) => [...current, uploaded]);
         } else {
-          const saved = readDraft(target, targetProject);
-          saveDraft(target, targetProject, { ...saved, attachments: [...saved.attachments, uploaded] });
+          const saved = readDraft(draftScope);
+          saveDraft(draftScope, { ...saved, attachments: [...saved.attachments, uploaded] });
         }
         added += 1;
       }
     } catch (error) {
       toast(`${errorMessage(error)}${added > 0 ? `；已上传的 ${added} 个附件已保留` : ""}`, "error");
     } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      setUploadScopes((current) => {
+        const next = new Set(current);
+        next.delete(draftScope);
+        return next;
+      });
     }
-  }, [attachments.length, uploading, taskId, projectId]);
+  }, [attachments.length, uploading, draftScope, taskId, projectId]);
 
   const openChangeInIde = (change: Change) => {
     queueIdeIntent({ kind: "open-change", changeId: change.id });
@@ -2175,6 +2185,28 @@ ${content}` : content;
           <Icon name="layers" /> 工具与上下文
         </button>
       ) : null}
+    </div>
+  );
+
+  const isStop = currentComposerAction === "stop" || currentComposerAction === "stopping";
+  const busy = ["stopping", "uploading", "creating"].includes(currentComposerAction);
+  const composerLabel = {
+    send: "发送", disabled: "发送", stop: "停止", stopping: "正在停止", uploading: "附件上传中", creating: "正在创建对话",
+  }[currentComposerAction];
+  const composerButton = (
+    <div className="compose-actions s-compose-send">
+      <button
+        type="button"
+        className={`btn btn-primary btn-send${isStop ? " is-stop" : ""}`}
+        disabled={currentComposerAction !== "send" && currentComposerAction !== "stop"}
+        aria-label={composerLabel}
+        onClick={() => {
+          if (currentComposerAction === "stop") void stopStreamRun();
+          else if (currentComposerAction === "send") void send();
+        }}
+      >
+        {busy ? <Spinner /> : isStop ? "■" : "↑"}
+      </button>
     </div>
   );
 
@@ -2550,7 +2582,13 @@ ${content}` : content;
             </ul>
           )}
         </nav>
-        <main className="s-main">
+        {locatingDesktopTask ? (
+          <main className="s-main">
+            <div className="s-task-empty" role="status">
+              {tasksError ? "暂时无法打开目标对话，请重试或选择其他对话。" : "正在打开目标对话…"}
+            </div>
+          </main>
+        ) : <main className="s-main">
           <div className="s-crumb">
             {!desktopMode ? <><button
               type="button"
@@ -2986,7 +3024,11 @@ ${content}` : content;
               type="file"
               multiple
               aria-label="选择附件"
-              onChange={(event) => void addAttachments(Array.from(event.target.files ?? []))}
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                void addAttachments(files);
+              }}
             />
             {quote ? (
               <div className="compose-quote">
@@ -3034,7 +3076,14 @@ ${content}` : content;
             />
             {desktopMode ? <div className="s-compose-bottom">
               <div className="s-compose-controls">
-                <ComposerAttachmentMenu attachments={attachments} onChange={setAttachments} onOpenTools={() => setToolsOpen(true)} />
+                <div className="s-compose-attachments">
+                  <ComposerMenu
+                    busy={uploading}
+                    disabled={creatingTask || attachments.length >= MAX_ATTACHMENTS}
+                    onPick={() => fileInputRef.current?.click()}
+                    onOpenTools={() => setToolsOpen(true)}
+                  />
+                </div>
                 <select
                   aria-label="执行 Agent"
                   className="strat-pill solo-agent-select"
@@ -3074,20 +3123,7 @@ ${content}` : content;
                   </select>
                 ) : null}
               </div>
-              <div className="compose-actions s-compose-send">
-              <button
-                type="button"
-                className={`btn btn-primary btn-send${composerAction === "stop" || composerAction === "stopping" ? " is-stop" : ""}`}
-                disabled={composerAction === "disabled" || composerAction === "stopping"}
-                aria-label={composerAction === "stop" ? "停止" : composerAction === "stopping" ? "正在停止" : "发送"}
-                onClick={() => {
-                  if (composerAction === "stop") void stopStreamRun();
-                  else if (composerAction === "send") void send();
-                }}
-              >
-                {composerAction === "stopping" ? <Spinner /> : composerAction === "stop" ? "■" : "↑"}
-              </button>
-              </div>
+              {composerButton}
             </div> : null}
             {!desktopMode ? <div className="s-compose-bar">
               <div className="s-compose-tools">
@@ -3243,9 +3279,14 @@ ${content}` : content;
                   </select>
                   {builtin.loginRequired ? (
                     <button type="button" className="strat-pill" onClick={() => {
-                      try { window.sessionStorage.setItem("flux.solo.login-draft", draft); } catch { /* Keep the in-memory draft. */ }
+                      // A single, intentional login handoff. Ordinary editing
+                      // only writes the account- and task-scoped local draft.
+                      const next = new URL(window.location.href);
+                      if (taskId) next.searchParams.set("task", taskId);
+                      try { window.sessionStorage.setItem("flux.solo.login-draft", JSON.stringify({ taskId, text: draft })); }
+                      catch { /* Keep the in-memory draft. */ }
                       toast("登录后请重新确认发送，当前文字已保留");
-                      window.location.assign(buildLoginUrl(window.location.href));
+                      window.location.assign(buildLoginUrl(next.href));
                     }}>登录 Flux 使用内置模型</button>
                   ) : null}
                   {builtin.selectedOffer && builtin.devices.length > 1 ? (
@@ -3284,25 +3325,12 @@ ${content}` : content;
                   disabled={permissionBusy}
                 /> : null}
               </div>
-              <div className="compose-actions s-compose-send">
-                <button
-                  type="button"
-                  className={`btn btn-primary btn-send${currentComposerAction === "stop" || currentComposerAction === "stopping" ? " is-stop" : ""}`}
-                  disabled={currentComposerAction !== "send" && currentComposerAction !== "stop"}
-                  aria-label={currentComposerAction === "stop" ? "停止" : currentComposerAction === "stopping" ? "正在停止" : currentComposerAction === "uploading" ? "附件上传中" : currentComposerAction === "creating" ? "正在创建对话" : "发送"}
-                  onClick={() => {
-                    if (currentComposerAction === "stop") void stopStreamRun();
-                    else if (currentComposerAction === "send") void send();
-                  }}
-                >
-                  {["stopping", "uploading", "creating"].includes(currentComposerAction) ? <Spinner /> : currentComposerAction === "stop" ? "■" : "↑"}
-                </button>
-              </div>
+              {composerButton}
             </div> : null}
           </div>
             </>
           )}
-        </main>
+        </main>}
 
         <div
           className="side-resize"
@@ -3340,11 +3368,6 @@ ${content}` : content;
             setHasMore(false);
             setTasks((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
             openTaskScreen(created);
-            if (deepTaskId) {
-              const next = new URLSearchParams(searchParams);
-              next.delete("task");
-              setSearchParams(next, { replace: true });
-            }
           }}
         />
       ) : null}

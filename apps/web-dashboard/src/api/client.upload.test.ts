@@ -1,12 +1,49 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { clearAuth, getAuth, setAuth } from "./auth";
 import { api } from "./client";
 
 describe("api uploadAttachment and continueTask", () => {
+  const profile = (id: string) => ({
+    accessToken: "access-" + id, refreshToken: "refresh-" + id,
+    user: { id, username: id }, expiresAt: Date.now() + 600_000,
+  });
+
   afterEach(() => {
+    clearAuth();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("never replays an attachment under a different account after a late 401", async () => {
+    setAuth(profile("original"));
+    const second = profile("second");
+    const send = vi.fn(async () => {
+      setAuth(second);
+      return Response.json({ success: false, message: "expired" }, { status: 401 });
+    });
+    vi.stubGlobal("fetch", send);
+    await expect(api.uploadAttachment(new File(["sample"], "file.txt"))).rejects.toMatchObject({ status: 401 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(getAuth()).toEqual(second);
+  });
+
+  it("retries the same file exactly once after a refresh for the same account", async () => {
+    const owner = profile("original");
+    setAuth(owner);
+    const file = new File(["sample"], "file.txt");
+    const send = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: false }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ success: true, data: {
+        access_token: "renewed", refresh_token: "next", user: owner.user,
+      } }))
+      .mockResolvedValueOnce(Response.json({ success: true, data: { id: "attachment" } }));
+    vi.stubGlobal("fetch", send);
+    await expect(api.uploadAttachment(file)).resolves.toMatchObject({ id: "attachment" });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[1].body).toBe(file);
+    expect(send.mock.calls[2]?.[1].headers.Authorization).toBe("Bearer renewed");
   });
 
   it("uploads raw File bytes without JSON.stringify or application/json Content-Type", async () => {
