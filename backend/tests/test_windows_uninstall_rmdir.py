@@ -24,6 +24,7 @@ pytestmark = pytest.mark.skipif(
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _INSTALLER_NSH = _REPO_ROOT / "apps" / "desktop" / "nsis" / "installer.nsh"
+_SYSTEM_DIR = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
 
 
 def _rmdir_command_from_script() -> str:
@@ -40,8 +41,7 @@ def _rmdir_command_from_script() -> str:
     assert "rmdir /s /q" in command
     call = re.search(r"nsExec::Exec\s+'\$\{FLUX_RMDIR_CMD\} \"%FLUX_RMDIR_TARGET%\"'", text)
     assert call, "installer.nsh 应通过 %FLUX_RMDIR_TARGET% 传递删除目标"
-    system_dir = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
-    return f'{command.replace("$SYSDIR", str(system_dir))} "%FLUX_RMDIR_TARGET%"'
+    return f'{command.replace("$SYSDIR", str(_SYSTEM_DIR))} "%FLUX_RMDIR_TARGET%"'
 
 
 def _run_rmdir(target: Path) -> None:
@@ -62,12 +62,17 @@ def _run_rmdir(target: Path) -> None:
 
 
 def _make_junction(link: Path, target: Path) -> None:
+    # Use one expansion, just like the real uninstall command. Interpolating a
+    # path into /C makes mklink expand a literal %TEMP% before the test begins.
+    cmd = _SYSTEM_DIR / "cmd.exe"
     subprocess.run(
-        ["cmd", "/C", "mklink", "/J", str(link), str(target)],
+        f'"{cmd}" /D /V:OFF /C mklink /J "%FLUX_TEST_LINK%" "%FLUX_TEST_TARGET%"',
+        shell=False,
+        env={**os.environ, "FLUX_TEST_LINK": str(link), "FLUX_TEST_TARGET": str(target)},
         check=True,
         capture_output=True,
-        text=True,
     )
+    assert link.samefile(target)
 
 
 def test_rmdir_s_removes_junction_and_symlink_without_following_target(tmp_path: Path) -> None:
@@ -146,6 +151,25 @@ def test_rmdir_target_with_percent_sequence_is_not_expanded_again(tmp_path: Path
 
     assert not target.exists()
     assert keep.read_text(encoding="utf-8") == "外部目录内容"
+
+
+def test_literal_percent_paths_leave_expanded_neighbor_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLUX_TEST_PART", "expanded")
+    target = tmp_path / "data & %FLUX_TEST_PART%"
+    neighbor = tmp_path / "data & expanded"
+    outside = tmp_path / "keep %FLUX_TEST_PART%"
+    for directory in (target, neighbor, outside):
+        directory.mkdir()
+        (directory / "sample.txt").write_text(directory.name, encoding="utf-8")
+    _make_junction(target / "junction", outside)
+
+    _run_rmdir(target)
+
+    assert not target.exists()
+    for directory in (neighbor, outside):
+        assert (directory / "sample.txt").read_text(encoding="utf-8") == directory.name
 
 
 def test_windows_skills_copy_skips_junction_to_outside(

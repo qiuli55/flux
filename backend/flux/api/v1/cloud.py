@@ -27,6 +27,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from threading import Lock
 from urllib.parse import quote
 
 import httpx
@@ -275,6 +276,12 @@ def _clear_auth_cookies(response: Response, request: Request) -> None:
     )
 
 
+# On Windows, two simultaneous replacements of the same destination can fail
+# with ERROR_ACCESS_DENIED even when both temporary files are unique and closed.
+# Keep the lock around the final filesystem operation only, never network I/O.
+_logout_marker_lock = Lock()
+
+
 def _logged_out_path(settings: Settings) -> Path:
     return settings.cloud_session_path.with_name("cloud-logged-out.json")
 
@@ -301,7 +308,8 @@ def _mark_logged_out(settings: Settings) -> None:
             tmp_path = Path(handle.name)
             handle.write(json.dumps({"logged_out_at": time.time()}))
         os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
+        with _logout_marker_lock:
+            os.replace(tmp_path, path)
     except OSError as exc:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
@@ -317,7 +325,8 @@ def _mark_logged_out(settings: Settings) -> None:
 def _clear_logged_out(settings: Settings) -> None:
     path = _logged_out_path(settings)
     try:
-        path.unlink()
+        with _logout_marker_lock:
+            path.unlink()
     except FileNotFoundError:
         return
     except OSError as exc:  # pragma: no cover - 权限异常等，记账即可
