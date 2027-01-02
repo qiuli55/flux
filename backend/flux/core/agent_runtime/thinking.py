@@ -45,6 +45,17 @@ UNSUPPORTED_MODEL_REASON = "当前模型不支持思考档位"
 DSH_REASON = "内置 DSH 当前模型只支持开启或关闭思考，暂不支持低 / 中 / 高档位"
 #: 密钥库模型必须先选具体模型才能判断是否支持
 NEED_MODEL_REASON = "请先选择具体模型后再设置思考档位"
+#: 请求里出现了四个档位之外的字符串（如 turbo / ultra）：拒绝，不静默当「关闭」
+UNKNOWN_LEVEL_REASON = "无法识别的思考档位"
+#: 报错里回显用户输入的上限：超长 / 恶意输入不能撑爆日志与响应体。
+MAX_ECHO_CHARS = 200
+
+
+def _truncate_echo(value: object) -> object:
+    """回显用截断：字符串超过 ``MAX_ECHO_CHARS`` 只保留前 N 个字符，其余原样。"""
+    if not isinstance(value, str):
+        return value
+    return value[:MAX_ECHO_CHARS]
 
 
 class ThinkingLevel(StrEnum):
@@ -207,10 +218,28 @@ def ensure_thinking_level_supported(
 ) -> str:
     """校验用户选择的档位；不支持时抛中文 ValidationError，绝不静默降级。
 
-    返回规范化后的档位。`关闭` 在任何 runtime 上都能接受（等价于不启用思考），
-    因此即使 runtime 不支持档位，选「关闭」也不会被拒绝。
+    返回规范化后的档位。空值（None / 空白）沿用既有语义，等价于「关闭」；
+    非空但不属于 关闭 / 低 / 中 / 高 的字符串（如 turbo、ultra）直接中文拒绝，
+    不能把未知值偷偷折成「关闭」放行。`关闭` 在任何 runtime 上都能接受。
     """
-    level = normalize_level(requested)
+    text = str(requested if requested is not None else "").strip().lower()
+    if not text:
+        return ThinkingLevel.NONE.value
+    if text not in ALL_LEVELS:
+        # 回显用户输入时截断到 200 字：消息与 details 用同一口径，短输入保持原样。
+        raise ValidationError(
+            f"无法{action}思考档位：{UNKNOWN_LEVEL_REASON}"
+            f"「{text[:MAX_ECHO_CHARS]}」，只支持关闭 / 低 / 中 / 高",
+            details={
+                "runtime": runtime,
+                "model": model,
+                "requested": _truncate_echo(requested),
+                "reason": UNKNOWN_LEVEL_REASON,
+                "supported": False,
+                "levels": list(ALL_LEVELS),
+            },
+        )
+    level = text
     if level == ThinkingLevel.NONE.value:
         return level
     capability = thinking_capability(runtime, model)
@@ -256,6 +285,7 @@ __all__ = [
     "ThinkingCapability",
     "ThinkingLevel",
     "UNKNOWN_RUNTIME_REASON",
+    "UNKNOWN_LEVEL_REASON",
     "UNSUPPORTED_MODEL_REASON",
     "ensure_thinking_level_supported",
     "native_thinking_params",

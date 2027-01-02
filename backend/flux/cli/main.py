@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from flux.config import REPO_ROOT, Settings, get_settings
 from flux.container import Container
+from flux.core.agent_runtime.page_or_design import (
+    classify_page_or_design,
+    delivery_route_instruction,
+)
+from flux.core.artifacts.content import TYPE_DESCRIPTIONS
 from flux.core.mcp.tools import ALL_TOOLS, FORBIDDEN_TOOL_NAMES, TOOLS, ToolContext
+from flux.core.virtual_workspace.path_guard import ensure_not_secret_path
 from flux.db.session import check_database
 from flux.enums import RecoveryResolution, TaskStatus, VirtualChangeStatus
 from flux.errors import (
@@ -107,6 +114,56 @@ def build_parser() -> argparse.ArgumentParser:
     remove = agents_sub.add_parser("remove", help="移除一个 Agent 的接入记录")
     remove.add_argument("agent", help="Agent 名，如 opencode")
 
+    creation = sub.add_parser(
+        "creation",
+        help="创作分区（交互页面 / 设计稿画布 / 文档）：分区查询、路由判定与直发",
+    )
+    creation_sub = creation.add_subparsers(dest="creation_command", required=True)
+    creation_sub.add_parser("zones", help="查看创作三分区职责边界与对应工具")
+    creation_route = creation_sub.add_parser(
+        "route", help="根据用户需求判断应落入哪个创作分区（纯函数，不碰数据库）"
+    )
+    creation_route.add_argument("prompt", help="用户原话或任务描述")
+    creation_route.add_argument(
+        "--previous",
+        choices=["page", "design", "doc"],
+        default=None,
+        help="上一版产物类型（用于识别用户改口纠正）",
+    )
+    creation_list = creation_sub.add_parser("list", help="列出创作分区产物")
+    creation_list.add_argument(
+        "--zone",
+        choices=["page", "doc", "design"],
+        default=None,
+        help="按分区筛选（缺省返回全部三区）",
+    )
+    creation_list.add_argument("--limit", type=int, default=50)
+    creation_publish = creation_sub.add_parser(
+        "publish",
+        help="从本地文件或文本直接发布交互页面（page）或文档（doc）到创作分区",
+    )
+    creation_publish.add_argument(
+        "--zone",
+        choices=["page", "doc"],
+        required=True,
+        help="目标创作分区：page=交互页面（HTML/3D/WebGL/组件），doc=Markdown 文档",
+    )
+    source = creation_publish.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", default=None, help="本地 HTML / Markdown 文件路径")
+    source.add_argument("--workspace-file", default=None, help="工作区相对路径（由服务端读取）")
+    source.add_argument("--content", default=None, help="直接传入正文字符串")
+    creation_publish.add_argument("--title", default=None, help="产物标题（缺省从正文提取）")
+    creation_publish.add_argument("--description", default=None, help="一句话副标题")
+    creation_publish.add_argument("--artifact-id", default=None, help="更新已有产物时传其 id")
+    creation_publish.add_argument("--contract", default=None, help="运行时契约声明")
+    creation_publish.add_argument("--pin", action="store_true", help="发布后钉选")
+    creation_publish.add_argument(
+        "--run-id", default=None, help="当前 Flux Run ID；缺省读 FLUX_RUN_ID"
+    )
+    creation_publish.add_argument(
+        "--token", default=None, help="Agent 接入令牌；缺省读 FLUX_CLI_TOKEN"
+    )
+
     logs = sub.add_parser("logs", help="读取服务日志文件尾部")
     logs.add_argument("--lines", type=int, default=200, help="读取的行数，默认 200")
     logs.add_argument("--file", default=None, help="日志文件路径；缺省读 FLUX_LOG_FILE")
@@ -156,9 +213,13 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None) -> 
 
 
 async def _run(args: argparse.Namespace, settings: Settings) -> tuple[dict[str, Any], int]:
-    # logs 只读文件，不需要装配容器（也就不碰数据库）
+    # logs / creation zones / creation route 不碰数据库，不需要装配容器
     if args.command == "logs":
         return _cmd_logs(args), 0
+    if args.command == "creation" and args.creation_command == "zones":
+        return _cmd_creation_zones(), 0
+    if args.command == "creation" and args.creation_command == "route":
+        return _cmd_creation_route(args), 0
 
     container = Container(settings)
     try:
@@ -194,6 +255,11 @@ async def _run(args: argparse.Namespace, settings: Settings) -> tuple[dict[str, 
             if args.agents_command == "connect":
                 return await _cmd_agents_connect(container, args), 0
             return await _cmd_agents_remove(container, args), 0
+        if args.command == "creation":
+            if args.creation_command == "list":
+                return await _cmd_creation_list(container, args), 0
+            if args.creation_command == "publish":
+                return await _cmd_creation_publish(container, args), 0
     finally:
         await container.dispose()
     raise BadRequestError(f"未知命令：{args.command}")
@@ -372,6 +438,15 @@ async def _cmd_tools_call(container: Container, args: argparse.Namespace) -> dic
                 "granted": sorted(str(scope) for scope in identity.scopes),
             },
         )
+    run_id = getattr(args, "run_id", None) or os.environ.get("FLUX_RUN_ID")
+    if run_id:
+        run = await container.run_repo.get(run_id)
+        if run is None or (run.agent_id and run.agent_id != identity.agent_id):
+            raise PermissionDeniedError(
+                "指定的 run_id 不存在或不属于当前 Agent 身份",
+                details={"run_id": run_id, "agent_id": identity.agent_id},
+            )
+        identity = replace(identity, run_id=run_id)
 
     params = _parse_params(args.params)
     ctx = ToolContext(container=container, identity=identity, tool_name=spec.name)
@@ -545,6 +620,106 @@ async def _cmd_agents_connect(container: Container, args: argparse.Namespace) ->
 async def _cmd_agents_remove(container: Container, args: argparse.Namespace) -> dict[str, Any]:
     await container.installations.remove(args.agent)
     return {"removed": args.agent}
+
+
+# --- creation（创作分区）---
+
+
+def _cmd_creation_zones() -> dict[str, Any]:
+    return {
+        "zones": list(TYPE_DESCRIPTIONS),
+        "routing_rule": (
+            "3D / WebGL / Three.js / Canvas / 动画 / 可交互网页 / 仪表盘 / 小工具 → page；"
+            "静态视觉设计稿 / 画板 / 配色与排版稿 → design；"
+            "Markdown 报告 / 方案 / 规格 / 笔记 → doc。"
+        ),
+    }
+
+
+def _cmd_creation_route(args: argparse.Namespace) -> dict[str, Any]:
+    decision = classify_page_or_design(args.prompt, previous=args.previous)
+    return {
+        "intent": decision.intent.value,
+        "artifact_type": decision.artifact_type,
+        "delivery_label": decision.delivery_label,
+        "tool_hint": decision.tool_hint,
+        "reason": decision.reason,
+        "matched": list(decision.matched),
+        "specified": decision.specified,
+        "correction": decision.correction,
+        "corrected_from": decision.corrected_from.value if decision.corrected_from else None,
+        "needs_clarification": decision.needs_clarification,
+        "question": decision.question,
+        "instruction": delivery_route_instruction(args.prompt, previous=args.previous),
+    }
+
+
+async def _cmd_creation_list(container: Container, args: argparse.Namespace) -> dict[str, Any]:
+    rows = await container.artifacts.list(args.zone)
+    counts: dict[str, int] = {"page": 0, "design": 0, "doc": 0}
+    for row in rows:
+        if row.type in counts:
+            counts[row.type] += 1
+    sliced = rows[: max(1, args.limit)]
+    return {
+        "zone": args.zone or "all",
+        "total": len(rows),
+        "counts": counts,
+        "artifacts": [row.to_dict(include_content=False) for row in sliced],
+    }
+
+
+async def _cmd_creation_publish(container: Container, args: argparse.Namespace) -> dict[str, Any]:
+    spec = TOOLS["artifact.publish"]
+    await container.agents.load_from_db()
+
+    token = args.token or os.environ.get("FLUX_CLI_TOKEN")
+    identity = await container.agent_tokens.authenticate(token)
+    if not identity.has(spec.capability):
+        raise PermissionDeniedError(
+            f"令牌身份缺少能力 {spec.capability}",
+            details={
+                "agent_id": identity.agent_id,
+                "required": str(spec.capability),
+                "granted": sorted(str(scope) for scope in identity.scopes),
+            },
+        )
+    run_id = getattr(args, "run_id", None) or os.environ.get("FLUX_RUN_ID")
+    if run_id:
+        run = await container.run_repo.get(run_id)
+        if run is None or (run.agent_id and run.agent_id != identity.agent_id):
+            raise PermissionDeniedError(
+                "指定的 run_id 不存在或不属于当前 Agent 身份",
+                details={"run_id": run_id, "agent_id": identity.agent_id},
+            )
+        identity = replace(identity, run_id=run_id)
+
+    params: dict[str, Any] = {"type": args.zone}
+    if args.file is not None:
+        ensure_not_secret_path(args.file)
+        file_path = Path(args.file).expanduser()
+        if not file_path.is_file():
+            raise NotFoundError(f"文件不存在：{file_path}", details={"file": str(file_path)})
+        params["content"] = file_path.read_text(encoding="utf-8")
+    elif args.workspace_file is not None:
+        params["file_path"] = args.workspace_file
+    else:
+        params["content"] = args.content
+
+    if args.title:
+        params["title"] = args.title
+    if args.description:
+        params["description"] = args.description
+    if args.artifact_id:
+        params["artifact_id"] = args.artifact_id
+    if args.contract:
+        params["contract"] = args.contract
+    if args.pin:
+        params["pin"] = True
+
+    ctx = ToolContext(container=container, identity=identity, tool_name=spec.name)
+    result = await spec.handler(ctx, params)
+    return {"zone": args.zone, "agent_id": identity.agent_id, "result": result}
 
 
 # --- logs ---

@@ -1,13 +1,14 @@
-import java.util.Properties
-
 // app 模块：Flux 手机端（原生 Android，Kotlin + Jetpack Compose）。
 //
 // 版本说明见根 build.gradle.kts 注释；所有版本号都是固定值，不用动态版本（+）。
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.kotlin.plugin.serialization")
+    alias(libs.plugins.android.application)
+    // FE-20 / FE-00-c：官方 keystore 签名门禁（build-logic 约定插件）。
+    // release 固定使用官方 jks，绝不回落 debug 签名；只跑 debug/测试时不触发。
+    id("flux.android.application")
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -19,9 +20,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // 手机端已装过实验版 vc9（0.3.0 轻量重写），versionCode 必须跨过 9 才能覆盖安装。
-        // 已发布 0.9.19（vc1004），本次提到 0.9.20 / vc1005，保证同签名可直接覆盖升级。
-        versionCode = 1005
-        versionName = "0.9.20"
+        // 首个将纸间设计系统接入正式启动入口的版本。
+        versionCode = 1048
+        versionName = "0.9.63"
     }
 
     buildFeatures {
@@ -29,78 +30,27 @@ android {
         buildConfig = true
     }
 
-    // 固定的分发签名：历史 APK（含 vc57 / 0.9.0）全部用 A 机的 debug keystore
-    // （证书 SHA-256 ec560d8d…）签名，若不固定，各机器会用各自的 ~/.android/debug.keystore，
-    // 导致 OTA 升级时报签名冲突。
-    //
-    // 解析顺序（前者优先）：
-    //   1. 环境变量 FLUX_KEYSTORE_PATH / FLUX_KEYSTORE_PASSWORD / FLUX_KEY_ALIAS / FLUX_KEY_PASSWORD
-    //      （CI 由 secrets 注入）
-    //   2. 本地 gitignored 的 signing.properties（storeFile / storePassword / keyAlias / keyPassword），
-    //      路径可用 FLUX_SIGNING_PROPERTIES 覆盖；该文件永不入库
-    //   3. keystore/flux-release.jks + 历史默认口令（仅当文件存在时生效）
-    // keystore 本身不进仓库（*.jks 已忽略）；CI 通过 FLUX_KEYSTORE_BASE64 还原到 keystore/flux-release.jks。
-    // 找不到分发 keystore 时明确告警并回落 AGP 默认 debug 签名（仅编译验证，不可用于分发/OTA），
-    // 绝不静默换签名。
-    val signingPropertiesFile = rootProject.file(
-        System.getenv("FLUX_SIGNING_PROPERTIES")?.takeIf { it.isNotBlank() } ?: "signing.properties"
-    )
-    val signingProperties = Properties().apply {
-        if (signingPropertiesFile.isFile) {
-            signingPropertiesFile.inputStream().use { load(it) }
-            logger.lifecycle("[FluxUx] loaded signing config from ${signingPropertiesFile.absolutePath}")
-        }
-    }
-
-    fun signingValue(envName: String, propertyName: String, fallback: String): String =
-        System.getenv(envName)?.takeIf { it.isNotBlank() }
-            ?: signingProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
-            ?: fallback
-
-    val defaultKeystore = rootProject.file("keystore/flux-release.jks")
-    val releaseKeystore = rootProject.file(
-        signingValue("FLUX_KEYSTORE_PATH", "storeFile", defaultKeystore.path)
-    )
-    val releaseKeyAlias = signingValue("FLUX_KEY_ALIAS", "keyAlias", "androiddebugkey")
-    val releaseStorePassword = signingValue("FLUX_KEYSTORE_PASSWORD", "storePassword", "android")
-    val releaseKeyPassword = signingValue("FLUX_KEY_PASSWORD", "keyPassword", "android")
-
-    signingConfigs {
-        create("flux") {
-            if (releaseKeystore.isFile) {
-                storeFile = releaseKeystore
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
-        }
-    }
-    val distributionSigning =
-        if (releaseKeystore.isFile) signingConfigs.getByName("flux") else null
-    if (distributionSigning != null) {
-        logger.lifecycle(
-            "[FluxUx] distribution signing enabled: keystore=${releaseKeystore.absolutePath} " +
-                "alias=${releaseKeyAlias}"
-        )
-    } else {
-        logger.warn(
-            "[FluxUx] distribution signing DISABLED: keystore not found at " +
-                "${releaseKeystore.absolutePath}. Falling back to the AGP default debug keystore " +
-                "(usually ~/.android/debug.keystore, generated on demand); such an APK can NOT " +
-                "install as an in-place OTA update. Provide signing.properties or FLUX_KEYSTORE_* " +
-                "env vars to sign with the historically distributed certificate."
-        )
-    }
-
+    // 签名由约定插件 `flux.android.application` 统一处理（FE-20 / FE-00-c）：
+    //   * release 固定 signingConfigs.fluxRelease，只用官方 keystore（默认
+    //     /home/box/.secrets/flux-dist/flux-a-release.jks，可用 FLUX_KEYSTORE_PATH 覆盖）；
+    //   * 口令/别名只从 FLUX_KEYSTORE_PASSWORD / FLUX_KEY_ALIAS / FLUX_KEY_PASSWORD 或
+    //     gitignored 的 signing.properties 读取；
+    //   * release assemble/bundle/package/sign 任务在 keystore 缺失或口令缺失时构建失败，
+    //     绝不回落 debug 签名；debug / 测试 / minifyReleaseWithR8 不触发门禁。
     buildTypes {
         debug {
             isMinifyEnabled = false
-            signingConfig = distributionSigning ?: signingConfigs.getByName("debug")
+            // 沿用约定插件指派的 AGP debug 签名；仅本地/CI 使用，不对外分发。
         }
         release {
-            isMinifyEnabled = false
+            // FE-20：release 开 R8 混淆 + 资源裁剪。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = distributionSigning ?: signingConfigs.getByName("debug")
+            // ENGINEERING 5.7：release 只出 arm64-v8a；只影响 release，debug 与测试不受限。
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
     }
 
@@ -128,37 +78,41 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2024.02.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // 所有版本统一在 gradle/libs.versions.toml 管理。
+    implementation(project(":core:designsystem"))
+    implementation(project(":core:datastore"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    debugImplementation(libs.androidx.compose.ui.tooling)
 
-    implementation("androidx.core:core-ktx:1.12.0")
-    implementation("androidx.activity:activity-compose:1.8.2")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
-    implementation("androidx.navigation:navigation-compose:2.7.7")
-    implementation("androidx.datastore:datastore-preferences:1.0.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.datastore.preferences)
 
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.sse)
+    implementation(libs.okhttp.logging.interceptor)
 
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.android)
 
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
+    testImplementation(libs.mockwebserver)
 
     // Compose UI 测试（JVM / Robolectric）：本机没有可用模拟器，且基线工程没有任何
     // androidTest 基础设施，因此把布局断言放在 :app:testDebugUnitTest 里跑。
     // 均为测试期依赖，不进 APK；compose 版本仍由上面的 BOM 统一约束。
-    testImplementation(platform("androidx.compose:compose-bom:2024.02.01"))
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("androidx.test.ext:junit:1.1.5")
-    testImplementation("org.robolectric:robolectric:4.11.1")
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(libs.robolectric)
     // createComposeRule 需要一个可装载的 ComponentActivity（仅 debug 变体测试用）。
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

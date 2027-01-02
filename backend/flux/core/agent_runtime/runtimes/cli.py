@@ -1,3 +1,4 @@
+# DEPRECATED: legacy direct vendor CLI execution. See docs/AGENT_SDK.md.
 """CliRuntime：Flux 主动拉起外部 CLI Agent（P2-1 §6 + P2-2 §7）。
 
 复用既有 `CliAgentAdapter`（`build_run_argv` / `parse_event`）与平台原语
@@ -41,16 +42,30 @@ except ModuleNotFoundError:  # pragma: no cover - 3.10 用 tomli（见 pyproject
     import tomli as tomllib
 
 from flux.config import Settings
-from flux.core.agent_runtime.claude_account import claude_account_env
+from flux.core.agent_runtime.adapters.acp import ACP_COMMANDS
+from flux.core.agent_runtime.claude_account import (
+    ClaudeAccountService,
+    claude_account_env_with_account,
+)
 from flux.core.agent_runtime.codex_account import (
-    codex_account_home,
+    CodexAccountService,
     codex_proxy_env,
+    primary_codex_account_snapshot,
+    save_refreshed_account_auth,
     sync_account_auth,
 )
-from flux.core.agent_runtime.model_catalog import PROVIDER_TITLES
+from flux.core.agent_runtime.model_catalog import (
+    PROVIDER_CLAUDE_SUBSCRIPTION,
+    PROVIDER_CODEX_SUBSCRIPTION,
+    PROVIDER_TITLES,
+    SUBSCRIPTION_RUNTIMES,
+)
 from flux.core.agent_runtime.platforms import kill_group, secure_file, signal_group_graceful
 from flux.core.agent_runtime.protocol import build_runtime_env, compose_instruction
+from flux.core.agent_runtime.runtimes.acp import AcpSession
+from flux.core.agent_runtime.runtimes.acp_channels import prepare_acp_vault
 from flux.core.agent_runtime.runtimes.base import (
+    ACP_RUNTIMES,
     EVENT_ERROR,
     EVENT_FINAL,
     EVENT_MESSAGE,
@@ -91,6 +106,7 @@ from flux.core.agent_runtime.thinking import (
 from flux.core.billing.sources import resolve_default_model
 from flux.core.event.bus import EventBus, Events
 from flux.core.mcp.auth import AgentTokenService
+from flux.core.permissions.capabilities import ensure_permission_mode_supported
 from flux.core.permissions.modes import normalize_mode, scopes_for_mode
 from flux.core.permissions.risk import LEVEL_HIGH, LEVEL_LOW, LEVEL_PROTECTED, classify_command
 from flux.core.task_engine.approvals import (
@@ -137,6 +153,146 @@ _FATAL_UPSTREAM_HINTS: tuple[str, ...] = (
     "余额",
     "额度",
 )
+
+#: 鉴权失败特征：只有这些才把订阅账号被动标记为 auth_expired（额度/网络不标记）。
+#: 这里只放「自带失败语义、无需额外上下文即可判定」的短语——裸 "401"、裸 "authentication"、
+#: 裸 "oauth token" 这类会误伤普通日志行的形态一律不在此列，改由下面的正则要求上下文。
+_AUTH_UPSTREAM_HINTS: tuple[str, ...] = (
+    "unauthorized",
+    "invalid api key",
+    "invalid_grant",
+    "token expired",
+    "token has expired",
+    "not logged in",
+    "login required",
+    # authentication 必须带失败语义才算鉴权错误（成功/加载/启用类日志不算）。
+    "authentication failed",
+    "authentication failure",
+    "authentication error",
+    "authentication_error",
+    "authentication required",
+    "invalid authentication",
+    "failed to authenticate",
+    "unable to authenticate",
+)
+
+#: 裸 "401" 太宽（端口、耗时、行号、文件计数都会命中）：只有与明确的状态码
+#: 上下文相邻时才算鉴权错误——HTTP 401 / HTTP/1.1 401 / status 401 /
+#: status code 401 / "status":401 这类才算；code 须带 : / = 分隔
+#: （"code: 401"、"status_code: 401"）。裸 error / 裸 code 旁的 401 不算：
+#: "error 401 files failed"、"code 401 files failed"、"exit code 401" 都不带
+#: 状态码语义。真实形态 'API Error: 401 {...authentication_error...}' 靠
+#: authentication_error 强短语命中，不依赖这里。401 须是独立数字——
+#: "HTTP/1.1 40123"、"status 401ms"、"port 40123"、单独的 "401" 都不算。
+#: ("401 Unauthorized" 已被上面的 "unauthorized" 短语覆盖，无需在此重复。)
+_AUTH_STATUS_401_PATTERN = re.compile(
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)401(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*401(?!\w))",
+    re.IGNORECASE,
+)
+
+#: 裸 "oauth token" 同理收紧：必须伴随 expired / invalid / revoked / refresh failed
+#: 等失败语义才算鉴权错误（"oauth token refreshed successfully" 不算）。
+#: 否定语义要排除：失败词（expired / invalid / revoked / refresh failed）前若有
+#: not / never / hasn't 等否定词（允许隔着 yet / been），则不算失败
+#: （"oauth token not expired"、"oauth token is not invalid"、
+#: "oauth token has not been revoked" 都不算）。
+#: 否定只否决这一个失败词、不否决整行——所以 "oauth token not expired; unauthorized"
+#: 仍靠上面的 "unauthorized" 强短语命中，"not logged in" 也绝不会被否定处理误杀。
+_OAUTH_TOKEN_FAILURE_PATTERN = re.compile(
+    r"(?:\boauth[\s_]*token\b[^.\n]{0,32}?(?:expired|invalid|revoked|refresh failed)"
+    r"|\b(?:expired|invalid|revoked|refresh failed)\b[^.\n]{0,32}?\boauth[\s_]*token\b)",
+    re.IGNORECASE,
+)
+
+#: 否定掉的失败词或鉴权短语（"not expired" / "hasn't been revoked" /
+#: "refresh not failed" / "no authentication error"）：
+#: 判定前先把这类片段抹掉，只否决被否定的那个失败词、不否决整行——
+#: "oauth token not expired but refresh failed" 仍靠 refresh failed 命中，
+#: "oauth token not expired; unauthorized" 仍靠 unauthorized 强短语命中，
+#: "no authentication error occurred but token expired" 仍靠 token expired 命中，
+#: "not logged in" 不在抹除之列、绝不会被误杀。
+_NEGATED_FAILURE_PATTERN = re.compile(
+    r"\b(?:not|never|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|wasn['\u2019]t|"
+    r"aren['\u2019]t|doesn['\u2019]t)"
+    r"(?:\s+(?:appear|appears|appearing|seem|seems|yet|been))*\s+"
+    r"(?:expired|invalid|revoked)(?:\s+or\s+revoked)?\b"
+    r"|\brefresh\s+(?:not|never)\s+failed\b",
+    re.IGNORECASE,
+)
+_NEGATED_AUTH_PHRASE_PATTERN = re.compile(
+    r"\b(?:no|never|not(?:\s+an?)?|0)\s+authentication[\s_]+(?:errors?|failures?|failed)\b"
+    r"|\bwithout\s+authentication[\s_]+(?:errors?|failures?)\b"
+    r"|\bauthentication[\s_]+(?:errors?|failures?)\s*[:=]\s*(?:none|false|null|0)\b",
+    re.IGNORECASE,
+)
+_NEGATED_EXPIRY_FLAG_PATTERN = re.compile(
+    r"\b(?:token|oauth(?:[\s_]+token)?)[\s_]+expired\s*[:=]\s*(?:false|no|none|null|0)\b",
+    re.IGNORECASE,
+)
+
+#: 额度 / 限流 / 计费特征：首次运行即探测时写 provider_rate_limited，绝不当成鉴权失效。
+_QUOTA_UPSTREAM_HINTS: tuple[str, ...] = (
+    "usage limit",
+    "insufficient",
+    "quota",
+    "billing",
+    "rate limit",
+    "too many requests",
+    "余额",
+    "额度",
+)
+
+#: 与 401 同理，裸 429 可能是请求 id、文件数、耗时或端口，必须有状态码上下文。
+_QUOTA_STATUS_429_PATTERN = re.compile(
+    r"(?:(?<!\w)(?:https?(?:/[\d.]+)?|status(?:[\s_-]*code)?)[^\w\n]{0,6}?(?<!\w)429(?!\w)"
+    r"|(?<![a-z0-9])code[\"']?\s*[:=]\s*429(?!\w)"
+    r"|(?<!\w)429\s+too\s+many\s+requests\b)",
+    re.IGNORECASE,
+)
+
+
+#: stderr 里裸状态码日志很多：401 必须另有错误语义，且不能是良性级别或计数单位。
+_STDERR_AUTH_ERROR_SEMANTICS = re.compile(
+    r"error|fail|unauthori[sz]ed|authentication|invalid[ _]api[ _]key|invalid_grant|"
+    r"token[ _](?:has[ _])?expired|not logged in|login required",
+    re.IGNORECASE,
+)
+_STDERR_BENIGN_LEVEL = re.compile(r"(?:^|[\s\[=(])(?:INFO|DEBUG|WARN(?:ING)?)(?:$|[\s\]=):])")
+_STDERR_401_COUNTER = re.compile(r"\b401\s*(?:files?|ms|bytes?|items?)\b", re.IGNORECASE)
+
+
+def _stderr_looks_like_auth_failure(text: str, runtime_id: str) -> bool:
+    if _STDERR_BENIGN_LEVEL.search(text) or _STDERR_401_COUNTER.search(text):
+        return False
+    if re.search(r"(?<!\w)401(?!\w)", text) and not _STDERR_AUTH_ERROR_SEMANTICS.search(text):
+        return False
+    return _looks_like_auth_failure(text, runtime_id)
+
+
+def _looks_like_auth_failure(text: str, runtime_id: str = "") -> bool:
+    """判断一段错误文本是不是鉴权失败（额度 / 网络类一律排除）。"""
+    lowered = (text or "").lower()
+    if not lowered:
+        return False
+    lowered = _NEGATED_FAILURE_PATTERN.sub(" ", lowered)
+    lowered = _NEGATED_AUTH_PHRASE_PATTERN.sub(" ", lowered)
+    lowered = _NEGATED_EXPIRY_FLAG_PATTERN.sub(" ", lowered)
+    if _looks_like_quota_failure(lowered):
+        return False
+    if any(hint in lowered for hint in _AUTH_UPSTREAM_HINTS):
+        return True
+    if _AUTH_STATUS_401_PATTERN.search(lowered):
+        return True
+    return bool(_OAUTH_TOKEN_FAILURE_PATTERN.search(lowered))
+
+
+def _looks_like_quota_failure(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(hint in lowered for hint in _QUOTA_UPSTREAM_HINTS) or bool(
+        _QUOTA_STATUS_429_PATTERN.search(lowered)
+    )
+
 
 #: opencode 的日志是 logfmt：`ts=... level=ERROR ... small=false agent=build error.error="..."`
 _LOG_SMALL_RE = re.compile(r"\bsmall=(true|false)\b")
@@ -337,6 +493,7 @@ _SPECS: dict[str, _CliSpec] = {
         binary_env="FLUX_CLAUDE_CODE_CLI_BINARY",
         extra_args=(),
     ),
+    **{name: _CliSpec(name, name, f"FLUX_{name.upper()}_CLI_BINARY", ()) for name in ACP_RUNTIMES},
 }
 
 
@@ -403,7 +560,14 @@ def _pool_key(
     channel_sig = ""
     if channel is not None:
         channel_sig = "|".join(
-            str(getattr(channel, name, "") or "") for name in ("key_id", "provider", "base_url")
+            str(getattr(channel, name, "") or "")
+            for name in (
+                "key_id",
+                "provider",
+                "base_url",
+                "account_identity",
+                "account_revision",
+            )
         )
     return "|".join(
         (
@@ -421,6 +585,14 @@ def _pool_key(
 def _pool_dir_digest(key: str) -> str:
     """把复用键压成短摘要，用作配置目录后缀（同任务多模型各占一份配置）。"""
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+
+
+def _session_scope(runtime_id: str, channel: Any) -> str:
+    if runtime_id not in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE) or channel is None:
+        return f"v2:{runtime_id}"
+    source = getattr(channel, "key_id", "")
+    identity = getattr(channel, "account_identity", "")
+    return f"v2:{_pool_dir_digest(f'{runtime_id}:{source}:{identity}')}"
 
 
 def _pool_acquire(
@@ -553,6 +725,35 @@ async def shutdown_cli_process_pool() -> None:
         logger.info("cli.pool 已清空常驻进程 count=%d", len(entries))
 
 
+def _remember_subscription_account(runtime: Any, config_dir: Path, account_id: str | None) -> None:
+    """把注入时实际用的订阅账号 id 按 config_dir 存到实例上（竞态收口）。
+
+    `prepare` 标记 auth_expired 时只认这份快照，不再二次读 primary——注入与
+    标记之间主账号可能被切换。池化复用同一 config_dir 时快照沿用；重新注入
+    （含切到密钥通道）时覆盖 / 清除。模块级函数而非方法：测试里用
+    SimpleNamespace 假 runtime 直接调 `_write_runtime_config` 也能工作。
+    """
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        store = {}
+        with contextlib.suppress(AttributeError):
+            runtime._subscription_account_by_config_dir = store
+    if account_id:
+        store[str(config_dir)] = account_id
+    else:
+        store.pop(str(config_dir), None)
+
+
+def _recall_subscription_account(runtime: Any, config_dir: Path, *, pop: bool) -> str:
+    """取注入快照的账号 id；非池化（config_dir 不再复用）时顺手清掉防泄漏。"""
+    store = getattr(runtime, "_subscription_account_by_config_dir", None)
+    if not isinstance(store, dict):
+        return ""
+    if pop:
+        return str(store.pop(str(config_dir), "") or "")
+    return str(store.get(str(config_dir), "") or "")
+
+
 class CliRuntime:
     """外部 CLI Agent 的运行时（Codex / OpenCode / Claude Code 共用同一实现）。"""
 
@@ -592,6 +793,9 @@ class CliRuntime:
         self._stderr_threads: dict[str, threading.Thread] = {}
         #: run_id → 已识别的上游致命错误（落终态时作为失败原因，替代「退出码 -9」）
         self._fail_reasons: dict[str, str] = {}
+        #: 本轮 stderr 命中鉴权 / 额度特征（Run 终态据此标记账号或写首次探测结果）
+        self._auth_failed_runs: set[str] = set()
+        self._quota_failed_runs: set[str] = set()
         #: run_id → 原生用量累计（终态时写进 run 记录，供预算报表读取）
         self._usage: dict[str, _RunUsage] = {}
         #: run_id → opencode serve 监听端口（server 模式下不再走 run 子命令）
@@ -608,6 +812,8 @@ class CliRuntime:
         self._pooled_runs: dict[str, _PooledServe] = {}
         #: run_id → 本轮停止标志（池化进程不杀进程，只置位让客户端 abort + 静默）
         self._stop_flags: dict[str, threading.Event] = {}
+        #: config_dir → 注入时实际用的订阅账号 id（prepare 标记只认这份快照）
+        self._subscription_account_by_config_dir: dict[str, str] = {}
 
     # --- AgentRuntime ---
 
@@ -628,12 +834,16 @@ class CliRuntime:
             )
         # 本轮权限模式快照：切换模式只影响下一轮，正在跑的这一轮按启动时的模式跑完
         mode = normalize_mode(getattr(task, "permission_mode", None))
+        if self.runtime_id in ACP_RUNTIMES:
+            ensure_permission_mode_supported(self.runtime_id, mode, action="running")
         # 任务级模型覆盖（移动端切换模型）；留空 = 用 runtime 配置里的默认模型
         model_override = str(getattr(task, "model", "") or "").strip()
         # 计费归因要的是「本轮真实模型」：没覆盖时取 runtime 的配置默认值
         # （opencode 是 opencode.json 顶层 model，codex 是 FLUX_CODEX_MODEL），
         # 它决定消耗哪个套餐的额度。
-        effective_model = model_override or resolve_default_model(self._settings, self.runtime_id)
+        effective_model = model_override
+        if not effective_model and self.runtime_id not in ACP_RUNTIMES:
+            effective_model = resolve_default_model(self._settings, self.runtime_id)
         # 思考档位快照：与权限模式同口径，只影响本轮；不支持的组合在起 Run 前中文拒绝，
         # 不会静默把用户选的「高」当成默认参数跑。
         raw_thinking = str(getattr(task, "thinking_level", "") or "").strip()
@@ -643,6 +853,11 @@ class CliRuntime:
                 self.runtime_id, effective_model, thinking_level, action="执行本轮"
             )
         # 自动化（R6）可给任务指定工作目录；为空时沿用工作区根 / DSH 工作区。
+        provider = getattr(channel, "provider", "")
+        account_runtime = SUBSCRIPTION_RUNTIMES.get(provider)
+        if account_runtime is not None and account_runtime != self.runtime_id:
+            raise ConfigurationError("该订阅账号不支持当前 Agent")
+        session_scope = _session_scope(self.runtime_id, channel)
         workspace = (
             str(getattr(task, "workspace_root", "") or "").strip()
             or self._settings.workspace_root
@@ -685,6 +900,8 @@ class CliRuntime:
         config_dir = run_dir
         if self.runtime_id == RUNTIME_CODEX and task_key:
             config_dir = Path(self._settings.dsh_home).expanduser() / "runs" / f"task-{task_key}"
+            if channel is not None:
+                config_dir = config_dir / session_scope.replace(":", "-")
         elif pool_key:
             # 池化进程按「复用键」固定一个配置目录：进程活着期间配置不变，复用时无需重写。
             # 键里含模式/模型/密钥通道，所以目录名必须带键哈希——同任务换模型要各自
@@ -696,6 +913,7 @@ class CliRuntime:
                 / f"{self.runtime_id}-{_pool_dir_digest(pool_key)}"
             )
         token_id: str | None = None
+        acp_model_ids: tuple[str, ...] = ()
         try:
             run_dir.mkdir(parents=True, exist_ok=True)
             with contextlib.suppress(OSError):
@@ -704,7 +922,13 @@ class CliRuntime:
                 config_dir.mkdir(parents=True, exist_ok=True)
                 with contextlib.suppress(OSError):
                     os.chmod(config_dir, 0o700)
-            if pooled is None:
+            if self.runtime_id in ACP_RUNTIMES:
+                runtime_env = {}
+                if channel is not None:
+                    runtime_env, acp_model_ids = prepare_acp_vault(
+                        self.runtime_id, run_dir, effective_model, channel
+                    )
+            elif pooled is None:
                 # 池化时令牌随进程走（任务级、进程存活期间一直有效）；独占进程仍是每轮一次性
                 token_id, token_raw = await self._issue_token(
                     agent_id, run_id, mode, task_id=task_key if pool_key else ""
@@ -731,7 +955,11 @@ class CliRuntime:
             await self._revoke(token_id)
             raise
 
-        env = {**os.environ}
+        env = (
+            _acp_environment(self.runtime_id, include_login=channel is None)
+            if self.runtime_id in ACP_RUNTIMES
+            else dict(os.environ)
+        )
         env.update(
             build_runtime_env(
                 # 池化进程是任务级常驻：不写死某一轮的 run_id（否则下一轮就是过期 id）。
@@ -747,6 +975,10 @@ class CliRuntime:
             )
         )
         env.update(runtime_env)
+        if provider == PROVIDER_CODEX_SUBSCRIPTION:
+            env.pop("OPENAI_API_KEY", None)
+            env.pop("CODEX_API_KEY", None)
+            env.pop("OPENAI_BASE_URL", None)
         if self.runtime_id == RUNTIME_CLAUDE_CODE:
             # Claude Code 的原生扩展思考预算：0=关闭，低/中/高对应不同 token 预算。
             # 非 Anthropic 的密钥通道已在 _write_runtime_config 里拒绝，这里只写预算。
@@ -755,7 +987,8 @@ class CliRuntime:
             ).get("MAX_THINKING_TOKENS")
             if claude_budget is not None and thinking_level:
                 env["MAX_THINKING_TOKENS"] = claude_budget
-            if channel is not None:
+            if channel is not None and account_runtime is None:
+                env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
                 # 密钥库通道要压过用户环境里的订阅令牌：ANTHROPIC_API_KEY 与 AUTH_TOKEN 同时
                 # 存在时 Claude Code 的行为由 CLI 决定，这里直接移除，避免"用了 key 却还没生效"。
                 env.pop("ANTHROPIC_AUTH_TOKEN", None)
@@ -763,6 +996,19 @@ class CliRuntime:
                 # 订阅通道：Flux 账号令牌优先于父进程里可能残留的 API Key / 旧令牌。
                 env.pop("ANTHROPIC_API_KEY", None)
                 env.pop("ANTHROPIC_AUTH_TOKEN", None)
+                if account_runtime is not None:
+                    for name in (
+                        "ANTHROPIC_BASE_URL",
+                        "ANTHROPIC_MODEL",
+                        "ANTHROPIC_CUSTOM_HEADERS",
+                        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                        "CLAUDE_CODE_USE_BEDROCK",
+                        "CLAUDE_CODE_USE_VERTEX",
+                        "CLAUDE_CODE_USE_FOUNDRY",
+                    ):
+                        env.pop(name, None)
         # 子进程 cwd 变了但 PWD 仍是 Flux 服务进程的旧值；OpenCode 用它判定项目目录
         # （会话会落到错误 workspace，原生文件工具也会看错仓库），必须同步覆盖。
         env["PWD"] = str(workspace)
@@ -799,10 +1045,11 @@ class CliRuntime:
             # stream-json 双向：每轮一个进程；会话靠 --resume 续聊。
             # 模型留空 = 用 Claude Code 自己的默认（~/.claude/settings.json / ANTHROPIC_MODEL）。
             claude_model = model_override or (self._settings.claude_code_model or "").strip()
-            previous = await self._stored_session(task_key, agent_id)
+            previous = await self._stored_session(task_key, agent_id, scope=session_scope)
             # 会话文件不存在时带 --resume 会让 CLI 直接失败（No conversation found），
             # 所以先确认 jsonl 真在盘上，否则当新会话处理。
-            resume = previous if previous and claude_session_file(previous) else ""
+            config_home = env.get("CLAUDE_CONFIG_DIR")
+            resume = previous if previous and claude_session_file(previous, config_home) else ""
             if previous and not resume:
                 logger.info(
                     "claude 会话文件不存在，改为新建 task=%s session=%s",
@@ -817,12 +1064,31 @@ class CliRuntime:
                 mcp_config=str(run_dir / "claude-mcp.json"),
                 uploads_dir=str(self._settings.uploads_dir),
             )
+        elif self.runtime_id in ACP_RUNTIMES:
+            argv = (self._binary_path(), *ACP_COMMANDS[self.runtime_id][1])
         else:
             argv = self._build_argv(instruction, mode)
         if pooled is not None:
             self._pool_entries[run_id] = pooled
         if pool_key:
             self._pool_keys[run_id] = pool_key
+        # 订阅通道本轮实际注入的账号槽：Run 鉴权失败时据此被动标记 auth_expired。
+        # 只认注入时按 config_dir 存的快照，不二次读 primary（期间主账号可能已
+        # 切换）；池化复用同一 config_dir 沿用快照，非池化取后清除。channel
+        # 非空（密钥通道 / 命名档案）不标记，保持既有语义。
+        subscription_account_id = ""
+        if channel is None and self.runtime_id in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE):
+            subscription_account_id = _recall_subscription_account(
+                self, config_dir, pop=not pool_key
+            )
+        # 密钥通道的探测配置版本快照：Run 终态写首次探测结果时用它丢弃过期结果。
+        key_generation: int | None = None
+        key_id = str(getattr(channel, "key_id", "") or "") if channel is not None else ""
+        key_vault = getattr(getattr(self, "_container", None), "key_vault", None)
+        if key_id and key_vault is not None:
+            with contextlib.suppress(Exception):
+                row = await key_vault.get(key_id)
+                key_generation = int(row.probe_generation or 0)
         return RuntimeLaunch(
             runtime_id=self.runtime_id,
             run_id=run_id,
@@ -835,9 +1101,12 @@ class CliRuntime:
             model=effective_model,
             run_dir=run_dir,
             argv=argv,
+            acp_model_ids=acp_model_ids,
             # 池化时令牌归常驻进程所有，不进本轮 Run 的生命周期（否则本轮结束就被撤销）
             token_id=None if pool_key else token_id,
             channel=channel,
+            subscription_account_id=subscription_account_id,
+            key_generation=key_generation,
             permission_mode=mode,
             thinking_level=thinking_level,
             limits=limits,
@@ -883,7 +1152,7 @@ class CliRuntime:
                     # codex app-server 与 claude stream-json 都要 stdin 管道收发 JSON
                     stdin=(
                         subprocess.PIPE
-                        if self.runtime_id in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE)
+                        if self.runtime_id in (RUNTIME_CODEX, RUNTIME_CLAUDE_CODE, *ACP_RUNTIMES)
                         else None
                     ),
                 )
@@ -1056,6 +1325,8 @@ class CliRuntime:
             return self._supervise_codex_server(process, launch, queue)
         if self.runtime_id == RUNTIME_CLAUDE_CODE:
             return self._supervise_claude_code(process, launch, queue)
+        if self.runtime_id in ACP_RUNTIMES:
+            return self._supervise_acp(process, launch, queue)
         return self._supervise(process, launch, queue)
 
     async def events(self, proc: RuntimeProcess) -> AsyncIterator[RuntimeEvent]:
@@ -1094,11 +1365,15 @@ class CliRuntime:
         override = os.environ.get(self._spec.binary_env)
         if override:
             return override
+        if self.runtime_id in ACP_RUNTIMES:
+            return getattr(self._adapter, "_path", None) or ACP_COMMANDS[self.runtime_id][0]
         return getattr(self._adapter, "_path", None) or self._spec.adapter_name
 
     async def _issue_token(
         self, agent_id: str, run_id: str, mode: str = "normal", *, task_id: str = ""
     ) -> tuple[str | None, str | None]:
+        if self.runtime_id in ACP_RUNTIMES:
+            return None, None
         if not self._settings.dsh_mcp_enabled:
             logger.warning(
                 "%s：MCP 注入已关闭，本次 Run 的 Agent 将看不到项目、也提不了提案",
@@ -1116,11 +1391,7 @@ class CliRuntime:
             # 没有 terminal.execute / file.write 能力位。
             scopes=scopes_for_mode(mode),
             # 池化进程的令牌是任务级（活多久有效多久），独占进程仍是每轮一次性
-            label=(
-                f"{self.runtime_id} task {task_id}（Flux 任务级令牌 / {mode}）"
-                if task_id
-                else f"{self.runtime_id} run {run_id}（Flux 一次性令牌 / {mode}）"
-            ),
+            label=(f"flux-context:task:{task_id}" if task_id else f"flux-context:run:{run_id}"),
         )
         return str(token.id), raw
 
@@ -1145,13 +1416,21 @@ class CliRuntime:
             # 只有 MCP 配置落盘（0600）；模型通道的密钥只进子进程环境，绝不写文件。
             # 先校验通道再写文件：校验失败时不在 run 目录留下含令牌的半成品。
             env: dict[str, str] = {}
-            if channel is not None:
-                provider = str(getattr(channel, "provider", "") or "").strip().lower()
-                if provider != "anthropic":
-                    # Claude Code 走 Anthropic 协议；把它接 OpenAI 兼容端点只会得到
-                    # 一个难懂的 404/401，不如在建 Run 前直接说清楚。
+            provider = str(getattr(channel, "provider", "") or "").strip().lower()
+            if provider == PROVIDER_CLAUDE_SUBSCRIPTION:
+                home = channel.account_home
+                if home is None or not channel.api_key:
+                    raise ConfigurationError("所选 Claude 订阅需要重新登录")
+                config_home = home / "runs" / channel.account_identity[:16]
+                config_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+                env["CLAUDE_CONFIG_DIR"] = str(config_home)
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = channel.api_key
+            elif channel is not None:
+                ac_url = str(getattr(channel, "anthropic_base_url", "") or "").strip()
+                if provider != "anthropic" and not ac_url:
+                    # Claude Code 走 Anthropic / AC 协议；没有配置 AC 格式端点时直接说清楚。
                     raise ConfigurationError(
-                        "Claude Code 只支持 Anthropic 协议的密钥通道",
+                        "Claude Code 只支持 Anthropic / AC 格式端点的密钥通道",
                         details={
                             "provider": provider,
                             "key_id": getattr(channel, "key_id", ""),
@@ -1163,7 +1442,7 @@ class CliRuntime:
                         details={"key_id": getattr(channel, "key_id", "")},
                     )
                 env["ANTHROPIC_API_KEY"] = str(getattr(channel, "api_key", "") or "")
-                base_url = str(getattr(channel, "base_url", "") or "").strip()
+                base_url = ac_url or str(getattr(channel, "base_url", "") or "").strip()
                 if base_url:
                     env["ANTHROPIC_BASE_URL"] = base_url
                 # 置空后由 prepare 移除：订阅令牌不能盖过本次 Run 的密钥库通道
@@ -1171,7 +1450,11 @@ class CliRuntime:
             if channel is None:
                 # 订阅通道：只把 Flux 隔离目录里的长期令牌注入环境，不碰用户全局 ~/.claude。
                 # 有 Flux 登录态时它优先于父进程里可能存在的 ANTHROPIC_* 变量。
-                env.update(claude_account_env(self._settings))
+                account_env, account_id = claude_account_env_with_account(self._settings)
+                env.update(account_env)
+                _remember_subscription_account(self, run_dir, account_id)
+            else:
+                _remember_subscription_account(self, run_dir, None)
             config = run_dir / "claude-mcp.json"
             config.write_text(
                 claude_mcp_config(url, token_raw, run_id, extra_servers=custom_mcp),
@@ -1205,13 +1488,19 @@ class CliRuntime:
             self._secure(config)
             _link_user_assets(user_home, home)
             env = {"CODEX_HOME": str(home)}
-            if channel is None:
+            if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+                account_home = channel.account_home
+                if account_home is None or not sync_account_auth(account_home, home):
+                    raise ConfigurationError("所选 Codex 订阅需要重新登录")
+                _remember_subscription_account(self, run_dir, None)
+            elif channel is None:
                 # 隔离 CODEX_HOME 默认没有 auth.json；把 Flux 账号目录的登录态复制一份进去，
                 # ChatGPT 订阅额度才能生效。密钥库通道（channel）优先，不注入账号。
-                self._inject_account_auth(home)
+                _remember_subscription_account(self, run_dir, self._inject_account_auth(home))
             else:
                 # 密钥只进子进程环境：config.toml 里只写 env_key 变量名
                 env["FLUX_MODEL_API_KEY"] = channel.api_key
+                _remember_subscription_account(self, run_dir, None)
             env.update(codex_proxy_env(self._settings))
             return env
         config = run_dir / "opencode.json"
@@ -1247,18 +1536,25 @@ class CliRuntime:
             )
         return env
 
-    def _inject_account_auth(self, home: Path) -> None:
+    def _inject_account_auth(self, home: Path) -> str | None:
         """把 Flux 账号目录的 ChatGPT 登录态复制进本次 Run 的隔离 CODEX_HOME。
 
         默认供应商（openai / 空）：有账号就注入，订阅额度优先；没有账号则维持原行为
         （OPENAI_API_KEY 或 codex 自带默认），不阻断既有通道。
         显式 `chatgpt` 供应商：没有账号直接报错——否则要等 Run 跑起来才看到「未登录」。
+
+        返回本次实际注入的账号槽 id（未注入 / 旧目录兜底时 None）：(id, home)
+        一次快照，touch 与调用方的 auth_expired 标记都用同一 id，不二次读 primary。
         """
         provider = (self._settings.codex_provider or "").strip().lower()
-        account_home = codex_account_home(self._settings)
+        # 多账号：Run 使用主账号的隔离目录（无账号时退回旧目录）。
+        account_id, account_home = primary_codex_account_snapshot(self._settings)
         if sync_account_auth(account_home, home):
             logger.info("%s：已注入 ChatGPT 账号登录态 account=%s", self.runtime_id, account_home)
-            return
+            # 记录「最近使用」：删掉 primary 时按它挑下一个主账号。
+            if account_id:
+                CodexAccountService(self._settings).touch_last_used(account_id)
+            return account_id
         if provider == "chatgpt":
             raise ConfigurationError(
                 "还没有登录 ChatGPT 账号，无法使用 Codex 订阅额度",
@@ -1267,6 +1563,7 @@ class CliRuntime:
                     "account_home": str(account_home),
                 },
             )
+        return None
 
     def _secure(self, path: Path) -> None:
         # 平台原语：POSIX chmod 0600 / Windows icacls 收权；失败如实记 warning，不静默降级
@@ -1288,6 +1585,65 @@ class CliRuntime:
         except Exception:  # noqa: BLE001 - 读流线程异常也要收尾，不能留 Run 挂起
             logger.exception("cli.run 事件读取失败 run=%s", launch.run_id)
             await self._finalize(launch, DshRunStatus.FAILED, None, "", queue)
+
+    async def _supervise_acp(
+        self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]
+    ) -> None:
+        run_id = launch.run_id
+        chunks: list[str] = []
+        self._supervisor.register_partial_output(run_id, lambda: "".join(chunks))
+
+        async def emit(event_type: str, data: dict[str, Any]) -> None:
+            if event_type == EVENT_MESSAGE:
+                chunks.append(data["text"])
+            event = RuntimeEvent(event_type, run_id, data)
+            await queue.put(event)
+            await self._on_event(
+                event,
+                {
+                    **data,
+                    "run_id": run_id,
+                    "runtime_id": self.runtime_id,
+                    "event_type": event_type,
+                },
+            )
+
+        status = DshRunStatus.FAILED
+        try:
+            previous = (
+                await self._stored_session(launch.task_id, launch.agent_id)
+                if launch.channel is None
+                else ""
+            )
+            session_id, reason = await AcpSession(
+                process, self.runtime_id, emit, vault=launch.channel is not None
+            ).run(
+                cwd=str(Path(launch.cwd).expanduser().resolve()),
+                prompt=launch.instruction,
+                previous=previous,
+                model_ids=launch.acp_model_ids or ((launch.model,) if launch.model else ()),
+                timeout=launch.limits.hard_timeout_seconds if launch.limits else 600.0,
+            )
+            if reason == "end_turn":
+                if session_id and launch.channel is None:
+                    await self._remember_session(launch.task_id, session_id, launch.agent_id)
+                status = DshRunStatus.COMPLETED
+            elif reason == "cancelled":
+                status = DshRunStatus.CANCELLED
+            else:
+                self._fail_reasons[run_id] = f"Agent 本轮提前结束（{reason or '缺少完成状态'}）"
+        except asyncio.CancelledError:
+            raise
+        except (ConfigurationError, OSError, TimeoutError) as exc:
+            self._fail_reasons[run_id] = str(exc) or "ACP 连接超时"
+        except Exception:  # noqa: BLE001 - preserve a terminal state on unexpected ACP frames
+            logger.exception("ACP 会话失败 runtime=%s run=%s", self.runtime_id, run_id)
+            self._fail_reasons[run_id] = "Agent 返回了无法处理的 ACP 消息"
+        finally:
+            await self._stop_process(process)
+        await self._finalize(
+            launch, status, 0 if status == DshRunStatus.COMPLETED else None, "".join(chunks), queue
+        )
 
     async def _supervise_server(
         self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]
@@ -1404,21 +1760,18 @@ class CliRuntime:
             await self._finalize(launch, DshRunStatus.FAILED, None, result.text, queue)
             return
         if result.truncated:
-            # 超时/中止但已有正文：按「截断完成」收尾（产出与会话绑定都保留）
-            logger.warning(
-                "opencode 本轮截断完成 run=%s reason=%s chars=%d",
-                run_id,
-                result.truncated_reason or "unknown",
-                len(result.text),
+            reason = result.truncated_reason or "本轮输出已截断"
+            logger.warning("opencode 本轮中断 run=%s reason=%s", run_id, reason)
+            await self._finalize(
+                launch,
+                DshRunStatus.INTERRUPTED,
+                None,
+                result.text,
+                queue,
+                truncated_reason=reason,
             )
-        await self._finalize(
-            launch,
-            DshRunStatus.COMPLETED,
-            0,
-            result.text,
-            queue,
-            truncated_reason=result.truncated_reason if result.truncated else "",
-        )
+            return
+        await self._finalize(launch, DshRunStatus.COMPLETED, 0, result.text, queue)
 
     async def _supervise_codex_server(
         self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]
@@ -1460,9 +1813,13 @@ class CliRuntime:
             if delta is not None:
                 await self._record_usage(launch, delta)
 
-        async def on_text(text: str) -> None:
-            texts.append(text)
-            await emit(RuntimeEvent(EVENT_MESSAGE, run_id, {"text": text}), {"type": "text"})
+        async def on_text(text: str, phase: str = "") -> None:
+            if phase != "commentary":
+                texts.append(text)
+            data = {"text": text}
+            if phase:
+                data["phase"] = phase
+            await emit(RuntimeEvent(EVENT_MESSAGE, run_id, data), {"type": "text"})
 
         async def on_thinking(text: str) -> None:
             await emit(RuntimeEvent(EVENT_THINKING, run_id, {"text": text}), {"type": "reasoning"})
@@ -1490,6 +1847,7 @@ class CliRuntime:
         session.bind(
             cwd=launch.cwd,
             on_text=on_text,
+            on_phased_text=on_text,
             on_thinking=on_thinking,
             on_tool=on_tool,
             idle_timeout=(
@@ -1506,10 +1864,13 @@ class CliRuntime:
         )
         # 已生成正文的读取器：看护器超时/取消时据此保留产出，而不是整轮作废
         self._supervisor.register_partial_output(run_id, lambda: "".join(texts))
-        previous = await self._stored_session(launch.task_id, launch.agent_id)
+        scope = _session_scope(self.runtime_id, launch.channel)
+        previous = await self._stored_session(launch.task_id, launch.agent_id, scope=scope)
         # 续聊的 thread 已经积累了多大：恢复接口不返回用量，只能靠上一轮记下来的规模
         previous_tokens = (
-            await self._stored_context_tokens(launch.task_id, launch.agent_id) if previous else 0
+            await self._stored_context_tokens(launch.task_id, launch.agent_id, scope=scope)
+            if previous
+            else 0
         )
         result = await session.run(
             compose_instruction(launch.instruction, launch.permission_mode),
@@ -1520,12 +1881,18 @@ class CliRuntime:
             model_provider=_codex_provider_override(self._settings, launch.channel),
             context_tokens=previous_tokens,
         )
+        if launch.channel is not None and launch.channel.provider == PROVIDER_CODEX_SUBSCRIPTION:
+            account_home = launch.channel.account_home
+            run_home = launch.env.get("CODEX_HOME")
+            if account_home is not None and run_home:
+                save_refreshed_account_auth(run_home, account_home, launch.channel.account_revision)
         if result.thread_id:
             await self._remember_session(
                 launch.task_id,
                 result.thread_id,
                 launch.agent_id,
                 context_tokens=result.context_tokens,
+                scope=scope,
             )
             logger.info(
                 "codex thread 绑定 run=%s task=%s %s thread=%s 上下文=%s tokens",
@@ -1558,9 +1925,7 @@ class CliRuntime:
             ),
             {"type": "turn.completed", "usage": result.usage},
         )
-        await self._finalize(
-            launch, DshRunStatus.COMPLETED, 0, result.text or "".join(texts), queue
-        )
+        await self._finalize(launch, DshRunStatus.COMPLETED, 0, result.text, queue)
 
     async def _supervise_claude_code(
         self, process: Any, launch: RuntimeLaunch, queue: asyncio.Queue[Any]
@@ -1659,7 +2024,12 @@ class CliRuntime:
             uploads_dir=str(self._settings.uploads_dir),
         )
         if result.session_id:
-            await self._remember_session(launch.task_id, result.session_id, launch.agent_id)
+            await self._remember_session(
+                launch.task_id,
+                result.session_id,
+                launch.agent_id,
+                scope=_session_scope(self.runtime_id, launch.channel),
+            )
             logger.info(
                 "claude 会话绑定 run=%s task=%s session=%s",
                 run_id,
@@ -1706,7 +2076,13 @@ class CliRuntime:
         except Exception:  # noqa: BLE001 - 句柄异常不应阻断后续强停
             logger.debug("等待 claude 进程退出失败 run=%s", run_id, exc_info=True)
 
-    async def _stored_session(self, task_id: str | None, agent_id: str | None) -> str:
+    async def _stored_session(
+        self,
+        task_id: str | None,
+        agent_id: str | None,
+        *,
+        scope: str = "",
+    ) -> str:
         """取该任务在当前 Agent + runtime 上记住的外部会话 id；没有/读失败时返回空串。"""
         if not task_id:
             return ""
@@ -1714,7 +2090,7 @@ class CliRuntime:
         if repo is None:
             return ""
         try:
-            return await repo.get(task_id, self.runtime_id, agent_id)
+            return await repo.get(task_id, scope or _session_scope(self.runtime_id, None), agent_id)
         except Exception:  # noqa: BLE001 - 会话绑定不可用时退回每轮新建
             logger.warning(
                 "读取外部会话绑定失败 task=%s agent=%s runtime=%s",
@@ -1725,7 +2101,13 @@ class CliRuntime:
             )
             return ""
 
-    async def _stored_context_tokens(self, task_id: str | None, agent_id: str | None) -> int:
+    async def _stored_context_tokens(
+        self,
+        task_id: str | None,
+        agent_id: str | None,
+        *,
+        scope: str = "",
+    ) -> int:
         """取该任务在当前 Agent + runtime 上记住的会话上下文规模；没有/读失败时返回 0。"""
         if not task_id:
             return 0
@@ -1737,7 +2119,9 @@ class CliRuntime:
             # 未来接入的存储实现没提供该读取口：按「未知」处理，不阻断执行
             return 0
         try:
-            return int(await reader(task_id, self.runtime_id, agent_id) or 0)
+            return int(
+                await reader(task_id, scope or _session_scope(self.runtime_id, None), agent_id) or 0
+            )
         except Exception:  # noqa: BLE001 - 读不到就不压缩，不影响本轮
             logger.warning(
                 "读取会话上下文规模失败 task=%s agent=%s runtime=%s",
@@ -1755,6 +2139,7 @@ class CliRuntime:
         agent_id: str | None,
         *,
         context_tokens: int | None = None,
+        scope: str = "",
     ) -> None:
         """记住本轮实际使用的会话 id（及可选上下文规模），供同一 Agent 的下一轮续聊。"""
         if not task_id or not session_id:
@@ -1765,11 +2150,13 @@ class CliRuntime:
         try:
             if context_tokens is None:
                 # 不报送规模的 runtime（如 opencode）保持原有写入口径
-                await repo.set(task_id, self.runtime_id, session_id, agent_id)
+                await repo.set(
+                    task_id, scope or _session_scope(self.runtime_id, None), session_id, agent_id
+                )
             else:
                 await repo.set(
                     task_id,
-                    self.runtime_id,
+                    scope or _session_scope(self.runtime_id, None),
                     session_id,
                     agent_id,
                     context_tokens=context_tokens,
@@ -1942,6 +2329,11 @@ class CliRuntime:
                         # 日志句柄是二进制追加模式：不转码会在非 ASCII 行上写失败
                         log.write(line.encode("utf-8", "replace"))
                         log.flush()
+                text = line.decode("utf-8", errors="replace")
+                if _stderr_looks_like_auth_failure(text, self.runtime_id):
+                    self._auth_failed_runs.add(launch.run_id)
+                elif _looks_like_quota_failure(text):
+                    self._quota_failed_runs.add(launch.run_id)
                 reason = _upstream_failure(line, self.runtime_id)
                 if reason is not None and launch.run_id not in self._fail_reasons:
                     self._fail_reasons[launch.run_id] = reason
@@ -2009,8 +2401,8 @@ class CliRuntime:
             error = reason or f"{self.runtime_id} CLI 进程以退出码 {exit_code} 结束"
             finish_reason = "upstream_error" if reason else str(exit_code)
         elif truncated_reason:
-            # 超时/被中止但已产出正文：按「截断完成」收尾，产出与会话绑定都保留
             finish_reason = "truncated"
+            error = truncated_reason
         metrics = self._usage.pop(launch.run_id, _RunUsage()).to_dict(
             runtime_id=self.runtime_id, model=launch.model
         )
@@ -2036,6 +2428,21 @@ class CliRuntime:
             # 看护器改写了终态（取消/超时先落定）：本线程算出的失败原因不串进结果
             error = None
             finish_reason = None
+        # 鉴权 / 额度特征只认本轮 stderr 与失败原因；额度、网络类绝不标记 auth_expired。
+        auth_failed = launch.run_id in self._auth_failed_runs or _looks_like_auth_failure(
+            reason or "", self.runtime_id
+        )
+        quota_failed = launch.run_id in self._quota_failed_runs or _looks_like_quota_failure(
+            reason or ""
+        )
+        self._auth_failed_runs.discard(launch.run_id)
+        self._quota_failed_runs.discard(launch.run_id)
+        if final is DshRunStatus.FAILED and auth_failed:
+            self._mark_subscription_auth_expired(launch)
+        # 第一次运行即探测：unprobed 的密钥用本轮真实结果补一条 last_probe（失败不影响 Run）。
+        await self._record_run_probe(
+            launch, final, auth_failed=auth_failed, quota_failed=quota_failed
+        )
         try:
             await self._supervisor.record_metrics(launch.run_id, metrics)
         except Exception:  # noqa: BLE001 - 指标写失败不能改变 Run 终态，但必须留痕
@@ -2070,6 +2477,66 @@ class CliRuntime:
             )
         )
         queue.put_nowait(_SENTINEL)
+
+    def _mark_subscription_auth_expired(self, launch: RuntimeLaunch) -> None:
+        """Run 真实返回鉴权失败时，被动标记本轮注入的订阅账号（不主动探测）。"""
+        account_id = (launch.subscription_account_id or "").strip()
+        if not account_id:
+            return
+        try:
+            if self.runtime_id == RUNTIME_CODEX:
+                CodexAccountService(self._settings).mark_auth_expired(account_id)
+            elif self.runtime_id == RUNTIME_CLAUDE_CODE:
+                ClaudeAccountService(self._settings).mark_auth_expired(account_id)
+        except Exception:  # noqa: BLE001 - 标记失败绝不能影响 Run 终态
+            logger.warning("%s 标记账号 auth_expired 失败 account=%s", self.runtime_id, account_id)
+
+    async def _record_run_probe(
+        self,
+        launch: RuntimeLaunch,
+        status: DshRunStatus,
+        *,
+        auth_failed: bool,
+        quota_failed: bool,
+    ) -> None:
+        """第一次运行即探测：仅对从未探测过的密钥、按启动时的配置版本写回结果。"""
+        if launch.channel is None or launch.key_generation is None:
+            return
+        key_id = str(getattr(launch.channel, "key_id", "") or "")
+        vault = getattr(getattr(self, "_container", None), "key_vault", None)
+        if not key_id or vault is None:
+            return
+        try:
+            row = await vault.get(key_id)
+            if row.last_probe is not None:
+                return
+            result: dict[str, Any] | None = None
+            if status is DshRunStatus.COMPLETED:
+                result = {
+                    "ok": True,
+                    "error_code": None,
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            elif status is DshRunStatus.FAILED and auth_failed:
+                result = {
+                    "ok": False,
+                    "error_code": "provider_auth_error",
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            elif status is DshRunStatus.FAILED and quota_failed:
+                result = {
+                    "ok": False,
+                    "error_code": "provider_rate_limited",
+                    "latency_ms": None,
+                    "model": launch.model,
+                }
+            if result is None:
+                return
+            await vault.record_probe(key_id, result, expected_generation=launch.key_generation)
+        except Exception:  # noqa: BLE001 - 首次探测写入失败不能影响 Run
+            logger.warning("cli.run 首次运行探测写入失败 run=%s key=%s", launch.run_id, key_id)
 
     async def _revoke(self, token_id: str | None) -> None:
         if not token_id or self._token_service is None:
@@ -2465,6 +2932,7 @@ def _copy_skills_tree(src_root: Path, dst_root: Path) -> None:
                 return
 
             if source.is_dir():
+                visited.add(source.resolve())
                 dest.mkdir(parents=True, exist_ok=True)
                 for child in sorted(source.iterdir()):
                     copy_entry(child, dest / child.name)
@@ -2607,8 +3075,17 @@ def _user_mcp_lines(servers: Mapping[str, Any]) -> list[str]:
     for name, spec in servers.items():
         if name == "flux" or not isinstance(spec, dict):
             continue
+        # 设置页的自定义连接器用规范形态 `headers`；Codex 的字段名是 `http_headers`。
+        # 用户自己的 ~/.codex 配置已经是 `http_headers`，不能被改名。
+        normalized = dict(spec)
+        extra_headers = normalized.pop("headers", None)
+        if isinstance(extra_headers, Mapping) and extra_headers:
+            normalized.setdefault(
+                "http_headers",
+                {str(key): str(value) for key, value in extra_headers.items()},
+            )
         table = f"mcp_servers.{_toml_key(str(name))}"
-        body = _toml_table_lines(table, spec)
+        body = _toml_table_lines(table, normalized)
         if body is None:
             logger.warning("用户 codex MCP 配置含不支持的字段类型，跳过 server=%s", name)
             continue
@@ -2677,6 +3154,8 @@ def _codex_provider_override(settings: Settings, channel: Any) -> str:
     provider 与模型同时决定「走哪个通道、扣谁的额度」：只覆盖模型不覆盖 provider，
     从原生 ChatGPT 切到密钥库模型（或反向）时仍会按旧 provider 发请求。
     """
+    if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+        return "openai"
     if channel is not None:
         return _key_provider_id(channel)
     provider = (settings.codex_provider or "").strip().lower()
@@ -2692,6 +3171,8 @@ def _codex_provider_lines(settings: Settings, *, model: str = "", channel: Any =
     `model` 是任务级覆盖；留空用 `FLUX_CODEX_MODEL`，再留空用 codex 自带默认。
     `channel` 非空时由密钥库条目决定 base_url / wire_api / env_key。
     """
+    if getattr(channel, "provider", "") == PROVIDER_CODEX_SUBSCRIPTION:
+        return ['cli_auth_credentials_store = "file"', f"model = {json.dumps(model)}", ""]
     if channel is not None:
         return _codex_channel_lines(channel, model=model)
     provider = (settings.codex_provider or "").strip().lower()
@@ -2829,14 +3310,18 @@ def _opencode_config(
                 details={"key_id": getattr(channel, "key_id", "")},
             )
         provider_id = _key_provider_id(channel)
-        npm = "@ai-sdk/anthropic" if provider == "anthropic" else "@ai-sdk/openai-compatible"
+        openai_url = str(getattr(channel, "base_url", "") or "").strip()
+        ac_url = str(getattr(channel, "anthropic_base_url", "") or "").strip()
+        use_ac = (provider == "anthropic" and not openai_url) or (not openai_url and bool(ac_url))
+        npm = "@ai-sdk/anthropic" if use_ac else "@ai-sdk/openai-compatible"
+        effective_url = (ac_url or openai_url) if use_ac else openai_url
         payload["provider"] = {
             provider_id: {
                 "npm": npm,
                 "name": str(getattr(channel, "label", "") or "")
                 or PROVIDER_TITLES.get(provider, provider),
                 "options": {
-                    "baseURL": str(getattr(channel, "base_url", "") or ""),
+                    "baseURL": effective_url,
                     "apiKey": str(getattr(channel, "api_key", "") or ""),
                 },
                 "models": {configured_model: {"name": configured_model}},
@@ -2888,11 +3373,15 @@ def _opencode_config(
             continue
         remote_url = str(spec.get("url") or "").strip()
         if remote_url:
-            mcp[str(name)] = {
+            entry: dict[str, Any] = {
                 "type": "remote",
                 "url": remote_url,
                 "enabled": True,
             }
+            extra_headers = spec.get("headers")
+            if isinstance(extra_headers, Mapping) and extra_headers:
+                entry["headers"] = {str(key): str(value) for key, value in extra_headers.items()}
+            mcp[str(name)] = entry
     if mcp:
         payload["mcp"] = mcp
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
@@ -2967,6 +3456,50 @@ async def approve_native_command(
         report.rule,
     )
     return outcome == "allowed"
+
+
+def _acp_environment(runtime_id: str, *, include_login: bool = True) -> dict[str, str]:
+    """Give ACP agents their CLI login environment, without Flux server credentials."""
+    common = {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "LC_ALL",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+    login = {
+        "cursor": {"CURSOR_API_KEY"},
+        "antigravity": {"GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"},
+        "kiro": set(),
+        "copilot": {"COPILOT_HOME", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"},
+        "gemini": {
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GOOGLE_CLOUD_LOCATION",
+        },
+    }
+    if include_login:
+        common.update(login[runtime_id], {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"})
+    return {name: os.environ[name] for name in common if name in os.environ}
 
 
 def build_cli_runtime(

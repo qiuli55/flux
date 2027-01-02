@@ -39,11 +39,70 @@ class TaskStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class ModelSource(StrEnum):
+    """一次 Run 的模型来源（内置模型实施单 §7.1）。三者互斥，缺省不推导为付费。
+
+    - NATIVE：沿用 Agent 的原生配置（已登录的官方账号等），不需要密钥库凭据；
+    - BYOK：密钥库里的自备 Key（`tasks.api_key_id`），走原有 `key_vault` 路径；
+    - FLUX：Flux 内置商品（`offer_id` / `price_version`），只经本机受限适配器执行。
+    """
+
+    NATIVE = "native"
+    BYOK = "byok"
+    FLUX = "flux"
+
+
+class SelectionState(StrEnum):
+    """任务当前模型选择的可执行状态（内置模型实施单 §5.3 / §7.1）。
+
+    - READY：选择完整且可用；
+    - NEEDS_RESELECTION：原选择已失效（Key 被删 / 停用、商品下架），必须由用户重选，
+      绝不自动回落成其它来源（尤其不能变成 `flux` 付费）；
+    - UPGRADE_REQUIRED：历史记录缺少来源信息，且当前二进制无法安全解释；
+    - UNSETTLED：来源字段齐全但版本信息缺失，需客户端补齐后才可启动。
+    """
+
+    READY = "ready"
+    NEEDS_RESELECTION = "needs_reselection"
+    UPGRADE_REQUIRED = "upgrade_required"
+    UNSETTLED = "unsettled"
+
+
+class TurnState(StrEnum):
+    """一条用户消息（轮次）的受理与执行状态（内置模型实施单 §7.4）。
+
+    accepted 表示事务已提交、可以出队；draft 表示只存了草稿（`start=false`）。
+    """
+
+    DRAFT = "draft"
+    ACCEPTED = "accepted"
+    QUEUED = "queued"
+    STARTING = "starting"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    #: 授权过期 / 报价变化：保留原消息，等用户重新确认（不产生第二条用户消息）
+    NEEDS_RECONFIRM = "needs_reconfirm"
+
+
+class TurnRetryState(StrEnum):
+    """轮次重试状态：决定是否允许换 Run 重试。
+
+    `not_started` 才能安全重来；`inference_started` 表示已有推理出站，
+    只能查云端请求状态，禁止换 Run 重试（实施单 §8.1 第 6 条）。
+    """
+
+    NONE = "none"
+    NOT_STARTED = "not_started"
+    INFERENCE_STARTED = "inference_started"
+    UNKNOWN = "unknown"
+
+
 class TaskOrigin(StrEnum):
     """对话来源（2026-11-03）：首页的普通对话，或助理页的助理对话。
 
-    助理对话同样是一条真实任务（能跑 Agent、选模型），只是不进首页对话列表，
-    避免助理的工作会话把用户自己的对话挤下去。读取全部对话时默认也会排除它。
+    助理对话使用平台侧模型回复。受托执行由独立的普通任务承载。
     """
 
     CHAT = "chat"
@@ -239,6 +298,30 @@ class MemoryLayer(StrEnum):
     ENVIRONMENT = "environment"
 
 
+class MemoryNoteKind(StrEnum):
+    """结构化项目记忆笔记的类型（参考 Anthropic《The components of agent memory》）。
+
+    同时覆盖成功经验（working_pattern）与踩坑教训（pitfall），以及显式决策、架构与规范，
+    避免「只记失败反而拉低收益」或把流水账塞进长期记忆。
+    """
+
+    WORKING_PATTERN = "working_pattern"
+    PITFALL = "pitfall"
+    DECISION = "decision"
+    ARCHITECTURE = "architecture"
+    CONVENTION = "convention"
+
+
+class MemoryNoteStatus(StrEnum):
+    """项目记忆笔记的生命周期状态（支持证据校验、文件指纹标脏与冲突替代链）。"""
+
+    CANDIDATE = "candidate"
+    VERIFIED = "verified"
+    STALE = "stale"
+    SUPERSEDED = "superseded"
+    ARCHIVED = "archived"
+
+
 class AcceptMode(StrEnum):
     """Supervisor 的准入模式（参考 DeepSeek Super-agent 的三档）。
 
@@ -337,6 +420,8 @@ class Capability(StrEnum):
     #: 只写 Flux 自有计划目录（/opt/flux/plans/），不涉及任何代码写入；
     #: Plan 模式下签发的令牌只带 file.read + plan.write。
     PLAN_WRITE = "plan.write"
+    #: 团队模式：主 Agent 在对话内派子任务（仍受对话开关约束）。
+    TEAM_SPAWN = "team.spawn"
 
 
 class CapabilityKind(StrEnum):

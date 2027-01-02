@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import top.qiuli55.flux.mobile.data.TaskStreamEvent
@@ -25,7 +26,8 @@ import top.qiuli55.flux.mobile.data.TaskStreamEvent
  */
 enum class StreamConnection { IDLE, CONNECTING, LIVE, RECONNECTING, FAILED }
 
-enum class StreamToolStatus { RUNNING, DONE, FAILED }
+enum class StreamToolStatus { RUNNING, DONE, FAILED, STOPPED }
+enum class StreamTextPhase { UNSPECIFIED, COMMENTARY, PARTIAL_ANSWER, FINAL_ANSWER }
 
 /** 阶段类型：思考 / 正文 / 命令组 / 工具组。 */
 enum class StreamStageType { THOUGHT, TEXT, COMMAND, TOOL }
@@ -50,6 +52,7 @@ data class StreamThoughtStage(
 data class StreamTextStage(
     override val id: String,
     val text: String = "",
+    val phase: StreamTextPhase = StreamTextPhase.UNSPECIFIED,
 ) : StreamStage
 
 /** 一次工具调用；同名 `call_id` 的 started / completed 事件合并到同一步。 */
@@ -57,11 +60,26 @@ data class StreamToolStep(
     val id: String,
     val name: String = "tool",
     val detail: String = "",
+    /** 累积输出：后端按同一 `call_id` 持续推 output 增量，这里按追加语义合并。 */
     val output: String = "",
     val status: StreamToolStatus = StreamToolStatus.RUNNING,
     val category: String = "",
     val paths: List<String> = emptyList(),
-)
+) {
+    /** 最后一行非空输出：命令结束后时间线只留这一行，点开才看全部。 */
+    val lastOutputLine: String
+        get() = output.lineSequence().lastOrNull { it.isNotBlank() }?.trim().orEmpty()
+
+    val outputLineCount: Int
+        get() = output.lineSequence().count { it.isNotBlank() }
+
+    /** 运行中要跟进的尾部几行；不足时返回全部。 */
+    fun outputTail(maxLines: Int = 3): List<String> {
+        if (maxLines <= 0) return emptyList()
+        val lines = output.trimEnd('\n').lineSequence().filter { it.isNotBlank() }.toList()
+        return lines.takeLast(maxLines)
+    }
+}
 
 /**
  * 一组连续的工具调用（父级可折叠）。
@@ -97,6 +115,7 @@ data class StreamUiSnapshot(
     val errorLines: List<StreamErrorLine> = emptyList(),
     val connection: StreamConnection = StreamConnection.IDLE,
     val terminalError: String? = null,
+    val connectionError: String? = null,
     val cancelled: Boolean = false,
     val lastSeq: Int = 0,
     val reconnectAttempt: Int = 0,
@@ -107,6 +126,8 @@ data class StreamUiSnapshot(
     /** 本轮结束时间；null 表示仍在进行。 */
     val runEndedAtMs: Long? = null,
     val revision: Int = 0,
+    val runId: String = "",
+    val resultMessageId: String = "",
 ) {
     val thoughtStages: List<StreamThoughtStage>
         get() = stages.filterIsInstance<StreamThoughtStage>()
@@ -154,8 +175,9 @@ internal enum class StreamApply {
     IGNORED,
 }
 
-/** 单段正文上限：长任务不无限堆积。 */
-internal const val STREAM_TEXT_LIMIT = 3000
+/** 单段回复的实时缓冲。旧协议的未标记正文也使用这个上限。 */
+internal const val STREAM_TEXT_LIMIT = 24_000
+private const val STREAM_COMMENTARY_LIMIT = 3000
 
 /** 单段思考上限：思考过程可能很长，收起后仍保留最近一段可回看。 */
 internal const val STREAM_REASONING_LIMIT = 4000
@@ -165,6 +187,12 @@ internal const val STREAM_REASONING_LIMIT = 4000
  * 超出时丢最早的阶段，但始终保留最后一段（可能是正在跑的组/正文）。
  */
 internal const val STREAM_STAGE_LIMIT = 64
+
+/** 单步命令输出上限：只保留尾部，时间线只看最后几行，全量在运行详情里。 */
+internal const val STREAM_TOOL_OUTPUT_LIMIT = 8000
+
+/** 判断「新输出是全量快照」时，旧输出至少要这么长，避免短行碰巧包含导致误判。 */
+private const val SNAPSHOT_MATCH_MIN_CHARS = 24
 
 /**
  * 指数退避：第 1 次重试 1s，之后 2s / 4s / 8s / 15s 封顶。
@@ -184,7 +212,14 @@ internal class TaskStreamReducer(
 ) {
     private var state = StreamUiSnapshot()
     private val pendingText = StringBuilder()
+    private var pendingTextPhase = StreamTextPhase.UNSPECIFIED
     private val pendingReasoning = StringBuilder()
+
+    /**
+     * 命令 stdout 增量：同一 `call_id` 的纯输出事件先攒在这里，跟正文一样由
+     * ViewModel 每 ~33ms flush 一次，避免一行一条重组整页。
+     */
+    private val pendingToolOutput = LinkedHashMap<String, StringBuilder>()
 
     /** 单调递增的阶段 id：重连/续传时不会与已经渲染的 `remember` 撞车。 */
     private var nextStageId = 0
@@ -198,7 +233,8 @@ internal class TaskStreamReducer(
 
     fun snapshot(): StreamUiSnapshot = state
 
-    fun hasPendingDeltas(): Boolean = pendingText.isNotEmpty() || pendingReasoning.isNotEmpty()
+    fun hasPendingDeltas(): Boolean =
+        pendingText.isNotEmpty() || pendingReasoning.isNotEmpty() || pendingToolOutput.isNotEmpty()
 
     private fun newId(prefix: String): String = "$prefix-${nextStageId++}"
 
@@ -220,6 +256,11 @@ internal class TaskStreamReducer(
             // 落定后仍可能收到重连补发的旧增量：丢弃，且不创建新阶段。
             dropPending()
             return StreamApply.IGNORED
+        }
+        val runId = string(event, "run_id")
+        if (runId.isNotBlank() && event.type in RUN_SCOPED_EVENTS) {
+            if (state.runId.isNotBlank() && state.runId != runId) return StreamApply.IGNORED
+            if (state.runId.isBlank()) state = state.copy(runId = runId)
         }
         return when (event.type) {
             "assistant_start" -> {
@@ -253,7 +294,7 @@ internal class TaskStreamReducer(
                     // 思考增量还攒在缓冲里就来了正文：说明思考已经结束，先把它落进时间线，
                     // 否则 flush 时正文会跑到思考前面。
                     flushReasoningOnly()
-                    pendingText.append(text)
+                    bufferText(text, StreamTextPhase.FINAL_ANSWER)
                     // 正文一到就不再显示「正在生成」占位；真正重组等 flush。
                     state = state.copy(
                         liveActive = true,
@@ -267,17 +308,19 @@ internal class TaskStreamReducer(
             "assistant_message" -> {
                 // 这一条回复已经落库：时间线原样保留（思考 / 中途正文 / 命令组 / 最终正文
                 // 都在各自发生的位置），只把进行中的阶段收起，不再把正文从时间线里删掉。
+                if (persistedReplyKind(event) !in FINAL_REPLY_KINDS) return structural { it }
                 val outcome = structural {
                     it.copy(
                         liveActive = false,
                         liveLabel = null,
                         stages = closeAll(it.stages, now()),
                         runEndedAtMs = it.runEndedAtMs ?: now(),
+                        resultMessageId = persistedMessageId(event),
                     )
                 }
                 // 审批 / 计划这类助手消息会在一轮执行中途落库（approvals / plan_tools），
                 // 后面还有 run_event；只有真正的文字回复落库才代表本轮结束，才忽略迟到增量。
-                if (persistedReplyKind(event) in FINAL_REPLY_KINDS) settled = true
+                settled = true
                 outcome
             }
 
@@ -292,7 +335,7 @@ internal class TaskStreamReducer(
                         liveLabel = null,
                         // 保留已经生成的正文：用户至少能看到停在哪
                         terminalError = message,
-                        stages = closeAll(it.stages, now(), failure = true),
+                        stages = closeAll(it.stages, now(), StreamToolStatus.FAILED),
                         runEndedAtMs = it.runEndedAtMs ?: now(),
                     )
                 }
@@ -300,8 +343,11 @@ internal class TaskStreamReducer(
                 outcome
             }
 
-            "run_started" -> startFresh {
-                it.copy(liveLabel = "正在思考…")
+            "run_started" -> if (runId.isNotBlank() && state.runId == runId) {
+                // Runtime 可以在启动接口返回前先发增量；迟到的 run_started 不能清空它。
+                StreamApply.IGNORED
+            } else {
+                startFresh { it.copy(liveLabel = "正在思考…", runId = runId) }
             }
 
             "run_event" -> applyRunEvent(event)
@@ -309,12 +355,30 @@ internal class TaskStreamReducer(
             "run_status", "run_finished" -> {
                 // 先 flush（终态前缓冲的最后一段可能还要给「部分输出」用），再落定。
                 // 时间线保持事件顺序：中途正文与最终正文都留在原位，最终正文仍是最后一块。
+                val rawStatus = if (string(event, "timeout_kind").isNotBlank()) "timeout"
+                    else string(event, "status").trim().lowercase()
+                val truncated = string(event, "finish_reason") == "truncated"
+                val status = when {
+                    rawStatus == "timeout" -> StreamToolStatus.FAILED
+                    truncated -> StreamToolStatus.STOPPED
+                    else -> toolStatus(rawStatus)
+                }
+                if (status == StreamToolStatus.RUNNING) return StreamApply.IGNORED
+                val failure = when {
+                    rawStatus == "timeout" -> "执行超时"
+                    truncated || rawStatus == "interrupted" -> "执行已中断"
+                    status == StreamToolStatus.FAILED -> "执行失败"
+                    else -> null
+                }
                 val outcome = structural {
                     it.copy(
                         liveActive = false,
                         liveLabel = null,
-                        stages = closeAll(it.stages, now()),
+                        stages = closeAll(it.stages, now(), status),
+                        terminalError = it.terminalError ?: failure,
+                        cancelled = it.cancelled || rawStatus in setOf("cancelled", "canceled", "stopped"),
                         runEndedAtMs = it.runEndedAtMs ?: now(),
+                        resultMessageId = persistedMessageId(event).ifBlank { it.resultMessageId },
                     )
                 }
                 settled = true
@@ -347,7 +411,7 @@ internal class TaskStreamReducer(
                 liveLabel = null,
                 cancelled = true,
                 terminalError = null,
-                stages = closeAll(state.stages, now()),
+                stages = closeAll(state.stages, now(), StreamToolStatus.STOPPED),
                 runEndedAtMs = state.runEndedAtMs ?: now(),
             ),
         )
@@ -355,7 +419,7 @@ internal class TaskStreamReducer(
     }
 
     /** 任务已到终态（refresh 兜底）：收起进行中的阶段，完整时间线原样保留供回看。 */
-    fun settleFinished(): StreamUiSnapshot {
+    fun settleFinished(status: String = "completed"): StreamUiSnapshot {
         // refresh 可能连续触发多次：已经收尾且没有新的流式增量时不再产生新 revision，
         // 避免对话页在结束时被无意义地反复重组。正文不再被丢掉，所以这里也不能再拿
         // 「textStages 为空」当幂等条件，否则第二次 settle 会把最后一段正文漏掉。
@@ -363,13 +427,18 @@ internal class TaskStreamReducer(
             return state
         }
         flushInternal()
+        val toolStatus = when (status) {
+            "timeout", "failed" -> StreamToolStatus.FAILED
+            "completed" -> StreamToolStatus.DONE
+            else -> StreamToolStatus.STOPPED
+        }
         settled = true
         state = touch(
             state.copy(
                 liveActive = false,
                 liveLabel = null,
                 // 思考 / 中途正文 / 命令组 / 最终正文都留在时间线原位，只是不再处于「进行中」。
-                stages = closeAll(state.stages, now()),
+                stages = closeAll(state.stages, now(), toolStatus),
                 runEndedAtMs = state.runEndedAtMs ?: now(),
             ),
         )
@@ -390,15 +459,27 @@ internal class TaskStreamReducer(
 
     /** 离开对话页：断开连接，停掉流式光标，但保留已收到的时间线（含正文）。 */
     fun stopStream(): StreamUiSnapshot {
-        dropPending()
+        flushInternal()
         state = touch(
             state.copy(
                 liveActive = false,
                 liveLabel = null,
-                stages = closeAll(state.stages, now()),
                 connection = StreamConnection.IDLE,
                 reconnectAttempt = 0,
-                runEndedAtMs = if (state.runStartedAtMs > 0) state.runEndedAtMs ?: now() else null,
+                connectionError = null,
+            ),
+        )
+        return state
+    }
+
+    /** 切回正在执行中的对话页：若本轮尚未落定，恢复流式活跃态与光标。 */
+    fun resumeRunning(label: String = "正在思考…"): StreamUiSnapshot {
+        if (settled || state.cancelled || state.terminalError != null) return state
+        if (state.liveActive) return state
+        state = touch(
+            state.copy(
+                liveActive = true,
+                liveLabel = if (state.liveText.isBlank() && state.stages.isEmpty()) label else state.liveLabel,
             ),
         )
         return state
@@ -413,6 +494,7 @@ internal class TaskStreamReducer(
         state = touch(
             state.copy(
                 connection = StreamConnection.LIVE,
+                connectionError = null,
                 reconnectAttempt = 0,
             ),
         )
@@ -431,20 +513,16 @@ internal class TaskStreamReducer(
     }
 
     /**
-     * 终态错误（assistant_error 或重连次数耗尽）：保留部分输出，
-     * 连接标记 FAILED，由 UI 提供「重试」。
+     * 重连次数耗尽只代表实时连接失败。本轮状态仍由服务端确认。
      */
     fun onTerminal(message: String): StreamUiSnapshot {
         flushInternal()
-        settled = true
         state = touch(
             state.copy(
                 connection = StreamConnection.FAILED,
-                terminalError = message.ifBlank { "实时连接失败" },
+                connectionError = message.ifBlank { "实时连接已断开" },
                 liveActive = false,
                 liveLabel = null,
-                stages = closeAll(state.stages, now(), failure = true),
-                runEndedAtMs = state.runEndedAtMs ?: now(),
             ),
         )
         return state
@@ -457,7 +535,7 @@ internal class TaskStreamReducer(
         state = touch(
             state.copy(
                 connection = StreamConnection.CONNECTING,
-                terminalError = null,
+                connectionError = null,
                 reconnectAttempt = 0,
             ),
         )
@@ -499,6 +577,34 @@ internal class TaskStreamReducer(
             }
 
             "tool" -> {
+                val callId = string(event, "call_id")
+                val output = string(event, "output")
+                val statusRaw = string(event, "status").trim().lowercase()
+                // 后端 tool_output 增量事件：只有 call_id + output（status=running），
+                // 没有 name/detail，输出按追加语义拼接。
+                val incremental = output.isNotEmpty() &&
+                    string(event, "name").isBlank() &&
+                    string(event, "detail").isBlank() &&
+                    (statusRaw.isBlank() || statusRaw == "running")
+                if (incremental && callId.isNotBlank()) {
+                    val known = state.stages.any { stage ->
+                        stage is StreamToolGroupStage && stage.steps.any { it.id == callId }
+                    }
+                    // 只有输出、没有开始事件的孤儿增量：不新开一个空步骤。
+                    if (!known) return StreamApply.IGNORED
+                    // stdout 逐行到达：只进缓冲，下一次 flush 统一并进那一步，
+                    // 行数再多也不会一条一条重组时间线。
+                    flushTextOnly()
+                    flushReasoningOnly()
+                    pendingToolOutput.getOrPut(callId) { StringBuilder() }.append(output)
+                    state = state.copy(
+                        liveActive = true,
+                        liveLabel = toolLabel(event),
+                        runStartedAtMs = state.runStartedAtMs.takeIf { it > 0 } ?: now(),
+                        runEndedAtMs = null,
+                    )
+                    return StreamApply.BUFFERED
+                }
                 flushInternal()
                 val timestamp = now()
                 state = touch(
@@ -537,7 +643,12 @@ internal class TaskStreamReducer(
                     return StreamApply.BUFFERED
                 }
                 flushReasoningOnly()
-                pendingText.append(text)
+                bufferText(text, when (string(event, "phase")) {
+                    "commentary" -> StreamTextPhase.COMMENTARY
+                    "partial_answer" -> StreamTextPhase.PARTIAL_ANSWER
+                    "final_answer" -> StreamTextPhase.FINAL_ANSWER
+                    else -> StreamTextPhase.UNSPECIFIED
+                })
                 state = state.copy(
                     liveActive = true,
                     liveLabel = null,
@@ -618,11 +729,31 @@ internal class TaskStreamReducer(
         return previous.copy(
             name = name.takeIf { it.isNotBlank() && it != "tool" } ?: previous.name,
             detail = detail.ifBlank { previous.detail },
-            output = output.ifBlank { previous.output },
+            output = mergeOutput(previous.output, output, appendOnly = bool(event, "output_delta")),
             status = if (statusRaw.isBlank()) previous.status else toolStatus(statusRaw),
             category = category.ifBlank { previous.category },
             paths = if (paths.isNotEmpty()) paths else previous.paths,
         )
+    }
+
+    /**
+     * 输出合并：后端对同一 `call_id` 可能推「全量快照」也可能推「追加增量」。
+     *
+     *  - 新输出包含旧输出 → 全量快照（含尾部被裁剪后重新推全量），直接替换；
+     *  - 事件显式标了 `output_delta` → 无条件追加；
+     *  - 其余情况按追加处理：命令 stdout 逐行到达时不会丢行。
+     *
+     * 单步输出有上限，超长命令只保留尾部——时间线本来也只看最后几行。
+     */
+    private fun mergeOutput(previous: String, incoming: String, appendOnly: Boolean): String {
+        if (incoming.isEmpty()) return previous
+        if (previous.isEmpty()) return incoming.takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        if (appendOnly) return (previous + incoming).takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        if (incoming == previous) return previous
+        val snapshot = incoming.startsWith(previous) ||
+            (previous.length >= SNAPSHOT_MATCH_MIN_CHARS && incoming.contains(previous))
+        if (snapshot) return incoming.takeLast(STREAM_TOOL_OUTPUT_LIMIT)
+        return (previous + incoming).takeLast(STREAM_TOOL_OUTPUT_LIMIT)
     }
 
     private fun newStep(callId: String, event: TaskStreamEvent): StreamToolStep = StreamToolStep(
@@ -681,15 +812,22 @@ internal class TaskStreamReducer(
         )
     }
 
-    private fun appendText(stages: List<StreamStage>, text: String): List<StreamStage> {
+    private fun bufferText(text: String, phase: StreamTextPhase) {
+        if (pendingText.isNotEmpty() && pendingTextPhase != phase) flushTextOnly()
+        pendingTextPhase = phase
+        pendingText.append(text)
+    }
+
+    private fun appendText(stages: List<StreamStage>, text: String, phase: StreamTextPhase): List<StreamStage> {
+        val limit = if (phase == StreamTextPhase.COMMENTARY) STREAM_COMMENTARY_LIMIT else STREAM_TEXT_LIMIT
         val last = stages.lastOrNull()
-        if (last is StreamTextStage) {
-            val updated = last.copy(text = (last.text + text).takeLast(STREAM_TEXT_LIMIT))
+        if (last is StreamTextStage && last.phase == phase) {
+            val updated = last.copy(text = (last.text + text).takeLast(limit))
             return stages.dropLast(1) + updated
         }
         // 思考/工具后面重新出现正文：先把上一段收起，再开新的正文段。
         val closed = closeTrailing(stages, now())
-        return closed + StreamTextStage(id = newId("text"), text = text.takeLast(STREAM_TEXT_LIMIT))
+        return closed + StreamTextStage(id = newId("text"), text = text.takeLast(limit), phase = phase)
     }
 
     private fun appendReasoning(stages: List<StreamStage>, text: String): List<StreamStage> {
@@ -707,11 +845,11 @@ internal class TaskStreamReducer(
         return opened.dropLast(1) + thought.copy(text = text.takeLast(STREAM_REASONING_LIMIT))
     }
 
-    /** 收尾：所有阶段都不再处于「正在发生」状态；失败收尾把未完成的步骤标红。 */
+    /** 收尾时保留已经返回的工具结果，尚在执行的步骤按本轮结果结束。 */
     private fun closeAll(
         stages: List<StreamStage>,
         timestamp: Long,
-        failure: Boolean = false,
+        runningStatus: StreamToolStatus = StreamToolStatus.DONE,
     ): List<StreamStage> = stages.map { stage ->
         when (stage) {
             is StreamThoughtStage -> stage.copy(
@@ -724,13 +862,7 @@ internal class TaskStreamReducer(
                     open = false,
                     steps = stage.steps.map { step ->
                         if (step.status == StreamToolStatus.RUNNING) {
-                            step.copy(
-                                status = if (failure) {
-                                    StreamToolStatus.FAILED
-                                } else {
-                                    StreamToolStatus.DONE
-                                },
-                            )
+                            step.copy(status = runningStatus)
                         } else {
                             step
                         }
@@ -762,6 +894,8 @@ internal class TaskStreamReducer(
             block(
                 state.copy(
                     stages = emptyList(),
+                    runId = "",
+                    resultMessageId = "",
                     liveActive = true,
                     liveLabel = null,
                     errorLines = emptyList(),
@@ -781,6 +915,8 @@ internal class TaskStreamReducer(
         state = touch(
             state.copy(
                 stages = emptyList(),
+                runId = "",
+                resultMessageId = "",
                 liveActive = label != null,
                 liveLabel = label,
                 errorLines = emptyList(),
@@ -798,6 +934,8 @@ internal class TaskStreamReducer(
         state = touch(
             state.copy(
                 stages = emptyList(),
+                runId = "",
+                resultMessageId = "",
                 liveActive = false,
                 liveLabel = null,
                 errorLines = emptyList(),
@@ -824,7 +962,7 @@ internal class TaskStreamReducer(
         var next = state
         if (text.isNotEmpty()) {
             next = next.copy(
-                stages = capStages(appendText(next.stages, text)),
+                stages = capStages(appendText(next.stages, text, pendingTextPhase)),
                 liveLabel = null,
                 liveActive = true,
                 runStartedAtMs = next.runStartedAtMs.takeIf { it > 0 } ?: now(),
@@ -839,7 +977,41 @@ internal class TaskStreamReducer(
                 runEndedAtMs = null,
             )
         }
+        if (pendingToolOutput.isNotEmpty()) {
+            var stages = next.stages
+            pendingToolOutput.forEach { (callId, buffer) ->
+                stages = appendToolOutput(stages, callId, buffer.toString())
+            }
+            pendingToolOutput.clear()
+            next = next.copy(stages = capStages(stages))
+        }
         state = touch(next)
+    }
+
+    /**
+     * 把一段 stdout 增量并进对应步骤；找不到那一步（例如阶段已被上限裁掉）就丢弃，
+     * 不能让迟到输出新开一个空步骤。
+     */
+    private fun appendToolOutput(
+        stages: List<StreamStage>,
+        callId: String,
+        chunk: String,
+    ): List<StreamStage> {
+        if (chunk.isEmpty()) return stages
+        val groupIndex = stages.indexOfLast { stage ->
+            stage is StreamToolGroupStage && stage.steps.any { it.id == callId }
+        }
+        if (groupIndex < 0) return stages
+        val group = stages[groupIndex] as StreamToolGroupStage
+        val stepIndex = group.steps.indexOfFirst { it.id == callId }
+        val steps = group.steps.toMutableList()
+        val step = steps[stepIndex]
+        steps[stepIndex] = step.copy(
+            output = mergeOutput(step.output, chunk, appendOnly = true),
+        )
+        return stages.toMutableList().also {
+            it[groupIndex] = settleGroup(group.copy(steps = steps), now())
+        }
     }
 
     /**
@@ -853,7 +1025,7 @@ internal class TaskStreamReducer(
         val nowMs = now()
         state = touch(
             state.copy(
-                stages = capStages(appendText(state.stages, text)),
+                stages = capStages(appendText(state.stages, text, pendingTextPhase)),
                 liveLabel = null,
                 liveActive = true,
                 runStartedAtMs = state.runStartedAtMs.takeIf { it > 0 } ?: nowMs,
@@ -880,6 +1052,7 @@ internal class TaskStreamReducer(
     private fun dropPending() {
         pendingText.setLength(0)
         pendingReasoning.setLength(0)
+        pendingToolOutput.clear()
     }
 
     private fun toolLabel(event: TaskStreamEvent): String =
@@ -904,10 +1077,14 @@ internal class TaskStreamReducer(
     private fun toolStatus(raw: String): StreamToolStatus = when (raw.trim().lowercase()) {
         "completed", "complete", "success", "succeeded", "done" -> StreamToolStatus.DONE
         "error", "failed", "failure" -> StreamToolStatus.FAILED
+        "cancelled", "canceled", "stopped", "interrupted" -> StreamToolStatus.STOPPED
         else -> StreamToolStatus.RUNNING
     }
 
     /** 落库消息的 kind：审批 / 计划 / 交接等中间消息与真正的文字回复要区别对待。 */
+    private fun persistedMessageId(event: TaskStreamEvent): String =
+        ((event.data["message"] as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+
     private fun persistedReplyKind(event: TaskStreamEvent): String =
         runCatching {
             (event.data["message"] as? JsonObject)
@@ -920,6 +1097,13 @@ internal class TaskStreamReducer(
     private fun string(event: TaskStreamEvent, key: String): String =
         runCatching { event.data[key]?.jsonPrimitive?.contentOrNull.orEmpty() }.getOrDefault("")
 
+    /** 布尔字段：JSON true / "true" / "1" 都算真，解析失败按缺省。 */
+    private fun bool(event: TaskStreamEvent, key: String): Boolean =
+        runCatching {
+            val value = event.data[key]?.jsonPrimitive ?: return false
+            value.contentOrNull?.trim()?.lowercase() in setOf("true", "1", "yes")
+        }.getOrDefault(false)
+
     private fun strings(event: TaskStreamEvent, key: String): List<String> =
         runCatching {
             (event.data[key] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
@@ -927,6 +1111,7 @@ internal class TaskStreamReducer(
 
     private companion object {
         /** 落定后不再接受的时间线增量（结构事件仍然处理）。 */
+        val RUN_SCOPED_EVENTS = setOf("run_event", "run_status", "run_finished")
         val LATE_IGNORED_TYPES = setOf("assistant_delta", "run_event")
 
         /** 落库后代表「本轮文字回复已结束」的消息类型；审批 / 计划等中间消息不在内。 */

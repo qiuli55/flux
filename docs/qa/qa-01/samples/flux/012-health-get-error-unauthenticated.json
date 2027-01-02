@@ -1,0 +1,36 @@
+{
+  "id": "012-health-get-error-unauthenticated",
+  "spec_id": "012",
+  "spec_section": "4.1",
+  "outcome": "error-unauthenticated",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/health",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "41c3a370-67f6-47d7-9ce4-445c38b11784",
+      "X-Forwarded-For": "198.51.100.10"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": false,
+      "code": "unauthenticated",
+      "message": "缺少或无效的访问令牌",
+      "data": null,
+      "metadata": {}
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "配置了 FLUX_AUTH_TOKEN 且带转发头，模拟非回环未带令牌，预期 401 unauthenticated。"
+}

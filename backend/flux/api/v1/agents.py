@@ -18,7 +18,12 @@ from flux.core.agent_runtime.model_catalog import (
     models_for_runtime,
     vault_models_for_runtime,
 )
+from flux.core.agent_runtime.runtimes.routing import (
+    sdk_enabled_for,
+    sdk_runtime_info,
+)
 from flux.core.ide_completion import ActiveAgentSelection
+from flux.core.permissions.capabilities import PERMISSION_MODE_ORDER, supported_permission_modes
 from flux.errors import BadRequestError, NotFoundError
 from flux.schemas.api import ActiveAgentRequest, AgentCreateRequest, AgentTokenIssueRequest
 
@@ -36,6 +41,11 @@ def _agent_payload(
     runtime = str(spec.get("runtime") or "")
     spec["models"] = models_for_runtime(container.settings, runtime)
     spec["model"] = default_model_for_runtime(container.settings, runtime)
+    supported = supported_permission_modes(
+        runtime, sdk_only=sdk_enabled_for(container.settings, runtime)
+    )
+    spec["permission_modes"] = [mode for mode in PERMISSION_MODE_ORDER if mode in supported]
+    spec.update(sdk_runtime_info(container.settings, runtime))
     spec["key_models"] = [
         option.to_dict() for option in vault_models_for_runtime(key_entries, runtime)
     ]
@@ -143,6 +153,8 @@ async def issue_agent_token(
     P3-16：路径里的 `agent_id` 必须是 Agent Registry 的 canonical UUID
     （先 `POST /agents` 建档拿到的那个 id）——名字只是 display_name，不能用来签令牌。
     """
+    if payload.label.strip().startswith("flux-context:"):
+        raise BadRequestError("该令牌标签保留给 Flux 运行时")
     token, raw = await container.agent_tokens.issue(
         agent_id=agent_id, scopes=payload.scopes, label=payload.label
     )

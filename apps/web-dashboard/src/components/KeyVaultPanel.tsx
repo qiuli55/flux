@@ -46,6 +46,7 @@ interface FormState {
   name: string;
   provider: Provider;
   base_url: string;
+  anthropic_base_url: string;
   api_key: string;
   modelsText: string;
   wire_api: WireApi;
@@ -56,6 +57,7 @@ const EMPTY_FORM: FormState = {
   name: "",
   provider: "deepseek",
   base_url: "",
+  anthropic_base_url: "",
   api_key: "",
   modelsText: "",
   wire_api: "",
@@ -121,6 +123,7 @@ export function KeyVaultPanel() {
       name: entry.name,
       provider: entry.provider as Provider,
       base_url: entry.base_url,
+      anthropic_base_url: entry.anthropic_base_url ?? "",
       api_key: "",
       modelsText: entry.models.join("\n"),
       wire_api: (entry.wire_api as WireApi) || "",
@@ -145,6 +148,12 @@ export function KeyVaultPanel() {
       setFormError("请填写 API Key");
       return;
     }
+    const openaiUrl = form.base_url.trim();
+    const acUrl = form.anthropic_base_url.trim();
+    if (form.provider === "openai_compatible" && !openaiUrl && !acUrl) {
+      setFormError("OpenAI 格式端点和 AC 格式端点至少填写一个");
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -152,7 +161,8 @@ export function KeyVaultPanel() {
         const body: ApiKeyUpdateRequest = {
           name,
           provider: form.provider,
-          base_url: form.base_url.trim(),
+          base_url: openaiUrl,
+          anthropic_base_url: acUrl,
           models,
           wire_api: form.wire_api,
           enabled: form.enabled,
@@ -164,7 +174,8 @@ export function KeyVaultPanel() {
         const body: ApiKeyCreateRequest = {
           name,
           provider: form.provider,
-          base_url: form.base_url.trim(),
+          base_url: openaiUrl,
+          anthropic_base_url: acUrl,
           api_key: form.api_key.trim(),
           models,
           wire_api: form.wire_api,
@@ -271,6 +282,16 @@ export function KeyVaultPanel() {
                         <Badge tone="blue">
                           {providerLabel(entry.provider)}
                         </Badge>
+                        {entry.base_url ? (
+                          <span style={{ marginLeft: 6 }}>
+                            <Badge tone="default">OpenAI</Badge>
+                          </span>
+                        ) : null}
+                        {entry.anthropic_base_url ? (
+                          <span style={{ marginLeft: 6 }}>
+                            <Badge tone="default">AC</Badge>
+                          </span>
+                        ) : null}
                         <span style={{ marginLeft: 6 }}>
                           <Badge tone={entry.enabled ? "green" : "default"}>
                             {entry.enabled ? "启用" : "停用"}
@@ -279,7 +300,15 @@ export function KeyVaultPanel() {
                       </span>
                     </div>
                     <div className="fx-key-meta">
-                      {entry.base_url || "默认地址"} · {entry.key_hint}
+                      {[
+                        entry.base_url ? `OpenAI: ${entry.base_url}` : "",
+                        entry.anthropic_base_url
+                          ? `AC: ${entry.anthropic_base_url}`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "默认地址"}{" "}
+                      · {entry.key_hint}
                     </div>
                     <div className="fx-key-models">
                       {entry.models.map((model) => (
@@ -391,23 +420,27 @@ export function KeyVaultPanel() {
             </select>
           </Field>
 
-          <Field
-            label="Base URL"
-            hint={
-              isCompatible
-                ? "兼容端点必须填写，例如 https://api.siliconflow.cn/v1"
-                : "留空使用该供应商的默认地址"
-            }
-          >
+          <Field label="OpenAI 端点">
             <Input
               disabled={saving}
               value={form.base_url}
               placeholder={
                 PROVIDERS.find((item) => item.value === form.provider)
-                  ?.defaultUrl
+                  ?.defaultUrl || "https://example.com/v1"
               }
               onChange={(event) =>
                 setForm({ ...form, base_url: event.target.value })
+              }
+            />
+          </Field>
+
+          <Field label="AC 端点">
+            <Input
+              disabled={saving}
+              value={form.anthropic_base_url}
+              placeholder="https://api.anthropic.com"
+              onChange={(event) =>
+                setForm({ ...form, anthropic_base_url: event.target.value })
               }
             />
           </Field>

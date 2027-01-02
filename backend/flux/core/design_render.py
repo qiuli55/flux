@@ -381,21 +381,56 @@ def _ir_node_html(node: dict[str, Any]) -> str:
         )
         return _element(["n", "t-progress"], style, attrs, inner + children_html)
 
-    if ntype in ("badge", "chip", "avatar"):
-        surface()
-        return _element(
-            ["n", f"t-{ntype}"], style, attrs, _text_span(node.get("text")) + children_html
+    def _image_html() -> str:
+        img = node.get("image")
+        if not isinstance(img, dict):
+            return ""
+        src = str(img.get("src") or "").strip()
+        if not src or not (
+            src.startswith("http://")
+            or src.startswith("https://")
+            or src.startswith("data:image/")
+            or src.startswith("/")
+        ):
+            return ""
+        fit = str(img.get("fit") or "cover")
+        if fit not in ("cover", "contain", "fill", "none", "scale-down"):
+            fit = "cover"
+        px = round(_clamp(_num(img.get("posX"), 0.5), 0.0, 1.0) * 100.0, 2)
+        py = round(_clamp(_num(img.get("posY"), 0.5), 0.0, 1.0) * 100.0, 2)
+        return (
+            f'<img src="{html.escape(src, quote=True)}" alt="" '
+            f'style="position:absolute;inset:0;width:100%;height:100%;'
+            f"object-fit:{fit};object-position:{_num_str(px)}% {_num_str(py)}%;"
+            f'display:block;pointer-events:none">'
         )
 
-    # card / circle / decor / divider / 未知类型：都是"底色圆角矩形"（圆或方形另算）
+    if ntype in ("badge", "chip", "avatar"):
+        surface()
+        img_tag = _image_html()
+        if img_tag:
+            style.append("overflow:hidden")
+        return _element(
+            ["n", f"t-{ntype}"],
+            style,
+            attrs,
+            img_tag + _text_span(node.get("text")) + children_html,
+        )
+
+    # card / circle / decor / divider / image / 未知类型：支持底色圆角矩形与内嵌裁切图片
     surface()
+    img_tag = _image_html()
+    if img_tag:
+        style.append("overflow:hidden")
     if ntype == "circle":
         classes.append("t-circle")
     elif ntype == "decor":
         classes.append("t-decor")
     elif ntype == "card":
         classes.append("t-card")
-    return _element(classes, style, attrs, children_html)
+    elif ntype == "image":
+        classes.append("t-image")
+    return _element(classes, style, attrs, img_tag + _text_span(node.get("text")) + children_html)
 
 
 def _text_value(block: Any) -> str:
@@ -918,7 +953,7 @@ body{
 .sw-knob{position:absolute;top:var(--knob-top,3px);left:3px;width:var(--knob,28px);height:var(--knob,28px);border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:left .18s cubic-bezier(.2,.8,.2,1)}
 .t-switch.on .sw-knob{left:calc(100% - var(--knob,28px) - 3px)}
 
-.tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;width:100%;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;width:100%;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;line-break:strict}
 .tx-fill{-webkit-background-clip:text;background-clip:text;color:transparent !important}
 .tx-autofit{white-space:nowrap;text-overflow:ellipsis}
 

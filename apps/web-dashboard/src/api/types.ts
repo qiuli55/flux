@@ -114,6 +114,7 @@ export interface FileContent {
 export type ChangeStatus =
   | "pending"
   | "accepted"
+  | "applying"
   | "rejected"
   | "applied"
   | "failed"
@@ -122,6 +123,18 @@ export type ChangeStatus =
 
 /** 变更语义（P1-1）：create 新建 / modify 修改 / delete 删除 */
 export type ChangeKind = "create" | "modify" | "delete";
+
+export interface ChangeVerification {
+  batch_id: string;
+  status: "passed" | "failed" | "skipped" | "interrupted" | "blocked";
+  note?: string;
+  command?: string;
+  exit_code?: number;
+  timed_out?: boolean;
+  output?: string;
+  output_truncated?: boolean;
+  rollback?: "restored" | "incomplete";
+}
 
 /** Virtual Workspace 提案（GET /api/v1/workspace/changes） */
 export interface Change {
@@ -145,6 +158,8 @@ export interface Change {
   status: ChangeStatus;
   backup_path: string | null;
   apply_error: string | null;
+  verification?: ChangeVerification | null;
+  rejection_reason?: string | null;
   expires_at: string | null;
   expired_reason: string | null;
   /** 崩溃恢复挂起项的人工决策结果：null = 待决策，cover / keep = 已处理 */
@@ -243,6 +258,10 @@ export interface AgentSpec {
   model?: string;
   /** 密钥库中该 runtime 可用的模型 */
   key_models?: KeyModelOption[];
+  execution_backend?: string;
+  runtime_source?: string;
+  sdk_version?: string;
+  sdk_ready?: boolean;
 }
 
 /** 密钥库中一个可用模型（GET /agents 的 spec.key_models） */
@@ -435,6 +454,7 @@ export interface Task {
   status: TaskStatus;
   priority: number;
   agent_id: string | null;
+  pending_agent_id?: string | null;
   project_id: string | null;
   result: string | null;
   created_at: string;
@@ -474,6 +494,56 @@ export interface Task {
   /** 自动化运行任务的工作目录 / 来源（R6） */
   workspace_root?: string | null;
   automation_id?: string | null;
+  /** 对话级团队模式：开启后主 Agent 可用 team.spawn 派子任务协同 */
+  team_mode?: boolean;
+}
+
+/** 团队模式子 Agent 配置（GET/PUT /team/settings 的 members 项） */
+export interface TeamMember {
+  agent_id: string;
+  model: string;
+  key_id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface TeamSettings {
+  members: TeamMember[];
+  max_parallel: number;
+  updated_at: string | null;
+}
+
+/** 一次团队协同里的子任务快照（team.spawn 时写入） */
+export interface TeamJobMember {
+  task_id: string;
+  agent_id: string;
+  model: string;
+  label: string;
+  title: string;
+}
+
+export interface TeamJob {
+  id: string;
+  parent_task_id: string;
+  status: "running" | "completed" | "failed" | string;
+  members: TeamJobMember[];
+  summary: string | null;
+  finished_at: string | null;
+  created_at: string | null;
+  /** 汇总前是否追加 verifier 校验 */
+  verify?: boolean;
+  /** 验证者结论原文；否定结论会把 job 标为 failed */
+  verdict?: string | null;
+}
+
+/** Swarm 消息板消息（GET /team/jobs/{id}/messages） */
+export interface TeamMessage {
+  id: string;
+  job_id: string;
+  author: "coordinator" | "user" | string;
+  target: string;
+  body: string;
+  created_at: string | null;
 }
 
 /** 密钥库条目（GET /api/v1/keys）：永远不含明文/密文 */
@@ -482,6 +552,7 @@ export interface ApiKeyEntry {
   name: string;
   provider: string;
   base_url: string;
+  anthropic_base_url?: string;
   wire_api: string;
   models: string[];
   key_hint: string;
@@ -494,6 +565,7 @@ export interface ApiKeyCreateRequest {
   name: string;
   provider: "deepseek" | "openai" | "openai_compatible" | "anthropic";
   base_url?: string;
+  anthropic_base_url?: string;
   api_key: string;
   models: string[];
   wire_api?: string;
@@ -504,6 +576,7 @@ export interface ApiKeyUpdateRequest {
   name?: string;
   provider?: "deepseek" | "openai" | "openai_compatible" | "anthropic";
   base_url?: string;
+  anthropic_base_url?: string;
   api_key?: string;
   models?: string[];
   wire_api?: string;
@@ -519,6 +592,7 @@ export interface DshModels {
 
 /** 助手回复里落库的结构化负载（模型元信息 / 待补充问题 / 需求确认 / 执行计划） */
 export interface TaskMessagePayload {
+  schema_version?: number;
   model?: {
     provider: string;
     model: string;
@@ -557,6 +631,17 @@ export interface TaskMessage {
 }
 
 /** 一段消息 + 是否还有更早的（分页游标是任务内自增的 seq） */
+export interface TaskHandoff {
+  schema_version: 2;
+  package: {
+    schema_version: 2;
+    task_id: string;
+    source_revision: string;
+  };
+  source_ref: string;
+  preview: string;
+}
+
 export interface TaskMessagePage {
   items: TaskMessage[];
   hasMore: boolean;
@@ -578,7 +663,7 @@ export interface TaskConfirmationOutcome {
 export interface TaskStartOutcome {
   task: Task;
   run: { run_id: string; status: string };
-  message: TaskMessage;
+  message: TaskMessage | null;
 }
 
 /** POST /api/v1/tasks/{id}/permission-mode 的 data（任务投影 + 切换元信息） */
@@ -755,7 +840,7 @@ export interface DshRun {
   pgid: number | null;
   timeout_kind: string | null;
   agent_id: string | null;
-  /** 该 Run 归属的任务；独立起 Run（IDE 右栏）时为 null */
+  /** 该 Run 归属的任务；独立起 Run 时为 null */
   task_id: string | null;
   /** 本轮权限模式（Run 启动时的快照） */
   permission_mode: PermissionMode;

@@ -1,0 +1,114 @@
+{
+  "id": "013-agents-get-success",
+  "spec_id": "013",
+  "spec_section": "5.1",
+  "outcome": "success",
+  "recording_mode": "fastapi-testclient",
+  "baseline": "335ff33ed8989b8ede67f4717db023ecda4d046c",
+  "recorded_at": "2026-12-02T01:38:56+08:00",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/agents",
+    "headers": {
+      "Accept": "application/json",
+      "X-Request-Id": "65fd545f-48d2-440a-b7dd-a38df5877120"
+    },
+    "query": {},
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "success": true,
+      "code": "ok",
+      "message": "",
+      "data": [
+        {
+          "id": "0c23ca01-e6ae-4c22-9ee2-c2d7bc38b1bf",
+          "state": "READY",
+          "spec": {
+            "name": "Claude Code",
+            "role": "developer",
+            "description": "",
+            "skills": [],
+            "tools": [],
+            "permissions": [],
+            "runtime": "claude-code",
+            "kind": "local",
+            "native_streaming": true,
+            "models": [
+              "deepseek-v4.1-flash"
+            ],
+            "model": "deepseek-v4.1-flash",
+            "key_models": []
+          }
+        },
+        {
+          "id": "d167a649-dce0-4d15-8133-87bce7428665",
+          "state": "READY",
+          "spec": {
+            "name": "Codex",
+            "role": "developer",
+            "description": "",
+            "skills": [],
+            "tools": [],
+            "permissions": [],
+            "runtime": "codex",
+            "kind": "local",
+            "native_streaming": true,
+            "models": [],
+            "model": "",
+            "key_models": []
+          }
+        },
+        {
+          "id": "027dc5a6-7084-4643-bab3-9dfa11f666aa",
+          "state": "READY",
+          "spec": {
+            "name": "OpenCode",
+            "role": "developer",
+            "description": "",
+            "skills": [],
+            "tools": [],
+            "permissions": [],
+            "runtime": "opencode",
+            "kind": "local",
+            "native_streaming": true,
+            "models": [],
+            "model": "",
+            "key_models": []
+          }
+        },
+        {
+          "id": "b29fd7b3-e10a-410f-84a1-bc870658e648",
+          "state": "READY",
+          "spec": {
+            "name": "DSH",
+            "role": "developer",
+            "description": "",
+            "skills": [],
+            "tools": [],
+            "permissions": [],
+            "runtime": "dsh",
+            "kind": "local",
+            "native_streaming": true,
+            "models": [
+              "deepseek-v4-flash"
+            ],
+            "model": "deepseek-v4-flash",
+            "key_models": []
+          }
+        }
+      ],
+      "metadata": {
+        "count": 4
+      }
+    },
+    "body_encoding": "json",
+    "body_file": null
+  },
+  "notes": "测试库中手工登记了 claude-code / codex / opencode / dsh 四个档案，便于对照 5.1 字段。"
+}

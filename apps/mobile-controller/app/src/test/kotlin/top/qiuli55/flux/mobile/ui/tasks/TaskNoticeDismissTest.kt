@@ -39,6 +39,15 @@ class TaskNoticeDismissTest {
     }
 
     @Test
+    fun `quiet refresh does not hide an unconfirmed send`() {
+        val failed = TaskDetailUiState(sendError = "上下文预算不足", draft = "继续处理")
+        val after = refreshed(failed)
+        assertEquals("上下文预算不足", after.sendError)
+        assertEquals("继续处理", after.draft)
+        assertNull(after.withDismissedNotice().sendError)
+    }
+
+    @Test
     fun `a new notice is not swallowed by refresh`() {
         val next = TaskDetailUiState()
             .withDismissedNotice()

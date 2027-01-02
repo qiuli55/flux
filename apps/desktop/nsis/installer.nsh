@@ -137,18 +137,53 @@ LangString fluxBackendClosing 2052 "正在关闭 Flux 本地服务（flux-backen
 ;   $R0 = PID of this installation's flux-backend.exe ("" when not running)
 ;   $R1 = forced-stop retry counter (owned by fluxStopBackend)
 ;   $R2 = return value of taskkill / Stop-Process (discarded)
-;   $R3 = return value of nsExec::ExecToStack (discarded)
-;   $0  = SetEnvironmentVariableW return value (discarded)
+;   $R3 = return value of nsExec::ExecToStack (must be 0; non-zero clears $R0)
+;   $0..$2 = scratch registers (SetEnvironmentVariableW / PID digit validation)
 ; $INSTDIR can contain characters that would terminate the PowerShell string
 ; (quotes) or be expanded by PowerShell ($).  Never interpolate it into the
 ; command text: pass it through the process environment and let PowerShell read
 ; $env:FLUX_INSTDIR.  The value is used as a plain prefix, not re-parsed.
 !macro fluxFindBackendPid
-  ; $0 is safe here: the backend-stop loop only relies on $R0..$R3.
+  ; $0..$2 are safe here: the backend-stop loop only preserves $R1 across calls.
   System::Call 'kernel32::SetEnvironmentVariableW(w "FLUX_INSTDIR", w "$INSTDIR")i .r0'
   nsExec::ExecToStack `"$PowerShellPath" -NoProfile -NonInteractive -Command "$$d = $$env:FLUX_INSTDIR.TrimEnd('\') + '\'; $$p = Get-CimInstance Win32_Process -Filter \"Name='flux-backend.exe'\" | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1 -ExpandProperty ProcessId; if ($$p) { [Console]::Out.Write([string]$$p) }"`
-  Pop $R3  ; nsExec return value, unused; must not clobber the $R1 retry counter
+  Pop $R3  ; nsExec return value; must be 0 or stdout may contain error text
   Pop $R0  ; PID text, empty when this installation has no running backend
+  ${if} $R3 != 0
+    StrCpy $R0 ""
+  ${else}
+    ; Validate $R0 is strictly non-empty ASCII digits before passing it to
+    ; taskkill / Stop-Process (never interpolate error text).
+    StrLen $1 $R0
+    ${if} $1 == 0
+      StrCpy $R0 ""
+    ${else}
+      StrCpy $0 0
+      ${while} $0 < $1
+        StrCpy $2 $R0 1 $0
+        ${if} $2 != "0"
+        ${andIf} $2 != "1"
+        ${andIf} $2 != "2"
+        ${andIf} $2 != "3"
+        ${andIf} $2 != "4"
+        ${andIf} $2 != "5"
+        ${andIf} $2 != "6"
+        ${andIf} $2 != "7"
+        ${andIf} $2 != "8"
+        ${andIf} $2 != "9"
+          StrCpy $R0 ""
+          ${break}
+        ${endif}
+        IntOp $0 $0 + 1
+      ${endwhile}
+      ${if} $R0 != ""
+        IntOp $0 $R0 + 0
+        ${if} $0 <= 0
+          StrCpy $R0 ""
+        ${endif}
+      ${endif}
+    ${endif}
+  ${endif}
 !macroend
 
 !macro fluxStopBackend

@@ -12,6 +12,8 @@ export const NAV_GROUPS: NavGroup[] = [
     { id: "overview", label: "工作概览", icon: "home" },
     { id: "tasks", label: "任务看板", icon: "layers" },
   ] },
+  { label: "研究", items: [
+  ] },
   { label: "资源与管理", items: [
     { id: "artifacts", label: "创作", icon: "layers" },
     { id: "automations", label: "自动化", icon: "clock" },

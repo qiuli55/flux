@@ -1,189 +1,123 @@
-"""`context.fetch` 测试（FLUX_CONTEXT_MECHANISM §6.7 / §7.1 / §13-3）。
+"""Exercise the versioned evidence contract through the actual MCP HTTP endpoint."""
 
-第三档降级（只给 step_id + 目录行）必须有一个**消费方**，否则那一档是断的。
-本文件钉住 `context.fetch(step_id, range, budget)` 的三条底线：
-
-1. **逐字可取**：按 step_id 取回的原文与写进内容寻址库的**完全一致**，且带上 sha256；
-2. **可按需分页**：range + budget 同时生效，`next_offset` 能把长输出切成可拼接的页；
-3. **失败显式**：缺 step、无结果、参数非法、权限不足一律 isError，不静默降级。
-"""
-
-from __future__ import annotations
-
-import asyncio
 import json
+import uuid
 
-import pytest
-from fastapi.testclient import TestClient
-
-from flux.config import Settings
-from flux.core.context import ContentStore, ContextStepRepository
-from flux.db.session import create_engine, create_session_factory
 from flux.enums import Capability, StepKind, StepStatus
+from flux.models.agent_run import AgentRun
+from tests.conftest import create_agent
 
-from .conftest import issue_token
-
-TEXT = "line-%03d: the quick brown fox jumps over the lazy dog\n" * 12
-
-
-def rpc(client: TestClient, token: str, method: str, params: dict | None = None):
-    body: dict = {"jsonrpc": "2.0", "id": 1, "method": method}
-    if params is not None:
-        body["params"] = params
-    return client.post("/mcp", json=body, headers={"Authorization": f"Bearer {token}"})
+TEXT = "复核结果 · The quick brown fox\n" * 24
 
 
-def call(client: TestClient, token: str, name: str, arguments: dict) -> dict:
-    response = rpc(client, token, "tools/call", {"name": name, "arguments": arguments})
+def _call(client, token, run_id, tool, args):
+    headers = {"Authorization": f"Bearer {token}", "X-Flux-Run-Id": run_id}
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args},
+    }
+    response = client.post("/mcp", json=request, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()["result"]
 
 
-def payload(result: dict) -> dict:
-    assert result["isError"] is False, result["content"][0]["text"]
+def _data(result):
+    assert not result["isError"], result["content"]
     return json.loads(result["content"][0]["text"])
 
 
-def error_text(result: dict) -> str:
-    assert result["isError"] is True, result
-    return result["content"][0]["text"]
+def _seed(client):
+    c = client.app.state.container
+    agent = create_agent(client, name="context-fixture", permissions=[Capability.FILE_READ])
+    task = client.post(
+        "/api/v1/tasks",
+        json={
+            "description": "Check the versioned reference",
+            "start": False,
+        },
+    ).json()["data"]["id"]
+    other = client.post(
+        "/api/v1/tasks",
+        json={
+            "description": "Separate task",
+            "start": False,
+        },
+    ).json()["data"]["id"]
 
-
-def _seed_step(
-    settings: Settings,
-    *,
-    text: str | None,
-    turn_id: str = "turn-1",
-    run_id: str = "run-1",
-    target_ref: str | None = "todo_service/store.py",
-) -> tuple[int, str | None]:
-    """用独立引擎写一条带原文的 step，返回 (step_id, sha256)。
-
-    TestClient 的事件循环跑在它自己的 portal 线程里，容器引擎与它绑定；这里另开一个
-    引擎、用 asyncio.run 播种，避开"跨事件循环用同一个 aiosqlite 连接"的坑。
-    """
-
-    async def _run() -> tuple[int, str | None]:
-        engine = create_engine(settings.database_url)
-        try:
-            factory = create_session_factory(engine)
-            sha: str | None = None
-            size: int | None = None
-            if text is not None:
-                blob = await ContentStore(factory).put(text.encode())
-                sha, size = blob.sha256, blob.size_raw
-            step = await ContextStepRepository(factory).append(
-                run_id=run_id,
-                turn_id=turn_id,
-                kind=StepKind.COMMAND,
-                status=StepStatus.OK,
-                tool="terminal.execute",
-                target_ref=target_ref,
-                exit_code=0,
-                result_sha256=sha,
-                result_bytes=size,
+    async def prepare():
+        async with c.session_factory() as session, session.begin():
+            session.add_all(
+                [
+                    AgentRun(
+                        id="sample-run", task_id=uuid.UUID(task), agent_id=agent, status="running"
+                    ),
+                    AgentRun(
+                        id="other-run", task_id=uuid.UUID(other), agent_id=agent, status="running"
+                    ),
+                ]
             )
-            return step.id, sha
-        finally:
-            await engine.dispose()
+        blob = await c.content_store.put(TEXT.encode())
+        await c.context_steps.append(
+            run_id="sample-run",
+            turn_id="turn",
+            kind=StepKind.COMMAND,
+            status=StepStatus.OK,
+            tool="terminal.execute",
+            result_sha256=blob.sha256,
+            result_bytes=blob.size_raw,
+            target_ref="check.py",
+        )
+        _, raw = await c.agent_tokens.issue(
+            agent_id=agent,
+            scopes=[Capability.FILE_READ],
+            label="flux-context:run:sample-run",
+        )
+        _, unscoped = await c.agent_tokens.issue(agent_id=agent, scopes=[Capability.FILE_READ])
+        return raw, unscoped
 
-    return asyncio.run(_run())
-
-
-def test_fetch_returns_full_text_verbatim(mcp_client: TestClient, settings: Settings) -> None:
-    step_id, sha = _seed_step(settings, text=TEXT)
-    token = issue_token(mcp_client)
-
-    data = payload(call(mcp_client, token, "context.fetch", {"step_id": step_id}))
-
-    assert data["content"] == TEXT
-    assert data["sha256"] == sha
-    assert data["size_bytes"] == len(TEXT.encode())
-    assert data["total_chars"] == len(TEXT)
-    assert data["offset"] == 0 and data["returned_chars"] == len(TEXT)
-    assert data["truncated"] is False and data["next_offset"] is None
-    # 目录行露出 #编号，agent 靠它与 fetch 对上号（§7.1）
-    assert f"#{step_id:04d}" in data["catalog_line"]
-    assert data["kind"] == StepKind.COMMAND.value and data["status"] == StepStatus.OK.value
-
-
-def test_fetch_range_returns_the_slice(mcp_client: TestClient, settings: Settings) -> None:
-    step_id, _ = _seed_step(settings, text=TEXT)
-    token = issue_token(mcp_client)
-
-    data = payload(
-        call(mcp_client, token, "context.fetch", {"step_id": step_id, "range": [10, 40]})
-    )
-
-    assert data["content"] == TEXT[10:40]
-    assert data["offset"] == 10 and data["returned_chars"] == 30
-    assert data["next_offset"] == 40
+    raw, unscoped = client.portal.call(prepare)
+    return task, other, raw, unscoped
 
 
-def test_fetch_budget_pages_through_the_whole_text(
-    mcp_client: TestClient, settings: Settings
-) -> None:
-    """budget 生效且给出 next_offset：按页取回再拼起来必须与原文逐字相同。"""
-    step_id, _ = _seed_step(settings, text=TEXT)
-    token = issue_token(mcp_client)
+def test_fetch_returns_source_and_paginates(mcp_client):
+    task, _, raw, _ = _seed(mcp_client)
+    result = _data(_call(mcp_client, raw, "sample-run", "context.get", {}))
+    assert result["task_id"] == task
+    ref = next(ref for ref in result["refs"] if ref.startswith("step:"))
+    boot = _data(_call(mcp_client, raw, "sample-run", "context.boot", {}))
+    assert boot["context"]["refs"] == result["refs"]
+    steps = _data(_call(mcp_client, raw, "sample-run", "context.steps", {}))
+    assert any(step["ref"] == ref for step in steps["steps"])
 
-    collected: list[str] = []
-    offset = 0
-    while offset is not None:
-        args: dict = {"step_id": step_id, "budget": 100}
-        if offset:
-            args["range"] = [offset, len(TEXT)]
-        data = payload(call(mcp_client, token, "context.fetch", args))
-        assert data["returned_chars"] <= 100
-        collected.append(data["content"])
-        offset = data["next_offset"]
-
-    assert "".join(collected) == TEXT
-
-
-def test_fetch_rejects_unknown_step(mcp_client: TestClient) -> None:
-    token = issue_token(mcp_client)
-    text = error_text(call(mcp_client, token, "context.fetch", {"step_id": 999999}))
-    assert "不存在" in text
-
-
-def test_fetch_rejects_step_without_result(mcp_client: TestClient, settings: Settings) -> None:
-    step_id, _ = _seed_step(settings, text=None)
-    token = issue_token(mcp_client)
-    text = error_text(call(mcp_client, token, "context.fetch", {"step_id": step_id}))
-    assert "没有可取的原文" in text
+    cursor = 0
+    fragments = []
+    while cursor is not None:
+        page = _data(
+            _call(
+                mcp_client,
+                raw,
+                "sample-run",
+                "context.fetch",
+                {"ref": ref, "range": [cursor, len(TEXT)], "budget": 60},
+            )
+        )
+        assert page["ref"] == ref
+        assert page["source"]["type"] == "step"
+        fragments.append(page["content"])
+        cursor = page["next_offset"]
+    assert "".join(fragments) == TEXT
 
 
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"step_id": "42"},
-        {"step_id": 1, "range": [30, 10]},
-        {"step_id": 1, "range": [1]},
-        {"step_id": 1, "budget": 0},
-        {"step_id": 1, "unexpected": 1},
-    ],
-)
-def test_fetch_rejects_bad_arguments(mcp_client: TestClient, arguments: dict) -> None:
-    token = issue_token(mcp_client)
-    assert call(mcp_client, token, "context.fetch", arguments)["isError"] is True
-
-
-def test_fetch_requires_file_read_capability(mcp_client: TestClient, settings: Settings) -> None:
-    step_id, _ = _seed_step(settings, text=TEXT)
-    # 空的 scopes 会被签发助手补成默认值，故换成"有令牌但没给 file.read"来验越权
-    token = issue_token(mcp_client, agent_id="no-read", scopes=[Capability.BROWSER_OPEN])
-    text = error_text(call(mcp_client, token, "context.fetch", {"step_id": step_id}))
-    assert "权限不足" in text
-
-
-def test_fetch_is_advertised_with_file_read_capability(mcp_client: TestClient) -> None:
-    token = issue_token(mcp_client)
-    listed = rpc(mcp_client, token, "tools/list").json()["result"]["tools"]
-    tools = {tool["name"]: tool for tool in listed}
-    assert "context.fetch" in tools
-
-
-def test_capability_enum_has_file_read() -> None:
-    """防呆：能力名一旦被改写，上面的越权用例会假绿。"""
-    assert Capability.FILE_READ.value == "file.read"
+def test_scope_rejects_unbound_and_foreign_run_even_with_same_agent(mcp_client):
+    _, other, raw, unscoped = _seed(mcp_client)
+    for token, run, params in (
+        (unscoped, "sample-run", {}),
+        (raw, "other-run", {}),
+        (raw, "sample-run", {"task_id": other}),
+    ):
+        denied = _call(mcp_client, token, run, "context.get", params)
+        assert denied["isError"] and "permission_denied" in denied["content"][0]["text"]
+    stale = _call(mcp_client, raw, "sample-run", "context.fetch", {"ref": "step:1:stale"})
+    assert stale["isError"] and "not_found" in stale["content"][0]["text"]

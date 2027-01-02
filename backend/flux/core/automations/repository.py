@@ -174,6 +174,16 @@ class AutomationRepository:
             latest.setdefault(str(row.automation_id), row)
         return latest
 
+    async def list_running(self) -> list[AutomationRun]:
+        """列出所有仍停在 ``running`` 的执行历史（启动对账用）。
+
+        进程重启后上一轮的后台任务已经不在了，这些记录不会有终态事件来收尾；
+        启动时统一把它们收口为失败，避免下一条 `_start` 永远因「上一轮仍在运行」跳过。
+        """
+        statement = select(AutomationRun).where(AutomationRun.status == "running")
+        async with self._session_factory() as session:
+            return list(await session.scalars(statement))
+
     async def running_run(self, automation_id: str | uuid.UUID) -> AutomationRun | None:
         key = _uuid(automation_id)
         statement = (

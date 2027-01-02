@@ -1,5 +1,5 @@
 /**
- * 极简路由：区分全局外壳下的各视图（概览 / Solo / IDE / 任务 / Skills / 诊断 / 设置）。
+ * 极简路由：区分全局外壳下的各视图（概览 / Solo / IDE / 任务 / 深度研究 / Skills / 诊断 / 设置）。
  *
  * 用 History API 生成真实路径（/overview、/solo、/ide、/tasks、/skills、/diagnostics、/settings）。
  * 部署前缀（如 /flux-v2/）优先按当前地址推断：深链 /flux-v2/ide 要落到 IDE，且进 IDE 后地址栏必须保留 /flux-v2 前缀（D-01）。

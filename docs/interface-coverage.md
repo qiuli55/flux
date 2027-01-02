@@ -95,7 +95,11 @@ Windows 上自动化截图曾受窗口遮挡/页面捕获时序影响而超时�
 ## 尚未完成的验收与平台限制
 
 - **Linux 实机与安装包**：当前验证机是 Windows；尚未生成/安装 Linux AppImage 或 Windows NSIS，未做正式签名发布。构建配置/工作流存在，不代表安装验收通过。
-- **Windows Human Terminal**：现有 `backend/flux/core/terminal/pty_service.py` 明确拒绝 Windows PTY，需 ConPTY 后端才能实现同等能力。本次保留入口和真实报错，不替换为模拟终端，也不把 Agent Terminal 测试当作 PTY 测试。
+- **Windows Human Terminal**：已改为 ConPTY 后端（`backend/flux/core/terminal/conpty.py` +
+  `windows_pty.py`），停止确认口径是 Job 内不再有存活进程；后端用例
+  `backend/tests/test_human_pty_windows.py` 覆盖启停、I/O、中文、resize、进程树清理、
+  shell 自退出与 WebSocket 往返。真实窗口中的终端交互检查见
+  `apps/desktop/test/interface-smoke.mjs` 的 Human Terminal 段。
 - **Avalonia 原生功能**：当前环境无 .NET SDK，未完成编译、浏览器/设计/账户/IDE 启动的实机验收；原生专属功能未宣称已全部迁入共享 React 页面。
 - **Showcase 源文件缺失**：没有删除演示页面或补造数据来掩盖构建失败。需要恢复其原始数据模块后再验收独立演示站。
 - **外部服务与业务回归**：未调用真实云登录、付费模型、AI 设计生成或真实生产 Git 提交/回滚，未对全部审查分支与错误场景逐项端到端测试。后端断开、LSP 未配置、DSH 未启用等状态按真实状态展示。

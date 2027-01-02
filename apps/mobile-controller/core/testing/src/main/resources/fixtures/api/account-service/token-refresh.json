@@ -1,0 +1,11 @@
+{
+  "access_token": "eyJ-refreshed...",
+  "refresh_token": "rt_refreshed...",
+  "expires_in": 1800,
+  "user": {
+    "id": 42,
+    "email": "lin@example.com",
+    "username": "lin",
+    "display_name": "林原"
+  }
+}

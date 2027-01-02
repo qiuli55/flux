@@ -8,8 +8,8 @@ The service owns one reader per PTY and fans output out to websocket subscribers
 is important: a websocket reconnect must never create a second competing reader on the
 same PTY. Sessions live in the process and are reaped by Container.dispose().
 
-Linux/macOS use Python's native pty module. A Windows desktop build needs a ConPTY-backed
-implementation before this service is enabled there.
+Linux/macOS use Python's native pty module. Windows uses ConPTY through
+`windows_pty.WindowsHumanPtyService`; build the right one with `create_human_pty_service()`.
 """
 
 from __future__ import annotations
@@ -186,7 +186,7 @@ class HumanPtyService:
         )
         recovered = 0
         for session in sessions:
-            if str(session.id) in self._fds:
+            if self._is_live(str(session.id)):
                 continue
             await self._repo.set_status(session.id, TerminalSessionStatus.CLOSED)
             await self._emit(session.id, TerminalEventKind.SESSION_CLOSED)
@@ -209,7 +209,7 @@ class HumanPtyService:
             kind=TerminalSessionKind.HUMAN,
             status=TerminalSessionStatus.ACTIVE,
         )
-        return [session for session in sessions if str(session.id) in self._fds]
+        return [session for session in sessions if self._is_live(str(session.id))]
 
     async def send_input(self, session_id: str | uuid.UUID, data: str) -> None:
         key = str(session_id)
@@ -241,7 +241,7 @@ class HumanPtyService:
     async def stream_output(self, session_id: str | uuid.UUID) -> AsyncIterator[str]:
         """Subscribe to one PTY's output without creating a competing reader."""
         key = str(session_id)
-        if key not in self._fds:
+        if not self._is_live(key):
             raise ConflictError("PTY 会话不存在或已结束", details={"session_id": key})
 
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
@@ -509,18 +509,7 @@ class HumanPtyService:
             if not data:
                 done.set()
                 return
-            buffer = self._buffers.setdefault(key, bytearray())
-            buffer.extend(data)
-            if len(buffer) > SCROLLBACK_BYTES:
-                del buffer[:-SCROLLBACK_BYTES]
-            for queue in tuple(self._subscribers.get(key, ())):
-                try:
-                    queue.put_nowait(data)
-                except asyncio.QueueFull:
-                    with suppress(asyncio.QueueEmpty):
-                        queue.get_nowait()
-                    with suppress(asyncio.QueueFull):
-                        queue.put_nowait(data)
+            self._publish_output(key, data)
 
         loop.add_reader(fd, on_readable)
         try:
@@ -541,7 +530,7 @@ class HumanPtyService:
         async with self._lock:
             finalizer = self._finalizers.get(key)
             if finalizer is None:
-                if key in self._closed and key not in self._fds:
+                if key in self._closed and not self._is_live(key):
                     # 状态已被此前的终结摘除（例如创建失败路径已清理），没有要等的东西。
                     return
                 finalizer = asyncio.create_task(self._finalize(key), name=f"flux-pty-finish-{key}")
@@ -582,15 +571,40 @@ class HumanPtyService:
                 with suppress(ChildProcessError, ProcessLookupError):
                     await asyncio.to_thread(os.waitpid, pid, 0)
 
-            try:
-                session = await self._repo.get_session(key)
-                if TerminalSessionStatus(session.status) is TerminalSessionStatus.ACTIVE:
-                    await self._repo.set_status(session.id, TerminalSessionStatus.STOPPED)
-                await self._emit(session.id, TerminalEventKind.SESSION_CLOSED)
-            except Exception:
-                return
+            await self._record_closed(key)
         finally:
             self._finalizers.pop(key, None)
+
+    def _is_live(self, key: str) -> bool:
+        """会话是否仍由本进程持有一个活着的终端（平台实现各自判定）。"""
+        return key in self._fds
+
+    def _publish_output(self, key: str, data: bytes) -> None:
+        """把一块终端输出写进回放缓冲并扇出给所有订阅者（只在事件循环线程调用）。"""
+        buffer = self._buffers.get(key)
+        if buffer is None:
+            return
+        buffer.extend(data)
+        if len(buffer) > SCROLLBACK_BYTES:
+            del buffer[:-SCROLLBACK_BYTES]
+        for queue in tuple(self._subscribers.get(key, ())):
+            try:
+                queue.put_nowait(data)
+            except asyncio.QueueFull:
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with suppress(asyncio.QueueFull):
+                    queue.put_nowait(data)
+
+    async def _record_closed(self, key: str) -> None:
+        """终结的落库部分：仍是 active 的会话改为 stopped，并追加 session.closed 事件。"""
+        try:
+            session = await self._repo.get_session(key)
+            if TerminalSessionStatus(session.status) is TerminalSessionStatus.ACTIVE:
+                await self._repo.set_status(session.id, TerminalSessionStatus.STOPPED)
+            await self._emit(session.id, TerminalEventKind.SESSION_CLOSED)
+        except Exception:
+            return
 
     async def _emit(self, session_id: uuid.UUID, kind: TerminalEventKind) -> None:
         event = await self._repo.append_event(
@@ -600,3 +614,21 @@ class HumanPtyService:
         )
         if self._bus is not None:
             await self._bus.publish(Events.TERMINAL_EVENT, event.to_dict())
+
+
+def create_human_pty_service(
+    repository: TerminalRepository,
+    bus: EventBus | None = None,
+    *,
+    workspace_root: str | Path | None = None,
+    shell: str | None = None,
+) -> HumanPtyService:
+    """按宿主平台选 Human Terminal 实现：POSIX 用原生 pty，Windows 用 ConPTY。
+
+    `shell` 只在 Windows 生效（FLUX_HUMAN_TERMINAL_SHELL，可带参数）；POSIX 沿用 `$SHELL`。
+    """
+    if os.name == "nt":
+        from flux.core.terminal.windows_pty import WindowsHumanPtyService  # noqa: PLC0415
+
+        return WindowsHumanPtyService(repository, bus, workspace_root=workspace_root, shell=shell)
+    return HumanPtyService(repository, bus, workspace_root=workspace_root)

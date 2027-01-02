@@ -36,9 +36,15 @@ test("package.json author carries a name so NSIS writes Publisher", () => {
   assert.equal(pkg.author.name, "Flux contributors");
 });
 
-test("deb metadata supplies the maintainer and homepage FpmTarget requires", () => {
+test("deb metadata supplies valid maintainer email, afterInstall script, and homepage", async () => {
   const debBlock = builder.match(/^deb:\n((?:[ \t].*\n?)*)/m)?.[1] ?? "";
-  assert.match(debBlock, /^\s+maintainer:\s*Flux contributors\s*$/m);
+  assert.match(debBlock, /^\s+maintainer:\s*Flux Contributors <[^<>\s]+@[^<>\s]+>\s*$/m);
+  const afterInstall = debBlock.match(/^\s+afterInstall:\s*(\S+)\s*$/m)?.[1];
+  assert.equal(afterInstall, "linux/after-install.sh");
+  const script = await readDesktop(afterInstall);
+  assert.match(script, /chmod 4755/);
+  assert.match(script, /chrome-sandbox/);
+  assert.match(script, /\/usr\/bin\/\$\{EXEC_NAME\}|\/usr\/bin\/flux-desktop/);
   assert.equal(pkg.homepage, "https://github.com/qiuli55/flux");
 });
 
@@ -176,12 +182,16 @@ test("safe delete reads GetFileAttributesW output from $R8, not $8", () => {
   assert.match(fn, /IntCmpU \$R8 0xFFFFFFFF/);
 });
 
-test("find-backend macro never clobbers the retry counter in $R1", () => {
+test("find-backend checks nsExec exit code and validates PID is strictly numeric", () => {
   const macro = nsh.match(/!macro fluxFindBackendPid([\s\S]*?)!macroend/)?.[1];
   assert.ok(macro);
   assert.doesNotMatch(macro, /Pop\s+\$R1\b/);
   assert.match(macro, /Pop\s+\$R3\b/);
   assert.match(macro, /Pop\s+\$R0\b/);
+  assert.match(macro, /\$\{if\} \$R3 != 0[\s\S]*?StrCpy \$R0 ""/);
+  assert.match(macro, /StrLen \$1 \$R0/);
+  assert.match(macro, /\$\{while\} \$0 < \$1/);
+  assert.match(macro, /\$2 != "0"[\s\S]*?\$2 != "9"/);
 });
 
 test("find-backend passes the install directory through the environment", () => {

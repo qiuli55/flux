@@ -44,6 +44,11 @@ export interface FluxDesktopBridge {
   chooseWorkspaceRoot: () => Promise<string | null>;
   /** 文件库「在文件夹中显示」（仅桌面端）。 */
   showItemInFolder?: (path: string) => Promise<void>;
+  openNativeIde?: (request: { projectId?: string | null; taskId?: string | null; changeId?: string }) => Promise<void>;
+  embeddedIdeAvailable?: () => Promise<boolean>;
+  showEmbeddedIde?: (request: { projectId?: string | null; taskId?: string | null; changeId?: string }, bounds: { x: number; y: number; width: number; height: number }) => Promise<void>;
+  layoutEmbeddedIde?: (bounds: { x: number; y: number; width: number; height: number }) => Promise<void>;
+  hideEmbeddedIde?: () => Promise<void>;
   onWorkspaceChanged: (callback: (root: string) => void) => () => void;
   getState: () => Promise<FluxDesktopState>;
   restartBackend: () => Promise<void>;

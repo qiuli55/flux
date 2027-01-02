@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from flux.core.context.redact import redact
 from flux.core.event.bus import EventBus, Events
 from flux.core.virtual_workspace.apply_engine import (
     OUTCOME_NEEDS_ATTENTION,
@@ -168,6 +169,7 @@ class VirtualWorkspaceService:
         apply_engine: ApplyEngine | None = None,
         proposal_ttl_seconds: int = 0,
         batch_repository: ApplyBatchRepository | None = None,
+        redaction_literals: Sequence[str] = (),
     ) -> None:
         self._repo = repository
         self._bus = bus
@@ -180,6 +182,7 @@ class VirtualWorkspaceService:
         #: 本进程正在跑的批 ID——懒检查绝不能把"正在执行的批"当成崩溃现场去恢复
         self._active_batches: set[str] = set()
         self._recovery_lock = asyncio.Lock()
+        self._redaction_literals = redaction_literals
 
     # --- 提案 ---
 
@@ -338,7 +341,7 @@ class VirtualWorkspaceService:
         return await self._transition(change_id, VirtualChangeStatus.ACCEPTED)
 
     async def reject(self, change_id: str | uuid.UUID, reason: str | None = None) -> VirtualChange:
-        """拒绝一条提案。reason 由人工填写，进事件供审计，不改提案内容。"""
+        """拒绝一条提案，保留人工填写的退回原因。"""
         return await self._transition(
             change_id, VirtualChangeStatus.REJECTED, extra={"reason": reason} if reason else None
         )
@@ -405,11 +408,21 @@ class VirtualWorkspaceService:
             if current is VirtualChangeStatus.ACCEPTED:
                 continue
             self._assert_transition(change, VirtualChangeStatus.ACCEPTED)
-        accepted: list[VirtualChange] = []
-        for change in changes:
-            if VirtualChangeStatus(change.status) is not VirtualChangeStatus.ACCEPTED:
-                change = await self._transition(change.id, VirtualChangeStatus.ACCEPTED)
-            accepted.append(change)
+        to_accept = [
+            change
+            for change in changes
+            if VirtualChangeStatus(change.status) is not VirtualChangeStatus.ACCEPTED
+        ]
+        if to_accept:
+            # 整批 pending → accepted 也走单事务：中途一条被别的客户端改掉就整批回滚，
+            # 不留下"前两条已批准"的半批状态。
+            accepted = await self._transition_many(
+                [change.id for change in to_accept], VirtualChangeStatus.ACCEPTED
+            )
+            by_id = {str(change.id): change for change in accepted}
+            accepted = [by_id.get(str(change.id), change) for change in changes]
+        else:
+            accepted = changes
 
         # 批 id 先登记进活跃集合、再落库：识别"本进程正在跑的批"与批记录之间不留窗口，
         # 否则并发入口的懒检查可能刚建好批就把它当成崩溃现场去恢复
@@ -424,13 +437,11 @@ class VirtualWorkspaceService:
                     backup_root=BACKUP_RELATIVE_ROOT.as_posix(),
                     phase=PHASE_PREPARED,
                 )
-            # 抢占：只有当前确实是 accepted 才能置 applying（并发第二方在这里被拒）
-            claimed: list[VirtualChange] = []
+            # 抢占：只有当前确实是 accepted 才能置 applying（并发第二方在这里被拒）。
+            # 整批单事务抢占：任一失败整批回滚，不留"部分提案停在 applying"的悬挂状态。
             try:
-                for change in accepted:
-                    claimed.append(await self._repo.claim_applying(change.id))
+                claimed = await self._repo.claim_applying_many([change.id for change in accepted])
             except ConflictError:
-                await self._release_applying(claimed)
                 await self._finish_batch(
                     batch_id,
                     ApplyBatchStatus.FAILED,
@@ -452,18 +463,34 @@ class VirtualWorkspaceService:
             except (ConflictError, ValidationError) as exc:
                 # 预检未通过（文件被用户改过 / 路径非法 / 未配置工作区根目录）：还没碰盘，
                 # 回退 applying 让提案留在 accepted 等人工重新决策（apply_error 保持空）
-                await self._release_applying(claimed)
+                await self._release_applying(
+                    claimed,
+                    verification={
+                        "batch_id": batch_id,
+                        "status": "blocked",
+                        "note": _clip(str(exc), 1000),
+                    },
+                )
                 await self._finish_batch(
                     batch_id, ApplyBatchStatus.FAILED, error=f"预检未通过，未落盘：{exc}"
                 )
                 raise
             except Exception as exc:
-                reason = _failure_reason(exc)
+                reason = _failure_reason(exc, literals=self._redaction_literals)
+                details = getattr(exc, "details", None) or {}
+                test = details.get("test") if isinstance(details, Mapping) else None
+                verification = None
+                if isinstance(test, Mapping):
+                    rollback = "incomplete" if details.get("rollback_errors") else "restored"
+                    verification = _verification(
+                        batch_id, test, rollback=rollback, literals=self._redaction_literals
+                    )
                 for change in claimed:
                     failed = await self._repo.set_apply_result(
                         change.id,
                         status=VirtualChangeStatus.FAILED,
                         apply_error=reason,
+                        verification=verification,
                     )
                     await self._publish(
                         failed,
@@ -474,11 +501,18 @@ class VirtualWorkspaceService:
                 raise
 
             applied: list[VirtualChange] = []
+            test = outcomes[0].test if outcomes else None
+            verification = _verification(
+                batch_id,
+                test.to_dict() if test is not None else None,
+                literals=self._redaction_literals,
+            )
             for change, outcome in zip(claimed, outcomes, strict=True):
                 updated = await self._repo.set_apply_result(
                     change.id,
                     status=VirtualChangeStatus.APPLIED,
                     backup_path=outcome.backup_path,
+                    verification=verification,
                 )
                 await self._publish(updated, previous=VirtualChangeStatus.APPLYING)
                 applied.append(updated)
@@ -490,7 +524,9 @@ class VirtualWorkspaceService:
         finally:
             self._active_batches.discard(batch_id)
 
-    async def _release_applying(self, changes: Sequence[VirtualChange]) -> None:
+    async def _release_applying(
+        self, changes: Sequence[VirtualChange], *, verification: dict[str, object] | None = None
+    ) -> None:
         """把已抢占（applying）的提案回退到 accepted，等人工重新决策。
 
         预检失败不是"落盘失败"：提案本身没有错（文件被改 / 根未配置都可修复），
@@ -498,7 +534,15 @@ class VirtualWorkspaceService:
         的契约）。事件必须补发：UI 已经看到 applying，不回退就会一直显示"应用中"。
         """
         for change in changes:
-            released = await self._repo.set_status(change.id, VirtualChangeStatus.ACCEPTED)
+            if verification is None:
+                released = await self._repo.set_status(change.id, VirtualChangeStatus.ACCEPTED)
+            else:
+                released = await self._repo.set_apply_result(
+                    change.id,
+                    status=VirtualChangeStatus.ACCEPTED,
+                    backup_path=change.backup_path,
+                    verification=verification,
+                )
             await self._publish(
                 released, previous=VirtualChangeStatus.APPLYING, extra={"released": True}
             )
@@ -577,18 +621,27 @@ class VirtualWorkspaceService:
 
         flagged = False
         for result in results:
-            if result.outcome == OUTCOME_NEEDS_ATTENTION:
+            needs_attention = result.outcome == OUTCOME_NEEDS_ATTENTION
+            verification = {
+                "batch_id": str(batch.id),
+                "status": "interrupted",
+                "note": _clip(result.detail, 1000),
+                "rollback": "incomplete" if needs_attention else "restored",
+            }
+            if needs_attention:
                 flagged = True
                 updated = await self._repo.set_apply_result(
                     result.change_id,
                     status=VirtualChangeStatus.FAILED,
                     apply_error=f"崩溃恢复：{result.detail}",
+                    verification=verification,
                 )
             else:
                 updated = await self._repo.set_apply_result(
                     result.change_id,
                     status=VirtualChangeStatus.ACCEPTED,
                     backup_path=result.backup_path,
+                    verification=verification,
                 )
             await self._publish(
                 updated,
@@ -1045,7 +1098,13 @@ class VirtualWorkspaceService:
             await self._guard_expired((change,))
         current = VirtualChangeStatus(change.status)
         self._assert_transition(change, target)
-        updated = await self._repo.set_status(change.id, target)
+        note = (extra or {}).get("reason")
+        updated = await self._repo.set_status(
+            change.id,
+            target,
+            expected_status=current,
+            rejection_reason=note if isinstance(note, str) else None,
+        )
         await self._publish(updated, previous=current, extra=extra)
         return updated
 
@@ -1056,19 +1115,32 @@ class VirtualWorkspaceService:
         *,
         extra: Mapping[str, object] | None = None,
     ) -> list[VirtualChange]:
-        """整批状态跃迁：先确认每一条都合法，再统一执行（P0-03 的"不半途而废"）。"""
+        """整批状态跃迁：单事务写入，要么整批生效、要么整批不动（P0-03）。
+
+        预检（存在性 / 过期 / 状态机）仍在前面一次性做完，但真正的写入不再逐条提交：
+        并发审核时只要有一条的当前状态已经变了，整批回滚并点名那条，
+        不会出现"第一个文件已批准、第二个文件冲突"的半批结果。事件在提交成功后才发。
+        """
         changes = await self._load_many(change_ids, action=str(target))
         if target is not VirtualChangeStatus.EXPIRED:
             await self._guard_expired(changes)
         for change in changes:
             self._assert_transition(change, target)
-        results: list[VirtualChange] = []
-        for change in changes:
-            current = VirtualChangeStatus(change.status)
-            updated = await self._repo.set_status(change.id, target)
-            await self._publish(updated, previous=current, extra=extra)
-            results.append(updated)
-        return results
+        note = (extra or {}).get("reason")
+        try:
+            updated = await self._repo.set_status_many(
+                [(change, VirtualChangeStatus(change.status), target) for change in changes],
+                rejection_reason=note if isinstance(note, str) else None,
+            )
+        except ConflictError as exc:
+            details = dict(exc.details) if isinstance(exc.details, dict) else {}
+            raise ConflictError(
+                f"整批未生效：{exc.message}",
+                details={**details, "batch_aborted": True, "target_status": str(target)},
+            ) from exc
+        for change, fresh in zip(changes, updated, strict=True):
+            await self._publish(fresh, previous=VirtualChangeStatus(change.status), extra=extra)
+        return updated
 
     async def _load_many(
         self, change_ids: Sequence[str | uuid.UUID], *, action: str
@@ -1184,6 +1256,7 @@ class VirtualWorkspaceService:
             return
         payload: dict[str, object] = {
             "change_id": str(change.id),
+            "task_id": str(change.task_id) if change.task_id is not None else None,
             "file_path": change.file_path,
             "from": str(previous) if previous is not None else None,
             "to": change.status,
@@ -1232,19 +1305,44 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit]
 
 
-def _failure_reason(exc: Exception) -> str:
+def _failure_reason(exc: Exception, *, literals: Sequence[str] = ()) -> str:
     """拼出落到 apply_error 的失败原因（§7.6 要求"失败必留痕"）。
 
     只写异常消息的话，用户看到的是"Apply 后测试未通过（exit=1）"，既不知道哪个用例挂了、
     也不知道下一轮该改什么——测试输出才是修复的依据，所以从 details 里取出来一并记下。
     """
-    message = str(exc)
+    message = redact(str(exc), literals=literals).text
     details = getattr(exc, "details", None)
     test = details.get("test") if isinstance(details, Mapping) else None
     output = test.get("output") if isinstance(test, Mapping) else None
     if not isinstance(output, str) or not output.strip():
         return message
-    return f"{message}\n\n{output.strip()[-APPLY_ERROR_OUTPUT_CHARS:]}"
+    safe_output = redact(output, literals=literals).text.strip()
+    return f"{message}\n\n{safe_output[-APPLY_ERROR_OUTPUT_CHARS:]}"
+
+
+def _verification(
+    batch_id: str,
+    test: Mapping[str, object] | None,
+    *,
+    rollback: str | None = None,
+    literals: Sequence[str] = (),
+) -> dict[str, object]:
+    if test is None:
+        return {"batch_id": batch_id, "status": "skipped"}
+    output = redact(str(test.get("output") or ""), literals=literals).text.strip()
+    evidence = {
+        "batch_id": batch_id,
+        "status": "passed" if test.get("passed") else "failed",
+        "command": redact(str(test.get("command") or ""), literals=literals).text,
+        "exit_code": test.get("exit_code"),
+        "timed_out": test.get("timed_out"),
+        "output": output[-APPLY_ERROR_OUTPUT_CHARS:],
+        "output_truncated": len(output) > APPLY_ERROR_OUTPUT_CHARS,
+    }
+    if rollback is not None:
+        evidence["rollback"] = rollback
+    return evidence
 
 
 def _resolve_kind(kind: ChangeKind | str | None, proposed_content: str | None) -> ChangeKind:

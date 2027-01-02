@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-from flux.core.agent_runtime.runtimes.service import _execution_instruction
 from flux.core.attachment_store import ATTACHMENT_MAX_BYTES
 
 PREFIX = "/api/v1"
@@ -66,6 +64,15 @@ def test_upload_rejects_oversize_chunk(client: TestClient) -> None:
     assert list(Path(uploads).glob("*")) == []
 
 
+def _instruction(client: TestClient, task_id: str) -> str:
+    async def build():
+        container = client.app.state.container
+        task = await container.task_repo.get(uuid.UUID(task_id))
+        return await container.task_run_service.preview_instruction(task)
+
+    return client.portal.call(build)
+
+
 def test_task_attachments_are_recorded_and_reach_instruction(client: TestClient) -> None:
     first = _upload(client, "a.txt", b"aaa")
     second = _upload(client, "b.txt", b"bbb")
@@ -78,12 +85,7 @@ def test_task_attachments_are_recorded_and_reach_instruction(client: TestClient)
     assert [item["name"] for item in files] == ["a.txt", "b.txt"]
 
     # Agent 指令：附件以绝对路径出现，模型可以直接读
-    instruction = _execution_instruction(
-        SimpleNamespace(id=task_id, description="看看这两个文件", project_id=None),
-        None,
-        [],
-        attachments=files,
-    )
+    instruction = _instruction(client, task_id)
     assert "## 附件" in instruction
     assert first["path"] in instruction and second["path"] in instruction
 
@@ -102,12 +104,7 @@ def test_projected_attachment_path_is_real_and_reaches_instruction(client: TestC
     assert Path(projected["path"]).exists()
     assert Path(projected["path"]).read_text(encoding="utf-8") == "内容"
 
-    instruction = _execution_instruction(
-        SimpleNamespace(id=task_id, description="读这个文件", project_id=None),
-        None,
-        [],
-        attachments=[projected],
-    )
+    instruction = _instruction(client, task_id)
     assert "## 附件" in instruction
     assert projected["path"] in instruction
 

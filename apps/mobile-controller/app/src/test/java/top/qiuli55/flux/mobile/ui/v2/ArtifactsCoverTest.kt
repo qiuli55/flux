@@ -9,6 +9,17 @@ import top.qiuli55.flux.mobile.data.DesignPreview
 
 /** Artifacts 卡片封面：有预览走画布 / 有摘要走文本 / 都没有走占位图标。 */
 class ArtifactsCoverTest {
+    @Test
+    fun searchAcrossSections() {
+        val doc = Artifact(id = "d", type = "doc", title = "Flux", summary = "审批规则")
+        val design = Artifact(id = "s", type = "design", title = "FLUX", label = "审批", pinned = true)
+        val page = Artifact(id = "p", type = "page", description = "Flux 演示")
+        val all = listOf(doc, design, page, doc)
+        assertEquals(listOf(design, doc), searchCreations(all, "flux  审批"))
+        assertEquals(listOf(page), searchCreations(all, "演示"))
+        assertEquals(listOf(design, doc, page), searchCreations(all, ""))
+    }
+
 
     private fun design(preview: DesignPreview?): Artifact = Artifact(
         id = "design:d1",

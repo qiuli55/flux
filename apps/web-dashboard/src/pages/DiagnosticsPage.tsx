@@ -283,6 +283,19 @@ export function DiagnosticsPage() {
                   <Badge tone={a.spec.runtime === "dsh" ? "brand" : "blue"}>
                     {a.spec.runtime ?? "dsh"}
                   </Badge>
+                  {a.spec.execution_backend ? (
+                    <Badge
+                      tone={
+                        a.spec.execution_backend === "sdk" ||
+                        a.spec.execution_backend === "dsh"
+                          ? "green"
+                          : "default"
+                      }
+                    >
+                      {a.spec.execution_backend.toUpperCase()}
+                      {a.spec.sdk_version ? ` ${a.spec.sdk_version}` : ""}
+                    </Badge>
+                  ) : null}
                   <Badge tone={a.state === "READY" ? "green" : "default"}>
                     {a.state}
                   </Badge>

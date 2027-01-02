@@ -11,12 +11,17 @@ export class TaskPanel {
   /** 终态追赶剩余次数：结果消息晚于终态事件落库时，靠它继续对齐。 */
   private retries = 0;
 
-  static show(context: vscode.ExtensionContext, client: FluxClient, taskId: string): void {
+  static show(
+    context: vscode.ExtensionContext, client: FluxClient, taskId: string,
+    column = vscode.ViewColumn.One, preserveFocus = false,
+  ): void {
     if (TaskPanel.current) {
+      TaskPanel.current.abort?.abort();
+      TaskPanel.current.client = client;
       TaskPanel.current.taskId = taskId;
       TaskPanel.current.lastSeq = 0;
       TaskPanel.current.retries = 0;
-      TaskPanel.current.panel.reveal(vscode.ViewColumn.One);
+      TaskPanel.current.panel.reveal(column, preserveFocus);
       TaskPanel.current.clearLogs();
       TaskPanel.current.reload();
       return;
@@ -24,7 +29,7 @@ export class TaskPanel {
     const panel = vscode.window.createWebviewPanel(
       "fluxTask",
       `Flux 任务 ${taskId.slice(0, 8)}`,
-      vscode.ViewColumn.One,
+      { viewColumn: column, preserveFocus },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [context.extensionUri] }
     );
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "flux.svg");
@@ -33,7 +38,7 @@ export class TaskPanel {
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
-    private readonly client: FluxClient,
+    private client: FluxClient,
     public taskId: string,
     private readonly context: vscode.ExtensionContext
   ) {
@@ -73,7 +78,7 @@ export class TaskPanel {
         }
         break;
       case "reveal":
-        this.panel.reveal(vscode.ViewColumn.One);
+        this.panel.reveal();
         break;
     }
   }
@@ -105,23 +110,27 @@ export class TaskPanel {
    * 返回「是否已经对齐终态」：任务已终态且最后一条是助手回复，就不必再重试。
    */
   private async load(): Promise<boolean> {
+    const { client, taskId } = this;
     let task: FluxTask | undefined;
     let messages: FluxMessage[] = [];
+    let failure: unknown;
     try {
-      task = await this.client.task(this.taskId);
-      messages = await this.client.messages(this.taskId);
+      task = await client.task(taskId);
+      messages = await client.messages(taskId);
     } catch (err) {
-      this.post({ type: "error", text: (err as Error).message });
-    }
-    if (task?.title || task?.description) {
-      this.panel.title = `Flux · ${truncate(task.title || task.description || "", 40)}`;
+      failure = err;
     }
     let projectName: string | undefined;
     if (task?.project_id) {
-      const projects = await this.client.projects().catch(() => []);
+      const projects = await client.projects().catch(() => []);
       projectName = projects.find((project) => project.id === task!.project_id)?.name;
     }
-    this.post({ type: "task", task: task ?? { id: this.taskId }, projectName });
+    if (client !== this.client || taskId !== this.taskId) return false;
+    if (failure) this.post({ type: "error", text: (failure as Error).message });
+    if (task?.title || task?.description) {
+      this.panel.title = `Flux · ${truncate(task.title || task.description || "", 40)}`;
+    }
+    this.post({ type: "task", task: task ?? { id: taskId }, projectName });
     this.post({ type: "messages", items: messages });
     const status = String(task?.status ?? "").toLowerCase();
     const tail = messages[messages.length - 1];
@@ -227,14 +236,15 @@ export class TaskPanel {
   :root {
     --ink: var(--vscode-editor-background, #0b0e11);
     --ink-raised: var(--vscode-sideBar-background, #101418);
-    --ink-sunken: #090b0d;
-    --hairline: #1b2024;
-    --hairline-strong: #2b3238;
+    --ink-sunken: var(--vscode-input-background, var(--ink));
+    --hairline: var(--vscode-sideBar-border, var(--vscode-widget-border, #73737366));
+    --hairline-strong: var(--vscode-input-border, #73737388);
     --text: var(--vscode-foreground, #e7ecea);
-    --text-dim: #9ca6a4;
-    --text-mute: #6c7674;
-    --accent: var(--vscode-flux-accent, #3df5a8);
-    --accent-ink: #04231f;
+    --text-dim: var(--vscode-descriptionForeground, var(--text));
+    --text-mute: var(--vscode-descriptionForeground, var(--text));
+    --accent: var(--vscode-flux-accent, var(--vscode-focusBorder));
+    --accent-ink: var(--vscode-button-foreground, #ffffff);
+    --primary: var(--vscode-button-background, var(--accent));
     --info: var(--vscode-flux-info, #7fb6e0);
     --warn: var(--vscode-flux-warn, #e8b25e);
     --danger: var(--vscode-flux-danger, #ff7a6e);
@@ -260,8 +270,8 @@ export class TaskPanel {
     flex: 0 0 auto; font-family: var(--mono); font-size: 11px; letter-spacing: .04em;
     padding: 2px 9px; border-radius: 999px; border: 1px solid var(--hairline-strong); color: var(--text-dim);
   }
-  .pill.running { color: var(--accent); border-color: rgba(61,245,168,.45); background: rgba(61,245,168,.08); }
-  .pill.completed { color: var(--accent); border-color: rgba(61,245,168,.35); }
+  .pill.running { color: var(--accent); border-color: currentColor; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .pill.completed { color: var(--accent); border-color: currentColor; }
   .pill.failed { color: var(--danger); border-color: rgba(255,122,110,.4); background: rgba(255,122,110,.07); }
   .pill.pending { color: var(--info); border-color: rgba(127,182,224,.4); }
   .pill.cancelled { color: var(--text-mute); }
@@ -274,9 +284,9 @@ export class TaskPanel {
     border: 1px solid var(--hairline-strong); background: transparent; color: var(--text-dim);
     transition: color .12s cubic-bezier(.22,1,.36,1), border-color .12s, background .12s;
   }
-  button:hover { color: var(--text); border-color: #3b454b; }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
-  button.primary:hover { background: #22c98a; color: var(--accent-ink); }
+  button:hover { color: var(--text); border-color: var(--vscode-focusBorder); }
+  button.primary { background: var(--primary); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  button.primary:hover { background: var(--vscode-button-hoverBackground, var(--primary)); color: var(--accent-ink); }
   button:disabled { opacity: .45; cursor: default; }
   .spacer { flex: 1; }
   .hint { font-family: var(--mono); font-size: 11px; color: var(--text-mute); }
@@ -337,7 +347,7 @@ export class TaskPanel {
     background: var(--ink-sunken); border: 1px solid var(--hairline); border-radius: 4px;
     padding: 10px 12px; overflow-x: auto; margin: 8px 0;
   }
-  .bubble pre code { background: none; padding: 0; color: #d7e6ff; font-size: 11.5px; line-height: 1.55; }
+  .bubble pre code { background: none; padding: 0; color: var(--text); font-size: 11.5px; line-height: 1.55; }
   .bubble blockquote {
     margin: 8px 0; padding: 2px 12px; border-left: 2px solid var(--hairline-strong); color: var(--text-dim);
   }
@@ -355,7 +365,7 @@ export class TaskPanel {
     line-height: 1.75; color: var(--text-dim); white-space: pre-wrap; word-break: break-word;
     background: var(--ink-sunken);
   }
-  #events .ln { display: block; padding: 1px 0; border-bottom: 1px solid rgba(27,32,36,.6); }
+  #events .ln { display: block; padding: 1px 0; border-bottom: 1px solid var(--hairline); }
   #events .ln:last-child { border-bottom: none; }
   #events .ln.err { color: var(--danger); }
   #events .ln.ok { color: var(--accent); }
@@ -437,7 +447,7 @@ export class TaskPanel {
 
   const STATUS_LABEL = {
     running: '进行中', pending: '排队中', queued: '排队中', planning: '规划中',
-    waiting: '等待确认', completed: '已完成', done: '已完成', failed: '失败', error: '出错',
+    waiting: '等待确认', completed: 'Agent 已结束', done: 'Agent 已结束', failed: '运行失败', error: '出错',
     cancelled: '已取消', canceled: '已取消', paused: '已暂停'
   };
   const ROLE_LABEL = {

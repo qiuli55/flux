@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopState } from "./contracts.js";
+import type { DesktopState, NativeIdeRequest } from "./contracts.js";
 
 interface BrowserRect { x: number; y: number; width: number; height: number }
 interface BrowserState {
@@ -78,6 +78,11 @@ contextBridge.exposeInMainWorld("fluxDesktop", Object.freeze({
   beginLogin: (): Promise<void> => ipcRenderer.invoke("desktop:login"),
   chooseWorkspaceRoot: (): Promise<string | null> => ipcRenderer.invoke("desktop:choose-workspace"),
   showItemInFolder: (path: string): Promise<void> => ipcRenderer.invoke("desktop:show-item-in-folder", path),
+  openNativeIde: (request: NativeIdeRequest): Promise<void> => ipcRenderer.invoke("desktop:open-native-ide", request),
+  embeddedIdeAvailable: (): Promise<boolean> => ipcRenderer.invoke("desktop:embedded-ide-available"),
+  showEmbeddedIde: (request: NativeIdeRequest, bounds: Electron.Rectangle): Promise<void> => ipcRenderer.invoke("desktop:embedded-ide-show", request, bounds),
+  layoutEmbeddedIde: (bounds: Electron.Rectangle): Promise<void> => ipcRenderer.invoke("desktop:embedded-ide-layout", bounds),
+  hideEmbeddedIde: (): Promise<void> => ipcRenderer.invoke("desktop:embedded-ide-hide"),
   onWorkspaceChanged: (callback: (root: string) => void) => subscribe("desktop:workspace-changed", callback),
   onStateChanged: (callback: (state: DesktopState) => void) => subscribe("desktop:state-changed", callback),
   userBrowser,

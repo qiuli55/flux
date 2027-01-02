@@ -28,8 +28,15 @@ import java.io.InputStream
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
+@kotlinx.serialization.Serializable
+data class ConversationQueue(val supported: Boolean = false, val items: List<WaitingMessage> = emptyList())
+
+@kotlinx.serialization.Serializable
+data class WaitingMessage(val seq: Long, val mode: String, val state: String, val withdrawable: Boolean = false)
+
 class FluxApi(
     private val config: ConnectionConfig,
+    private val renewDeviceAccess: (suspend (ConnectionConfig) -> String?)? = null,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -43,7 +50,7 @@ class FluxApi(
         .writeTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val request = chain.request().newBuilder().apply {
-                if (config.token.isNotBlank()) {
+                if (chain.request().header("Authorization") == null && config.token.isNotBlank()) {
                     header("Authorization", "Bearer ${config.token.trim()}")
                 }
                 header("Accept", "application/json")
@@ -82,6 +89,23 @@ class FluxApi(
     /** 官方 API 价目表（每 100 万 token，用于成本估算）。 */
     suspend fun billingPrices(): BillingPrices = get("api/v1/billing/prices")
 
+    suspend fun personalModels(runtime: String): List<BuiltinOffer> {
+        if (!config.isRelay || !runtime.matches(Regex("[a-z0-9_-]+"))) return emptyList()
+        val catalog = get<BuiltinCatalog>("api/v1/commerce/catalog?runtime=$runtime&mode=normal")
+        return catalog.items.filter {
+            catalog.personal && !catalog.mock && it.offer.startsWith("na_") && it.version.isNotBlank()
+        }
+    }
+
+    private suspend fun personalGrant(offer: BuiltinOffer, id: String): String {
+        val session = FluxEnv.currentAccount()
+        check(session != null && session.hasDevice && session.proxyBaseUrl == config.baseUrl &&
+            session.accessToken == config.token && offer.offer.startsWith("na_")) {
+            "账号或设备已改变，请重新选择模型"
+        }
+        return CloudApi(session.cloudUrl).permit(session, offer, id)
+    }
+
     suspend fun createTask(
         description: String,
         agentId: String?,
@@ -89,40 +113,143 @@ class FluxApi(
         permissionMode: String = "normal",
         model: String? = null,
         keyId: String? = null,
-        /** 从旧对话接手时的前情摘要；非空时后端会落成一条 kind=summary 的消息。 */
-        summary: String? = null,
-        summaryFrom: String? = null,
+        /** 来源引用由服务端签发。预览仅显示在客户端。 */
+        sourceRef: String? = null,
         /** 先上传、再随首条消息一起交给后端的附件 id（最多 5 个）。 */
         attachmentIds: List<String> = emptyList(),
         /** 对话来源：首页普通对话传 chat（默认），助理页传 assistant。 */
         origin: String = "chat",
+        /** 客户端幂等键：超时重试沿用同一 ID，服务端返回原任务不重复建单。 */
+        clientRequestId: String? = null,
+        builtin: BuiltinOffer? = null,
     ): Task {
+        val grant = builtin?.let {
+            require(model == it.model && keyId == null && permissionMode == "normal" &&
+                origin == "chat" && sourceRef == null && attachmentIds.isEmpty()) {
+                "个人网关模型仅支持正常模式下的文字对话"
+            }
+            personalGrant(it, requireNotNull(clientRequestId))
+        }
         val body = buildJsonObject {
+            if (builtin != null) {
+                put("model_source", "flux")
+                put("offer_id", builtin.offer)
+                put("price_version", builtin.version)
+                put("selection_revision", 1)
+                put("grant_id", requireNotNull(grant))
+                put("client_message_id", requireNotNull(clientRequestId))
+                put("start", true)
+            }
             put("description", description.trim())
             if (!agentId.isNullOrBlank()) put("agent_id", agentId)
             put("decision_mode", decisionMode)
             put("permission_mode", permissionMode)
             if (!model.isNullOrBlank()) put("model", model)
             if (!keyId.isNullOrBlank()) put("key_id", keyId)
-            if (!summary.isNullOrBlank()) {
-                put("summary", summary.trim())
-                if (!summaryFrom.isNullOrBlank()) put("summary_from", summaryFrom)
+            if (!sourceRef.isNullOrBlank()) {
+                put("source_ref", sourceRef)
+                put("start", false)
             }
             put("origin", origin)
+            if (!clientRequestId.isNullOrBlank()) put("client_request_id", clientRequestId.trim())
             putAttachmentIds(attachmentIds)
         }
         return post("api/v1/tasks", body)
     }
 
+    suspend fun pending(taskId: String): ConversationQueue = get("api/v1/tasks/$taskId/pending")
+
+    suspend fun enqueue(taskId: String, text: String, files: List<String>, id: String, mode: String): JsonElement =
+        post("api/v1/tasks/$taskId/pending", buildJsonObject {
+            put("content", text)
+            put("client_message_id", id)
+            put("mode", mode)
+            putAttachmentIds(files)
+        })
+
+    suspend fun withdraw(taskId: String, seq: Long): JsonElement = delete("api/v1/tasks/$taskId/pending/$seq")
+
+    suspend fun resumeQueue(taskId: String): JsonElement =
+        post("api/v1/tasks/$taskId/pending/resume", buildJsonObject {})
+
     suspend fun getTask(taskId: String): Task = get("api/v1/tasks/$taskId")
 
+    /** 团队模式：子 Agent 池配置（单例行）。 */
+    suspend fun getTeamSettings(): TeamSettings = get("api/v1/team/settings")
+
+    suspend fun updateTeamSettings(members: List<TeamMember>, maxParallel: Int): TeamSettings =
+        putRequest(
+            "api/v1/team/settings",
+            buildJsonObject {
+                putJsonArray("members") {
+                    members.forEach { member ->
+                        add(buildJsonObject {
+                            put("agent_id", member.agentId)
+                            put("model", member.model)
+                            put("key_id", member.keyId)
+                            put("label", member.label)
+                            put("enabled", member.enabled)
+                        })
+                    }
+                }
+                put("max_parallel", maxParallel)
+            },
+        )
+
+    /** 对话级团队模式开关。 */
+    suspend fun setTeamMode(taskId: String, enabled: Boolean): TeamModeOutcome =
+        post("api/v1/team/tasks/$taskId/team-mode", buildJsonObject { put("enabled", enabled) })
+
+    /** 一次对话内的团队协同记录（含子任务快照与汇总）。 */
+    suspend fun listTeamJobs(taskId: String): List<TeamJob> = get("api/v1/team/tasks/$taskId/jobs")
+
+    /** Swarm 消息板。 */
+    suspend fun listTeamMessages(jobId: String): List<TeamMessage> = get("api/v1/team/jobs/$jobId/messages")
+
+    /** 给 worker 追加指令：写板 + 唤醒目标（all 广播或 member task_id）。 */
+    suspend fun steerTeamJob(jobId: String, instruction: String, target: String = "all"): TeamSteerOutcome =
+        post(
+            "api/v1/team/jobs/$jobId/steer",
+            buildJsonObject {
+                put("instruction", instruction)
+                put("target", target)
+            },
+        )
+
     /** 对话上下文占用：用于「上下文快满」提醒。 */
+    suspend fun wakeStatus(id: String): WakeStatus = get("api/v1/tasks/$id/wake")
+
+    suspend fun changeWake(id: String, enabled: Boolean, fileSignal: Boolean, rotate: Boolean, analyzeEvents: Boolean = false): WakeStatus =
+        post("api/v1/tasks/$id/wake", buildJsonObject {
+            put("enabled", enabled)
+            put("file_signal", fileSignal)
+            put("analyze_events", analyzeEvents)
+            put("rotate", rotate)
+        })
+
+    suspend fun compactTaskContext(taskId: String): TaskContextUsage =
+        post("api/v1/tasks/$taskId/context/compact", buildJsonObject {})
+
     suspend fun getTaskContext(taskId: String): TaskContextUsage =
         get("api/v1/tasks/$taskId/context")
 
-    /** 把这段对话压成前情摘要；新建对话时带上它，旧消息一条不搬。 */
-    suspend fun createHandoffSummary(taskId: String): HandoffSummary =
-        post("api/v1/tasks/$taskId/handoff", buildJsonObject {})
+    /** 把目标对话的上下文导出为脱敏 Markdown 附件，转发给当前对话阅读。 */
+    suspend fun forwardTaskUpload(taskId: String): UploadedAttachment =
+        post("api/v1/tasks/$taskId/forward-upload", buildJsonObject {})
+
+    suspend fun createTaskHandoff(taskId: String): TaskHandoff {
+        val handoff: TaskHandoff = post("api/v1/tasks/$taskId/handoff", buildJsonObject {})
+        val context = handoff.contextPackage
+        if (handoff.schemaVersion != 2) {
+            throw FluxApiException("context_upgrade_required", "请将当前设备的 Flux 更新到支持上下文交接的版本")
+        }
+        if (context?.schemaVersion != 2 || context.taskId != taskId ||
+            context.sourceRevision.isBlank() || handoff.sourceRef.isBlank() || handoff.preview.isBlank()
+        ) {
+            throw FluxApiException("invalid_context_handoff", "服务端返回的交接记录不完整，请重试")
+        }
+        return handoff
+    }
 
     suspend fun listMessages(taskId: String, limit: Int = 60): List<TaskMessage> =
         get("api/v1/tasks/$taskId/messages?limit=$limit")
@@ -139,10 +266,12 @@ class FluxApi(
         taskId: String,
         content: String,
         attachmentIds: List<String> = emptyList(),
+        requestId: String? = null,
     ): TaskReplyOutcome = post(
         "api/v1/tasks/$taskId/messages",
         buildJsonObject {
             put("content", content)
+            if (requestId != null) put("request_id", requestId)
             putAttachmentIds(attachmentIds)
         },
     )
@@ -152,13 +281,37 @@ class FluxApi(
         taskId: String,
         content: String,
         attachmentIds: List<String> = emptyList(),
-    ): TaskReplyOutcome = post(
-        "api/v1/tasks/$taskId/continue",
-        buildJsonObject {
-            put("content", content)
-            putAttachmentIds(attachmentIds)
-        },
-    )
+        failedChangeId: String? = null,
+        task: Task? = null,
+        messageId: String? = null,
+    ): TaskReplyOutcome = try {
+        val grant = if (task?.modelSource == "flux") {
+            require(task.id == taskId && task.permissionMode == "normal" && attachmentIds.isEmpty()) {
+                "个人网关模型仅支持正常模式下的文字对话"
+            }
+            personalGrant(BuiltinOffer(requireNotNull(task.model), requireNotNull(task.offerId),
+                requireNotNull(task.priceVersion)), requireNotNull(messageId))
+        } else null
+        post(
+            "api/v1/tasks/$taskId/continue",
+            buildJsonObject {
+                if (messageId != null) put("client_message_id", messageId)
+                if (grant != null) {
+                    put("model_source", "flux")
+                    put("selection_revision", requireNotNull(task?.selectionRevision))
+                    put("grant_id", grant)
+                }
+                put("content", content)
+                putAttachmentIds(attachmentIds)
+                if (failedChangeId != null) put("failed_change_id", failedChangeId)
+            },
+        )
+    } catch (error: FluxApiException) {
+        if (failedChangeId != null && error.code == "validation_error" && error.message == "消息内容不能为空") {
+            throw FluxApiException("repair_upgrade_required", "请更新当前工作节点的 Flux 后端，再从这张卡片续修")
+        }
+        throw error
+    }
 
     /** 安全输入卡片：把密钥交给本机密钥库；明文只在这一个请求里出现，响应只回掩码。 */
     suspend fun submitSecureInput(
@@ -242,10 +395,17 @@ class FluxApi(
         )
 
     /** 切换任务的执行模型：必须是当前 Agent runtime 支持的模型；keyId 非空表示来自密钥库。 */
-    suspend fun setTaskModel(taskId: String, model: String, keyId: String? = null): Task =
+    suspend fun setTaskModel(taskId: String, model: String, keyId: String? = null, builtin: BuiltinOffer? = null, revision: Int? = null): Task =
         post(
             "api/v1/tasks/$taskId/model",
             buildJsonObject {
+                if (revision != null) put("expected_selection_revision", revision)
+                if (builtin != null) {
+                    require(keyId == null && model == builtin.model)
+                    put("model_source", "flux")
+                    put("offer_id", builtin.offer)
+                    put("price_version", builtin.version)
+                }
                 put("model", model)
                 if (!keyId.isNullOrBlank()) put("key_id", keyId)
             },
@@ -253,24 +413,31 @@ class FluxApi(
 
     // ---------------------------------------------------------- 密钥库
 
+    suspend fun catalog(keyId: String): Map<String, ModelInfo> =
+        post("api/v1/keys/$keyId/catalog", buildJsonObject {})
+
     suspend fun listKeys(): List<ApiKeyEntry> = get("api/v1/keys")
 
     suspend fun createKey(
         name: String,
         provider: String,
         baseUrl: String,
+        anthropicBaseUrl: String = "",
         apiKey: String,
         models: List<String>,
         wireApi: String,
         enabled: Boolean,
+        profiles: Map<String, ModelProfile> = emptyMap(),
     ): ApiKeyEntry = post(
         "api/v1/keys",
         buildJsonObject {
             put("name", name.trim())
             put("provider", provider)
             put("base_url", baseUrl.trim())
+            put("anthropic_base_url", anthropicBaseUrl.trim())
             put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            put("profiles", json.encodeToJsonElement(serializer<Map<String, ModelProfile>>(), profiles))
             put("wire_api", wireApi)
             put("enabled", enabled)
         },
@@ -282,18 +449,22 @@ class FluxApi(
         name: String,
         provider: String,
         baseUrl: String,
+        anthropicBaseUrl: String = "",
         apiKey: String?,
         models: List<String>,
         wireApi: String,
         enabled: Boolean,
+        profiles: Map<String, ModelProfile> = emptyMap(),
     ): ApiKeyEntry = patch(
         "api/v1/keys/$keyId",
         buildJsonObject {
             put("name", name.trim())
             put("provider", provider)
             put("base_url", baseUrl.trim())
+            put("anthropic_base_url", anthropicBaseUrl.trim())
             if (!apiKey.isNullOrBlank()) put("api_key", apiKey.trim())
             put("models", json.encodeToJsonElement(ListSerializer(String.serializer()), models))
+            put("profiles", json.encodeToJsonElement(serializer<Map<String, ModelProfile>>(), profiles))
             put("wire_api", wireApi)
             put("enabled", enabled)
         },
@@ -398,6 +569,14 @@ class FluxApi(
     /** 产物详情：页面 / 文档带正文；设计稿是 Luma 投影，只带摘要。 */
     suspend fun getArtifact(artifactId: String): Artifact =
         get("api/v1/artifacts/${Uri.encode(artifactId)}")
+
+    /** 把创作作品（文档 / 设计稿 / 页面）按固定版本整理为聊天附件，供 Agent 准确读取。 */
+    suspend fun uploadArtifactForChat(artifactId: String, screenId: String? = null): UploadedAttachment {
+        val body = buildJsonObject {
+            if (!screenId.isNullOrBlank()) put("screen_id", screenId)
+        }
+        return post("api/v1/artifacts/${Uri.encode(artifactId)}/chat-upload", body)
+    }
 
     /** 新建页面 / 文档；设计稿仍走设计工作室（POST /designs）。 */
     suspend fun createArtifact(type: String, title: String, content: String = ""): Artifact =
@@ -647,40 +826,56 @@ class FluxApi(
     suspend fun pollTaskEvents(taskId: String, afterSeq: Int = 0): List<TaskStreamEvent> =
         get("api/v1/tasks/$taskId/events?after_seq=$afterSeq")
 
+    private fun profileQuery(profileId: String?): String =
+        profileId?.let { "?profile_id=${Uri.encode(it)}" }.orEmpty()
+
+    suspend fun subscriptionProfiles(runtime: SubscriptionRuntime): List<SubscriptionProfile> =
+        get("api/v1/${runtime.path}/profiles")
+
+    suspend fun createSubscriptionProfile(
+        runtime: SubscriptionRuntime, name: String, models: List<String>,
+    ): SubscriptionProfile = post(
+        "api/v1/${runtime.path}/profiles",
+        buildJsonObject {
+            put("name", name)
+            put("models", JsonArray(models.map(::JsonPrimitive)))
+        },
+    )
+
     // ---------------------------------------------------------- ChatGPT 账号（Codex 订阅）
 
-    suspend fun codexAccount(): CodexAccountStatus = get("api/v1/codex-account")
+    suspend fun codexAccount(profileId: String? = null): CodexAccountStatus = get("api/v1/codex-account${profileQuery(profileId)}")
 
     /** 发起设备码登录：返回授权链接与设备码。 */
-    suspend fun startCodexLogin(): CodexLoginSession =
-        post("api/v1/codex-account/login", buildJsonObject {})
+    suspend fun startCodexLogin(profileId: String? = null): CodexLoginSession =
+        post("api/v1/codex-account/login${profileQuery(profileId)}", buildJsonObject {})
 
-    suspend fun codexLoginState(loginId: String): CodexLoginSession =
-        get("api/v1/codex-account/login/$loginId")
+    suspend fun codexLoginState(loginId: String, profileId: String? = null): CodexLoginSession =
+        get("api/v1/codex-account/login/$loginId${profileQuery(profileId)}")
 
-    suspend fun logoutCodexAccount(): CodexLogoutResult =
-        post("api/v1/codex-account/logout", buildJsonObject {})
+    suspend fun logoutCodexAccount(profileId: String? = null): CodexLogoutResult =
+        post("api/v1/codex-account/logout${profileQuery(profileId)}", buildJsonObject {})
 
     // ---------------------------------------------------------- Claude Code 订阅（claude.ai）
 
-    suspend fun claudeAccount(): ClaudeAccountStatus = get("api/v1/claude-account")
+    suspend fun claudeAccount(profileId: String? = null): ClaudeAccountStatus = get("api/v1/claude-account${profileQuery(profileId)}")
 
     /** 官方 setup-token 登录：返回手机可打开的授权链接。 */
-    suspend fun startClaudeLogin(): ClaudeLoginSession =
-        post("api/v1/claude-account/login", buildJsonObject {})
+    suspend fun startClaudeLogin(profileId: String? = null): ClaudeLoginSession =
+        post("api/v1/claude-account/login${profileQuery(profileId)}", buildJsonObject {})
 
-    suspend fun claudeLoginState(loginId: String): ClaudeLoginSession =
-        get("api/v1/claude-account/login/${Uri.encode(loginId)}")
+    suspend fun claudeLoginState(loginId: String, profileId: String? = null): ClaudeLoginSession =
+        get("api/v1/claude-account/login/${Uri.encode(loginId)}${profileQuery(profileId)}")
 
     /** 浏览器授权页显示的 `code#state` 粘回后端，由 CLI 完成换票。 */
-    suspend fun submitClaudeLoginCode(loginId: String, code: String): ClaudeLoginSession =
+    suspend fun submitClaudeLoginCode(loginId: String, code: String, profileId: String? = null): ClaudeLoginSession =
         post(
-            "api/v1/claude-account/login/${Uri.encode(loginId)}/code",
+            "api/v1/claude-account/login/${Uri.encode(loginId)}/code${profileQuery(profileId)}",
             buildJsonObject { put("code", code) },
         )
 
-    suspend fun logoutClaudeAccount(): ClaudeLogoutResult =
-        post("api/v1/claude-account/logout", buildJsonObject {})
+    suspend fun logoutClaudeAccount(profileId: String? = null): ClaudeLogoutResult =
+        post("api/v1/claude-account/logout${profileQuery(profileId)}", buildJsonObject {})
 
     // ---------------------------------------------------------- 连接器设置（内置 + 自定义 MCP）
 
@@ -784,6 +979,17 @@ class FluxApi(
     suspend fun supervisorProcess(limit: Int = 20): SupervisorProcessResult =
         post("api/v1/supervisor/process?limit=$limit", buildJsonObject {})
 
+    suspend fun assistantSettings(): AssistantSettings = get("api/v1/tasks/assistant-settings")
+
+    suspend fun updateAssistantSettings(preferences: AssistantPreferences): AssistantSettings =
+        putRequest("api/v1/tasks/assistant-settings", buildJsonObject {
+            put("source", preferences.source)
+            put("model", preferences.model)
+            put("task_agent_id", preferences.taskAgentId)
+            put("task_model", preferences.taskModel)
+            put("task_key_id", preferences.taskKeyId)
+        })
+
     suspend fun supervisorSettings(): SupervisorSettings = get("api/v1/supervisor/settings")
 
     suspend fun updateSupervisorSettings(settings: SupervisorSettings): SupervisorSettings =
@@ -823,11 +1029,23 @@ class FluxApi(
     ): T = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val requestBody = body?.toString()?.toRequestBody(JSON)
         val request = Request.Builder().url(url(path)).method(method, requestBody).build()
-        val response = try {
-            httpClient.newCall(request).execute()
-        } catch (e: Exception) {
-            val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "网络请求失败"
-            throw FluxApiException("network_error", "网络请求失败（$detail）")
+        val first = executeRequest(httpClient, request)
+        // Retry authenticated reads once. Never replay a write or upload here.
+        val response = if (first.code == 401 && method == "GET" && renewDeviceAccess != null) {
+            val rejected = first.use { apiExceptionFrom(it.body?.string().orEmpty(), it.code) }
+            val fresh = renewDeviceAccess.invoke(config) ?: throw rejected
+            if (fresh == config.token) {
+                throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
+            }
+            val retry = request.newBuilder().header("Authorization", "Bearer $fresh").build()
+            executeRequest(httpClient, retry).also {
+                if (it.code == 401) {
+                    it.close()
+                    throw FluxApiException("device_auth_rejected", DEVICE_AUTH_MESSAGE)
+                }
+            }
+        } else {
+            first
         }
         response.use {
             val text = it.body?.string().orEmpty()
@@ -846,6 +1064,14 @@ class FluxApi(
             json.decodeFromJsonElement(serializer<T>(), data)
         }
     }
+
+    private fun executeRequest(httpClient: OkHttpClient, request: Request): okhttp3.Response =
+        try {
+            httpClient.newCall(request).execute()
+        } catch (failure: java.io.IOException) {
+            val detail = failure.message?.takeIf { it.isNotBlank() } ?: "连接失败"
+            throw FluxApiException("network_error", "网络请求失败（$detail）")
+        }
 
     private fun idsBody(ids: List<String>): JsonObject = buildJsonObject {
         put("change_ids", json.encodeToJsonElement(ListSerializer(String.serializer()), ids))
@@ -882,6 +1108,7 @@ class FluxApi(
     }
 
     companion object {
+        private const val DEVICE_AUTH_MESSAGE = "设备连接授权失败，请在「设备与连接」中重选设备"
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         fun normalizeBaseUrl(raw: String): String {
