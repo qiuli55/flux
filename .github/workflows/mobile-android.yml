@@ -115,6 +115,12 @@ jobs:
           FLUX_KEY_PASSWORD: ${{ secrets.FLUX_KEY_PASSWORD }}
           FLUX_KEY_ALIAS: ${{ secrets.FLUX_KEY_ALIAS }}
 
+      - name: Check licenses in the assembled APK
+        run: |
+          variant=debug
+          if [[ -n "$RELEASE_TAG" ]]; then variant=release; fi
+          python3 ../../scripts/check_licenses.py --apk "app/build/outputs/apk/$variant/app-$variant.apk"
+
       # FE-20：发布产物在上传前校验证书指纹与体积（超限退出非 0）。
       - name: Verify release APK signature
         if: env.RELEASE_TAG != ''

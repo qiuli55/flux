@@ -2,6 +2,7 @@ package top.qiuli55.flux.mobile.ui.v2
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -87,6 +88,21 @@ class V2LoginAccessTest {
         }
         rule.waitForIdle()
         return vm to cloud
+    }
+
+    @Test
+    fun `license is readable before login even when account cloud is unavailable`() {
+        render(mailEnabled = false, mailFails = true)
+        rule.onNodeWithText("开源许可").performScrollTo().performClick()
+        rule.onNodeWithText("Flux · MIT").performScrollTo().performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Permission is hereby granted", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("AUTHORS OR COPYRIGHT HOLDERS", substring = true).assertExists()
+        rule.onNodeWithText("返回").performClick()
+        rule.onNodeWithText("关闭").performClick()
+        rule.onNodeWithText("开源许可").assertIsDisplayed()
     }
 
     @Test

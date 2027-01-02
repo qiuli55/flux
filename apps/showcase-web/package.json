@@ -2,11 +2,13 @@
   "name": "flux-showcase-web",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "description": "Flux · 全量页面演示（重新设计，独立于 web-dashboard）",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "postbuild": "node ../../scripts/collect_node_licenses.mjs",
     "preview": "vite preview --port 5188 --strictPort"
   },
   "dependencies": {

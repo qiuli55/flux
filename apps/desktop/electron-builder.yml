@@ -8,6 +8,10 @@ files:
   - resources/**
   - package.json
 extraResources:
+  - from: ../../LICENSE
+    to: licenses/Flux-MIT.txt
+  - from: ../../THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.md
   - from: ../web-dashboard/dist
     to: renderer
   - from: runtime/flux-backend

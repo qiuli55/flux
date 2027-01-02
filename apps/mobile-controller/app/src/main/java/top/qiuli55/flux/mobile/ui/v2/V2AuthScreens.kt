@@ -89,6 +89,7 @@ fun V2LoginScreen(
 ) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
+    var licensesOpen by remember { mutableStateOf(false) }
     var manualOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -184,10 +185,9 @@ fun V2LoginScreen(
                         }
                     }
                 }
-                if (onCheckUpdate != null) {
-                    Box(Modifier.align(Alignment.CenterHorizontally)) {
-                        FluxTextButton("检查更新", onCheckUpdate)
-                    }
+                Row(Modifier.align(Alignment.CenterHorizontally)) {
+                    if (onCheckUpdate != null) FluxTextButton("检查更新", onCheckUpdate)
+                    FluxTextButton("开源许可", { licensesOpen = true })
                 }
                 if (BuildConfig.DEBUG) {
                     Box(Modifier.align(Alignment.CenterHorizontally)) {
@@ -198,6 +198,7 @@ fun V2LoginScreen(
         }
     }
 
+    if (licensesOpen) OpenSourceDialog { licensesOpen = false }
     if (manualOpen) {
         ManualConnectSheet(
             onDismiss = { manualOpen = false },

@@ -18,7 +18,7 @@ COPY requirements.txt ./
 RUN pip install -r requirements.txt
 
 # 再拷贝运行所需的迁移脚本与应用包（tests 等由 .dockerignore 排除）
-COPY alembic.ini ./
+COPY LICENSE alembic.ini ./
 COPY migrations ./migrations
 COPY flux ./flux
 

@@ -1,4 +1,5 @@
-Noto Serif CJK SC (Noto Serif SC)
+Noto Serif CJK SC (Noto Serif SC), version 2.003
+© 2017-2024 Adobe (http://www.adobe.com/).
 Copyright 2010-2012, Google Corporation
 Source: https://github.com/notofonts/noto-cjk
 
